@@ -15,7 +15,7 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 
 ### `GET /health`
 
-No key. Answers `{"ok": true, "version": "0.8"}`. Used by the cloud plan's health check.
+No key. Answers `{"ok": true, "version": "0.8", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
 
 ### `POST /check`
 
@@ -54,6 +54,26 @@ A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top
 | 503 | The server has no key configured: every check is refused rather than left open. |
 
 A DXF the checker cannot read is not an error for the request: its entry has `ok: false` and an `error`, and the chat message says it was not checked.
+
+### `POST /check-json`
+
+The same check for a caller that cannot build a multipart form with a varying number of files (an n8n HTTP node, for one). The key check, limits, temp folder, checker runs, pictures, response and errors are those of `/check`, and the same files give the same answer.
+
+**Request.** Header `X-Api-Key: <key>`, a JSON object:
+
+```json
+{
+  "subject": "…", "email_text": "…", "thread_id": "…", "message_id": "…",
+  "files": [{"name": "jane doe - kitchen_Exploded View.dxf", "content_base64": "…"}]
+}
+```
+
+- `files` is required and holds at least one entry; `name` and `content_base64` are both strings. The text fields are strings or left out (or `null`), as in `/check`.
+- `content_base64` is decoded strictly: standard alphabet, padding required, no spaces or line breaks.
+- The 25 MB limit is on the decoded file. The 60 MB limit is on the raw body, so base64 leaves room for about 45 MB of files.
+- Names are cleaned and types taken or ignored exactly as in `/check`.
+
+**Errors**, on top of those of `/check`: 400 when the body is not a JSON object, a field has the wrong type, there are no files or more than 50, or a file's `content_base64` is not valid base64 (the message names the file).
 
 ## What Claude may and may not do
 

@@ -1,8 +1,9 @@
 """The template checker as a small web service, for an automation (n8n) that cannot run Python itself.
 
-    GET  /health   {"ok": true, "version": ...}; no key needed
-    POST /check    multipart form: files (one or more), subject, email_text, thread_id, message_id;
-                   header X-Api-Key must equal the CHECKER_API_KEY setting
+    GET  /health       {"ok": true, "version": ..., "commit": ...}; no key needed
+    POST /check        multipart form: files (one or more), subject, email_text, thread_id, message_id
+    POST /check-json   the same as one JSON body, files as [{"name", "content_base64"}]
+                       (both: header X-Api-Key must equal the CHECKER_API_KEY setting; same answer)
 
 Run locally, from the repo root:
     CHECKER_API_KEY=dev-only-key uvicorn service.app:app --port 8000
@@ -16,8 +17,10 @@ removed after the request. File contents and email text are never logged.
 from __future__ import annotations
 
 import base64
+import binascii
 import hmac
 import html
+import io
 import json
 import logging
 import os
@@ -29,6 +32,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -63,7 +67,18 @@ def _checker_version() -> str:
     return m.group(1) if m else "unknown"
 
 
+def _build_commit() -> str | None:
+    """The git commit this copy was built from. build.txt is filled in by `git archive` (export-subst in
+    .gitattributes), so a deployed zip knows its commit; a working copy answers None."""
+    try:
+        text = (ROOT / "service" / "build.txt").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text if re.fullmatch(r"[0-9a-f]{7,40}", text) else None
+
+
 VERSION = _checker_version()
+COMMIT = _build_commit()
 app = FastAPI(title="Template checker", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 _slots = threading.BoundedSemaphore(PARALLEL_CHECKS)
 
@@ -175,7 +190,8 @@ def corner_pictures(name: str, dxf: Path, result: dict) -> list[dict]:
     return out
 
 
-def run_all(uploads: list[UploadFile], fields: dict) -> dict:
+def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
+    """items: (safe name, file object, size) for every file sent. The same for /check and /check-json."""
     files, ignored, pictures = [], [], []
     with _slots, tempfile.TemporaryDirectory(prefix="tcheck-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
@@ -184,16 +200,15 @@ def run_all(uploads: list[UploadFile], fields: dict) -> dict:
             email = tmp / "email.txt"
             email.write_text(fields["email_text"], encoding="utf-8", newline="")
         dxfs = []
-        for i, up in enumerate(uploads):
-            name = safe_name(up.filename)
+        for i, (name, src, _) in enumerate(items):
             if _ext(name) not in ACCEPTED:
                 ignored.append(name)
                 continue
             path = tmp / f"f{i}" / name          # a folder per file: two uploads with the same name do not clash
             path.parent.mkdir()
-            up.file.seek(0)
+            src.seek(0)
             with open(path, "wb") as fh:
-                shutil.copyfileobj(up.file, fh)
+                shutil.copyfileobj(src, fh)
             if _ext(name) == ".dxf":
                 dxfs.append((name, path))
         for name, path in dxfs:
@@ -271,42 +286,101 @@ def report_txt(subject: str | None, files: list[dict]) -> str:
 # ----------------------------------------------------------------------------
 @app.get("/health")
 def health():
-    return {"ok": True, "version": VERSION}
+    return {"ok": True, "version": VERSION, "commit": COMMIT}
+
+
+def _gate(request: Request) -> JSONResponse | None:
+    """Key first, before any of the body is read: no key, no upload. Then the declared size."""
+    err = _auth_error(request)
+    if err:
+        return err
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_REQUEST_BYTES:
+        return _too_big_request()
+    return None
+
+
+def _too_big_request() -> JSONResponse:
+    return _error(413, f"request over {MAX_REQUEST_BYTES // MB} MB")
+
+
+async def _answer(route: str, items: list[tuple[str, BinaryIO, int]], fields: dict, t0: float):
+    """What both check routes do once the files are in hand."""
+    for name, _, size in items:
+        if _ext(name) in ACCEPTED and size > MAX_FILE_BYTES:
+            return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")
+    body = await run_in_threadpool(run_all, items, fields)
+    log.info("%s: %d file(s), %d DXF, %d ignored, %d picture(s), %.1f s", route, len(items), len(body["files"]),
+             len(body["ignored"]), len(body["pictures"]), time.monotonic() - t0)
+    return body
 
 
 @app.post("/check")
 async def check(request: Request):
-    err = _auth_error(request)              # before reading the body: no key, no upload
+    err = _gate(request)
     if err:
         return err
     if not request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
         return _error(400, "send the files as multipart/form-data")
-    length = request.headers.get("content-length", "")
-    if length.isdigit() and int(length) > MAX_REQUEST_BYTES:
-        return _error(413, f"request over {MAX_REQUEST_BYTES // MB} MB")
     t0 = time.monotonic()
     try:
         form = await MultiPartParser(request.headers, _limited(request, MAX_REQUEST_BYTES), max_files=MAX_PARTS,
                                      max_fields=len(TEXT_FIELDS) + 10, max_part_size=MAX_FIELD_BYTES).parse()
     except _TooBig:
-        return _error(413, f"request over {MAX_REQUEST_BYTES // MB} MB")
+        return _too_big_request()
     except MultiPartException as exc:
         return _error(400, f"form could not be read: {exc.message}")
     try:
         uploads = [u for u in form.getlist("files") if isinstance(u, UploadFile)]
         if not uploads:
             return _error(400, "no files: send one or more files in the 'files' field")
-        for up in uploads:
-            name = safe_name(up.filename)
-            if _ext(name) in ACCEPTED and _size(up) > MAX_FILE_BYTES:
-                return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")
+        items = [(safe_name(u.filename), u.file, _size(u)) for u in uploads]
         fields = {}
         for k in TEXT_FIELDS:
             v = form.get(k)
             fields[k] = v if isinstance(v, str) else None
-        body = await run_in_threadpool(run_all, uploads, fields)
+        return await _answer("check", items, fields, t0)
     finally:
         await form.close()
-    log.info("check: %d file(s), %d DXF, %d ignored, %d picture(s), %.1f s", len(uploads), len(body["files"]),
-             len(body["ignored"]), len(body["pictures"]), time.monotonic() - t0)
-    return body
+
+
+@app.post("/check-json")
+async def check_json(request: Request):
+    """{"subject", "email_text", "thread_id", "message_id", "files": [{"name", "content_base64"}]}"""
+    err = _gate(request)
+    if err:
+        return err
+    t0 = time.monotonic()
+    try:
+        raw = b"".join([chunk async for chunk in _limited(request, MAX_REQUEST_BYTES)])
+    except _TooBig:
+        return _too_big_request()
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return _error(400, "the body is not valid JSON")
+    del raw
+    if not isinstance(body, dict):
+        return _error(400, "the body must be a JSON object")
+    fields = {}
+    for k in TEXT_FIELDS:
+        v = body.get(k)
+        if v is not None and not isinstance(v, str):
+            return _error(400, f"'{k}' must be a string")
+        fields[k] = v
+    files = body.get("files")
+    if not isinstance(files, list) or not files:
+        return _error(400, "no files: send one or more files in 'files'")
+    if len(files) > MAX_PARTS:
+        return _error(400, f"too many files: at most {MAX_PARTS}")
+    items = []
+    for i, f in enumerate(files):
+        if not (isinstance(f, dict) and isinstance(f.get("name"), str) and isinstance(f.get("content_base64"), str)):
+            return _error(400, f"files[{i}] needs 'name' and 'content_base64', both strings")
+        name = safe_name(f["name"])
+        try:
+            data = base64.b64decode(f["content_base64"], validate=True)
+        except (binascii.Error, ValueError):
+            return _error(400, f"{name}: content_base64 is not valid base64")
+        items.append((name, io.BytesIO(data), len(data)))
+    return await _answer("check-json", items, fields, t0)

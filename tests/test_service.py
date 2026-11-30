@@ -55,7 +55,7 @@ def test_health_needs_no_key(monkeypatch):
     monkeypatch.delenv("CHECKER_API_KEY", raising=False)
     r = TestClient(svc.app).get("/health")
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "version": tc.VERSION}
+    assert r.json() == {"ok": True, "version": tc.VERSION, "commit": None}      # a working copy has no build commit
 
 
 def test_check_without_key_is_401(client, tmp_path):
@@ -197,6 +197,98 @@ def test_telegram_message_stays_short_and_lists_the_worst_first():
     assert len(many) <= 3500
     assert tags(many) <= {"<b>", "</b>", "<i>", "</i>"}
     assert svc.CUT_LINE in many and many.endswith("<i>Beta: checked by code only, no AI review yet.</i>")
+
+
+# ---------------------------------------------------------------------------- /check-json
+def as_json_files(*paths_or_pairs):
+    return [dict(name=name, content_base64=base64.b64encode(data).decode("ascii"))
+            for _, (name, data, _) in upload(*paths_or_pairs)]
+
+
+def post_json(client, body, key=KEY):
+    headers = {"X-Api-Key": key} if key is not None else {}
+    return client.post("/check-json", json=body, headers=headers)
+
+
+def test_check_json_happy_path(client, tmp_path):
+    path = synthetic.vanity(str(tmp_path), cabinet_lines=False)
+    r = post_json(client, dict(subject="Job <A>", email_text="", thread_id="t", message_id="m",
+                               files=as_json_files(path, ("setup.exe", b"MZ"))))
+    assert r.status_code == 200, r.text
+    body = r.json()
+    f = body["files"][0]
+    assert f["ok"] and f["name"] == os.path.basename(path)
+    assert any(x["rule"] == "R1" and x["severity"] == "CRITICAL" for x in f["findings"])
+    assert body["ignored"] == ["setup.exe"]
+    assert body["telegram_html"].splitlines()[1] == "Job &lt;A&gt;"
+
+
+def test_check_json_key_check(client, monkeypatch, tmp_path):
+    body = dict(files=as_json_files(synthetic.vanity(str(tmp_path))))
+    assert post_json(client, body, key=None).status_code == 401
+    assert post_json(client, body, key="wrong").status_code == 401
+    monkeypatch.delenv("CHECKER_API_KEY")
+    assert post_json(client, body, key=KEY).status_code == 503
+
+
+def test_check_json_bad_base64_names_the_file(client, tmp_path):
+    files = as_json_files(synthetic.vanity(str(tmp_path)))
+    files.append(dict(name="..\\photo 2.jpg", content_base64="not*base64"))
+    r = post_json(client, dict(files=files))
+    assert r.status_code == 400
+    assert "photo 2.jpg" in r.json()["detail"]
+    for bad in ("QUJD\nREVG", "QUJDRA", "QUJD RA=="):                  # line break, missing padding, space: strict
+        r = post_json(client, dict(files=[dict(name="a.dxf", content_base64=bad)]))
+        assert r.status_code == 400, bad
+
+
+def test_check_json_limit_is_on_the_decoded_size(client, monkeypatch):
+    monkeypatch.setattr(svc, "MAX_FILE_BYTES", 1000)
+    over = as_json_files(("a - vanity_Exploded View.dxf", b"0" * 1001))
+    assert post_json(client, dict(files=over)).status_code == 413
+    # 999 bytes are 1,332 base64 characters: over the limit encoded, under it decoded, so it is taken
+    under = as_json_files(("a - vanity_Exploded View.dxf", b"0" * 999))
+    assert len(under[0]["content_base64"]) > 1000
+    r = post_json(client, dict(files=under))
+    assert r.status_code == 200 and not r.json()["files"][0]["ok"]     # taken, then not readable as a drawing
+
+
+def test_check_json_request_limit_is_on_the_raw_body(client, monkeypatch):
+    monkeypatch.setattr(svc, "MAX_REQUEST_BYTES", 10_000)
+    r = post_json(client, dict(files=as_json_files(("a.dxf", b"0" * 8_000))))       # 8 kB decoded, ~10.7 kB as JSON
+    assert r.status_code == 413
+
+
+@pytest.mark.parametrize("body,status", [
+    (None, 400), ([], 400), ({"files": []}, 400), ({"files": [{"name": "a.dxf"}]}, 400),
+    ({"subject": 5, "files": [{"name": "a.dxf", "content_base64": ""}]}, 400),
+])
+def test_check_json_rejects_a_bad_body(client, body, status):
+    if body is None:
+        r = client.post("/check-json", content=b"{not json", headers={"X-Api-Key": KEY, "Content-Type": "application/json"})
+    else:
+        r = post_json(client, body)
+    assert r.status_code == status, r.text
+
+
+@pytest.mark.parametrize("make", [synthetic.vanity, synthetic.square_corners])
+def test_check_and_check_json_give_the_same_answer(client, tmp_path, make):
+    path = make(str(tmp_path))
+    fields = dict(subject="same", email_text="lip 1/2", thread_id="t-9", message_id="m-9")
+    a = post(client, upload(path, ("notes.docx", b"x")), **fields)
+    b = post_json(client, dict(fields, files=as_json_files(path, ("notes.docx", b"x"))))
+    assert a.status_code == b.status_code == 200
+    assert a.json() == b.json()
+
+
+def test_health_reads_the_build_commit(tmp_path, monkeypatch):
+    (tmp_path / "service").mkdir()
+    build = tmp_path / "service" / "build.txt"
+    monkeypatch.setattr(svc, "ROOT", tmp_path)
+    build.write_text("$Format:%H$\n")
+    assert svc._build_commit() is None
+    build.write_text("0123456789abcdef0123456789abcdef01234567\n")
+    assert svc._build_commit() == "0123456789abcdef0123456789abcdef01234567"
 
 
 # ---------------------------------------------------------------------------- the checker's --json

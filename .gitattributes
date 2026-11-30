@@ -3,3 +3,5 @@
 *.jpg binary
 *.dxf -text
 *.pdf binary
+# git archive writes the commit hash into this file, so a deployed copy can say which commit it is
+service/build.txt export-subst

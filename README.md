@@ -72,7 +72,7 @@ The answer holds the findings per drawing, a short Telegram message, the full te
 ```
 checker/template_check.py     the checker: reads the DXF, runs R0–R6, prints the report
 checker/evidence_corners.py   corner-check picture
-service/app.py                web service: POST /check with the files, get findings back
+service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
 tests/synthetic.py            made-up drawings used by the tests
 tests/test_checker.py         checker tests
 tests/test_service.py         service tests
