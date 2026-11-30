@@ -48,15 +48,34 @@ python checker/evidence_corners.py "jane doe - kitchen_Exploded View.dxf" corner
 python -m pytest tests
 ```
 
-The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf`. Set `TEMPLATER_NAME` to have reports name the templater.
+The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf`. Set `TEMPLATER_NAME` to have reports name the templater. Add `--json` to get the findings as JSON, with the text report inside.
+
+### The web service, locally
+
+The automation calls the checker over HTTP (`service/app.py`, FastAPI). To run it on your own machine, from the repo root:
+
+```bash
+CHECKER_API_KEY=dev-only-key uvicorn service.app:app --port 8000
+# Windows PowerShell:  $env:CHECKER_API_KEY="dev-only-key"; uvicorn service.app:app --port 8000
+
+curl http://127.0.0.1:8000/health
+curl -H "X-Api-Key: dev-only-key" \
+     -F "files=@jane doe - kitchen_Exploded View.dxf" \
+     --form-string "subject=Jane Doe kitchen" --form-string "email_text=sink lip 1 inch" \
+     http://127.0.0.1:8000/check
+```
+
+The answer holds the findings per drawing, a short Telegram message, the full text report and a corner picture for any square-corner warning. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
 
 ## Repository layout
 
 ```
 checker/template_check.py     the checker: reads the DXF, runs R0–R6, prints the report
 checker/evidence_corners.py   corner-check picture
+service/app.py                web service: POST /check with the files, get findings back
 tests/synthetic.py            made-up drawings used by the tests
-tests/test_checker.py         tests
+tests/test_checker.py         checker tests
+tests/test_service.py         service tests
 docs/RULEBOOK.md              rules, reasoning, open questions
 docs/ARCHITECTURE.md          how the agent runs
 ```

@@ -1,0 +1,220 @@
+"""Tests for the web service. Made-up drawings only (tests/synthetic.py)."""
+import base64
+import os
+import re
+import subprocess
+import sys
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "checker"))
+sys.path.insert(0, HERE)
+
+import synthetic  # noqa: E402
+import template_check as tc  # noqa: E402
+from service import app as svc  # noqa: E402
+
+KEY = "test-key-not-a-secret"
+CHECKER = os.path.join(ROOT, "checker", "template_check.py")
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("CHECKER_API_KEY", KEY)
+    return TestClient(svc.app)
+
+
+def upload(*paths_or_pairs):
+    """('name', bytes) pairs or DXF paths -> the 'files' list for a multipart post."""
+    out = []
+    for x in paths_or_pairs:
+        if isinstance(x, tuple):
+            name, data = x
+        else:
+            name, data = os.path.basename(x), open(x, "rb").read()
+        out.append(("files", (name, data, "application/octet-stream")))
+    return out
+
+
+def post(client, files, key=KEY, **fields):
+    headers = {"X-Api-Key": key} if key is not None else {}
+    return client.post("/check", files=files, data=fields, headers=headers)
+
+
+def tags(html):
+    return set(re.findall(r"</?[^>]*>", html))
+
+
+# ---------------------------------------------------------------------------- health and keys
+def test_health_needs_no_key(monkeypatch):
+    monkeypatch.delenv("CHECKER_API_KEY", raising=False)
+    r = TestClient(svc.app).get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "version": tc.VERSION}
+
+
+def test_check_without_key_is_401(client, tmp_path):
+    r = post(client, upload(synthetic.vanity(str(tmp_path))), key=None)
+    assert r.status_code == 401
+
+
+def test_check_with_wrong_key_is_401(client, tmp_path):
+    r = post(client, upload(synthetic.vanity(str(tmp_path))), key=KEY + "x")
+    assert r.status_code == 401
+
+
+def test_check_is_refused_when_no_key_is_configured(monkeypatch, tmp_path):
+    monkeypatch.delenv("CHECKER_API_KEY", raising=False)
+    r = post(TestClient(svc.app), upload(synthetic.vanity(str(tmp_path))), key="anything")
+    assert r.status_code == 503
+    monkeypatch.setenv("CHECKER_API_KEY", "   ")
+    assert post(TestClient(svc.app), upload(synthetic.vanity(str(tmp_path))), key="   ").status_code == 503
+
+
+def test_check_needs_files(client):
+    r = client.post("/check", data={"subject": "no attachments"}, files=[("other", ("a.txt", b"x"))],
+                    headers={"X-Api-Key": KEY})
+    assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------- results
+def test_one_drawing_gives_findings_and_a_clean_telegram_message(client, tmp_path):
+    path = synthetic.vanity(str(tmp_path), cabinet_lines=False)
+    r = post(client, upload(path), subject="Job <A> & B", thread_id="t-1", message_id="m-1", email_text="lip 1\"")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["version"], body["subject"], body["thread_id"], body["message_id"]) == (tc.VERSION, "Job <A> & B", "t-1", "m-1")
+    f = body["files"][0]
+    assert f["ok"] and f["error"] is None
+    assert f["job"]["type"] == "vanity"
+    assert f["counts"]["CRITICAL"] >= 1
+    assert any(x["rule"] == "R1" and x["severity"] == "CRITICAL" for x in f["findings"])
+    assert [x["id"] for x in f["findings"]] == [f"F{i}" for i in range(1, len(f["findings"]) + 1)]
+    msg = body["telegram_html"]
+    assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}, tags(msg)
+    assert not re.search(r"&(?!amp;|lt;|gt;)", msg)
+    lines = msg.splitlines()
+    assert lines[0] == "<b>Template check</b>"
+    assert lines[1] == "Job &lt;A&gt; &amp; B"
+    assert lines[-1] == "<i>Beta: checked by code only, no AI review yet.</i>"
+    assert any(ln.startswith("• [R1 CRITICAL]") for ln in lines)
+    assert len(msg) <= 3500
+    assert f["report"] in body["report_txt"]
+    assert body["ignored"] == [] and body["pictures"] == []
+
+
+def test_square_corners_give_one_picture(client, tmp_path):
+    path = synthetic.square_corners(str(tmp_path))
+    body = post(client, upload(path)).json()
+    assert len(body["pictures"]) == 1
+    pic = body["pictures"][0]
+    assert pic["for_file"] == os.path.basename(path)
+    assert pic["name"].endswith(".png")
+    assert base64.b64decode(pic["png_base64"])[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_other_file_types_are_ignored(client, tmp_path):
+    path = synthetic.vanity(str(tmp_path))
+    body = post(client, upload(path, ("setup.exe", b"MZ not a program"), ("plan.pdf", b"%PDF-1.4"))).json()
+    assert body["ignored"] == ["setup.exe"]
+    assert [f["name"] for f in body["files"]] == [os.path.basename(path)]
+
+
+def test_a_broken_dxf_is_reported_not_crashed(client):
+    body = post(client, upload(("demo - vanity_Exploded View.dxf", b"this is not a drawing"))).json()
+    f = body["files"][0]
+    assert not f["ok"] and f["error"].startswith("checker failed")
+    assert "not checked" in body["telegram_html"]
+
+
+def test_file_over_the_limit_is_413(client):
+    big = b"0" * (svc.MAX_FILE_BYTES + 1)
+    r = post(client, upload(("big - vanity_Exploded View.dxf", big)))
+    assert r.status_code == 413
+
+
+def test_request_over_the_limit_is_413(client, monkeypatch):
+    monkeypatch.setattr(svc, "MAX_REQUEST_BYTES", 50_000)
+    r = post(client, upload(("a.dxf", b"0" * 30_000), ("b.dxf", b"0" * 30_000)))
+    assert r.status_code == 413
+    # the same without a Content-Length header: the body is counted as it arrives
+    boundary = "xBOUNDARYx"
+    part = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"a.dxf\"\r\n"
+            f"Content-Type: application/octet-stream\r\n\r\n").encode() + b"0" * 60_000 + f"\r\n--{boundary}--\r\n".encode()
+    r = client.post("/check", content=iter([part[:20_000], part[20_000:]]),
+                    headers={"X-Api-Key": KEY, "Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert r.status_code == 413
+
+
+def test_upload_name_keeps_only_the_base_name(client, tmp_path, monkeypatch):
+    seen = []
+    real = svc.check_dxf
+
+    def spy(dxf, email):
+        seen.append(dxf)
+        return real(dxf, email)
+
+    monkeypatch.setattr(svc, "check_dxf", spy)
+    data = open(synthetic.vanity(str(tmp_path)), "rb").read()
+    body = post(client, upload(("..\\..\\evil.dxf", data))).json()
+    assert body["files"][0]["name"] == "evil.dxf"
+    assert seen[0].name == "evil.dxf"
+    assert seen[0].parent.parent.name.startswith("tcheck-")     # inside the request's own temp folder
+    assert not seen[0].exists()                                 # ... which is gone after the request
+
+
+@pytest.mark.parametrize("raw,clean", [
+    ("..\\..\\evil.dxf", "evil.dxf"), ("../../etc/passwd", "passwd"), ("C:\\Users\\x\\job - bath_Exploded View.dxf", "job - bath_Exploded View.dxf"),
+    ("a<b>|c?.dxf", "abc.dxf"), ("...", "file"), ("", "file"), (".hidden.dxf", "hidden.dxf"),
+])
+def test_safe_name(raw, clean):
+    assert svc.safe_name(raw) == clean
+
+
+def test_telegram_message_stays_short_and_lists_the_worst_first():
+    findings = ([dict(rule="R6", severity="INFO", piece="top", title="corners")]
+                + [dict(rule="R2", severity="CHECK", piece="top", title=f"check {i}") for i in range(5)]
+                + [dict(rule="R1", severity="WARNING", piece="top", title=f"warning {i}") for i in range(5)]
+                + [dict(rule="R0", severity="CRITICAL", piece="drawing", title="critical <x>")])
+    order = {s: i for i, s in enumerate(tc.SEVERITIES)}
+    findings.sort(key=lambda x: order[x["severity"]])                     # as the checker returns them
+    counts = {s: sum(1 for x in findings if x["severity"] == s) for s in tc.SEVERITIES}
+    one = dict(name="demo - kitchen_Exploded View.dxf", ok=True, error=None, counts=counts, findings=findings)
+    msg = svc.telegram_html("subject", [one])
+    lines = msg.splitlines()
+    listed = [ln for ln in lines if ln.startswith("•")]
+    assert len(listed) == 8
+    assert listed[0] == "• [R0 CRITICAL] drawing: critical &lt;x&gt;"
+    assert [ln.split()[2].rstrip("]") for ln in listed] == ["CRITICAL"] + ["WARNING"] * 5 + ["CHECK"] * 2
+    assert "… and 3 more in the full report" in lines
+    assert "1 critical, 5 warnings, 5 checks" in msg
+    many = svc.telegram_html("s" * 5000, [dict(one, name=f"{i} " + "n" * 300) for i in range(40)])
+    assert len(many) <= 3500
+    assert tags(many) <= {"<b>", "</b>", "<i>", "</i>"}
+    assert svc.CUT_LINE in many and many.endswith("<i>Beta: checked by code only, no AI review yet.</i>")
+
+
+# ---------------------------------------------------------------------------- the checker's --json
+@pytest.mark.parametrize("make", [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic.square_corners, synthetic.open_outline])
+def test_json_matches_the_text_report(tmp_path, make):
+    path = make(str(tmp_path))
+    text = subprocess.run([sys.executable, CHECKER, path], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([sys.executable, CHECKER, path, "--json"], capture_output=True, text=True, check=True).stdout
+    data = __import__("json").loads(out)
+    assert text == data["report"] + "\n"
+    assert data["version"] == tc.VERSION
+    assert set(data["job"]) == {"name", "customer", "area", "type"}
+    assert sum(data["counts"].values()) == len(data["findings"])
+    # findings in report order
+    heads = [ln.strip() for ln in text.split("\nFINDINGS\n", 1)[1].splitlines() if ln.startswith("  [")]
+    assert heads == [f"[{f['severity']}] {f['rule']} - {f['piece']}: {f['title']}" for f in data["findings"]]
+    assert [p["label"] for p in data["pieces"]] == [p.label for p in tc.run(path)["pieces"]]
+
+
+def test_version_is_in_the_docstring():
+    assert f"(v{tc.VERSION}, beta)" in tc.__doc__

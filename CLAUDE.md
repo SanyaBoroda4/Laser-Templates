@@ -19,9 +19,10 @@ Do not commit if it reports anything.
 
 ## Layout
 
-- `checker/template_check.py`: reads the DXF, runs rules R0–R6, prints the report. Command: `python checker/template_check.py <dxf> [email.txt]`.
+- `checker/template_check.py`: reads the DXF, runs rules R0–R6, prints the report. Command: `python checker/template_check.py <dxf> [email.txt] [--json]`. `VERSION` sits at the top; keep the docstring line in step.
 - `checker/evidence_corners.py`: corner-check picture. `python checker/evidence_corners.py <dxf> <out.png> [piece label] [title]`.
-- `tests/synthetic.py`, `tests/test_checker.py`: made-up drawings and tests. Run `python -m pytest tests`.
+- `service/app.py`: FastAPI service for n8n (`GET /health`, `POST /check`). Runs the two scripts above in subprocesses. Contract in `docs/ARCHITECTURE.md`. Needs `CHECKER_API_KEY` in the environment, or every check is refused.
+- `tests/synthetic.py`, `tests/test_checker.py`, `tests/test_service.py`: made-up drawings and tests. Run `python -m pytest tests`.
 - `docs/RULEBOOK.md` (redacted rulebook), `docs/ARCHITECTURE.md` (how the agent runs).
 
 ## How rules change

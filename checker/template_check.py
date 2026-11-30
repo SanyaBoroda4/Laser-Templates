@@ -27,6 +27,7 @@ Colour legend (shop standard)
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -37,6 +38,8 @@ from fractions import Fraction
 import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
+
+VERSION = "0.8"            # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -1689,14 +1692,55 @@ def report(res):
     P("FINDINGS")
     if not res["findings"]:
         P("  none")
-    order = {"CRITICAL": 0, "WARNING": 1, "CHECK": 2, "NOTE": 3, "INFO": 4}
-    for f in sorted(res["findings"], key=lambda f: order.get(f.severity, 9)):
+    for f in ordered_findings(res):
         P(f"  [{f.severity}] {f.rule} - {f.piece}: {f.title}")
         for ln in f.lines:
             P(f"      - {ln}")
     return "\n".join(out)
 
 
+SEVERITIES = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
+
+
+def ordered_findings(res):
+    """Findings in report order: by severity, and in the order the rules found them within one severity."""
+    order = {s: i for i, s in enumerate(SEVERITIES)}
+    return sorted(res["findings"], key=lambda f: order.get(f.severity, 9))
+
+
+def to_dict(res):
+    """The result as plain JSON-ready data. 'report' is exactly the text report."""
+    fs = ordered_findings(res)
+    counts = {s: 0 for s in SEVERITIES}
+    for f in fs:
+        counts[f.severity] = counts.get(f.severity, 0) + 1
+    job = res["job"]
+    return dict(
+        version=VERSION,
+        job={k: job[k] for k in ("name", "customer", "area", "type")},
+        pieces=[dict(label=p.label, kind=p.kind) for p in res["pieces"]],
+        findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines])
+                  for i, f in enumerate(fs, 1)],
+        counts=counts,
+        report=report(res),
+    )
+
+
+def main(argv):
+    """template_check.py <dxf> [email.txt] [--json]"""
+    as_json = "--json" in argv
+    args = [a for a in argv if a != "--json"]
+    if not args:
+        print(main.__doc__, file=sys.stderr)
+        return 2
+    email = None
+    if len(args) > 1:
+        with open(args[1], encoding="utf-8", errors="replace") as fh:
+            email = fh.read()
+    res = run(args[0], email)
+    print(json.dumps(to_dict(res), indent=1) if as_json else report(res))
+    return 0
+
+
 if __name__ == "__main__":
-    email = open(sys.argv[2]).read() if len(sys.argv) > 2 else None
-    print(report(run(sys.argv[1], email)))
+    sys.exit(main(sys.argv[1:]))
