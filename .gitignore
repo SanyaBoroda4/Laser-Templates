@@ -1,0 +1,20 @@
+# customer data never goes in this repository
+*.dxf
+!tests/**/*.dxf
+*.pdf
+*.jpg
+*.jpeg
+replay/
+private/
+out/
+
+# secrets
+.env
+*.env
+local.settings.json
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

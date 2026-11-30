@@ -1,0 +1,1702 @@
+#!/usr/bin/env python3
+"""
+Laser-Templates: countertop template checker (v0.8, beta).
+
+Reads the DXF the templater sends after a template and reports problems.
+
+Rules
+  R1  Overhang on exposed (green) edges: cabinet line must be there, at the standard distance.
+      Kitchen: 1 1/2" on a front (more is fine), at most 1" on an exposed side.
+  R2  Uneven wall on unfinished (red) edges: out of square / not straight / bump.
+  R3  Whose sink: empty sink cabinet box = EMG sink; library cut-out = EMG sink (vanities);
+      a cut-out templated on site = customer's sink -> lip size needed. Box width reported every time,
+      and how far the stone overhangs the sink whenever the drawing shows it.
+  R4  Installation gap: red (CNC) edge must sit 1/16" inside the black wall line.
+  R5  Polish map: where polish runs, where it stops, exact lengths.
+  R6  Corners: no square corner, outside or inside. Every corner is listed with its radius.
+      A corner between walls is fine square. Splash strips are plain rectangles and are not checked.
+  R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about.
+
+Colour legend (shop standard)
+  green  exposed edge, eased + polished (a green sink cut-out is a polished, undermount cut-out)
+  red    unfinished edge against a wall or panel; the line the CNC cuts
+  yellow flat-polished edge (beside a range, against a fridge ...)
+  blue or black closed box = sink cabinet box
+  black  line inside a green edge = cabinet line; outside a red edge = wall as measured
+  black  cross = centre of the sink cabinet (on the front edge)
+"""
+from __future__ import annotations
+
+import math
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from fractions import Fraction
+
+import ezdxf
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import unary_union
+
+# ----------------------------------------------------------------------------
+# conventions
+# ----------------------------------------------------------------------------
+# who makes the templates; reports say "Ask <name>". Set TEMPLATER_NAME in the deployment, not in the code.
+TEMPLATER = os.environ.get("TEMPLATER_NAME", "the templater")
+TEMPLATER_POSS = (TEMPLATER + "'s") if TEMPLATER != "the templater" else "The templater's"
+
+ACI_NAME = {1: "red", 2: "yellow", 3: "green", 5: "blue", 7: "black", 0: "black"}
+OUTLINE_LAYER = "External"                      # piece outlines, cabinet lines, sink cabinet boxes
+OUTLINE_COLORS = ("green", "red", "yellow")     # colours that make up the edge of a stone piece
+POLISHED = ("green", "yellow")
+ANNOTATION_LAYERS = ("Dimensions", "Connector_lines", "Defpoints", "0")
+
+# ----------------------------------------------------------------------------
+# shop standards
+# ----------------------------------------------------------------------------
+STD_OVERHANG = {"vanity": 0.75, "bar": 0.75, "kitchen": 1.5}    # past the cabinet line, on the FRONT edge
+# vanity / bar: exposed sides get the same 3/4".
+# kitchen: more than 1 1/2" on a front is fine (seating); exposed sides are LESS than the front and that is correct.
+KITCHEN_SIDE_MAX = 1.0     # in, kitchen exposed side: anything bigger than 1" is flagged (shop rule, 2026-11-25)
+# corners (shop rule, 2026-11-25): a corner cannot be 90 degrees, outside or inside. Radii on one top need not match.
+# (shop rule, 2026-11-26): a corner between walls is good at 90 degrees or close to it, no radius needed there.
+#                     the templater does not template splashes, only plain rectangles: their corners are not checked.
+CORNER_MIN_TURN = 20.0     # deg, the edge changing direction this much at one spot is a corner (walls wiggle by 1-2 deg)
+CORNER_MAX_RADIUS = 12.0   # in, an arc bigger than this is a curved edge, not a corner radius
+MIN_RADIUS = 1 / 32        # in, an arc smaller than this is a square corner for all practical purposes
+JOB_WORDS = {
+    "vanity": ("master", "bath", "vanity", "powder", "guest", "hall", "primary", "ensuite", "jack"),
+    "bar": ("bar", "drybar"),
+    "kitchen": ("kitchen", "island", "pantry", "butler", "perimeter"),
+    "fireplace": ("surround", "hearth", "fireplace", "mantel"),     # no cabinets, no sink: R1 and R3 do not apply
+}
+NO_CABINET_JOBS = ("fireplace",)
+BRIDGE_MAX_SEGS = 3        # black outline pieces that close a gap in the finish-coloured outline (ASSUMED: left uncoloured by mistake)
+BRIDGE_MAX_LEN = 12.0      # in
+MARK_MAX = 3.0             # in, a black line inside a top shorter than this, touching the outline, is a mark, not a cabinet line
+LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular small")   # EMG library, vanities only
+INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
+INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062
+
+# ----------------------------------------------------------------------------
+# settings still to be confirmed by the shop
+# ----------------------------------------------------------------------------
+OVERHANG_TOL = 1 / 16      # in, how far from standard before it is worth a warning
+WALL_WARN = 0.25           # in, wall this far out of square / off straight -> warning
+WALL_NOTE = 0.125          # in, below this the wall is not mentioned at all
+BUMP_SPAN = 6.0            # in, a "bump" is in/out movement inside a stretch this long
+BUMP_WARN = 0.1875         # in, bump this big -> warning
+RUN_DEPTH_MAX = 36.0       # in, a front edge shorter than this could itself be the end of a run: front / side not certain
+RETURN_MAX = 2.0           # in, a green stretch shorter than this is a polish return, not an edge of its own
+CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped corner, return) only connects two edges
+CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
+JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
+FLUSH_TOL = 0.15           # in, a splash end this close to a top end is "flush" with it
+
+
+# ----------------------------------------------------------------------------
+# small helpers
+# ----------------------------------------------------------------------------
+def dist(a, b):
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def sub(a, b):
+    return (a[0] - b[0], a[1] - b[1])
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def unit(v):
+    n = math.hypot(*v)
+    return (v[0] / n, v[1] / n) if n else (0.0, 0.0)
+
+
+def angle_between(a, b):
+    return math.degrees(math.acos(max(-1.0, min(1.0, dot(a, b)))))
+
+
+def signed_turn(u, v):
+    """Degrees turned going from direction u to direction v: + = to the left, - = to the right."""
+    return math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
+
+
+def round32(v):
+    return round(v * 32) / 32
+
+
+def inch(x, den=16):
+    """78.97 -> '79"', 21.944 -> '21 15/16"' (nearest 1/16 unless den given)."""
+    n = round(abs(x) * den)
+    whole, rem = divmod(n, den)
+    f = Fraction(rem, den)
+    txt = (str(whole) if whole or not rem else "") + (f" {f}" if rem else "")
+    return ("-" if x < 0 and n else "") + txt.strip() + '"'
+
+
+def feet(x):
+    return f"{x / 12:.2f} ft"
+
+
+def parse_len(txt):
+    m = re.fullmatch(r"(\d+)(?:\s+(\d+)/(\d+))?", txt.strip().replace('"', ""))
+    if not m:
+        return None
+    v = Fraction(int(m.group(1)))
+    if m.group(2):
+        v += Fraction(int(m.group(2)), int(m.group(3)))
+    return float(v)
+
+
+def job_from_filename(path):
+    """'b0c241c8-jane_doe_-_bar_Exploded_View.dxf' -> customer, area, job type."""
+    name = os.path.splitext(os.path.basename(path))[0]
+    name = re.sub(r"^[0-9a-f]{8}-", "", name).replace("_", " ")
+    name = re.sub(r"\s*(Exploded|Detailed) View\s*$", "", name, flags=re.I).strip()
+    customer, _, area = name.partition(" - ")
+    kind = None
+    for k, words in JOB_WORDS.items():
+        if any(re.search(rf"\b{w}", area.lower()) for w in words):
+            kind = k
+    return dict(name=name, customer=customer.strip(), area=area.strip(), type=kind)
+
+
+# ----------------------------------------------------------------------------
+# geometry containers
+# ----------------------------------------------------------------------------
+@dataclass
+class Seg:
+    kind: str                 # LINE / ARC / CIRCLE
+    layer: str
+    color: str
+    handle: str
+    p0: tuple = None          # start point (in direction of travel)
+    p1: tuple = None
+    center: tuple = None
+    r: float = None
+    a0: float = None          # degrees, as stored (counter-clockwise a0 -> a1)
+    a1: float = None
+    flipped: bool = False     # arc travelled clockwise (a1 -> a0)
+
+    @property
+    def length(self):
+        if self.kind == "LINE":
+            return dist(self.p0, self.p1)
+        if self.kind == "CIRCLE":
+            return 2 * math.pi * self.r
+        return math.radians((self.a1 - self.a0) % 360) * self.r
+
+    @property
+    def is_corner(self):
+        return self.kind == "ARC" and self.r <= 1.0        # small corner radius, not an edge of its own
+
+    def reversed(self):
+        return Seg(self.kind, self.layer, self.color, self.handle, self.p1, self.p0,
+                   self.center, self.r, self.a0, self.a1, not self.flipped)
+
+    def points(self, step=0.05):
+        """Vertices along the segment in direction of travel (arcs are sampled)."""
+        if self.kind == "LINE":
+            return [self.p0, self.p1]
+        a0, a1 = (0.0, 360.0) if self.kind == "CIRCLE" else (self.a0, self.a0 + (self.a1 - self.a0) % 360)
+        n = max(6, int(math.radians(a1 - a0) * self.r / step) + 1)
+        pts = [(self.center[0] + self.r * math.cos(math.radians(a0 + (a1 - a0) * i / (n - 1))),
+                self.center[1] + self.r * math.sin(math.radians(a0 + (a1 - a0) * i / (n - 1)))) for i in range(n)]
+        return pts[::-1] if self.flipped else pts
+
+    @property
+    def mid(self):
+        p = self.points()
+        return p[len(p) // 2] if self.kind != "LINE" else ((self.p0[0] + self.p1[0]) / 2, (self.p0[1] + self.p1[1]) / 2)
+
+    def tangent(self, at_end):
+        """Direction of travel at the start (at_end=False) or at the end of the segment."""
+        if self.kind == "LINE":
+            return unit(sub(self.p1, self.p0))
+        if not self.flipped:                                  # counter-clockwise, a0 -> a1
+            a = math.radians(self.a1 if at_end else self.a0)
+            return (-math.sin(a), math.cos(a))
+        a = math.radians(self.a0 if at_end else self.a1)      # clockwise, a1 -> a0
+        return (math.sin(a), -math.cos(a))
+
+    @property
+    def sweep(self):
+        """Degrees an arc turns through (0 for a line)."""
+        return (self.a1 - self.a0) % 360 if self.kind == "ARC" else 0.0
+
+
+@dataclass
+class Side:
+    """One colour-uniform stretch of a piece's edge between two corners."""
+    color: str
+    segs: list
+    normal: tuple = (0.0, 0.0)     # outward
+    name: str = ""
+    role: str = ""                 # green: front / side / return ; red: wall
+    behind: object = None          # the side an inward ray from this one hits first
+    depth_behind: float = None
+    sure: bool = True              # False when front / exposed side cannot be told apart for certain (small piece)
+
+    @property
+    def start_dir(self):
+        return self.segs[0].tangent(False)
+
+    @property
+    def end_dir(self):
+        return self.segs[-1].tangent(True)
+
+    @property
+    def p0(self):
+        return self.segs[0].p0
+
+    @property
+    def p1(self):
+        return self.segs[-1].p1
+
+    @property
+    def length(self):
+        return sum(s.length for s in self.segs)
+
+    @property
+    def chord(self):
+        return dist(self.p0, self.p1)
+
+    @property
+    def direction(self):
+        return unit(sub(self.p1, self.p0))
+
+    def path(self, step=0.05):
+        pts = [self.segs[0].p0]
+        for s in self.segs:
+            pts += s.points(step)[1:]
+        return pts
+
+    @property
+    def line(self):
+        return LineString(self.path())
+
+    @property
+    def middle(self):
+        ln = self.line
+        return ln.interpolate(ln.length / 2).coords[0]
+
+
+@dataclass
+class Piece:
+    segs: list
+    poly: Polygon = None
+    sides: list = field(default_factory=list)
+    kind: str = "top"              # top / splash
+    label: str = ""
+    rect: bool = True              # a plain four-sided piece
+    dims: list = field(default_factory=list)          # dimension labels that belong to this piece
+    cabinet_lines: list = field(default_factory=list)  # black lines inside the piece
+    wall_lines: list = field(default_factory=list)     # black lines hugging the outside of an edge
+    marks: list = field(default_factory=list)          # short black lines that touch the outline from outside
+    centerlines: list = field(default_factory=list)
+    black_boxes: list = field(default_factory=list)    # closed black rectangles
+    sink_boxes: list = field(default_factory=list)     # blue lines
+    sink_cabinets: list = field(default_factory=list)  # closed boxes, blue or black: where a sink goes
+    cutouts: set = field(default_factory=set)          # cut-out layer names
+    inner_loops: list = field(default_factory=list)    # closed green/red/yellow loops drawn inside the piece
+    holes: list = field(default_factory=list)          # circles in an edge colour inside the piece
+    horizontal: bool = True
+
+    @property
+    def bbox(self):
+        return self.poly.bounds                     # minx, miny, maxx, maxy
+
+    def side(self, name):
+        return [s for s in self.sides if s.name == name]
+
+
+@dataclass
+class Dim:
+    text: str
+    value: float          # what the label says
+    measured: float       # what the geometry says
+    axis: str             # 'x' (measures left-right) or 'y' (measures front-back)
+    lo: float
+    hi: float
+    at: float             # position of the dimension line on the other axis
+    piece: Piece = None
+
+
+@dataclass
+class Finding:
+    rule: str
+    severity: str         # CRITICAL / WARNING / CHECK / NOTE / INFO
+    piece: str
+    title: str
+    lines: list
+
+
+# ----------------------------------------------------------------------------
+# reading the DXF
+# ----------------------------------------------------------------------------
+def load(path):
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+    layer_aci = {l.dxf.name: l.dxf.color for l in doc.layers}
+    segs, points, texts, skipped = [], [], [], {}
+    for e in msp:
+        aci = e.dxf.get("color", 256)
+        if aci in (0, 256):
+            aci = layer_aci.get(e.dxf.layer, 7)
+        base = dict(layer=e.dxf.layer, color=ACI_NAME.get(aci, f"colour#{aci}"), handle=e.dxf.handle)
+        t = e.dxftype()
+        if t == "LINE":
+            segs.append(Seg("LINE", p0=(e.dxf.start.x, e.dxf.start.y), p1=(e.dxf.end.x, e.dxf.end.y), **base))
+        elif t == "ARC":
+            c, r = (e.dxf.center.x, e.dxf.center.y), e.dxf.radius
+            pt = lambda a: (c[0] + r * math.cos(math.radians(a)), c[1] + r * math.sin(math.radians(a)))
+            segs.append(Seg("ARC", p0=pt(e.dxf.start_angle), p1=pt(e.dxf.end_angle), center=c, r=r,
+                            a0=e.dxf.start_angle, a1=e.dxf.end_angle, **base))
+        elif t == "CIRCLE":
+            c = (e.dxf.center.x, e.dxf.center.y)
+            segs.append(Seg("CIRCLE", p0=c, p1=c, center=c, r=e.dxf.radius, **base))
+        elif t == "POINT":
+            points.append(dict(p=(e.dxf.location.x, e.dxf.location.y), **base))
+        elif t in ("MTEXT", "TEXT"):
+            txt = e.text if t == "MTEXT" else e.dxf.text
+            ins = e.dxf.insert
+            texts.append(dict(text=txt.strip(), p=(ins.x, ins.y), rot=e.dxf.get("rotation", 0.0), **base))
+        else:
+            skipped[t] = skipped.get(t, 0) + 1
+    return dict(segs=segs, points=points, texts=texts, skipped=skipped, path=path,
+                insunits=doc.header.get("$INSUNITS", None))
+
+
+# ----------------------------------------------------------------------------
+# pieces: chain outline segments into closed loops
+# ----------------------------------------------------------------------------
+def build_loops(segs):
+    unused = list(segs)
+    loops = []
+    while unused:
+        chain = [unused.pop(0)]
+        closed = False
+        while True:
+            if len(chain) > 1 and dist(chain[0].p0, chain[-1].p1) <= JOIN_TOL:
+                closed = True
+                break
+            hit = None
+            for i, s in enumerate(unused):
+                if dist(s.p0, chain[-1].p1) <= JOIN_TOL:
+                    hit = (i, s, "end")
+                elif dist(s.p1, chain[-1].p1) <= JOIN_TOL:
+                    hit = (i, s.reversed(), "end")
+                elif dist(s.p1, chain[0].p0) <= JOIN_TOL:
+                    hit = (i, s, "start")
+                elif dist(s.p0, chain[0].p0) <= JOIN_TOL:
+                    hit = (i, s.reversed(), "start")
+                if hit:
+                    break
+            if not hit:
+                break
+            unused.pop(hit[0])
+            chain.append(hit[1]) if hit[2] == "end" else chain.insert(0, hit[1])
+        loops.append((chain, closed))
+    return loops
+
+
+def bridge_gaps(loops, blacks):
+    """An outline that does not close in green/red/yellow is often closed by a short black piece (a corner arc, a stub).
+    Find black paths of at most BRIDGE_MAX_SEGS segments that run from one open end to another. Returns a list of paths."""
+    ends = []
+    for chain, ok in loops:
+        if not ok:
+            ends += [chain[0].p0, chain[-1].p1]
+    if len(ends) < 2:
+        return []
+    def at_end(pt, skip):
+        return any(dist(pt, e) <= JOIN_TOL for e in ends if dist(e, skip) > JOIN_TOL)
+    paths, used = [], set()
+    for start in ends:
+        frontier = [(start, [])]
+        found = None
+        for _ in range(BRIDGE_MAX_SEGS):
+            nxt = []
+            for pt, path in frontier:
+                for s in blacks:
+                    if s.handle in used or any(s is q for q in path):
+                        continue
+                    for a, b in ((s.p0, s.p1), (s.p1, s.p0)):
+                        if dist(a, pt) <= JOIN_TOL:
+                            np = path + [s]
+                            if sum(x.length for x in np) > BRIDGE_MAX_LEN:
+                                continue
+                            if at_end(b, start):
+                                found = found or np
+                            nxt.append((b, np))
+            if found:
+                break
+            frontier = nxt
+        if found:
+            used |= {s.handle for s in found}
+            paths.append(found)
+    return paths
+
+
+def chain_polygon(chain):
+    pts = []
+    for s in chain:
+        pts += s.points()[:-1]
+    poly = Polygon(pts)
+    return poly if poly.is_valid else poly.buffer(0)
+
+
+def chain_ccw(chain):
+    """True when a closed chain is travelled counter-clockwise (shoelace on its own vertices, in its own order)."""
+    pts = []
+    for s in chain:
+        pts += s.points()[:-1]
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1])) > 0
+
+
+def make_sides(chain, ccw):
+    sides, cur = [], None
+    for s in chain:
+        if s.is_corner:
+            cur = None
+            continue
+        d = unit(sub(s.p1, s.p0))
+        if cur and cur.color == s.color:
+            prev = unit(sub(cur.segs[-1].p1, cur.segs[-1].p0))
+            if angle_between(prev, d) < 10:
+                cur.segs.append(s)
+                continue
+        cur = Side(s.color, [s])
+        sides.append(cur)
+    # the loop may start in the middle of an edge: join last + first if they continue each other
+    if len(sides) > 1 and sides[0].color == sides[-1].color and dist(sides[-1].p1, sides[0].p0) <= JOIN_TOL:
+        a = unit(sub(sides[-1].segs[-1].p1, sides[-1].segs[-1].p0))
+        b = unit(sub(sides[0].segs[0].p1, sides[0].segs[0].p0))
+        if angle_between(a, b) < 10:
+            sides[0].segs = sides[-1].segs + sides[0].segs
+            sides.pop()
+    for sd in sides:
+        d = sd.direction
+        sd.normal = (d[1], -d[0]) if ccw else (-d[1], d[0])
+    return sides
+
+
+def name_sides(piece):
+    """Plain four-sided piece: front / back / left end / right end. Anything else: named by where it sits on the sheet."""
+    big = [s for s in piece.sides if s.chord >= RETURN_MAX]
+    b = piece.bbox
+    piece.rect = len(big) == 4 and piece.poly.area / ((b[2] - b[0]) * (b[3] - b[1])) > 0.9
+    for sd in piece.sides:
+        nx, ny = sd.normal
+        if piece.rect:
+            # exploded view is drawn with the front of each top towards the bottom of the sheet
+            sd.name = ("front" if ny < 0 else "back") if abs(ny) >= abs(nx) else ("right end" if nx > 0 else "left end")
+        else:
+            sd.name = (("bottom" if ny < 0 else "top") if abs(ny) >= abs(nx) else ("right" if nx > 0 else "left")) + " edge"
+
+
+def classify_sides(piece):
+    """Red: wall. Green/yellow: return (short polish return), side (exposed end of a run) or front.
+
+    An exposed side is the end of a run: it turns an OUTSIDE corner off a longer polished edge (the front), and its other
+    end runs to a wall, or to another such corner on a peninsula. Every other polished edge is a front.
+    piece.sides is in order around the outline, so neighbours in the list are neighbours on the stone."""
+    ext = piece.poly.exterior
+    sides, n = piece.sides, len(piece.sides)
+    ccw = chain_ccw(piece.segs)
+    for sd in sides:
+        sd.sure = True
+        if sd.color == "red":
+            sd.role = "wall"
+            continue
+        if sd.color not in POLISHED:
+            sd.role = "unmarked"          # an outline piece with no finish colour (black)
+            continue
+        if sd.chord < RETURN_MAX:
+            sd.role = "return"
+            continue
+        # what lies behind this edge, square to it (used for walls and for the sink cabinet)
+        m, n_in = sd.middle, (-sd.normal[0], -sd.normal[1])
+        ray = LineString([(m[0] + 0.05 * n_in[0], m[1] + 0.05 * n_in[1]), (m[0] + 600 * n_in[0], m[1] + 600 * n_in[1])])
+        hit = ray.intersection(ext)
+        pts = [g.coords[0] for g in getattr(hit, "geoms", [hit]) if not g.is_empty]
+        if pts:
+            q = min(pts, key=lambda c: dist(c, m))
+            sd.depth_behind = dist(q, m)
+            sd.behind = min((o for o in sides if o is not sd), key=lambda o: o.line.distance(Point(q)))
+
+    def reach(i, step):
+        """What edge i runs into at one end: a wall, or a polished edge through an outside corner (longer / shorter), or other."""
+        sd = sides[i]
+        for k in range(1, n):
+            nb = sides[(i + step * k) % n]
+            if nb.color == "red":
+                return "wall", nb
+            if nb.chord < CONNECT_MAX and nb.chord < sd.chord:
+                continue                                   # a return or a clipped corner: look past it
+            t = signed_turn(sd.end_dir, nb.start_dir) if step == 1 else signed_turn(nb.end_dir, sd.start_dir)
+            if (t > 0) == ccw and 60 <= abs(t) <= 120:
+                return ("longer" if nb.chord > sd.chord else "shorter"), nb
+            return "other", nb
+        return "none", None
+
+    for i, sd in enumerate(sides):
+        if sd.role:
+            continue
+        ends = [reach(i, -1), reach(i, +1)]
+        kinds = [e[0] for e in ends]
+        if "longer" in kinds and all(k in ("longer", "wall") for k in kinds):
+            sd.role = "side"
+            for kind, nb in ends:                          # the front it hangs off is itself short: could be the other way round
+                if kind == "longer" and nb.chord < RUN_DEPTH_MAX:
+                    sd.sure = nb.sure = False
+        else:
+            sd.role = "front"
+
+
+def build_pieces(data):
+    ext = [s for s in data["segs"] if s.layer == OUTLINE_LAYER]
+    outline = [s for s in ext if s.color in OUTLINE_COLORS and s.kind != "CIRCLE"]
+    circles = [s for s in ext if s.color in OUTLINE_COLORS and s.kind == "CIRCLE"]
+    loops = build_loops(outline)
+    data["bridged"] = bridge_gaps(loops, [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")])
+    if data["bridged"]:
+        loops = build_loops(outline + [s for path in data["bridged"] for s in path])
+    open_chains = [c for c, ok in loops if not ok]
+    closed = [(c, chain_polygon(c)) for c, ok in loops if ok]
+
+    # a closed loop drawn inside another one is a cut-out of that piece, not a piece
+    parent = {}
+    for i, (_, pa) in enumerate(closed):
+        inside = [j for j, (_, pb) in enumerate(closed) if j != i and pb.area > pa.area and pb.contains(pa.representative_point())]
+        if inside:
+            parent[i] = min(inside, key=lambda j: closed[j][1].area)
+    pieces, index = [], {}
+    for i, (chain, poly) in enumerate(closed):
+        if i not in parent:
+            index[i] = Piece(chain, poly, make_sides(chain, chain_ccw(chain)))
+            pieces.append(index[i])
+    for i, j in parent.items():
+        while j in parent:
+            j = parent[j]
+        index[j].inner_loops.append(dict(segs=closed[i][0], poly=closed[i][1], colors=sorted({s.color for s in closed[i][0]})))
+
+    def owner(pt):
+        for p in pieces:
+            if p.poly.contains(Point(pt)):
+                return p
+        return None
+
+    def nearest(pt, reach):
+        if not pieces:
+            return None
+        d, p = min(((p.poly.exterior.distance(Point(pt)), p) for p in pieces), key=lambda t: t[0])
+        return p if d <= reach else None
+
+    for c in circles:
+        p = owner(c.center)
+        if p:
+            p.holes.append(c)
+
+    # ---- black linework on the outline layer (minus any black piece that now closes an outline)
+    bridged = {s.handle for path in data["bridged"] for s in path}
+    blacks = [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC") and s.handle not in bridged]
+    box_handles = set()
+    for chain, ok in build_loops([s for s in blacks if s.kind == "LINE"]):
+        if ok and len(chain) >= 3:
+            box = chain_polygon(chain)
+            p = owner(box.representative_point().coords[0])
+            if p and box.area >= CABINET_OUTLINE_SHARE * p.poly.area:
+                continue                            # fills most of the top: the cabinet outline (island), so plain cabinet lines
+            box_handles |= {s.handle for s in chain}
+            if p:
+                p.black_boxes.append(chain)
+    crosses = [pt["p"] for pt in data["points"]] + [s.center for s in data["segs"] if s.kind == "CIRCLE"]
+    for s in blacks:
+        if s.handle in box_handles:
+            continue
+        # 11 samples along a line: a cabinet line drawn from edge to edge touches the outline at both ends, but lies inside
+        samples = s.points(0.25) if s.kind == "ARC" else [(s.p0[0] + (s.p1[0] - s.p0[0]) * k / 10, s.p0[1] + (s.p1[1] - s.p0[1]) * k / 10) for k in range(11)]
+        p = owner(s.mid) or nearest(s.mid, 1.5)
+        if not p:
+            continue
+        inside = sum(p.poly.buffer(-0.01).contains(Point(q)) for q in samples) / len(samples)
+        away = [p.poly.exterior.distance(Point(q)) for q in samples]
+        if s.kind == "LINE" and any(min(dist(s.p0, m), dist(s.p1, m)) <= JOIN_TOL for m in crosses):
+            p.centerlines.append(s)                 # starts on a cross / ends on a hole centre
+        elif inside >= 0.5 and (s.kind != "LINE" or s.length >= MARK_MAX):
+            if s.kind == "LINE":
+                p.cabinet_lines.append(s)           # straight black line inside the piece
+        elif max(away) <= 0.25:
+            p.wall_lines.append(s)                  # black line hugging the outside of an edge = wall as measured
+        elif min(away[0], away[-1]) <= 0.03 and (inside < 0.5 or s.length < MARK_MAX):
+            p.marks.append(s)                       # short black line that only touches the outline = a mark
+
+    for s in data["segs"]:
+        if s.layer in ANNOTATION_LAYERS or s.kind == "CIRCLE":
+            continue
+        p = owner(s.mid)
+        if not p:
+            continue
+        if s.layer == OUTLINE_LAYER and s.kind == "LINE" and s.color == "blue":
+            p.sink_boxes.append(s)
+        elif s.layer != OUTLINE_LAYER:
+            p.cutouts.add(s.layer)
+
+    # sink cabinet boxes: drawn blue, sometimes black. Either way a closed box inside a top.
+    for chain, ok in build_loops([s for s in ext if s.color == "blue" and s.kind == "LINE"]):
+        if ok and len(chain) >= 3:
+            poly = chain_polygon(chain)
+            p = owner(poly.representative_point().coords[0])
+            if p:
+                p.sink_cabinets.append(dict(color="blue", poly=poly))
+    for p in pieces:
+        for chain in p.black_boxes:
+            p.sink_cabinets.append(dict(color="black", poly=chain_polygon(chain)))
+
+    for p in pieces:
+        minx, miny, maxx, maxy = p.bbox
+        w, h = maxx - minx, maxy - miny
+        thin = min(w, h) < 10 and max(w, h) / min(w, h) > 3
+        plain = not (p.cabinet_lines or p.sink_boxes or p.cutouts or p.inner_loops or p.black_boxes)
+        p.kind = "splash" if thin and plain else "top"
+        p.horizontal = w >= h
+        name_sides(p)
+        classify_sides(p)
+    return pieces, open_chains
+
+
+# ----------------------------------------------------------------------------
+# dimension labels: pair each text with its dimension line, then with a piece
+# ----------------------------------------------------------------------------
+def read_dims(data, pieces):
+    dlines = [s for s in data["segs"] if s.layer == "Dimensions" and s.kind == "LINE" and s.length > 1.0]
+    conns = [s for s in data["segs"] if s.layer == "Connector_lines" and s.kind == "LINE"]
+    dims = []
+    for t in data["texts"]:
+        if t["layer"] != "Dimensions":
+            continue
+        val = parse_len(t["text"])
+        vertical = abs(t["rot"] - 90) < 1
+        ends = []
+        for l in dlines:
+            if vertical and abs(l.p0[0] - t["p"][0]) < 0.01 and abs(l.p1[0] - t["p"][0]) < 0.01:
+                ends += [l.p0[1], l.p1[1]]
+            if not vertical and abs(l.p0[1] - t["p"][1]) < 0.01 and abs(l.p1[1] - t["p"][1]) < 0.01:
+                ends += [l.p0[0], l.p1[0]]
+        if not ends or val is None:
+            dims.append(Dim(t["text"], val, None, "y" if vertical else "x", None, None, None))
+            continue
+        d = Dim(t["text"], val, max(ends) - min(ends), "y" if vertical else "x", min(ends), max(ends),
+                t["p"][0] if vertical else t["p"][1])
+        # extension (connector) lines run from the piece corner out to the dimension line
+        tips = [(d.at, d.lo), (d.at, d.hi)] if vertical else [(d.lo, d.at), (d.hi, d.at)]
+        votes = {}
+        for tip in tips:
+            for c in conns:
+                far = c.p0 if dist(c.p1, tip) < 0.05 else (c.p1 if dist(c.p0, tip) < 0.05 else None)
+                if far is None or not pieces:
+                    continue
+                best = min(pieces, key=lambda p: p.poly.exterior.distance(Point(far)))
+                votes[id(best)] = votes.get(id(best), 0) + 1
+        if votes:
+            d.piece = next(p for p in pieces if id(p) == max(votes, key=votes.get))
+        else:                                   # dimension drawn straight off the piece (no extension lines)
+            d.piece = None if not pieces else min(pieces, key=lambda p: p.poly.exterior.distance(Point(tips[0])) + p.poly.exterior.distance(Point(tips[1])))
+        if d.piece is not None:
+            d.piece.dims.append(d)
+        dims.append(d)
+    return dims
+
+
+def name_pieces(pieces):
+    for p in pieces:
+        minx, miny, maxx, maxy = p.bbox
+        long_ = max(maxx - minx, maxy - miny)
+        if p.kind == "top":
+            dx = [d for d in p.dims if d.measured and abs(d.measured - long_) < 0.5]
+            p.label = f"{dx[0].text.strip() + chr(34) if dx else inch(long_)} top"
+        else:
+            ls = sorted(s.length for s in p.sides)
+            p.label = f"{inch(ls[-1])} x {inch(ls[0])} splash"
+
+
+def side_tag(sd, den=16):
+    return f"{sd.name} ({inch(sd.length, den)})"
+
+
+# ----------------------------------------------------------------------------
+# measuring a line that runs inside a piece, parallel to one of its sides
+# ----------------------------------------------------------------------------
+def parallel_inside(side, lines, max_off=None, max_angle=3.0):
+    """Lines roughly parallel to `side`, lying inside the piece.
+    Returns [(mean offset, min, max, (a0,a1) covered stretch along the side, seg)], nearest first."""
+    u, n_in, L = side.direction, (-side.normal[0], -side.normal[1]), side.chord
+    edge = side.line
+    out = []
+    for ln in lines:
+        d = unit(sub(ln.p1, ln.p0))
+        if math.degrees(math.acos(min(1.0, abs(dot(u, d))))) > max_angle:
+            continue
+        offs, along = [], []
+        for i in range(41):
+            p = (ln.p0[0] + (ln.p1[0] - ln.p0[0]) * i / 40, ln.p0[1] + (ln.p1[1] - ln.p0[1]) * i / 40)
+            a = dot(sub(p, side.p0), u)
+            if -0.01 <= a <= L + 0.01:
+                sign = 1 if dot(sub(p, side.p0), n_in) >= 0 else -1
+                offs.append(sign * edge.distance(Point(p)))
+                along.append(a)
+        if len(offs) < 21:                       # less than half of the line runs alongside this edge
+            continue
+        mean = sum(offs) / len(offs)
+        if mean > 0.05 and (max_off is None or mean <= max_off):
+            out.append((mean, min(offs), max(offs), (min(along), max(along)), ln))
+    return sorted(out, key=lambda t: t[0])
+
+
+def coverage(found, L):
+    """Fraction of the side's length that has a line running alongside."""
+    tot, end = 0.0, -1e9
+    for a, b in sorted(f[3] for f in found):
+        a = max(a, end)
+        if b > a:
+            tot += b - a
+            end = b
+    return tot / L if L else 0.0
+
+
+# ----------------------------------------------------------------------------
+# R1 - overhang / cabinet line on green edges
+# ----------------------------------------------------------------------------
+def measure_overhangs(pieces):
+    """For every green edge of every top (polish returns excluded): where is the cabinet line."""
+    rows = []
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        for sd in p.sides:
+            if sd.color != "green" or sd.role == "return":
+                continue
+            L = sd.chord
+            cab = parallel_inside(sd, p.cabinet_lines, max_off=30.0)
+            near = [c for c in cab if abs(c[0] - cab[0][0]) < 0.25] if cab else []     # the line nearest the edge
+            rows.append(dict(piece=p, side=sd, length=L, role=sd.role, cab=cab[0] if cab else None, cab_cover=coverage(near, L)))
+    return rows
+
+
+def rule_overhang(pieces, rows, job):
+    findings, fixes = [], []
+    std = STD_OVERHANG.get(job["type"])
+    kitchen = job["type"] == "kitchen"
+    good = [r for r in rows if r["cab"] and r["cab_cover"] >= 0.5]
+    seen = sorted(r["cab"][0] for r in good)
+    by_piece = {}
+    for r in rows:
+        by_piece.setdefault(id(r["piece"]), []).append(r)
+
+    for rs in by_piece.values():
+        p = rs[0]["piece"]
+        missing = [r for r in rs if r not in good]
+        ok_lines = []
+        for r in (x for x in rs if x in good):
+            oh, sd = r["cab"][0], r["side"]
+            what = "front" if r["role"] == "front" else "exposed side"
+            where = f"{side_tag(sd).capitalize()}, {what}"
+            r["verdict"] = "ok"
+            if std is None:
+                r["verdict"] = "type unknown"
+                findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}, job type not known", [
+                    f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line.",
+                    f"Area name '{job['area']}' is not classed as vanity, bar or kitchen."]))
+            elif kitchen and r["role"] == "side":
+                # shop rule: on a kitchen the exposed side is less than the front; anything bigger than 1" is flagged
+                if round32(oh) > KITCHEN_SIDE_MAX:
+                    if not any(x.color == "red" for x in p.sides):
+                        r["verdict"] = "island end?"
+                        findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)} on a top with no wall edge (island?)", [
+                            f"{where}: more than the {inch(KITCHEN_SIDE_MAX)} limit for a kitchen's exposed side. "
+                            "This top touches no wall, and the limit has not been confirmed for islands."]))
+                    elif not sd.sure and oh >= std - OVERHANG_TOL:
+                        r["verdict"] = "front or side?"
+                        findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
+                            f"{where}: right for a front, more than {inch(KITCHEN_SIDE_MAX)} for an exposed side. "
+                            "On a piece this small the agent cannot tell which of the two this edge is."]))
+                    else:
+                        r["verdict"] = "side over 1 in"
+                        findings.append(Finding("R1", "WARNING", p.label, f"{sd.name} overhang is {inch(oh)} on an exposed side, more than {inch(KITCHEN_SIDE_MAX)}", [
+                            f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line. "
+                            f"On a kitchen's exposed side anything bigger than {inch(KITCHEN_SIDE_MAX)} is flagged."]))
+                else:
+                    ok_lines.append(f"{where}: {inch(oh)} overhang. Not more than {inch(KITCHEN_SIDE_MAX)}, correct for a kitchen's exposed side.")
+            elif oh < std - OVERHANG_TOL:
+                if kitchen and not sd.sure and round32(oh) <= KITCHEN_SIDE_MAX:
+                    r["verdict"] = "front or side?"
+                    findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
+                        f"{where}: short for a front ({inch(std)}), right for an exposed side. "
+                        "On a piece this small the agent cannot tell which of the two this edge is."]))
+                    continue
+                r["verdict"] = "short"
+                findings.append(Finding("R1", "CRITICAL", p.label, f"{sd.name} overhang is {inch(oh)}, standard for a {job['type']} is {inch(std)}",
+                                        [f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line, {inch(std - oh)} short."]))
+            elif oh > std + OVERHANG_TOL:
+                r["verdict"] = "long"
+                sev = "NOTE" if kitchen else "WARNING"
+                why = "fine if it is seating space" if kitchen else f"standard for a {job['type']} is {inch(std)}"
+                findings.append(Finding("R1", sev, p.label, f"{sd.name} overhang is {inch(oh)}", [f"{where}: {why}."]))
+            else:
+                ok_lines.append(f"{where}: {inch(oh)} overhang, standard.")
+        if ok_lines:
+            findings.append(Finding("R1", "INFO", p.label, "overhang as it should be", ok_lines))
+        if not missing:
+            continue
+        add = std if std is not None else (seen[len(seen) // 2] if seen else None)
+        lines = [f"{side_tag(r['side']).capitalize()}, green: no black cabinet line inside it, so this green edge is the cabinet line."
+                 for r in missing]
+        for r in missing:
+            r["verdict"] = "no cabinet line"
+        fx = dict(piece=p, sides=[r["side"] for r in missing], add=add, dims=[], splashes=[])
+        if add is not None:
+            for d in p.dims:
+                if d.measured is None:
+                    continue
+                n = sum(1 for sd in fx["sides"] if (d.axis == "x") == (abs(sd.normal[0]) > abs(sd.normal[1])))
+                if n:
+                    fx["dims"].append((d, d.measured + n * add))
+            lines.append("Corrected size: " + ", ".join(f"{d.text.strip()}\" -> {inch(new)}" for d, new in fx["dims"])
+                         + f"  ({inch(add)} {job['type'] or 'job'} overhang added per missing edge)")
+            fixes.append(fx)
+        findings.append(Finding("R1", "CRITICAL", p.label, "overhang not added", lines))
+    return findings, fixes
+
+
+def splash_followups(pieces, fixes, findings):
+    """Which top a splash stands on; and a splash that ends flush with a corrected edge has to grow with it."""
+    tops = [p for p in pieces if p.kind == "top"]
+    for sp in (p for p in pieces if p.kind == "splash"):
+        sminx, sminy, smaxx, smaxy = sp.bbox
+        lo, hi = (sminx, smaxx) if sp.horizontal else (sminy, smaxy)
+        cands = []
+        for t in tops:                           # the top it belongs to: the one whose run contains it, nearest to it
+            b = t.bbox
+            tlo, thi = (b[0], b[2]) if sp.horizontal else (b[1], b[3])
+            if lo >= tlo - 0.5 and hi <= thi + 0.5:
+                cands.append((t.poly.distance(sp.poly), t, tlo, thi))
+        if not cands:
+            continue
+        _, top, tlo, thi = min(cands, key=lambda c: c[0])
+        sp.belongs_to = top
+        fx = next((f for f in fixes if f["piece"] is top), None)
+        if not fx:
+            continue
+        grow, why = 0.0, []
+        for sd in fx["sides"]:
+            runs_x = abs(sd.normal[0]) > abs(sd.normal[1])              # an end side (left/right) vs front/back
+            if sp.horizontal != runs_x:
+                continue
+            at_hi = (sd.normal[0] > 0) if runs_x else (sd.normal[1] > 0)
+            end_s, end_t = (hi, thi) if at_hi else (lo, tlo)
+            if abs(end_s - end_t) <= FLUSH_TOL:
+                grow += fx["add"]
+                why.append(f"its end is flush with the top's {sd.name} ({abs(end_s - end_t):.3f} in apart)")
+        if grow:
+            length = max(s.length for s in sp.sides)
+            fx["splashes"].append((sp, length, length + grow))
+            findings.append(Finding("R1", "CRITICAL", top.label, "splash must grow with the corrected edge",
+                                    [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."]))
+
+
+def cut_lines(data, piece):
+    """Green lines of a sink / cooktop cut-out: on a cut-out layer, or a green loop drawn inside the piece."""
+    near = piece.poly.buffer(0.1)
+    segs = [s for s in data["segs"] if s.layer in piece.cutouts and s.color == "green" and near.contains(Point(s.mid))]
+    for lp in piece.inner_loops:
+        if "green" in lp["colors"]:
+            segs += lp["segs"]
+    return segs
+
+
+def sink_setbacks(data, pieces):
+    rows = []
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        segs = cut_lines(data, p)
+        if not segs:
+            continue
+        g = unary_union([LineString(s.points(0.01)) for s in segs])
+        row = dict(piece=p, cut=g)
+        for sd in p.sides:
+            row[sd.name] = sd.line.distance(g)
+        rows.append(row)
+    return rows
+
+
+def sink_followups(data, pieces, fixes, findings):
+    rows = sink_setbacks(data, pieces)
+    for fx in fixes:
+        r = next((x for x in rows if x["piece"] is fx["piece"]), None)
+        if not r or not any(sd.name == "front" for sd in fx["sides"]):
+            continue
+        now, after = r["front"], r["front"] + fx["add"]
+        others = [x for x in rows if x["piece"] is not fx["piece"] and "front" in x]
+        txt = (f"Cut line is {inch(now)} from the drawn front edge. Once the edge moves out {inch(fx['add'])} it will be "
+               f"{inch(after)} from the real front edge unless the sink moves forward too.")
+        if others:
+            txt += " Other tops in this job: " + ", ".join(f"{x['piece'].label} {inch(x['front'])}" for x in others) + "."
+        fx["sink"] = (now, after)
+        findings.append(Finding("R1", "CHECK", fx["piece"].label, "sink setback changes with the corrected front edge", [txt]))
+    return rows
+
+
+# ----------------------------------------------------------------------------
+# R2 - uneven wall on red edges
+# ----------------------------------------------------------------------------
+def resample(path, step=0.1):
+    """Points every `step` inches along a polyline (keeps both ends)."""
+    line = LineString(path)
+    n = max(2, int(round(line.length / step)) + 1)
+    return [line.interpolate(line.length * i / (n - 1)).coords[0] for i in range(n)]
+
+
+def upper_hull(pts):
+    """Upper convex hull of (s, d) points sorted by s."""
+    hull = []
+    for p in pts:
+        while len(hull) >= 2:
+            (x1, y1), (x2, y2) = hull[-2], hull[-1]
+            if (x2 - x1) * (p[1] - y1) - (y2 - y1) * (p[0] - x1) >= 0:
+                hull.pop()
+            else:
+                break
+        hull.append(p)
+    return hull
+
+
+def wall_reference(piece, sd):
+    """The green edge a wall is judged against: the front edge it stands behind ('back'), else the front it meets at a corner ('end')."""
+    greens = [g for g in piece.sides if g.color in POLISHED and g.role in ("front", "side")]
+    behind = [g for g in greens if g.role == "front" and g.behind is sd]
+    if behind:
+        return "back", max(behind, key=lambda g: g.chord)
+    perp = []
+    for g in greens:
+        a = angle_between(sd.direction, g.direction)
+        if 78 < a < 102:
+            perp.append((min(dist(x, y) for x in (sd.p0, sd.p1) for y in (g.p0, g.p1)), g))
+    if perp:
+        return "end", min(perp, key=lambda t: t[0])[1]
+    return None, None
+
+
+def measure_walls(pieces):
+    """Every red edge of every top, measured against (a) a line square to its front edge and (b) a straight cut."""
+    rows = []
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        for sd in p.sides:
+            if sd.color != "red":
+                continue
+            mode, front = wall_reference(p, sd)
+            if front is None:
+                continue
+            is_end = mode == "end"
+            uf = front.direction                              # along the front edge
+            nb = (-front.normal[0], -front.normal[1])         # from the front edge towards the back
+            pts = resample(sd.path())
+            u = sd.direction
+            along_x = abs(u[0]) >= abs(u[1])
+            if is_end:       # reference corner = the one nearest the front edge
+                key = lambda q: min(dist(q, front.p0), dist(q, front.p1))
+                names = ("front corner", "back corner", "from the front")
+            elif along_x:    # a back wall drawn left-right: start from the left end
+                key = lambda q: q[0]
+                names = ("left end", "right end", "from the left end")
+            else:            # a back wall drawn up-down: start from the top end
+                key = lambda q: -q[1]
+                names = ("top end", "bottom end", "from the top end")
+            ref, far = sorted([pts[0], pts[-1]], key=key)
+            if pts[0] != ref:
+                pts = pts[::-1]
+            run = unit(nb if is_end else uf)              # the direction the wall would run if it were square
+            inward = (-sd.normal[0], -sd.normal[1])       # from the wall into the top
+            chord = unit(sub(far, ref))
+            n_ch = (-chord[1], chord[0])
+            if dot(n_ch, inward) < 0:
+                n_ch = (-n_ch[0], -n_ch[1])
+            S = [dot(sub(q, ref), chord) for q in pts]                    # distance along the wall
+            D = [dot(sub(q, ref), n_ch) for q in pts]                     # + = into the top, vs corner-to-corner line
+            perp = (-run[1], run[0])
+            if dot(perp, inward) < 0:
+                perp = (-perp[0], -perp[1])
+            E = [dot(sub(q, ref), perp) for q in pts]                     # + = into the top, vs square line
+            L = S[-1]
+            # straight cut: the stone rests on the high spots of the wall
+            hull = upper_hull(list(zip(S, D)))
+            edge = next(((a, b) for a, b in zip(hull, hull[1:]) if a[0] <= L / 2 <= b[0]), (hull[0], hull[-1]))
+            (s1, d1), (s2, d2) = edge
+            gaps = [d1 + (d2 - d1) * (s - s1) / (s2 - s1) - d for s, d in zip(S, D)]
+            gi = max(range(len(gaps)), key=lambda i: gaps[i])
+            # bump: biggest in/out movement inside any BUMP_SPAN stretch, measured square to the front edge
+            n = max(1, int(round(BUMP_SPAN / (L / (len(S) - 1)))))
+            best = (0.0, 0, 0)
+            for i in range(len(E)):
+                j = min(len(E) - 1, i + n)
+                win = E[i:j + 1]
+                hi, lo = max(win), min(win)
+                if hi - lo > best[0]:
+                    a, b = i + win.index(lo), i + win.index(hi)
+                    best = (hi - lo, min(a, b), max(a, b))
+            # tighten to the stretch that holds 90% of that movement (so "the last 4 in" reads as it looks)
+            a, b = best[1], best[2]
+            while b - a > 1:
+                if abs(E[b] - E[a + 1]) >= 0.9 * best[0] and abs(E[b] - E[a + 1]) >= abs(E[b - 1] - E[a]):
+                    a += 1
+                elif abs(E[b - 1] - E[a]) >= 0.9 * best[0]:
+                    b -= 1
+                else:
+                    break
+            tight = (abs(E[b] - E[a]), a, b)
+            rows.append(dict(piece=p, side=sd, length=L, is_end=is_end, front=front, ref=ref, far=far, S=S, D=D, E=E, pts=pts,
+                             square=E[-1], gap=gaps[gi], gap_at=S[gi], rests=(s1, s2),
+                             bump=best[0], bump_tight=tight[0], bump_from=S[tight[1]], bump_to=S[tight[2]],
+                             bump_dir="in" if E[tight[2]] > E[tight[1]] else "out",
+                             ref_name=names[0], far_name=names[1], origin=names[2]))
+    return rows
+
+
+def true_size(piece):
+    """Largest length and depth of a plain four-sided top, measured square to its front edge."""
+    fronts = piece.side("front") if piece.rect else []
+    if not fronts:
+        return None
+    front = max(fronts, key=lambda s: s.length)
+    uf, nb = front.direction, (-front.normal[0], -front.normal[1])
+    pts = [q for sd in piece.sides for q in sd.path()]
+    a = [dot(sub(q, front.p0), uf) for q in pts]
+    b = [dot(sub(q, front.p0), nb) for q in pts]
+    i = max(range(len(b)), key=lambda k: b[k])
+    return dict(length=max(a) - min(a), depth=max(b), depth_at=a[i] - min(a))
+
+
+def rule_walls(pieces, walls, findings):
+    r32 = lambda v: round(v * 32) / 32
+    for p in {id(w["piece"]): w["piece"] for w in walls}.values():
+        mine = [w for w in walls if w["piece"] is p]
+        for w in mine:
+            sq, gap, bump = abs(w["square"]), w["gap"], w["bump"]
+            worst = max(r32(sq), r32(gap))
+            w["severity"] = "quiet"
+            if worst < WALL_NOTE and r32(bump) < WALL_NOTE:
+                continue
+            sev = "WARNING" if (worst >= WALL_WARN or r32(bump) >= BUMP_WARN) else "NOTE"
+            w["severity"] = sev
+            sd = w["side"]
+            lines = []
+            if sq >= 1 / 32 and w["is_end"]:
+                lines.append(f"Out of square: the back corner is {inch(sq, 32)} ({sq:.2f}) further {'in' if w['square'] > 0 else 'out'} than the front corner.")
+            elif sq >= 1 / 32:
+                lines.append(f"Not parallel to the front: the top is {inch(sq, 32)} ({sq:.2f}) {'shallower' if w['square'] > 0 else 'deeper'} "
+                             f"at the {w['far_name']} than at the {w['ref_name']}.")
+            if gap >= 1 / 32:
+                lines.append(f"Not straight: a straight cut corner to corner leaves a {inch(gap, 32)} ({gap:.2f}) gap, {inch(w['gap_at'], 4)} {w['origin']}.")
+            if r32(bump) >= WALL_NOTE:
+                lines.append(f"Bump: the wall moves {w['bump_dir']} {inch(w['bump_tight'], 32)} ({w['bump_tight']:.2f}) between {inch(w['bump_from'], 4)} and "
+                             f"{inch(w['bump_to'], 4)} {w['origin']} ({inch(bump, 32)} inside any {BUMP_SPAN:.0f} in).")
+            findings.append(Finding("R2", sev, p.label, f"{sd.name} wall ({inch(w['length'], 4)} long) is uneven", lines))
+        ts = true_size(p)
+        if ts and any(w["severity"] == "WARNING" for w in mine):
+            notes = []
+            for d in p.dims:
+                if d.measured is None:
+                    continue
+                real = ts["length"] if d.axis == "x" else ts["depth"]
+                if real - d.measured >= 1 / 16:
+                    notes.append(f"Label says {d.text.strip()}\" but the piece is up to {inch(real)} {'long' if d.axis == 'x' else 'deep'}"
+                                 + (f" (deepest {inch(ts['depth_at'], 4)} from the left end)" if d.axis == "y" else "") + ".")
+            if notes:
+                findings.append(Finding("R2", "NOTE", p.label, "largest size is bigger than the labels", notes))
+
+
+# ----------------------------------------------------------------------------
+# R3 - whose sink is it, the lip, and the width of the sink cabinet
+# ----------------------------------------------------------------------------
+LIP_RE = re.compile(r"\blip\b", re.I)
+NUM_RE = r"(\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)\s*(?:\"|''|in\b|inch(?:es)?\b)?"
+
+
+def find_lip(text):
+    """Any statement of a sink lip size in free text: 'lip 1"', '3/4 lip', 'sink lip is 1 inch' ..."""
+    hits = []
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith(">"):            # quoted earlier message
+            continue
+        for m in LIP_RE.finditer(line):
+            around = line[max(0, m.start() - 25): m.end() + 25]
+            hits.append((line.strip(), [n for n in re.findall(NUM_RE, around) if n.strip()]))
+    return hits
+
+
+def box_size(piece, cab):
+    """Sink cabinet box measured the way the cabinet faces: side to side (between the two side panels) and front to back."""
+    c = cab["poly"].centroid
+    fronts = [s for s in piece.sides if s.role == "front"] or [s for s in piece.sides if s.color in POLISHED]
+    if not fronts:
+        return None
+    front = min(fronts, key=lambda s: s.line.distance(c))
+    u, n_in = front.direction, (-front.normal[0], -front.normal[1])
+    pts = list(cab["poly"].exterior.coords)[:-1]
+    if len(pts) != 4:
+        pts = list(cab["poly"].minimum_rotated_rectangle.exterior.coords)[:-1]
+    by_depth = sorted(pts, key=lambda q: dot(q, n_in))
+    near, far = by_depth[:2], by_depth[2:]                     # the two corners at the front of the box, the two at the back
+    by_side = sorted(pts, key=lambda q: dot(q, u))
+    left, right = by_side[:2], by_side[2:]
+    return dict(front=front, width_front=dist(*near), width_back=dist(*far), depth_a=dist(*left), depth_b=dist(*right),
+                behind_front=min(front.line.distance(Point(q)) for q in near))
+
+
+def sink_survey(data, pieces):
+    """One row per sink position on a top: the cabinet box, what cut-out (if any) sits in it, and what is drawn around it."""
+    rows = []
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        near = p.poly.buffer(0.1)
+        sinks = []
+        for lp in p.inner_loops:                                   # cut-out drawn straight on the outline layer
+            if "green" in lp["colors"]:
+                sinks.append(dict(source="drawn", name=None, geom=LineString(lp["poly"].exterior.coords), poly=lp["poly"]))
+        for layer in sorted(p.cutouts):                            # cut-out placed from the library, on its own layer
+            segs = [s for s in data["segs"] if s.layer == layer and s.color == "green" and near.contains(Point(s.mid))]
+            if segs:
+                g = unary_union([LineString(s.points(0.02)) for s in segs])
+                sinks.append(dict(source="library", name=layer.replace("_", " "), geom=g, poly=g.convex_hull))
+        mine, used = [], set()
+        for cab in p.sink_cabinets or [None]:
+            inside = [k for k, sk in enumerate(sinks) if cab is None or cab["poly"].buffer(0.5).contains(sk["poly"].representative_point())]
+            used |= set(inside)
+            if not inside:
+                if cab is not None:
+                    mine.append(dict(piece=p, cabinet=cab, sink=None))
+                continue
+            for k in inside:
+                mine.append(dict(piece=p, cabinet=cab, sink=sinks[k]))
+        for k, sk in enumerate(sinks):
+            if k not in used:
+                mine.append(dict(piece=p, cabinet=None, sink=sk))
+        # what is drawn around each sink: the sink edge, lines behind it, holes
+        bridged = {x.handle for path in data.get("bridged", []) for x in path}
+        blacks = [s for s in data["segs"] if s.color == "black" and s.kind in ("LINE", "ARC") and s.layer not in ANNOTATION_LAYERS and s.handle not in bridged
+                  and near.contains(Point(s.mid))]
+        skip = {x.handle for x in p.cabinet_lines + p.wall_lines + p.centerlines + p.marks} | {x.handle for c in p.black_boxes for x in c}
+        for r in mine:
+            r["box"] = box_size(p, r["cabinet"]) if r["cabinet"] else None
+            if not r["sink"]:
+                continue
+            g, poly = r["sink"]["geom"], r["sink"]["poly"]
+            b = g.bounds
+            r["size"] = (b[2] - b[0], b[3] - b[1])
+            outside = [s for s in blacks if s.handle not in skip and not poly.buffer(-0.02).contains(Point(s.mid)) and g.distance(Point(s.mid)) < 6]
+            offs = sorted(min(g.distance(Point(q)) for q in s.points(0.1)) for s in outside)
+            rings = []                                                 # distances of black lines outside the cut line,
+            for d in offs:                                             # merged when closer than 1/8 in (corner radii wobble)
+                if not rings or d - rings[-1] > 0.125:
+                    rings.append(d)
+            r["rings"] = [round(d * 64) / 64 for d in rings]
+            r["holes"] = [dict(color=h.color, dia=2 * h.r, centre=g.distance(Point(h.center)), edge=g.distance(Point(h.center)) - h.r)
+                          for h in p.holes if g.distance(Point(h.center)) < 8]
+            # the stone's overhang over the sink = cut line to the sink edge: the black line that runs ALONGSIDE the cut line,
+            # just outside it. A line that merely crosses or touches the cut line (a centre line) is not the sink edge.
+            r["over_sink"] = r["over_sides"] = r["over_corners"] = r["lip_drawn"] = None
+            spans = []
+            for s in outside:
+                ds = [g.distance(Point(q)) for q in resample(s.points(0.05), 0.1)]
+                spans.append((min(ds), max(ds), s.length))
+            edge = [t for t in spans if t[0] <= 0.5 and t[1] - t[0] <= 0.4]
+            if edge:
+                sides_ = [t for t in edge if t[2] >= 3.0] or edge              # the long pieces are the sides of the sink,
+                corners_ = [t for t in edge if t[2] < 3.0] if len(sides_) < len(edge) else []   # the short ones its corners
+                base = min(t[0] for t in sides_)
+                r["over_sink"] = round(base * 64) / 64
+                r["over_sides"] = (base, max(t[1] for t in sides_))
+                r["over_corners"] = (min(t[0] for t in corners_), max(t[1] for t in corners_)) if corners_ else None
+                # the lip = the next line out, unless that line belongs to a hole (its edge or its centre)
+                if r["sink"]["source"] == "drawn":
+                    for d in r["rings"]:
+                        behind = d - r["over_sink"]
+                        hole_line = any(abs(d - h["edge"]) < 1 / 32 or abs(d - h["centre"]) < 1 / 32 for h in r["holes"])
+                        if 0.375 <= behind <= 3.0 and not hole_line:
+                            r["lip_drawn"] = behind
+                            break
+        rows += mine
+    return rows
+
+
+def over_sink_line(r):
+    """Shop rule: 1/4" over the sink is acceptable; there is no limit to check, but say what it is whenever the drawing shows it."""
+    if r.get("over_sink") is None:
+        return None
+    lo, hi = r["over_sides"]
+    txt = (f"Stone overhangs the sink by {inch(r['over_sink'], 32)}: the green cut line sits that far inside the sink edge line "
+           f"({lo:.3f} to {hi:.3f} in along the sides")
+    if r["over_corners"]:
+        txt += f", {r['over_corners'][0]:.3f} to {r['over_corners'][1]:.3f} in at the corners"
+    return txt + ")."
+
+
+def rule_sinks(data, pieces, findings, job, email_text=None):
+    rows = sink_survey(data, pieces)
+    dxf_notes = [t["text"] for t in data["texts"] if t["layer"] != "Dimensions" or LIP_RE.search(t["text"])]
+    for r in rows:
+        p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
+        if bx:
+            same = abs(bx["width_front"] - bx["width_back"]) < 1 / 32
+            width = inch(bx["width_front"]) if same else f"{inch(bx['width_front'])} at the front, {inch(bx['width_back'])} at the back"
+            box = (f"Sink cabinet box ({cab['color']}): {width} side to side between the panels "
+                   f"({bx['width_front']:.3f} / {bx['width_back']:.3f}), {inch((bx['depth_a'] + bx['depth_b']) / 2)} front to back.")
+        else:
+            box = "No sink cabinet box drawn."
+        if sk is None:
+            r["verdict"] = "empty box: EMG sink, shop adds the cut-out"
+            findings.append(Finding("R3", "INFO", p.label, "sink cabinet box is empty: EMG sink, cut-out to be added by the shop", [box]))
+            continue
+        size = f"{inch(r['size'][0])} x {inch(r['size'][1])}"
+        if sk["source"] == "library":
+            r["verdict"] = f"library cut-out '{sk['name']}': EMG sink"
+            lines = [box, f"Cut line {size}, placed from the EMG library: EMG sink, no lip check."]
+            if over_sink_line(r):
+                lines.append(over_sink_line(r))
+            sev = "INFO"
+            if job["type"] not in (None, "vanity"):
+                sev = "CHECK"
+                lines.append(f"Library cut-outs are for vanities only, and this job is a {job['type']}.")
+            findings.append(Finding("R3", sev, p.label, f"library cut-out '{sk['name']}'", lines))
+            continue
+        # cut-out templated on site -> customer's sink -> lip size must be given
+        in_email = find_lip(email_text) if email_text is not None else None
+        in_dxf = [t for t in dxf_notes if LIP_RE.search(t)]
+        lines = [box, f"Cut line {size}, drawn on site inside the box: customer's sink."]
+        lines.append(over_sink_line(r) or "How far the stone overhangs the sink cannot be read: no sink edge line is drawn just outside the cut line.")
+        if in_email:
+            lines.append("Email states the lip: " + "; ".join(f'"{l}"' for l, _ in in_email))
+        elif in_email is not None:
+            lines.append("Email text says nothing about the sink lip.")
+        else:
+            lines.append("Email text not supplied, so the lip could not be looked for there.")
+        if in_dxf:
+            lines.append("DXF text states the lip: " + "; ".join(in_dxf))
+        if r["lip_drawn"] is not None:
+            lines.append(f"Lip read from the drawing: {inch(r['lip_drawn'], 32)} (a line that far behind the sink edge; too far to be the stone's overhang).")
+        for h in r["holes"]:
+            base = r["over_sink"] or 0
+            lines.append(f"{h['color'].capitalize()} hole {inch(h['dia'], 32)} dia: centre {inch(h['centre'] - base, 32)} and near edge "
+                         f"{inch(h['edge'] - base, 32)} behind the sink edge.")
+        found = bool(in_email or in_dxf or r["lip_drawn"] is not None)
+        over = f"stone overhangs the sink by {inch(r['over_sink'], 32)}" if r["over_sink"] is not None else "overhang over the sink not drawn"
+        r["verdict"] = "customer's sink, lip " + (f"{inch(r['lip_drawn'], 32)} (from the drawing)" if r["lip_drawn"] is not None
+                                                  else ("stated" if found else "NOT stated")) + ", " + over
+        findings.append(Finding("R3", "INFO" if found else "WARNING", p.label,
+                                "customer's sink: lip size " + ("found" if found else "is not in the email, the DXF text or the drawing") + "; " + over, lines))
+    return rows
+
+
+# ----------------------------------------------------------------------------
+# R4 - 1/16" installation gap between the wall (black) and the CNC line (red)
+# ----------------------------------------------------------------------------
+def measure_gaps(pieces):
+    rows = []
+    tops = [p for p in pieces if p.kind == "top"]
+    for p in tops:
+        wall = unary_union([LineString(s.points(0.05)) for s in p.wall_lines]) if p.wall_lines else None
+        for sd in p.sides:
+            if sd.color != "red":
+                continue
+            pts = resample(sd.path(), 0.25)
+            ds = [wall.distance(Point(q)) for q in pts] if wall is not None else []
+            near = sorted(d for d in ds if d <= 0.25)
+            cover = len(near) / len(pts) if pts and ds else 0.0
+            if cover < 0.05:
+                near, cover = [], 0.0
+            ok = sum(1 for d in near if abs(d - INSTALL_GAP) <= INSTALL_GAP_TOL) / len(near) if near else 0.0
+            row = dict(piece=p, side=sd, length=sd.chord, cover=cover, ok_share=ok,
+                       gap=(near[0], near[len(near) // 2], near[-1]) if near else None, splash=None, marks=[])
+            # the splash that stands on this edge, if it runs the whole edge: how long is it compared with the edge?
+            for sp in (x for x in pieces if x.kind == "splash" and getattr(x, "belongs_to", None) is p):
+                b, t = sp.bbox, p.bbox
+                where = ("back" if b[1] >= t[3] - 1 else "front") if sp.horizontal else ("right end" if b[0] >= t[2] - 1 else "left end")
+                if where == sd.name:
+                    L = max(s.length for s in sp.sides)
+                    if abs(L - row["length"]) < 0.25:
+                        row["splash"] = (L, L - row["length"])
+            # a black mark that touches this red edge: how far is its end from the edge?
+            for m in p.marks:
+                d = min(sd.line.distance(Point(m.p0)), sd.line.distance(Point(m.p1)))
+                if d <= 0.03:
+                    row["marks"].append((m, d))
+            rows.append(row)
+    return rows
+
+
+def rule_gaps(pieces, gaps, findings):
+    for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
+        mine = [g for g in gaps if g["piece"] is p]
+        none = [g for g in mine if g["cover"] == 0]
+        for g in mine:
+            if g["cover"] == 0:
+                continue
+            name = side_tag(g["side"], 4)
+            if g["cover"] < 0.9:
+                findings.append(Finding("R4", "WARNING", p.label, f"wall line covers only {g['cover']:.0%} of the {g['side'].name}",
+                                        [f"{name.capitalize()}: black wall line is missing along part of this red edge."]))
+            elif abs(g["gap"][1] - INSTALL_GAP) > INSTALL_GAP_TOL:
+                findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 0.062 (1/16\")",
+                                        [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
+                                         f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\")."]))
+        if none:
+            lines = ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
+                     + f". Either the 1/16\" gap was added and the wall line deleted, or the wall line was turned red with no gap. Ask {TEMPLATER} which."]
+            for g in none:
+                if g["splash"]:
+                    lines.append(f"Hint: the splash on the {g['side'].name} is {g['splash'][0]:.3f} in, the red edge {g['length']:.3f} in "
+                                 f"({g['splash'][1]:+.3f}). Where the gap is drawn the splash follows the wall and is about 1/16 longer.")
+                for m, d in g["marks"]:
+                    lines.append(f"Hint: a black mark ({inch(m.length, 16)} long) ends {d:.3f} in from the {g['side'].name}, i.e. on the red line itself. "
+                                 "If black is the wall as measured, there is no 1/16 between wall and red line at that spot.")
+            findings.append(Finding("R4", "CHECK", p.label, "1/16\" installation gap cannot be confirmed", lines))
+
+
+# ----------------------------------------------------------------------------
+# R5 - polish map: where polish runs, where it stops, how much there is
+# ----------------------------------------------------------------------------
+def polish_map(piece):
+    """Walk the outline once and describe its finish: runs of one colour, what each is made of, and every polish stop."""
+    segs = list(piece.segs)
+    n = len(segs)
+    start = next((i for i in range(n) if segs[i].color != segs[i - 1].color), 0)       # begin where the colour changes
+    segs = segs[start:] + segs[:start]
+    runs = []
+    for s in segs:
+        if runs and runs[-1]["color"] == s.color:
+            runs[-1]["segs"].append(s)
+        else:
+            runs.append(dict(color=s.color, segs=[s]))
+    for r in runs:
+        r["length"] = sum(s.length for s in r["segs"])
+        parts, cur = [], None
+        for s in r["segs"]:                                   # straight stretches and corner radii, in order
+            if s.is_corner:
+                parts.append(dict(kind="radius", r=s.r, length=s.length))
+                cur = None
+            else:
+                d = unit(sub(s.p1, s.p0))
+                if cur and angle_between(cur["dir"], d) < 10:
+                    cur["length"] += s.length
+                    cur["dir"] = d
+                    cur["end"] = s.p1
+                else:
+                    cur = dict(kind="straight", length=s.length, dir=d, start=s.p0, end=s.p1)
+                    parts.append(cur)
+        r["parts"] = parts
+        r["start"], r["end"] = r["segs"][0].p0, r["segs"][-1].p1
+    totals = {}
+    for r in runs:
+        totals[r["color"]] = totals.get(r["color"], 0.0) + r["length"]
+    # polish stops: every place a polished run meets an unfinished one
+    stops = []
+    m = len(runs)
+    for i, r in enumerate(runs):
+        nxt = runs[(i + 1) % m]
+        if m < 2 or (r["color"] in POLISHED) == (nxt["color"] in POLISHED):
+            continue
+        a, b = r["segs"][-1], nxt["segs"][0]
+        pt = a.p1
+        da, db = unit(sub(a.p1, a.p0)), unit(sub(b.p1, b.p0))
+        mid_edge = (not a.is_corner) and (not b.is_corner) and angle_between(da, db) < 10
+        pol, raw = (r, nxt) if r["color"] in POLISHED else (nxt, r)
+        stop = dict(point=pt, mid_edge=mid_edge, polished=pol, unfinished=raw)
+        if mid_edge:
+            # how far the polish runs along this edge before the corner, and how far that is from the next polished edge
+            pparts = pol["parts"] if pol is nxt else pol["parts"][::-1]
+            stop["straight"] = pparts[0]["length"] if pparts and pparts[0]["kind"] == "straight" else 0.0
+            stop["radius"] = pparts[1]["r"] if len(pparts) > 1 and pparts[1]["kind"] == "radius" else None
+            nxt_straight = next((q for q in pparts[1:] if q["kind"] == "straight"), None)
+            if nxt_straight:                         # square distance to the LINE of the next polished edge, not to its end point
+                a0, a1 = nxt_straight["start"], nxt_straight["end"]
+                ua = unit(sub(a1, a0))
+                stop["from_next_edge"] = abs(dot(sub(pt, a0), (-ua[1], ua[0])))
+            else:
+                stop["from_next_edge"] = None
+            uparts = raw["parts"][::-1] if pol is nxt else raw["parts"]
+            stop["unfinished_straight"] = uparts[0]["length"] if uparts else 0.0
+        stop["marked"] = any(min(dist(mk.p0, pt), dist(mk.p1, pt)) <= 0.03 for mk in piece.marks)
+        stops.append(stop)
+    return dict(runs=runs, totals=totals, stops=stops)
+
+
+def rule_polish(data, pieces, findings):
+    maps, job_total, cut_total = [], 0.0, 0.0
+    for p in pieces:
+        pm = polish_map(p)
+        pm["piece"] = p
+        maps.append(pm)
+        pol = sum(v for c, v in pm["totals"].items() if c in POLISHED)
+        job_total += pol
+        cuts = sum(s.length for s in cut_lines(data, p)) if p.kind == "top" else 0.0
+        cut_total += cuts
+        pm["polished"], pm["cutouts"] = pol, cuts
+        lines = []
+        for r in pm["runs"]:
+            if r["color"] not in POLISHED:
+                continue
+            what = "eased and polished" if r["color"] == "green" else "flat polished"
+            made = " + ".join(f"{inch(q['length'])} straight" if q["kind"] == "straight" else f"{inch(q['r'], 16)} radius corner" for q in r["parts"])
+            lines.append(f"{r['color'].capitalize()} ({what}): {inch(r['length'])} = {r['length']:.2f} in, made of {made}.")
+        for st in pm["stops"]:
+            if st["mid_edge"]:
+                txt = (f"Polish stops part-way along an edge: it runs {inch(st['straight'], 32)} straight"
+                       + (f" past the {inch(st['radius'], 16)} radius corner" if st["radius"] else "")
+                       + (f", so it stops {inch(st['from_next_edge'], 32)} ({st['from_next_edge']:.3f}) back from the adjoining polished edge" if st["from_next_edge"] is not None else "")
+                       + f". The other {inch(st['unfinished_straight'])} of that edge is unfinished."
+                       + (f" {TEMPLATER_POSS} black mark sits exactly at the stop." if st["marked"] else " No mark drawn at the stop."))
+                lines.append(txt)
+        if cuts:
+            lines.append(f"Sink cut-out drawn on this top: {inch(cuts)} of polished cut line ({cuts:.2f} in), not counted in the edge total.")
+        red = pm["totals"].get("red", 0.0)
+        lines.append(f"Unfinished (red): {inch(red)}.")
+        findings.append(Finding("R5", "INFO", p.label, f"polish: {inch(pol)} of edge = {feet(pol)}", lines))
+    return dict(maps=maps, total=job_total, cutouts=cut_total)
+
+
+# ----------------------------------------------------------------------------
+# R6 - corners: a corner cannot be square, outside or inside
+# ----------------------------------------------------------------------------
+def loop_corners(chain, ccw):
+    """Every corner of a closed loop, in order of travel.
+    A corner is either an arc that turns the edge (a radius) or a spot where the edge changes direction at a point (square).
+    'convex' is as seen from inside the loop."""
+    out, n = [], len(chain)
+    for i, s in enumerate(chain):
+        prev, nxt = chain[i - 1], chain[(i + 1) % n]
+        if s.kind == "ARC" and s.sweep >= CORNER_MIN_TURN and s.r <= CORNER_MAX_RADIUS:
+            out.append(dict(square=s.r < MIN_RADIUS, r=s.r, turn=s.sweep, angle=180.0 - s.sweep, at=s.mid, convex=(not s.flipped) == ccw,
+                            before=prev, after=nxt, arc=s))
+        t = signed_turn(s.tangent(True), nxt.tangent(False))
+        if abs(t) >= CORNER_MIN_TURN:
+            out.append(dict(square=True, r=0.0, turn=abs(t), angle=180.0 - abs(t), at=s.p1, convex=(t > 0) == ccw, before=s, after=nxt, arc=None))
+    return out
+
+
+def corner_survey(data, pieces):
+    """One row per corner: on the outline of every piece, and on every cut-out (drawn on site or from the library)."""
+    rows = []
+    for p in pieces:
+        if p.kind == "splash":
+            continue                 # shop rule: splashes are not templated, only drawn as plain rectangles. Their corners are not checked.
+        side_of = {s.handle: sd for sd in p.sides for s in sd.segs}
+        for c in loop_corners(p.segs, chain_ccw(p.segs)):
+            c.update(piece=p, where="outline", cutout=None, stone="outside" if c["convex"] else "inside",
+                     side_a=side_of.get(c["before"].handle), side_b=side_of.get(c["after"].handle))
+            rows.append(c)
+        loops = [("cut-out drawn on site", lp["segs"]) for lp in p.inner_loops]
+        near = p.poly.buffer(0.1)
+        for layer in sorted(p.cutouts):
+            segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
+                    and near.contains(Point(s.mid))]
+            loops += [(f"library cut-out '{layer.replace('_', ' ')}'", ch) for ch, ok in build_loops(segs) if ok and len(ch) >= 2]
+        for name, chain in loops:
+            for c in loop_corners(chain, chain_ccw(chain)):
+                # the stone is OUTSIDE a cut-out loop, so a corner that is convex for the loop is an inside corner of the stone
+                c.update(piece=p, where="cut-out", cutout=name, stone="inside" if c["convex"] else "outside", side_a=None, side_b=None)
+                rows.append(c)
+    for c in rows:
+        a, b = c["before"].color, c["after"].color
+        c["colors"] = (a, b)
+        if not c["square"]:
+            c["verdict"] = "radius"
+        elif c["stone"] == "inside" or c["where"] == "cut-out":
+            c["verdict"] = "flag"            # an inside corner cannot be square, whatever the finish
+        elif a in POLISHED and b in POLISHED:
+            c["verdict"] = "flag"            # outside corner between two polished edges
+        elif a not in POLISHED and b not in POLISHED:
+            c["verdict"] = "wall"            # shop rule: a corner between walls is good at 90 degrees or close, no radius needed
+        else:
+            c["verdict"] = "meets wall"      # a polished edge running square into a wall or panel (agent's reading: not flagged)
+    return rows
+
+
+def corner_place(c):
+    if c["where"] == "cut-out":
+        return f"on the {c['cutout']}"
+    a, b = c["side_a"], c["side_b"]
+    if a is None or b is None:
+        return f"at ({c['at'][0]:.1f}, {c['at'][1]:.1f}) on the drawing"
+    return f"where the {a.name} ({a.color}, {inch(a.length)}) meets the {b.name} ({b.color}, {inch(b.length)})"
+
+
+def rule_corners(data, pieces, findings):
+    rows = corner_survey(data, pieces)
+    for p in pieces:
+        mine = [c for c in rows if c["piece"] is p]
+        if not mine:
+            continue
+        for c in (x for x in mine if x["verdict"] == "flag"):
+            why = ("An inside corner needs a radius." if c["stone"] == "inside"
+                   else "An outside corner between two polished edges needs a radius.")
+            tiny = f" An arc is drawn but its radius is only {c['r']:.3f} in." if c["arc"] is not None else ""
+            word = "square" if 80 <= c["angle"] <= 100 else "sharp"
+            findings.append(Finding("R6", "WARNING", p.label, f"{word} {c['stone']} corner, no radius", [
+                f"{c['stone'].capitalize()} corner {corner_place(c)}: the two edges meet at a point, at {c['angle']:.1f} degrees, with no radius. {why}{tiny}"]))
+        lines = []
+        for c in (x for x in mine if x["verdict"] == "radius" and x["where"] == "outline"):
+            lines.append(f"{c['stone'].capitalize()} corner {corner_place(c)}: {inch(c['r'], 32)} radius.")
+        cut = {}
+        for c in (x for x in mine if x["verdict"] == "radius" and x["where"] == "cut-out"):
+            cut.setdefault((c["cutout"], round(c["r"], 3)), []).append(c)
+        for (name, r), cs in cut.items():
+            lines.append(f"{name[0].upper() + name[1:]}: {len(cs)} corner{'s' if len(cs) != 1 else ''} with a {inch(r, 32)} radius.")
+        walls = [x for x in mine if x["verdict"] == "wall"]
+        if walls:
+            lines.append(f"Corner between walls, no radius: {len(walls)} ({', '.join(f'{x['angle']:.1f} deg' for x in walls)} as drawn). None needed there.")
+        for c in (x for x in mine if x["verdict"] == "meets wall"):
+            lines.append(f"Polished edge runs into a wall with no radius, not flagged: {corner_place(c)}, {c['angle']:.1f} deg.")
+        nr = sum(1 for x in mine if x["verdict"] == "radius")
+        nf = sum(1 for x in mine if x["verdict"] == "flag")
+        nw = sum(1 for x in mine if x["verdict"] in ("wall", "meets wall"))
+        findings.append(Finding("R6", "INFO", p.label, f"corners: {nr} with a radius, {nw} square at a wall, {nf} flagged", lines))
+    return rows
+
+
+# ----------------------------------------------------------------------------
+# other observations worth a line
+# ----------------------------------------------------------------------------
+def legend_checks(data, pieces, findings):
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        unknown = sorted({s.color for s in data["segs"] if s.layer not in ANNOTATION_LAYERS and s.color.startswith("colour#")
+                          and p.poly.buffer(0.3).contains(Point(s.mid))})
+        if unknown:
+            findings.append(Finding("LEGEND", "CHECK", p.label, "colour outside the legend", [", ".join(unknown)]))
+
+
+# ----------------------------------------------------------------------------
+def run(path, email_text=None):
+    data = load(path)
+    job = job_from_filename(path)
+    pieces, open_chains = build_pieces(data)
+    dims = read_dims(data, pieces)
+    name_pieces(pieces)
+    pre = outline_findings(data, pieces, open_chains)
+    no_cab = job["type"] in NO_CABINET_JOBS
+    rows = measure_overhangs(pieces)
+    if no_cab:
+        findings, fixes = [Finding("R1", "INFO", "job", f"overhang not checked: a {job['type']} job has no cabinets", [])], []
+    else:
+        findings, fixes = rule_overhang(pieces, rows, job)
+    findings = pre + findings
+    splash_followups(pieces, fixes, findings)
+    sinks = sink_followups(data, pieces, fixes, findings)
+    walls = measure_walls(pieces)
+    rule_walls(pieces, walls, findings)
+    if no_cab:
+        survey = []
+        findings.append(Finding("R3", "INFO", "job", f"sinks not checked: a {job['type']} job has no sink (an opening is the firebox)", []))
+    else:
+        survey = rule_sinks(data, pieces, findings, job, email_text)
+    gaps = measure_gaps(pieces)
+    rule_gaps(pieces, gaps, findings)
+    polish = rule_polish(data, pieces, findings)
+    corners = rule_corners(data, pieces, findings)
+    legend_checks(data, pieces, findings)
+    return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
+                walls=walls, survey=survey, gaps=gaps, polish=polish, corners=corners, findings=findings, fixes=fixes)
+
+
+def outline_findings(data, pieces, open_chains):
+    out = []
+    if not pieces:
+        out.append(Finding("R0", "CRITICAL", "drawing", "no closed piece outline: the drawing cannot be checked", [
+            f"The green/red/yellow lines form {len(open_chains)} open chain{'s' if len(open_chains) != 1 else ''} and no closed shape. "
+            "Either pieces are drawn touching each other (T-joints), or the outline has gaps."]))
+    for path in data.get("bridged", []):
+        a, b = path[0].p0, path[-1].p1
+        kinds = " + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
+        out.append(Finding("R0", "CHECK", "drawing", "part of the outline has no finish colour (drawn black)", [
+            f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"]))
+    if pieces and open_chains:
+        left = sum(len(c) for c in open_chains)
+        out.append(Finding("R0", "WARNING", "drawing", f"{len(open_chains)} outline chain{'s' if len(open_chains) != 1 else ''} do not close", [
+            f"{left} green/red/yellow segments are not part of any closed piece."]))
+    return out
+
+
+def report(res):
+    d, job = res["data"], res["job"]
+    out = []
+    P = out.append
+    P(f"JOB  {job['name']}   (customer: {job['customer']}, area: {job['area']}, type: {job['type'] or 'NOT KNOWN'})")
+    ok = [x for x in res["dims"] if x.measured is not None and abs(round(x.measured * 16) / 16 - x.value) < 1e-6]
+    P(f"  units: {'declared' if d['insunits'] else 'not declared in file'}; {len(ok)}/{len(res['dims'])} labels match the geometry in inches")
+    unknown = sorted({s.color for s in d["segs"] if s.layer not in ANNOTATION_LAYERS and s.color.startswith('colour#')})
+    P(f"  colours outside the legend: {unknown or 'none'}   | entity types not read: {d['skipped'] or 'none'}")
+    P(f"  outline chains that do not close: {len(res['open_chains'])}")
+    P("")
+    P("PIECES")
+    for p in res["pieces"]:
+        sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color != 'red' else ''} {inch(s.length)}" for s in p.sides)
+        P(f"  [{p.kind:6s}] {p.label:22s} {'' if p.rect else '(not a plain rectangle) '}{sides}")
+        if p.kind == "top":
+            P(f"           cabinet lines {len(p.cabinet_lines)}, wall lines {len(p.wall_lines)}, marks {len(p.marks)}, centre lines {len(p.centerlines)}, "
+              f"sink cabinets {[c['color'] for c in p.sink_cabinets] or 'none'}, cut-out layers {sorted(p.cutouts) or 'none'}, "
+              f"loops drawn inside {[lp['colors'] for lp in p.inner_loops] or 'none'}, holes {[(h.color, round(2 * h.r, 3)) for h in p.holes] or 'none'}")
+    P("")
+    P("GREEN EDGES - cabinet line")
+    for r in res["rows"]:
+        cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
+        P(f"  {r['piece'].label:14s} {side_tag(r['side']):26s} {r['role']:6s} {cab}")
+    P("")
+    P("RED EDGES - walls                                   length   out of square   straight-cut gap   bump in 6 in   result")
+    for w in res["walls"]:
+        P(f"  {w['piece'].label:14s} {w['side'].name:11s} ({'end ' if w['is_end'] else 'back'})        {w['length']:7.2f}   {w['square']:+13.3f}   {w['gap']:16.3f}   {w['bump']:12.3f}   {w.get('severity', '')}")
+    P("")
+    P("SINKS")
+    for r in res["survey"]:
+        bx = r["box"]
+        cab = f"{r['cabinet']['color']} box {bx['width_front']:.3f}/{bx['width_back']:.3f} wide" if r["cabinet"] and bx else "no box"
+        P(f"  {r['piece'].label:14s} {cab:34s} -> {r['verdict']}")
+        if r.get("over_sides"):
+            c = r["over_corners"]
+            P(f"  {'':14s} {'':34s}    stone over the sink: {r['over_sides'][0]:.3f} to {r['over_sides'][1]:.3f} in along the sides"
+              + (f", {c[0]:.3f} to {c[1]:.3f} in at the corners" if c else ""))
+    P("")
+    P("RED EDGES - installation gap to the black wall line")
+    for g in res["gaps"]:
+        gap = f"{g['gap'][0]:.3f}-{g['gap'][2]:.3f} in (wall line along {g['cover']:.0%})" if g["gap"] else "NO WALL LINE"
+        P(f"  {g['piece'].label:14s} {side_tag(g['side'], 4):26s} {gap}")
+    P("")
+    P(f"POLISH - job total {res['polish']['total']:.2f} in = {feet(res['polish']['total'])} of edge"
+      + (f", plus {res['polish']['cutouts']:.2f} in of sink cut-out" if res["polish"]["cutouts"] else ""))
+    P("")
+    P("CORNERS (splashes not checked)   where                             of the stone   edges            angle     radius     result")
+    for c in res["corners"]:
+        where = c["cutout"] if c["where"] == "cut-out" else f"({c['at'][0]:.2f}, {c['at'][1]:.2f})"
+        rad = "SQUARE" if c["square"] else f"{c['r']:.4f}"
+        P(f"  {c['piece'].label:22s} {where:36s} {c['stone']:8s}  {c['colors'][0] + ' / ' + c['colors'][1]:16s} {c['angle']:7.2f}   {rad:>8s}     {c['verdict']}")
+    P("")
+    P("FINDINGS")
+    if not res["findings"]:
+        P("  none")
+    order = {"CRITICAL": 0, "WARNING": 1, "CHECK": 2, "NOTE": 3, "INFO": 4}
+    for f in sorted(res["findings"], key=lambda f: order.get(f.severity, 9)):
+        P(f"  [{f.severity}] {f.rule} - {f.piece}: {f.title}")
+        for ln in f.lines:
+            P(f"      - {ln}")
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    email = open(sys.argv[2]).read() if len(sys.argv) > 2 else None
+    print(report(run(sys.argv[1], email)))

@@ -1,0 +1,39 @@
+# Laser-Templates (public repo)
+
+Countertop template checker. Reads the DXF a laser templater sends after each job and reports mistakes before the stone is cut. This repo is public and part of a portfolio.
+
+## Never put in this repo
+
+- Customer names, addresses or job names (the rulebook uses Job A, Job B …).
+- Real templates: DXF, PDF or photos from jobs. Tests use the made-up drawings from `tests/synthetic.py`.
+- Staff names or emails. The templater is "the templater", the shop owner is "the shop".
+- Chat IDs, bot names, Azure resource names, n8n URLs, API keys, tokens. Secrets live in deployment settings only.
+
+Real files, the full rulebook and the job history live in the private repo `laser-templates-private` (next to this folder). Before every commit here, run its privacy scan:
+
+```
+python ../laser-templates-private/tools/privacy_scan.py .
+```
+
+Do not commit if it reports anything.
+
+## Layout
+
+- `checker/template_check.py`: reads the DXF, runs rules R0–R6, prints the report. Command: `python checker/template_check.py <dxf> [email.txt]`.
+- `checker/evidence_corners.py`: corner-check picture. `python checker/evidence_corners.py <dxf> <out.png> [piece label] [title]`.
+- `tests/synthetic.py`, `tests/test_checker.py`: made-up drawings and tests. Run `python -m pytest tests`.
+- `docs/RULEBOOK.md` (redacted rulebook), `docs/ARCHITECTURE.md` (how the agent runs).
+
+## How rules change
+
+1. A rule change starts from a case: the shop answers a question or corrects a finding.
+2. Change the checker. Keep it deterministic: the same file always gives the same report. Every finding carries its numbers.
+3. Add or update a test in `tests/test_checker.py` with a made-up drawing that shows the case.
+4. Run `python -m pytest tests`, then the private replay: `python ../laser-templates-private/tools/replay.py`. Every changed report must be explained before `--accept`.
+5. Update `docs/RULEBOOK.md` here (redacted) and the full rulebook in the private repo.
+
+## Conventions
+
+- Python 3.12, dependencies in `requirements.txt` (ezdxf, shapely, matplotlib, pytest).
+- Units are inches. Lengths in reports are rounded to 1/16" unless the rule needs more.
+- Levels: CRITICAL, WARNING, CHECK, NOTE, INFO.

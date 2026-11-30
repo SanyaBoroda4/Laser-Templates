@@ -1,1 +1,66 @@
 # Laser-Templates
+
+A checker for countertop templates. A stone shop gets a DXF drawing for every job from its laser templater, and the CNC cuts the stone from that drawing. A mistake in the drawing gets cut into the stone: an overhang left off, a corner with no radius, a wall badly out of square. This project reads each template as soon as it is emailed and reports what it finds before the job goes to the saw.
+
+Built for EMG (Eugene's Marble & Granite), Charleston, SC. **Status: beta.** The measuring code works on real templates; the email trigger, the Telegram report and the learning loop are being built.
+
+![Corner check on a made-up drawing](docs/img/corner-check-demo.png)
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[New email from the templater<br/>DXF, PDF, photos] --> B[n8n<br/>trigger, files]
+    B --> C[Measure<br/>Python, rules R0–R6]
+    C --> D[Judge<br/>Claude reads email + photos]
+    D --> E[Assemble<br/>code checks every number]
+    E --> F[Telegram group<br/>report + drawings]
+    F -- reply to a finding --> G[(Lessons)]
+    G --> D
+```
+
+**Measuring is code; judgment is Claude.** A DXF is a list of lines with exact coordinates in inches. The checker reads them and does the arithmetic: green edge to black cabinet line is the overhang, wall line to red line is the installation gap, and so on. The same file always gives the same numbers, to a thousandth of an inch.
+
+Claude then reads what code can't: the templater's notes, the job photos, and the lessons the shop has confirmed. It can explain a finding or lower a warning, with the reason shown. It never types a measurement: the report prints the numbers straight from the checker, and code checks Claude's part before anything is posted.
+
+## Rules
+
+| Rule | What it checks |
+|---|---|
+| R0 Drawing | Every piece outline closes. Pieces with no finish colour, and colours outside the legend, are asked about. |
+| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard: 3/4" vanities and bars, 1 1/2" kitchen fronts, at most 1" on a kitchen's exposed end. A polished edge with no cabinet line means the overhang was never added. |
+| R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. |
+| R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. |
+| R4 Installation gap | The cut line sits 1/16" inside the measured wall. |
+| R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". |
+| R6 Corners | No square corner, outside or inside, except where two walls meet. |
+
+The full rulebook, with the reasoning behind each rule and the open questions, is in [docs/RULEBOOK.md](docs/RULEBOOK.md). The service design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+**Colour legend** of the templates: green = polished edge, red = unfinished edge against a wall (the CNC cut line), yellow = flat polish, blue or black box = sink cabinet, black line inside a top = cabinet line, black line outside a red edge = the wall as measured.
+
+## Run it
+
+```bash
+pip install -r requirements.txt
+python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
+python checker/evidence_corners.py "jane doe - kitchen_Exploded View.dxf" corners.png
+python -m pytest tests
+```
+
+The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf`. Set `TEMPLATER_NAME` to have reports name the templater.
+
+## Repository layout
+
+```
+checker/template_check.py     the checker: reads the DXF, runs R0–R6, prints the report
+checker/evidence_corners.py   corner-check picture
+tests/synthetic.py            made-up drawings used by the tests
+tests/test_checker.py         tests
+docs/RULEBOOK.md              rules, reasoning, open questions
+docs/ARCHITECTURE.md          how the agent runs
+```
+
+## Data
+
+Real templates are customer data and are not in this repository. The tests use made-up drawings, and the rulebook replaces job names with letters. API keys and bot tokens live in the deployment settings, never in the code.
