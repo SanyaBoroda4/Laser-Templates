@@ -15,7 +15,7 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 
 ### `GET /health`
 
-No key. Answers `{"ok": true, "version": "0.8", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
+No key. Answers `{"ok": true, "version": "0.9", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
 
 ### `POST /check`
 
@@ -36,7 +36,7 @@ Upload names are cut to the base name and plain characters (`..\..\x.dxf` is sto
 |---|---|
 | `version` | Checker version. |
 | `subject`, `thread_id`, `message_id` | As sent, or `null`. |
-| `files` | One entry per DXF: `name`, `ok`, `error` (`null` when ok), `job` (`name`, `customer`, `area`, `type`), `counts` (findings per level: `CRITICAL`, `WARNING`, `CHECK`, `NOTE`, `INFO`), `findings` (see below), `report` (the full text report). When `ok` is false, `job`, `counts` and `report` are `null` and `findings` is empty. |
+| `files` | One entry per DXF: `name`, `ok`, `error` (`null` when ok), `job` (`name`, `customer`, `area`, `type`), `counts` (findings per level: `CRITICAL`, `WARNING`, `CHECK`, `NOTE`, `INFO`), `findings` (see below), `polish_returns` (see below), `report` (the full text report). When `ok` is false, `job`, `counts` and `report` are `null` and `findings` and `polish_returns` are empty. |
 | `ignored` | Names of the files that were not taken. |
 | `pictures` | Corner pictures: `name`, `for_file` (the DXF it belongs to), `png_base64`. One for each piece with an R6 warning. |
 | `review` | The AI review, after the code check: see [The AI review](#the-ai-review). Always present, also when the review is off or failed. |
@@ -44,6 +44,23 @@ Upload names are cut to the base name and plain characters (`..\..\x.dxf` is sto
 | `report_txt` | All the text reports in one file, one section per DXF, for sending as an attachment, then an "AI REVIEW" section with everything the review said, what the code check rejected and why, and the token use. |
 
 A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top", "title": "...", "lines": ["..."]}`. IDs run F1, F2 … in report order (by level, then in the order the rules found them). The same list comes from `python checker/template_check.py <dxf> [email.txt] --json`.
+
+A polish return (R5a, polish where the wall ends), one per place where a red edge turns green, yellow or black part-way along one straight edge. Lengths are in inches, to 1/1000:
+
+| Field | What it is |
+|---|---|
+| `piece`, `side`, `onto` | The top, the side the wall end is on, and the straight edge the polish wraps onto (`null` if there is none). |
+| `color` | `green` (polish), `yellow` (flat polish) or `black` (a black return: drawn black, asked about). |
+| `straight` | The polished (or black) straight part. |
+| `corner`, `corner_r` | `{"radius": r}`, `"square"`, `"black"` (the corner after it is drawn black) or `null`; `corner_r` is its radius (0 for square). |
+| `depth` | How much to polish: square distance from where the wall ends to the line of `onto`; `null` without `onto`. |
+| `red` | Length of the red side before it. |
+| `wall_end_mark` | A black line ends within 1/4" of where the wall ends. |
+| `point` | Where the wall ends, `[x, y]` on the drawing. |
+| `black`, `match`, `match_depth` | A black return, and for it the polished return on the same top of about the same depth (within 1/4"), if any. |
+| `short` | How much, in a few words for the chat: `3"`, `7 1/8" straight, corner drawn black`, `drawn black, 1" if polished?`. |
+
+In `telegram_html`, right after each drawing's counts line, the block "Polish where the wall ends:" lists every return, one line each (`• 64" top, left edge, at the top edge: 3"`). It does not count toward the 8 findings and is never cut: when the post is too long, findings are cut first.
 
 **Errors** (JSON `{"detail": "..."}`).
 

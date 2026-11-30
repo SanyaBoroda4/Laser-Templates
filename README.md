@@ -32,7 +32,7 @@ Claude then reads what code can't: the templater's notes, the job photos, and th
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. |
 | R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. |
 | R4 Installation gap | The cut line sits 1/16" inside the measured wall. |
-| R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". |
+| R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it, every time and in the chat post; a black stretch in that place is asked about. |
 | R6 Corners | No square corner, outside or inside, except where two walls meet. |
 
 The full rulebook, with the reasoning behind each rule and the open questions, is in [docs/RULEBOOK.md](docs/RULEBOOK.md). The service design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

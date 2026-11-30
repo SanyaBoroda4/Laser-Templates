@@ -40,6 +40,7 @@ Any other colour is reported as unknown.
 - **R3 Sinks:** whose sink it is, whether the lip size is given, the cabinet width, the stone overhang over the sink.
 - **R4 Installation gap:** the 1/16" gap between the wall line and the red edge. With no wall line the gap cannot be confirmed, and the templater is asked.
 - **R5 Polish:** where polish runs and where it stops, for information.
+- **R5 Polish where the wall ends (returns):** an edge that runs along a wall is red up to where the wall or panel ends; from there to the corner it is green (or yellow), usually round a small radius onto the front. The checker reports, every time, how much to polish there (a NOTE). Such a polished stretch is a return, whatever its length: it needs no cabinet line. A stretch in that place drawn black is asked about (a CHECK): it may be a return left uncoloured, especially when the other end of the same top has a polished return of the same length. A photo may show where the wall or panel really ends; an edge left red all the way although the photo shows the wall ending short is worth a question.
 - **R6 Corners:** square corners, with a picture of the top.
 
 Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.8, beta).
+Laser-Templates: countertop template checker (v0.9, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -13,6 +13,8 @@ Rules
       and how far the stone overhangs the sink whenever the drawing shows it.
   R4  Installation gap: red (CNC) edge must sit 1/16" inside the black wall line.
   R5  Polish map: where polish runs, where it stops, exact lengths.
+      Polish where the wall ends (returns): where a red edge turns green or yellow part-way, how much to polish,
+      to 1/16". A black stretch in that place is asked about. A return needs no cabinet line (R1), whatever its length.
   R6  Corners: no square corner, outside or inside. Every corner is listed with its radius.
       A corner between walls is fine square. Splash strips are plain rectangles and are not checked.
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about.
@@ -39,7 +41,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.8"            # keep in step with the first docstring line (a test checks it)
+VERSION = "0.9"            # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -500,16 +502,28 @@ def name_sides(piece):
             sd.name = (("bottom" if ny < 0 else "top") if abs(ny) >= abs(nx) else ("right" if nx > 0 else "left")) + " edge"
 
 
-def classify_sides(piece):
-    """Red: wall. Green/yellow: return (short polish return), side (exposed end of a run) or front.
+def continues_wall(sides, i):
+    """True when side i carries straight on from a red side, meeting it at one point (no corner between):
+    the edge runs along a wall, and the wall ends part-way along it."""
+    sd, n = sides[i], len(sides)
+    prev, nxt = sides[i - 1], sides[(i + 1) % n]
+    if prev is not sd and prev.color == "red" and dist(prev.p1, sd.p0) <= JOIN_TOL and angle_between(prev.end_dir, sd.start_dir) < 10:
+        return True
+    return nxt is not sd and nxt.color == "red" and dist(sd.p1, nxt.p0) <= JOIN_TOL and angle_between(sd.end_dir, nxt.start_dir) < 10
 
+
+def classify_sides(piece):
+    """Red: wall. Green/yellow: return (polish where the wall ends), side (exposed end of a run) or front.
+
+    A return is a polished side that carries straight on from a red side (shop rule, 2026-11-30: polished where the wall
+    or panel ends, whatever its length), or any polished stretch shorter than RETURN_MAX. It needs no cabinet line.
     An exposed side is the end of a run: it turns an OUTSIDE corner off a longer polished edge (the front), and its other
     end runs to a wall, or to another such corner on a peninsula. Every other polished edge is a front.
     piece.sides is in order around the outline, so neighbours in the list are neighbours on the stone."""
     ext = piece.poly.exterior
     sides, n = piece.sides, len(piece.sides)
     ccw = chain_ccw(piece.segs)
-    for sd in sides:
+    for i, sd in enumerate(sides):
         sd.sure = True
         if sd.color == "red":
             sd.role = "wall"
@@ -517,7 +531,7 @@ def classify_sides(piece):
         if sd.color not in POLISHED:
             sd.role = "unmarked"          # an outline piece with no finish colour (black)
             continue
-        if sd.chord < RETURN_MAX:
+        if sd.chord < RETURN_MAX or continues_wall(sides, i):
             sd.role = "return"
             continue
         # what lies behind this edge, square to it (used for walls and for the sink cabinet)
@@ -1439,9 +1453,132 @@ def polish_map(piece):
     return dict(runs=runs, totals=totals, stops=stops)
 
 
-def rule_polish(data, pieces, findings):
+RETURN_MATCH = 0.25        # in, a black return this close in depth to a polished one on the same top is probably the same
+WALL_END_MARK = 0.25       # in, a black line ending this close to where the wall ends marks it
+
+
+def polish_returns(piece, data):
+    """Polish where the wall ends (shop rule, 2026-11-30). On one straight edge of a top, the outline changes from red
+    to green or yellow part-way: from that point to the corner, and round it, the edge is polished. The same with black
+    in place of green (a black return): a black stretch that closes the outline, carries straight on from a red edge and
+    leads into a polished corner or edge; it may be a return left uncoloured.
+
+    One dict per return: piece, side, onto (the straight edge the polish wraps onto), color, straight (the polished,
+    or black, straight length), corner ({"radius": r}, "square", "black" or None), corner_r, depth (square distance from
+    where the wall ends to the line of `onto`, or None), red (length of the red side), wall_end_mark, point, black."""
+    if piece.kind != "top" or len(piece.segs) < 3:
+        return []
+    segs, n = piece.segs, len(piece.segs)
+    side_of = {s.handle: sd for sd in piece.sides for s in sd.segs}
+    bridged = {s.handle for path in data.get("bridged", []) for s in path}
+    ends = [q for s in data["segs"] if s.layer == OUTLINE_LAYER and s.color == "black" and s.kind == "LINE"
+            and s.handle not in bridged for q in (s.p0, s.p1)]
+
+    def straightish(s):           # a line, or a wall drawn as a very flat arc
+        return s.kind == "LINE" or (s.kind == "ARC" and s.r > CORNER_MAX_RADIUS)
+
+    def corner_arc(s):
+        return s.kind == "ARC" and s.r <= CORNER_MAX_RADIUS
+
+    out = []
+    for j, red in enumerate(segs):
+        if red.color != "red" or not straightish(red):
+            continue
+        for step in (1, -1):
+            def turn(a, b):       # degrees the edge turns from seg index a to the next one b, walking away from the wall
+                x, y = (a, b) if step == 1 else (b, a)
+                return angle_between(segs[x].tangent(True), segs[y].tangent(False))
+
+            def ahead(i):
+                return (i + step) % n
+
+            fi = ahead(j)
+            first = segs[fi]
+            black = first.color == "black" and first.handle in bridged
+            if not straightish(first) or not (first.color in POLISHED or black) or turn(j, fi) >= 10:
+                continue
+            pt = first.p0 if step == 1 else first.p1      # where the polish (or black) begins
+            stretch, prev, k = [], j, fi
+            while k != j and segs[k].color == first.color and straightish(segs[k]) and turn(prev, k) < 10:
+                stretch.append(segs[k])
+                prev, k = k, ahead(k)
+            nxt = segs[k]
+            corner, corner_r, oi, used = None, None, None, list(stretch)
+            if corner_arc(nxt) and nxt.color != "red":
+                corner_r = nxt.r
+                corner = "black" if nxt.color == "black" else {"radius": nxt.r}
+                used.append(nxt)
+                if straightish(segs[ahead(k)]) and segs[ahead(k)].color != "red":
+                    oi = ahead(k)
+            elif straightish(nxt) and nxt.color != "red" and turn(prev, k) >= 10:
+                corner, corner_r, oi = "square", 0.0, k
+            onto = segs[oi] if oi is not None else None
+            if black and (onto is None or onto.color not in POLISHED):
+                continue                       # black that does not lead into polish: not a return (R0 asks about it)
+            depth = None
+            if onto is not None:               # the line of the whole straight edge the polish wraps onto
+                last, o = oi, ahead(oi)
+                while o != j and segs[o].color == onto.color and straightish(segs[o]) and turn(last, o) < 10:
+                    last, o = o, ahead(o)
+                a, b = (onto.p0, segs[last].p1) if step == 1 else (onto.p1, segs[last].p0)
+                u = unit(sub(b, a))
+                depth = abs(dot(sub(pt, a), (-u[1], u[0])))
+            out.append(dict(piece=piece.label, side=side_of[red.handle].name, onto=side_of[onto.handle].name if onto else None,
+                            color=first.color, straight=sum(s.length for s in stretch), corner=corner, corner_r=corner_r, depth=depth,
+                            red=side_of[red.handle].length,
+                            wall_end_mark=any(dist(q, pt) <= WALL_END_MARK for q in ends),
+                            point=pt, black=black, match=None, match_depth=None, _handles={s.handle for s in used}, _piece=piece))
+    for b in (r for r in out if r["black"] and r["depth"] is not None):
+        near = [r for r in out if not r["black"] and r["depth"] is not None and abs(r["depth"] - b["depth"]) <= RETURN_MATCH]
+        if near:
+            m = min(near, key=lambda r: abs(r["depth"] - b["depth"]))
+            b["match"], b["match_depth"] = where_return(m), m["depth"]
+    return out
+
+
+def where_return(r):
+    return f"{r['side']}, at the {r['onto']}" if r["onto"] else r["side"]
+
+
+def return_line(r):
+    """One line of the 'polish where the wall ends' note (polished returns)."""
+    word = "polish" if r["color"] == "green" else "flat polish"
+    c = r["corner"]
+    if isinstance(c, dict) or c == "square":
+        made = f"{inch(r['straight'])} straight + {inch(c['radius'])} radius corner" if isinstance(c, dict) else f"{inch(r['straight'])} straight, square corner"
+        txt = f"{word} {inch(r['depth'])} ({r['depth']:.3f}), made of {made}."
+    elif c == "black":
+        txt = (f"{word} {inch(r['straight'])} ({r['straight']:.3f}) straight; the {inch(r['corner_r'])} radius corner after it is drawn black"
+               + (f", {inch(r['depth'])} ({r['depth']:.3f}) to the {r['onto']} if that corner is polished too" if r["depth"] is not None else "") + ".")
+    else:
+        txt = f"{word} {inch(r['straight'])} ({r['straight']:.3f}) straight, with red on both sides of it."
+    return (f"{where_return(r)[0].upper() + where_return(r)[1:]}: {txt} The wall (red) runs {inch(r['red'])} before that."
+            + (" A black line ends at that point, marking the wall end." if r["wall_end_mark"] else ""))
+
+
+def black_return_line(r):
+    c = r["corner"]
+    if c == "black":
+        what = f"{inch(r['straight'])} straight and the {inch(r['corner_r'])} radius corner after it are drawn black"
+    elif isinstance(c, dict):
+        what = f"{inch(r['straight'])} straight is drawn black (the {inch(c['radius'])} radius corner after it is polished)"
+    else:
+        what = f"{inch(r['straight'])} straight is drawn black, square corner"
+    return (f"{where_return(r)[0].upper() + where_return(r)[1:]}: {what}, carrying on from the red wall edge into the polished {r['onto']}. "
+            f"If it is polished: polish {inch(r['depth'])} ({r['depth']:.3f})."
+            + (f" Likely the same as the {r['match']}, which is polished {inch(r['match_depth'])} ({r['match_depth']:.3f})." if r["match"] else "")
+            + f" The wall (red) runs {inch(r['red'])} before it. Ask {TEMPLATER} whether it is polished.")
+
+
+def rule_polish(data, pieces, findings, returns=()):
     maps, job_total, cut_total = [], 0.0, 0.0
     for p in pieces:
+        mine = [r for r in returns if r["_piece"] is p]
+        if [r for r in mine if not r["black"]]:
+            findings.append(Finding("R5", "NOTE", p.label, "polish where the wall ends",
+                                    [return_line(r) for r in mine if not r["black"]]))
+        for r in (x for x in mine if x["black"]):
+            findings.append(Finding("R5", "CHECK", p.label, "part of an edge past the wall end is drawn black", [black_return_line(r)]))
         pm = polish_map(p)
         pm["piece"] = p
         maps.append(pm)
@@ -1457,14 +1594,6 @@ def rule_polish(data, pieces, findings):
             what = "eased and polished" if r["color"] == "green" else "flat polished"
             made = " + ".join(f"{inch(q['length'])} straight" if q["kind"] == "straight" else f"{inch(q['r'], 16)} radius corner" for q in r["parts"])
             lines.append(f"{r['color'].capitalize()} ({what}): {inch(r['length'])} = {r['length']:.2f} in, made of {made}.")
-        for st in pm["stops"]:
-            if st["mid_edge"]:
-                txt = (f"Polish stops part-way along an edge: it runs {inch(st['straight'], 32)} straight"
-                       + (f" past the {inch(st['radius'], 16)} radius corner" if st["radius"] else "")
-                       + (f", so it stops {inch(st['from_next_edge'], 32)} ({st['from_next_edge']:.3f}) back from the adjoining polished edge" if st["from_next_edge"] is not None else "")
-                       + f". The other {inch(st['unfinished_straight'])} of that edge is unfinished."
-                       + (f" {TEMPLATER_POSS} black mark sits exactly at the stop." if st["marked"] else " No mark drawn at the stop."))
-                lines.append(txt)
         if cuts:
             lines.append(f"Sink cut-out drawn on this top: {inch(cuts)} of polished cut line ({cuts:.2f} in), not counted in the edge total.")
         red = pm["totals"].get("red", 0.0)
@@ -1592,7 +1721,8 @@ def run(path, email_text=None):
     pieces, open_chains = build_pieces(data)
     dims = read_dims(data, pieces)
     name_pieces(pieces)
-    pre = outline_findings(data, pieces, open_chains)
+    returns = [r for p in pieces for r in polish_returns(p, data)]
+    pre = outline_findings(data, pieces, open_chains, returns)
     no_cab = job["type"] in NO_CABINET_JOBS
     rows = measure_overhangs(pieces)
     if no_cab:
@@ -1611,20 +1741,24 @@ def run(path, email_text=None):
         survey = rule_sinks(data, pieces, findings, job, email_text)
     gaps = measure_gaps(pieces)
     rule_gaps(pieces, gaps, findings)
-    polish = rule_polish(data, pieces, findings)
+    polish = rule_polish(data, pieces, findings, returns)
     corners = rule_corners(data, pieces, findings)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
-                walls=walls, survey=survey, gaps=gaps, polish=polish, corners=corners, findings=findings, fixes=fixes)
+                walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, corners=corners, findings=findings,
+                fixes=fixes)
 
 
-def outline_findings(data, pieces, open_chains):
+def outline_findings(data, pieces, open_chains, returns=()):
     out = []
     if not pieces:
         out.append(Finding("R0", "CRITICAL", "drawing", "no closed piece outline: the drawing cannot be checked", [
             f"The green/red/yellow lines form {len(open_chains)} open chain{'s' if len(open_chains) != 1 else ''} and no closed shape. "
             "Either pieces are drawn touching each other (T-joints), or the outline has gaps."]))
+    asked = set().union(*(r["_handles"] for r in returns if r["black"])) if returns else set()
     for path in data.get("bridged", []):
+        if any(s.handle in asked for s in path):
+            continue                                  # a black return: R5 asks about it, with the length to polish
         a, b = path[0].p0, path[-1].p1
         kinds = " + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
         out.append(Finding("R0", "CHECK", "drawing", "part of the outline has no finish colour (drawn black)", [
@@ -1683,6 +1817,18 @@ def report(res):
     P(f"POLISH - job total {res['polish']['total']:.2f} in = {feet(res['polish']['total'])} of edge"
       + (f", plus {res['polish']['cutouts']:.2f} in of sink cut-out" if res["polish"]["cutouts"] else ""))
     P("")
+    P("POLISH WHERE THE WALL ENDS   (depth = from the wall end to the edge the polish wraps onto)")
+    if not res["returns"]:
+        P("  none")
+    for r in res["returns"]:
+        c = r["corner"]
+        corner = (f"r{c['radius']:.3f}" if isinstance(c, dict) else "square corner" if c == "square"
+                  else f"r{r['corner_r']:.3f} drawn black" if c == "black" else "no corner")
+        depth = f"{r['depth']:.3f}" if r["depth"] is not None else "-"
+        P(f"  {r['piece']:14s} {where_return(r):34s} {'BLACK' if r['black'] else r['color']:6s} depth {depth:>7s} = "
+          f"{r['straight']:.3f} straight + {corner}; red {r['red']:.3f}; wall-end mark {'yes' if r['wall_end_mark'] else 'no'}"
+          + (f"; likely as the {r['match']}" if r["match"] else ""))
+    P("")
     P("CORNERS (splashes not checked)   where                             of the stone   edges            angle     radius     result")
     for c in res["corners"]:
         where = c["cutout"] if c["where"] == "cut-out" else f"({c['at'][0]:.2f}, {c['at'][1]:.2f})"
@@ -1722,8 +1868,34 @@ def to_dict(res):
         findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines])
                   for i, f in enumerate(fs, 1)],
         counts=counts,
+        polish_returns=[returns_json(r) for r in res["returns"]],
         report=report(res),
     )
+
+
+def returns_json(r):
+    """A return as plain data: lengths in inches to 1/1000, internal keys left out."""
+    def num(v):
+        return None if v is None else round(v, 3)
+    c = r["corner"]
+    return dict(piece=r["piece"], side=r["side"], onto=r["onto"], color=r["color"], straight=num(r["straight"]),
+                corner={"radius": num(c["radius"])} if isinstance(c, dict) else c, corner_r=num(r["corner_r"]),
+                depth=num(r["depth"]), red=num(r["red"]), wall_end_mark=r["wall_end_mark"],
+                point=[num(r["point"][0]), num(r["point"][1])], black=r["black"], match=r["match"],
+                match_depth=num(r["match_depth"]), short=return_short(r))
+
+
+def return_short(r):
+    """How much to polish, in a few words for the chat: '3"', 'drawn black, 1" if polished?' ..."""
+    if r["black"]:
+        txt = f"drawn black, {inch(r['depth'])} if polished?"
+    elif r["corner"] == "black":
+        txt = f"{inch(r['straight'])} straight, corner drawn black"
+    elif r["depth"] is not None:
+        txt = inch(r["depth"])
+    else:
+        txt = f"{inch(r['straight'])} straight"
+    return txt + (" (flat polish)" if r["color"] == "yellow" else "")
 
 
 def main(argv):

@@ -224,10 +224,12 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
             for name, path in dxfs:
                 res, err = check_dxf(path, email)
                 if err:
-                    files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[], report=None))
+                    files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
+                                      polish_returns=[], report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
-                                  findings=res["findings"], report=res["report"]))
+                                  findings=res["findings"], polish_returns=res.get("polish_returns", []),
+                                  report=res["report"]))
                 pictures += corner_pictures(name, path, res)
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0))
@@ -263,9 +265,19 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
     return notes.get(f"D{i}-{x.get('id')}") if notes else None
 
 
+class _Keep(str):
+    """A line of the post that stays when the post is cut to length: drawing names and 'polish where the wall ends'."""
+
+
+def _return_line(r: dict) -> str:
+    where = f"{r['side']}, at the {r['onto']}" if r.get("onto") else r["side"]
+    return _e(_short(f"• {r['piece']}, {where}: {r['short']}", 200))
+
+
 def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) -> list[str]:
     """The drawings, findings and AI blocks. The higher the level, the less is shown: 1 drops the AI photo notes,
-    2 also the AI reading of the note, 3 lists only the first findings across the whole message."""
+    2 also the AI reading of the note, 3 lists only the first findings across the whole message. The polish-where-
+    the-wall-ends block is always shown and does not count as findings."""
     body = []
     if not files:
         body.append("No DXF drawing in this email, so nothing was checked.")
@@ -274,12 +286,15 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
     for i, f in enumerate(files, 1):
         title = f"<b>{_e(_short(f['name'], 150))}</b>"
         if not f["ok"]:
-            body.append(f"{title}: not checked, {_e(_short(f['error'], 200))}")
+            body.append(_Keep(f"{title}: not checked, {_e(_short(f['error'], 200))}"))
             continue
         c = f["counts"]
         lowered = sum(1 for x in f["findings"] if _lowered(_note(notes, i, x)))
-        body.append(f"{title}: " + ", ".join(_plural(c.get(s, 0), s.lower()) for s in LISTED)
-                    + (f" (AI lowered {lowered})" if lowered else ""))
+        body.append(_Keep(f"{title}: " + ", ".join(_plural(c.get(s, 0), s.lower()) for s in LISTED)
+                          + (f" (AI lowered {lowered})" if lowered else "")))
+        if f.get("polish_returns"):
+            body.append(_Keep("<b>Polish where the wall ends:</b>"))
+            body += [_Keep(_return_line(r)) for r in f["polish_returns"]]
         listed = [x for x in f["findings"] if x["severity"] in LISTED]      # already CRITICAL, WARNING, CHECK
         cap = TELEGRAM_FINDINGS if budget is None else max(0, min(TELEGRAM_FINDINGS, budget - shown))
         for x in listed[:cap]:
@@ -324,15 +339,23 @@ def telegram_html(subject: str | None, files: list[dict], review: dict | None = 
         msg = "\n".join(head + body + tail)
         if len(msg) <= TELEGRAM_MAX:
             return msg
-    # still too long: whole lines only, so a tag or an escape is never cut in half; the questions stay
+    # still too long: whole lines only, so a tag or an escape is never cut in half. The questions, the drawing names
+    # and the polish-where-the-wall-ends lines stay; findings and notes go from the end of the first cut on.
     room = TELEGRAM_MAX - len("\n".join(head + tail)) - len(CUT_LINE) - 2
-    out, used = [], 0
+    used = sum(len(line) + 1 for line in body if isinstance(line, _Keep))
+    protect = used <= room
+    if not protect:
+        used = 0
+    out, cut = [], False
     for line in body:
-        if used + len(line) + 1 > room:
+        if protect and isinstance(line, _Keep):
+            out.append(line)
+        elif not cut and used + len(line) + 1 <= room:
+            out.append(line)
+            used += len(line) + 1
+        elif not cut:
             out.append(CUT_LINE)
-            break
-        out.append(line)
-        used += len(line) + 1
+            cut = True
     return "\n".join(head + out + tail)
 
 

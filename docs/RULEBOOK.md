@@ -68,7 +68,7 @@ Any other color on a piece or cutout is reported as unknown.
 
 **Cabinet line or mark:** a black line inside a top counts as a cabinet line when it is at least 3" long, even if both its ends touch the outline. A shorter black line touching the outline is a mark.
 
-**Front or exposed side:** an exposed side is the end of a run. It turns an outside corner off a longer polished edge (the front), and its other end runs to a wall. On a peninsula the end turns an outside corner at both ends. Every other green edge is a front, including the front of each leg of an L. A green stretch shorter than 2" is a polish return and is not checked for overhang.
+**Front or exposed side:** an exposed side is the end of a run. It turns an outside corner off a longer polished edge (the front), and its other end runs to a wall. On a peninsula the end turns an outside corner at both ends. Every other green edge is a front, including the front of each leg of an L. A green stretch shorter than 2" is a polish return and is not checked for overhang; so is a polished stretch of any length that carries straight on from a red edge (R5a, 2026-11-30).
 
 **Where the agent asks instead of warning:**
 
@@ -209,8 +209,7 @@ Any other color on a piece or cutout is reported as unknown.
 **What the agent reports for every piece:**
 
 - Each polished run in order around the piece: straight lengths and corner radii.
-- Every polish stop. A stop part-way along an edge is called out with its exact position: how far the polish runs past the corner, how far the stop is from the adjoining polished edge, and how much of that edge is left unfinished.
-- Whether the templater's black mark sits at the stop.
+- Every polish stop. A stop part-way along an edge, where the wall ends, is reported under R5a below.
 - Total polished length per piece and for the job, in inches and feet. Polished sink cut lines are listed separately.
 
 **Reference case:** *Job C – perimeter*, templated 2026-11-05. One L-shaped top, 48" × 138 9/16".
@@ -218,6 +217,46 @@ Any other color on a piece or cutout is reported as unknown.
 - Polished run, 161.26" (13.44 ft): 1/4" straight, 1/4" radius corner, 21 3/4" front of the short leg, 1/2" radius inside corner, 112 1/8" front of the long leg, 1/2" radius corner, 25 3/16" exposed end.
 - Polish stop on the left end: polish wraps the 1/4" radius corner and runs 1/4" up the end, so it stops 1/2" (0.501") from the front edge. The other 24 15/16" of that end is unfinished. The templater's black mark is exactly at the stop.
 - Unfinished: back wall 48", right wall 138 9/16", left end 24 15/16".
+
+### R5a — Polish where the wall ends (returns)
+
+**Shop rule (2026-11-30):** very often the overhang must be polished where the wall or panel ends. The agent must always notice it and say, in inches to the 1/16", how much needs polishing. Where a red line turns green, the edge becomes exposed and needs polish.
+
+**How the templater draws it.**
+
+- An edge that runs along a wall or panel is red up to the point where the wall ends. From there to the corner it is green, or yellow, usually round a 1/4" radius corner onto the front.
+- At that point the black wall line usually turns away from the edge, or the cabinet line runs out to it, or a short black tick is drawn outside.
+
+**What the agent reports, every time and in the chat post.** One line for each place where red turns green or yellow part-way along one straight edge (a return):
+
+- which top, and which end
+- how much to polish, to the nearest 1/16", with the exact decimal: measured from the edge the polish wraps onto, back to where the wall ends
+- what that is made of: the straight part and the radius corner (or a square corner)
+- whether the corner after it is drawn black
+- whether a black line ends at that point (within 1/4"), marking the wall end
+
+A wall drawn as a very flat arc counts as straight; the red and the polished part must meet at one point and run within 10° of each other.
+
+**R1 change.** A polished stretch that carries on from a red edge is a return, not an exposed side, however long it is. It needs no cabinet line. Before this rule, a bar top on a knee wall with two 2 3/4" returns got a false critical, "overhang not added".
+
+**Also asked (CHECK).** A stretch drawn black that carries on from a red edge into a polished corner or edge may be a return the templater forgot to colour. The agent gives the length it would be if polished. When the same top has a polished return of about the same length (within 1/4"), the agent names it as the likely match. That black stretch is asked about once, here, not again under R0.
+
+**Reference cases** (values checked against the drawings' coordinates):
+
+| Top | Return | Polish | Made of |
+|---|---|---|---|
+| Bar top on a knee wall | one end, back side | 3" (3.000) | 2 3/4" + 1/4" radius |
+| | other end, back side | 3" (3.000) | 2 3/4" + 1/4" radius |
+| | other end, front side | 1" (1.026) | 3/4" + 1/4" radius |
+| | first end, front side | drawn black: 1" (0.971) if polished | 3/4" + 1/4" radius, both black → ask; likely as the other end |
+| Drybar | one end at the front | 1 1/2" (1.483) | 1 1/4" + 1/4" radius |
+| Vanity-size top | one end at the front | 1 1/2" (1.500) | 1 1/4" + 1/4" radius |
+| L-shaped kitchen run | end at the front | 1/2" (0.501) | 1/4" + 1/4" radius; the templater's mark at the stop |
+| Kitchen bar top | one end, both sides | 7 1/4" (7.274) and 1 1/2" (1.500) | 6 3/4" + 1/2" radius; 1 1/4" + 1/4" radius |
+| | other end, both sides | 7 1/8" (7.105) and 1 3/16" (1.196) straight | the corners after them are drawn black → ask |
+| Kitchen top | one end of a back wall | drawn black: 2 11/16" if polished | a black line carrying on from the red wall into the polished front |
+
+**Not detected.** An edge left red all the way although the wall ends before the front. The drawing alone does not show it reliably, because the black wall line is often partial. The AI review may raise it from the photos.
 
 ### R6 — Corners: no square corner, outside or inside
 

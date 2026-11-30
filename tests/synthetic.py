@@ -82,6 +82,54 @@ def square_corners(folder, name="demo - kitchen square corners"):
     return _save(d, folder, name)
 
 
+def vanity_return(folder, square=False, color=None, name="demo - vanity return"):
+    """48" x 22" vanity, wall at the back and on the left. The left end is red down to 1 1/2" from the front, then
+    polished (a return): 1 1/4" straight + a 1/4" radius onto the front, or 1 1/2" meeting the front at a point (square).
+    color: the return's colour (green unless given, e.g. Y for yellow). Cabinet line 3/4" inside front and right end."""
+    d, m = _doc()
+    L, D, r, ret = 48.0, 22.0, 0.25, 1.5
+    pol = color or G
+    m.add_line((0, D), (0, ret), dxfattribs=R)                                          # left wall, red
+    if square:
+        m.add_line((0, ret), (0, 0), dxfattribs=pol)                                    # the return, square onto the front
+        m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    else:
+        m.add_line((0, ret), (0, r), dxfattribs=pol)                                    # the return: 1 1/4" straight
+        m.add_arc((r, r), r, 180, 270, dxfattribs=pol)                                  # + 1/4" radius onto the front
+        m.add_line((r, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)                                      # front-right corner
+    m.add_line((L, r), (L, D), dxfattribs=G)                                            # right end, exposed
+    m.add_line((L, D), (0, D), dxfattribs=R)                                            # back wall
+    m.add_line((1.0, 0.75), (L - 0.75, 0.75), dxfattribs=K)                             # cabinet lines
+    m.add_line((L - 0.75, 0.75), (L - 0.75, D), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def bar_knee_wall(folder, name="demo - bar"):
+    """60" x 12" bar top on a knee wall: polished front and back, both ends red in the middle (a wall or panel there).
+    Left end: black 3/4" straight + black 1/4" radius at the bottom (a return left uncoloured), red, then 2 3/4" + 1/4"
+    radius polished at the top. Right end: 2 3/4" + 1/4" radius at the top, red, 3/4" + 1/4" radius at the bottom.
+    A short black tick marks where the wall ends at the top right. Cabinet (knee wall) lines 3/4" inside both long edges."""
+    d, m = _doc()
+    L, D, r = 60.0, 12.0, 0.25
+    m.add_arc((r, r), r, 180, 270, dxfattribs=K)                                        # bottom-left corner, black
+    m.add_line((0, r), (0, 1.0), dxfattribs=K)                                          # black 3/4" carrying on the wall
+    m.add_line((0, 1.0), (0, 9.0), dxfattribs=R)                                        # left wall
+    m.add_line((0, 9.0), (0, D - r), dxfattribs=G)                                      # return 2 3/4"
+    m.add_arc((r, D - r), r, 90, 180, dxfattribs=G)
+    m.add_line((r, D), (L - r, D), dxfattribs=G)                                        # back (top of the sheet)
+    m.add_arc((L - r, D - r), r, 0, 90, dxfattribs=G)
+    m.add_line((L, D - r), (L, 9.0), dxfattribs=G)                                      # return 2 3/4"
+    m.add_line((L, 9.0), (L, 1.0), dxfattribs=R)                                        # right wall
+    m.add_line((L, 1.0), (L, r), dxfattribs=G)                                          # return 3/4"
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L - r, 0), (r, 0), dxfattribs=G)                                        # front
+    m.add_line((L, 9.0), (L + 0.5, 9.0), dxfattribs=K)                                  # tick where the wall ends
+    m.add_line((2.0, 0.75), (L - 2.0, 0.75), dxfattribs=K)                              # knee wall lines
+    m.add_line((2.0, D - 0.75), (L - 2.0, D - 0.75), dxfattribs=K)
+    return _save(d, folder, name)
+
+
 def open_outline(folder, name="demo - vanity open"):
     """A vanity whose outline has a 1" gap in the back wall: nothing closes, so nothing can be checked."""
     d, m = _doc()

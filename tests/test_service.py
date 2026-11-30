@@ -209,6 +209,38 @@ def test_telegram_message_stays_short_and_lists_the_worst_first():
     assert svc.CUT_LINE in many and many.endswith("<i>Beta: checked by code only.</i>")
 
 
+def test_polish_where_the_wall_ends_is_in_the_post(client, tmp_path):
+    body = post(client, upload(synthetic.bar_knee_wall(str(tmp_path)))).json()
+    f = body["files"][0]
+    assert [r["short"] for r in f["polish_returns"]] == ['3"', 'drawn black, 1" if polished?', '1"', '3"']
+    lines = body["telegram_html"].splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.startswith(f"<b>{os.path.basename(f['name'])}</b>:"))
+    assert lines[i + 1] == "<b>Polish where the wall ends:</b>"
+    assert lines[i + 2:i + 6] == ['• 60" top, left edge, at the top edge: 3"',
+                                  '• 60" top, left edge, at the bottom edge: drawn black, 1" if polished?',
+                                  '• 60" top, right edge, at the bottom edge: 1"',
+                                  '• 60" top, right edge, at the top edge: 3"']
+    assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
+    assert "POLISH WHERE THE WALL ENDS" in body["report_txt"]
+    plain = post(client, upload(synthetic.vanity(str(tmp_path)))).json()
+    assert plain["files"][0]["polish_returns"] == [] and "Polish where the wall ends" not in plain["telegram_html"]
+
+
+def test_polish_lines_stay_when_the_post_is_cut(tmp_path):
+    rets = [dict(piece='60" top', side="left edge", onto="top <edge>", short='3" & more', black=False) for _ in range(6)]
+    findings = [dict(id=f"F{k}", rule="R2", severity="WARNING", piece="top", title="w" * 240) for k in range(30)]
+    files = [dict(name=f"demo {n} - bar_Exploded View.dxf", ok=True, error=None, counts={"WARNING": 30}, findings=findings,
+                  polish_returns=rets) for n in range(4)]
+    msg = svc.telegram_html("subject", files)
+    assert len(msg) <= 3500 and svc.CUT_LINE in msg                                # even 8 findings do not fit: cut
+    lines = msg.splitlines()
+    assert lines.count("<b>Polish where the wall ends:</b>") == 4
+    assert lines.count('• 60" top, left edge, at the top &lt;edge&gt;: 3" &amp; more') == 24
+    assert sum(1 for ln in lines if ln.endswith("30 warnings, 0 checks")) == 4      # every drawing is still named
+    assert 0 < sum(1 for ln in lines if ln.startswith("• [R2 WARNING]")) < 8
+    assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}
+
+
 # ---------------------------------------------------------------------------- /check-json
 def as_json_files(*paths_or_pairs):
     return [dict(name=name, content_base64=base64.b64encode(data).decode("ascii"))

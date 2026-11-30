@@ -88,6 +88,81 @@ def test_open_outline_is_reported_not_crashed(tmp_path):
     assert any("no closed piece outline" in f.title for f in crit), titles(crit)
 
 
+# ---------------------------------------------------------------------------- R5: polish where the wall ends
+def returns(path):
+    return [r for r in tc.run(path)["returns"]]
+
+
+def test_vanity_return_is_measured_and_needs_no_cabinet_line(tmp_path):
+    path = synthetic.vanity_return(str(tmp_path))
+    res = tc.run(path)
+    (r,) = res["returns"]
+    assert (r["side"], r["onto"], r["color"], r["black"]) == ("left end", "front", "green", False)
+    assert r["depth"] == pytest.approx(1.5, abs=0.01)
+    assert r["straight"] == pytest.approx(1.25, abs=0.001) and r["corner"] == {"radius": pytest.approx(0.25)}
+    assert r["red"] == pytest.approx(20.5, abs=0.001) and not r["wall_end_mark"]
+    assert not any(row["side"].name == "left end" for row in res["rows"])            # R1 does not look at it
+    assert not [f for f in res["findings"] if f.rule == "R1" and "left end" in (f.title + " ".join(f.lines)).lower()]
+    (note,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "NOTE"]
+    assert note.title == "polish where the wall ends"
+    assert note.lines == ['Left end, at the front: polish 1 1/2" (1.500), made of 1 1/4" straight + 1/4" radius corner. '
+                          'The wall (red) runs 20 1/2" before that.']
+    info = [f for f in res["findings"] if f.rule == "R5" and f.severity == "INFO"][0]
+    assert not any("part-way" in ln for ln in info.lines)                           # the old wording is gone
+
+
+def test_bar_on_a_knee_wall(tmp_path):
+    """Returns of 3, 3 and 1, a black return of about 1 matched to the right end, and no false 'overhang not added'."""
+    path = synthetic.bar_knee_wall(str(tmp_path))
+    res = tc.run(path)
+    polished = sorted((r for r in res["returns"] if not r["black"]), key=lambda r: (r["side"], r["onto"]))
+    assert [(r["side"], r["onto"], round(r["depth"], 3)) for r in polished] == [
+        ("left edge", "top edge", 3.0), ("right edge", "bottom edge", 1.0), ("right edge", "top edge", 3.0)]
+    assert [r["wall_end_mark"] for r in polished] == [False, False, True]          # the tick at the top right
+    (black,) = [r for r in res["returns"] if r["black"]]
+    assert black["depth"] == pytest.approx(1.0, abs=0.01) and black["corner"] == "black"
+    assert black["match"] == "right edge, at the bottom edge"
+    assert not [f for f in res["findings"] if f.severity == "CRITICAL"]
+    (check,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "CHECK"]
+    assert check.title == "part of an edge past the wall end is drawn black"
+    assert 'If it is polished: polish 1" (1.000).' in check.lines[0]
+    assert 'Likely the same as the right edge, at the bottom edge, which is polished 1" (1.000).' in check.lines[0]
+    assert not [f for f in res["findings"] if f.rule == "R0"]                       # asked once, under R5, not twice
+    roles = {(s.name, round(s.chord, 2)): s.role for p in res["pieces"] for s in p.sides if s.color == "green"}
+    assert roles[("left edge", 2.75)] == roles[("right edge", 2.75)] == "return"
+
+
+def test_square_return(tmp_path):
+    res = tc.run(synthetic.vanity_return(str(tmp_path), square=True))
+    (r,) = res["returns"]
+    assert r["corner"] == "square" and r["depth"] == pytest.approx(r["straight"]) == pytest.approx(1.5)
+    assert any(f.title == "square outside corner, no radius" for f in res["findings"] if f.rule == "R6")
+
+
+def test_yellow_return_is_flat_polish(tmp_path):
+    res = tc.run(synthetic.vanity_return(str(tmp_path), color=synthetic.Y))
+    (r,) = res["returns"]
+    assert r["color"] == "yellow"
+    (note,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "NOTE"]
+    assert note.lines[0].startswith('Left end, at the front: flat polish 1 1/2" (1.500)')
+    assert tc.to_dict(res)["polish_returns"][0]["short"] == '1 1/2" (flat polish)'
+
+
+def test_returns_in_the_json_and_the_text_report(tmp_path):
+    res = tc.run(synthetic.bar_knee_wall(str(tmp_path)))
+    data = tc.to_dict(res)
+    assert len(data["polish_returns"]) == 4
+    one = data["polish_returns"][0]
+    assert set(one) == {"piece", "side", "onto", "color", "straight", "corner", "corner_r", "depth", "red", "wall_end_mark",
+                        "point", "black", "match", "match_depth", "short"}
+    assert __import__("json").dumps(data)                                           # plain data only
+    section = data["report"].split("POLISH WHERE THE WALL ENDS", 1)[1].split("\n\n", 1)[0]
+    assert section.count("\n  ") == 4 and "BLACK" in section and "likely as the right edge, at the bottom edge" in section
+    plain = tc.to_dict(tc.run(synthetic.vanity(str(tmp_path))))
+    assert plain["polish_returns"] == []
+    assert "POLISH WHERE THE WALL ENDS" in plain["report"] and plain["report"].split("POLISH WHERE THE WALL ENDS", 1)[1].split("\n")[1] == "  none"
+
+
 @pytest.mark.parametrize("name,kind", [
     ("jane doe - master", "vanity"), ("jane doe - drybar", "bar"), ("jane doe - perimeter", "kitchen"),
     ("jane doe - hearth", "fireplace"), ("jane doe - mud room", None),
