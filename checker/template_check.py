@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.9, beta).
+Laser-Templates: countertop template checker (v0.10, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
 Rules
   R1  Overhang on exposed (green) edges: cabinet line must be there, at the standard distance.
       Kitchen: 1 1/2" on a front (more is fine), at most 1" on an exposed side.
+      Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
+      No area name in the file name: kitchen guessed from a sink cabinet and 24-27" deep wall tops, else asked once.
   R2  Uneven wall on unfinished (red) edges: out of square / not straight / bump.
   R3  Whose sink: empty sink cabinet box = EMG sink; library cut-out = EMG sink (vanities);
       a cut-out templated on site = customer's sink -> lip size needed. Box width reported every time,
@@ -41,7 +43,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.9"            # keep in step with the first docstring line (a test checks it)
+VERSION = "0.10"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -165,7 +167,7 @@ def job_from_filename(path):
     for k, words in JOB_WORDS.items():
         if any(re.search(rf"\b{w}", area.lower()) for w in words):
             kind = k
-    return dict(name=name, customer=customer.strip(), area=area.strip(), type=kind)
+    return dict(name=name, customer=customer.strip(), area=area.strip(), type=kind, guessed=False)
 
 
 # ----------------------------------------------------------------------------
@@ -803,39 +805,126 @@ def measure_overhangs(pieces):
     return rows
 
 
+SEATING_MIN = 6.0          # in, an island side overhanging this much is a seating side
+NOT_PARALLEL = 0.125       # in, an island side whose overhang varies more than this: the cabinet line is not parallel
+KITCHEN_DEPTH = (24.0, 27.0)   # in, tops against a wall this deep, with a sink cabinet: a kitchen when the file has no area name
+
+
+def is_island(piece):
+    """An island: a top that touches no wall (no red edge), with cabinet lines drawn inside."""
+    return piece.kind == "top" and bool(piece.cabinet_lines) and not any(s.color == "red" for s in piece.sides)
+
+
+def sheet_side(sd):
+    """'left' / 'right' / 'top' / 'bottom', as drawn on the sheet: an island has no fixed front."""
+    nx, ny = sd.normal
+    return ("bottom" if ny < 0 else "top") if abs(ny) >= abs(nx) else ("right" if nx > 0 else "left")
+
+
+def overhang_text(lo, hi):
+    """'27" (26.953–27.047)', '13/16" (0.835)', or a range when the cabinet line is not parallel: '1"–1 13/16" (1.000–1.787)'."""
+    if hi - lo > NOT_PARALLEL:
+        return f"{inch(lo)}–{inch(hi)} ({lo:.3f}–{hi:.3f})"
+    dec = f"{lo:.3f}" if f"{lo:.3f}" == f"{hi:.3f}" else f"{lo:.3f}–{hi:.3f}"
+    return f"{inch((lo + hi) / 2)} ({dec})"
+
+
+def island_overhangs(pieces, rows):
+    """Island overhang (shop rule, 2026-11-30): for every island, the overhang on each polished side, from the edge to
+    the cabinet line inside. Reported, not judged: islands are not held to the kitchen front or exposed-side standards."""
+    out = []
+    for p in pieces:
+        if not is_island(p):
+            continue
+        sides = []
+        for r in (x for x in rows if x["piece"] is p):
+            sd = r["side"]
+            name = sheet_side(sd)
+            if r["cab"] is None or r["cab_cover"] < 0.5:
+                sides.append(dict(side=name, length=sd.length, min=None, max=None, seating=False, parallel=None,
+                                  short=f"{name}: no cabinet line"))
+                continue
+            lo, hi = r["cab"][1], r["cab"][2]
+            parallel = hi - lo <= NOT_PARALLEL
+            seating = (lo + hi) / 2 >= SEATING_MIN
+            value = inch((lo + hi) / 2) if parallel else f"{inch(lo)}–{inch(hi)}"
+            sides.append(dict(side=name, length=sd.length, min=lo, max=hi, seating=seating, parallel=parallel,
+                              short=f"{name} {value}" + (" (seating)" if seating else "")
+                              + ("" if parallel else " (cabinet line not parallel)")))
+        out.append(dict(piece=p.label, sides=sides, _piece=p))
+    return out
+
+
+def island_lines(isl):
+    lines = []
+    for s in isl["sides"]:
+        head = f"{s['side'].capitalize()} side ({inch(s['length'])})"
+        if s["min"] is None:
+            lines.append(f"{head}: no cabinet line inside it (overhang not added, above).")
+            continue
+        lines.append(f"{head}: {overhang_text(s['min'], s['max'])}"
+                     + (", seating side" if s["seating"] else "")
+                     + ("; the cabinet line is not parallel to this edge" if not s["parallel"] else "") + ".")
+    return lines
+
+
+def guess_job_type(job, pieces):
+    """No area name in the file name: a kitchen when the job has a sink cabinet and its tops against a wall are
+    kitchen depth (KITCHEN_DEPTH), measured from each front edge to the wall behind it. Otherwise left unknown."""
+    if job["area"] or job["type"]:
+        return
+    walled = [p for p in pieces if p.kind == "top" and not is_island(p) and any(s.color == "red" for s in p.sides)]
+    depths = [sd.depth_behind for p in walled for sd in p.sides
+              if sd.role == "front" and sd.behind is not None and sd.behind.color == "red" and sd.depth_behind]
+    sink = any(p.sink_cabinets for p in pieces if p.kind == "top")
+    if sink and depths and all(KITCHEN_DEPTH[0] <= d <= KITCHEN_DEPTH[1] for d in depths):
+        job.update(type="kitchen", guessed=True, depths=(min(depths), max(depths)))
+
+
 def rule_overhang(pieces, rows, job):
     findings, fixes = [], []
     std = STD_OVERHANG.get(job["type"])
     kitchen = job["type"] == "kitchen"
+    once = not job["area"]                     # no area name: one question per file, not one per edge
+    unknown = []
     good = [r for r in rows if r["cab"] and r["cab_cover"] >= 0.5]
-    seen = sorted(r["cab"][0] for r in good)
+    seen = sorted(r["cab"][0] for r in good if not is_island(r["piece"]))
     by_piece = {}
     for r in rows:
         by_piece.setdefault(id(r["piece"]), []).append(r)
+    if job.get("guessed"):
+        lo, hi = job["depths"]
+        findings.append(Finding("R1", "NOTE", "job", "job type guessed: kitchen (no area name in the file name)", [
+            f"The job has a sink cabinet, and its tops against a wall are {inch(lo)}" + (f"–{inch(hi)}" if inch(hi) != inch(lo) else "")
+            + f" deep ({lo:.3f}" + (f"–{hi:.3f}" if f"{hi:.3f}" != f"{lo:.3f}" else "") + "), kitchen depth. Kitchen overhang standards are applied."]))
 
     for rs in by_piece.values():
         p = rs[0]["piece"]
         missing = [r for r in rs if r not in good]
         ok_lines = []
-        for r in (x for x in rs if x in good):
+        if is_island(p):
+            for r in rs:
+                if r in good:
+                    r["verdict"] = "island"
+            isl = next(i for i in island_overhangs([p], rs))
+            findings.append(Finding("R1", "NOTE", p.label, "island overhang", island_lines(isl)))
+        for r in (x for x in rs if x in good and not is_island(p)):
             oh, sd = r["cab"][0], r["side"]
             what = "front" if r["role"] == "front" else "exposed side"
             where = f"{side_tag(sd).capitalize()}, {what}"
             r["verdict"] = "ok"
             if std is None:
                 r["verdict"] = "type unknown"
+                if once:
+                    unknown.append(f"{p.label}, {side_tag(sd)}, {what}: {inch(oh)} ({r['cab'][1]:.3f}-{r['cab'][2]:.3f}) past the cabinet line.")
+                    continue
                 findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}, job type not known", [
                     f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line.",
                     f"Area name '{job['area']}' is not classed as vanity, bar or kitchen."]))
             elif kitchen and r["role"] == "side":
                 # shop rule: on a kitchen the exposed side is less than the front; anything bigger than 1" is flagged
                 if round32(oh) > KITCHEN_SIDE_MAX:
-                    if not any(x.color == "red" for x in p.sides):
-                        r["verdict"] = "island end?"
-                        findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)} on a top with no wall edge (island?)", [
-                            f"{where}: more than the {inch(KITCHEN_SIDE_MAX)} limit for a kitchen's exposed side. "
-                            "This top touches no wall, and the limit has not been confirmed for islands."]))
-                    elif not sd.sure and oh >= std - OVERHANG_TOL:
+                    if not sd.sure and oh >= std - OVERHANG_TOL:
                         r["verdict"] = "front or side?"
                         findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
                             f"{where}: right for a front, more than {inch(KITCHEN_SIDE_MAX)} for an exposed side. "
@@ -885,6 +974,10 @@ def rule_overhang(pieces, rows, job):
                          + f"  ({inch(add)} {job['type'] or 'job'} overhang added per missing edge)")
             fixes.append(fx)
         findings.append(Finding("R1", "CRITICAL", p.label, "overhang not added", lines))
+    if unknown:
+        findings.append(Finding("R1", "CHECK", "job", "job type not known: overhang standards not checked", unknown + [
+            "The file name has no area name, and the agent could not tell the job type (a kitchen needs a sink cabinet "
+            f"and tops {inch(KITCHEN_DEPTH[0])}–{inch(KITCHEN_DEPTH[1])} deep against a wall). What job is it?"]))
     return findings, fixes
 
 
@@ -1724,7 +1817,9 @@ def run(path, email_text=None):
     returns = [r for p in pieces for r in polish_returns(p, data)]
     pre = outline_findings(data, pieces, open_chains, returns)
     no_cab = job["type"] in NO_CABINET_JOBS
+    guess_job_type(job, pieces)
     rows = measure_overhangs(pieces)
+    islands = island_overhangs(pieces, rows)
     if no_cab:
         findings, fixes = [Finding("R1", "INFO", "job", f"overhang not checked: a {job['type']} job has no cabinets", [])], []
     else:
@@ -1745,7 +1840,7 @@ def run(path, email_text=None):
     corners = rule_corners(data, pieces, findings)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
-                walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, corners=corners, findings=findings,
+                walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes)
 
 
@@ -1774,7 +1869,7 @@ def report(res):
     d, job = res["data"], res["job"]
     out = []
     P = out.append
-    P(f"JOB  {job['name']}   (customer: {job['customer']}, area: {job['area']}, type: {job['type'] or 'NOT KNOWN'})")
+    P(f"JOB  {job['name']}   (customer: {job['customer']}, area: {job['area']}, type: {(job['type'] + (' (guessed)' if job.get('guessed') else '')) if job['type'] else 'NOT KNOWN'})")
     ok = [x for x in res["dims"] if x.measured is not None and abs(round(x.measured * 16) / 16 - x.value) < 1e-6]
     P(f"  units: {'declared' if d['insunits'] else 'not declared in file'}; {len(ok)}/{len(res['dims'])} labels match the geometry in inches")
     unknown = sorted({s.color for s in d["segs"] if s.layer not in ANNOTATION_LAYERS and s.color.startswith('colour#')})
@@ -1794,6 +1889,17 @@ def report(res):
     for r in res["rows"]:
         cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
         P(f"  {r['piece'].label:14s} {side_tag(r['side']):26s} {r['role']:6s} {cab}")
+    P("")
+    P("ISLAND OVERHANG   (from the edge to the cabinet line inside; islands are not held to the kitchen standards)")
+    if not res["islands"]:
+        P("  none")
+    for isl in res["islands"]:
+        for sd in isl["sides"]:
+            if sd["min"] is None:
+                P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} NO CABINET LINE")
+                continue
+            P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} {sd['min']:7.3f}-{sd['max']:.3f}"
+              + ("   seating side" if sd["seating"] else "") + ("   cabinet line not parallel" if not sd["parallel"] else ""))
     P("")
     P("RED EDGES - walls                                   length   out of square   straight-cut gap   bump in 6 in   result")
     for w in res["walls"]:
@@ -1863,12 +1969,14 @@ def to_dict(res):
     job = res["job"]
     return dict(
         version=VERSION,
-        job={k: job[k] for k in ("name", "customer", "area", "type")},
+        job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed"))),
         pieces=[dict(label=p.label, kind=p.kind) for p in res["pieces"]],
         findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines])
                   for i, f in enumerate(fs, 1)],
         counts=counts,
         polish_returns=[returns_json(r) for r in res["returns"]],
+        islands=[dict(piece=i["piece"], sides=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.items()}
+                                               for s in i["sides"]]) for i in res["islands"]],
         report=report(res),
     )
 
@@ -1910,6 +2018,8 @@ def main(argv):
         with open(args[1], encoding="utf-8", errors="replace") as fh:
             email = fh.read()
     res = run(args[0], email)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")   # the report is UTF-8 everywhere (-I ignores PYTHONIOENCODING)
     print(json.dumps(to_dict(res), indent=1) if as_json else report(res))
     return 0
 

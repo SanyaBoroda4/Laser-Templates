@@ -28,7 +28,7 @@ Claude then reads what code can't: the templater's notes, the job photos, and th
 | Rule | What it checks |
 |---|---|
 | R0 Drawing | Every piece outline closes. Pieces with no finish colour, and colours outside the legend, are asked about. |
-| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard: 3/4" vanities and bars, 1 1/2" kitchen fronts, at most 1" on a kitchen's exposed end. A polished edge with no cabinet line means the overhang was never added. |
+| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard: 3/4" vanities and bars, 1 1/2" kitchen fronts, at most 1" on a kitchen's exposed end. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled. |
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. |
 | R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. |
 | R4 Installation gap | The cut line sits 1/16" inside the measured wall. |

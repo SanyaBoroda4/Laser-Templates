@@ -103,6 +103,36 @@ Any other color on a piece or cutout is reported as unknown.
 - Job C with the cabinet line behind the exposed end moved to 1 1/2": warning.
 - A 30" run with an exposed end, 1 1/2" front and 1" end: passes, front and end read the right way round.
 
+### R1i — Island overhang (information, every island)
+
+**Shop rule (2026-11-30):** the agent must say what the overhang is on every island.
+
+**What an island is to the agent.** A top with no red edge (it touches no wall) and with cabinet lines drawn inside.
+
+**What the agent reports, every time and in the chat post.** The overhang on each side of the island, from the edge to the cabinet line inside, to the nearest 1/16" with the decimals.
+
+- Sides are named as drawn on the sheet (left, right, top, bottom), because an island has no fixed front.
+- When the cabinet line is not parallel to the edge (the overhang varies by more than 1/8"), the agent gives the range and says so.
+- A side of 6" or more is labelled the seating side.
+- Island sides are not held to the kitchen front (1 1/2") or exposed-side (1") standards. The agent only reports them.
+- A side with no cabinet line inside still raises "overhang not added" (R1 critical).
+- **No support reminder (shop rule).** Brackets or steel are decided on every job from the type of stone and the length of the overhang. The agent reports the number only.
+
+**Reference cases** (values from the drawing coordinates):
+
+| Island | Left | Right | Top (as drawn) | Bottom (as drawn) |
+|---|---|---|---|---|
+| Island with a seating overhang, 70" × 68 5/8" | 27" (26.953–27.047), seating | 13/16" (0.835) | 13/16"–1" (0.800–1.000), line not parallel | 1"–1 13/16" (1.000–1.787), line not parallel |
+| Island, 78 5/16" top | 1 1/2" | 12", seating | 12", seating | 1 1/2" |
+
+**Job type when the file has no area name** (`customer_Exploded View.dxf`). Before, every green edge got its own "job type not known" question. Now:
+
+- islands are always treated as islands
+- the job is guessed as a kitchen when it has a sink cabinet and its tops against a wall are 24"–27" deep (front edge to the wall behind it); the report says the type was guessed
+- otherwise the agent asks once per file, listing the overhangs, not once per edge
+
+An area name the agent does not know (a mud room) is still asked about edge by edge.
+
 ### R2 — Uneven wall on red edges (draft, limits to be confirmed)
 
 **Shop rule:** walls normally have a bump. When it is really big the agent measures it and warns. His example of a wall that deserves a warning: the left wall on *Job B – bar*.
@@ -353,7 +383,8 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 8. **Area names.** What job type are a mud room and a mil suite?
 9. **Polished edge running into a wall with no radius.** The agent does not flag it. Is that right?
 10. **Notch round a wall jog or column.** The agent warns when its inside corners are square. None seen yet. Is that right?
-11. **Islands.** The Job C island has 1 1/2" on every side. Does the 1" exposed-side limit apply to island ends?
+11. **Islands.** Answered in part (2026-11-30): the agent reports each island side and does not judge it. Correction: the island once listed here as 1 1/2" all round has 1 1/2" on two sides and 12" seating overhangs on the other two. Open: is there an island standard (non-seating sides 1 1/2"? 1"?) and a support limit?
 12. **Wall limits.** What size of out-of-square, gap or bump deserves a warning?
 13. **Sink setback.** Is 3 1/2" from the finished front edge the standard, and should the agent say the sink must move when the front edge is corrected?
 14. **Green edges with no cabinet behind them** (knee space, like the Job H vanity): how should the agent recognise them?
+15. **Island support.** Answered 2026-11-30: no reminder. Brackets or steel are decided on every job, from the stone and the overhang length.

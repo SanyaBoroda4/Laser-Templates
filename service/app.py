@@ -225,11 +225,11 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                 res, err = check_dxf(path, email)
                 if err:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
-                                      polish_returns=[], report=None))
+                                      polish_returns=[], islands=[], report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
-                                  report=res["report"]))
+                                  islands=res.get("islands", []), report=res["report"]))
                 pictures += corner_pictures(name, path, res)
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0))
@@ -266,7 +266,8 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 
 class _Keep(str):
-    """A line of the post that stays when the post is cut to length: drawing names and 'polish where the wall ends'."""
+    """A line of the post that stays when the post is cut to length: drawing names, island overhang and 'polish where
+    the wall ends'."""
 
 
 def _return_line(r: dict) -> str:
@@ -292,6 +293,10 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         lowered = sum(1 for x in f["findings"] if _lowered(_note(notes, i, x)))
         body.append(_Keep(f"{title}: " + ", ".join(_plural(c.get(s, 0), s.lower()) for s in LISTED)
                           + (f" (AI lowered {lowered})" if lowered else "")))
+        islands = f.get("islands") or []
+        for isl in islands:
+            label = f" ({_e(isl['piece'])})" if len(islands) > 1 else ""
+            body.append(_Keep(f"<b>Island overhang{label}:</b> " + " · ".join(_e(s["short"]) for s in isl["sides"])))
         if f.get("polish_returns"):
             body.append(_Keep("<b>Polish where the wall ends:</b>"))
             body += [_Keep(_return_line(r)) for r in f["polish_returns"]]

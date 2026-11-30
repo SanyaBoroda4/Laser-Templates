@@ -82,6 +82,63 @@ def square_corners(folder, name="demo - kitchen square corners"):
     return _save(d, folder, name)
 
 
+def _island_outline(m, L=70.0, D=40.0, r=0.5):
+    m.add_line((r, 0), (L - r, 0), dxfattribs=G); m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D - r), dxfattribs=G); m.add_arc((L - r, D - r), r, 0, 90, dxfattribs=G)
+    m.add_line((L - r, D), (r, D), dxfattribs=G); m.add_arc((r, D - r), r, 90, 180, dxfattribs=G)
+    m.add_line((0, D - r), (0, r), dxfattribs=G); m.add_arc((r, r), r, 180, 270, dxfattribs=G)
+
+
+def island_offset(folder, name="demo - island seating"):
+    """70" x 40" island, cabinet box set to the right: 27" seating overhang on the left, 1" on the other three sides."""
+    d, m = _doc()
+    _island_outline(m)
+    a, b, c, e = (27.0, 1.0), (69.0, 1.0), (69.0, 39.0), (27.0, 39.0)
+    for p, q in ((a, b), (b, c), (c, e), (e, a)):
+        m.add_line(p, q, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def island_skewed(folder, name="demo - island skewed"):
+    """70" x 40" island whose cabinet line along the bottom is skewed: 1" at the left end, 1 3/4" at the right end.
+    1 1/2" on the other three sides."""
+    d, m = _doc()
+    _island_outline(m)
+    a, b, c, e = (1.5, 1.0), (68.5, 1.75), (68.5, 38.5), (1.5, 38.5)
+    for p, q in ((a, b), (b, c), (c, e), (e, a)):
+        m.add_line(p, q, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def island_open_side(folder, name="demo - island open side"):
+    """70" x 40" island with cabinet lines on three sides only: no line along the top, so that overhang was never added."""
+    d, m = _doc()
+    _island_outline(m)
+    a, b, c, e = (1.5, 1.5), (68.5, 1.5), (68.5, 39.5), (1.5, 39.5)
+    for p, q in ((e, a), (a, b), (b, c)):
+        m.add_line(p, q, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def no_area(folder, depth=25.5, name="demo"):
+    """A straight run with a sink cabinet box (blue), in a file named with no area: 'demo_Exploded View.dxf'.
+    Walls at the back and on the left, exposed end on the right, 1 1/2" front and 1" end overhang."""
+    d, m = _doc()
+    L, D, r = 60.0, depth, 0.25
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    B = dict(layer="External", color=5)                                                  # blue: sink cabinet box
+    a, b, c, e = (20.0, 1.5), (40.0, 1.5), (40.0, D - 0.5), (20.0, D - 0.5)
+    for p, q in ((a, b), (b, c), (c, e), (e, a)):
+        m.add_line(p, q, dxfattribs=B)
+    return _save(d, folder, name)
+
+
 def vanity_return(folder, square=False, color=None, name="demo - vanity return"):
     """48" x 22" vanity, wall at the back and on the left. The left end is red down to 1 1/2" from the front, then
     polished (a return): 1 1/4" straight + a 1/4" radius onto the front, or 1 1/2" meeting the front at a point (square).

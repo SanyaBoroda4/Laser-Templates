@@ -55,10 +55,81 @@ def test_kitchen_exposed_end_over_one_inch_is_flagged(tmp_path):
     assert any("exposed side" in f.title for f in warn), titles(warn)
 
 
-def test_island_ends_are_a_question_not_a_warning(tmp_path):
+# ---------------------------------------------------------------------------- R1: island overhang, job type
+def island_sides(path):
+    (isl,) = tc.run(path)["islands"]
+    return {s["side"]: s for s in isl["sides"]}
+
+
+def test_island_is_reported_not_judged(tmp_path):
+    """1 1/2" all round: one NOTE, no kitchen front or exposed-side verdicts, no 'island?' question."""
     path = synthetic.island(str(tmp_path))
-    assert not findings(path, "R1", "WARNING")
-    assert any("no wall edge" in f.title for f in findings(path, "R1", "CHECK"))
+    r1 = findings(path, "R1")
+    assert [(f.severity, f.title) for f in r1] == [("NOTE", "island overhang")]
+    assert r1[0].lines == ['Bottom side (79"): 1 1/2" (1.500).', 'Right side (39"): 1 1/2" (1.500).',
+                           'Top side (79"): 1 1/2" (1.500).', 'Left side (39"): 1 1/2" (1.500).']
+
+
+def test_island_with_an_offset_cabinet_has_a_seating_side(tmp_path):
+    sides = island_sides(synthetic.island_offset(str(tmp_path)))
+    assert sides["left"]["seating"] and sides["left"]["min"] == pytest.approx(27.0)
+    assert sides["left"]["short"] == 'left 27" (seating)'
+    for name in ("right", "top", "bottom"):
+        assert sides[name]["min"] == pytest.approx(1.0) and not sides[name]["seating"] and sides[name]["parallel"]
+    assert not [f for f in findings(synthetic.island_offset(str(tmp_path))) if f.rule == "R1" and f.severity != "NOTE"]
+
+
+def test_island_with_a_skewed_cabinet_line_gives_a_range(tmp_path):
+    path = synthetic.island_skewed(str(tmp_path))
+    s = island_sides(path)["bottom"]
+    assert (round(s["min"], 3), round(s["max"], 3), s["parallel"]) == (1.0, 1.75, False)
+    assert s["short"] == 'bottom 1"–1 3/4" (cabinet line not parallel)'
+    (note,) = findings(path, "R1", "NOTE")
+    assert 'Bottom side (69"): 1"–1 3/4" (1.000–1.750); the cabinet line is not parallel to this edge.' in note.lines
+
+
+def test_island_side_with_no_cabinet_line_is_still_critical(tmp_path):
+    path = synthetic.island_open_side(str(tmp_path))
+    crit = findings(path, "R1", "CRITICAL")
+    assert [f.title for f in crit] == ["overhang not added"]
+    assert island_sides(path)["top"]["min"] is None and island_sides(path)["top"]["short"] == "top: no cabinet line"
+
+
+def test_no_area_name_with_a_sink_and_kitchen_depth_is_a_kitchen(tmp_path):
+    res = tc.run(synthetic.no_area(str(tmp_path)))
+    assert res["job"]["area"] == "" and res["job"]["type"] == "kitchen" and res["job"]["guessed"]
+    r1 = [f for f in res["findings"] if f.rule == "R1"]
+    assert ("NOTE", "job type guessed: kitchen (no area name in the file name)") in [(f.severity, f.title) for f in r1]
+    assert not [f for f in r1 if "not known" in f.title]
+    assert "type: kitchen (guessed)" in tc.report(res).splitlines()[0]
+    assert tc.to_dict(res)["job"]["type_guessed"] is True
+
+
+def test_no_area_name_and_vanity_depth_asks_once(tmp_path):
+    res = tc.run(synthetic.no_area(str(tmp_path), depth=22.0))
+    assert res["job"]["type"] is None and not res["job"]["guessed"]
+    unknown = [f for f in res["findings"] if "not known" in f.title]
+    assert [(f.severity, f.piece, f.title) for f in unknown] == [("CHECK", "job", "job type not known: overhang standards not checked")]
+    assert unknown[0].lines[:2] == ['60" top, front (59 3/4"), front: 1 1/2" (1.500-1.500) past the cabinet line.',
+                                    '60" top, right end (21 3/4"), exposed side: 1" (1.000-1.000) past the cabinet line.']
+
+
+def test_an_unknown_area_name_still_asks_per_edge(tmp_path):
+    """Only a file with NO area name gets the one question; an area name the agent does not know is asked per edge."""
+    path = synthetic.kitchen_run(str(tmp_path), name="demo - mud room")
+    assert len([f for f in findings(path, "R1", "CHECK") if "job type not known" in f.title]) == 2
+
+
+def test_islands_in_the_json_and_the_report(tmp_path):
+    data = tc.to_dict(tc.run(synthetic.island_offset(str(tmp_path))))
+    (isl,) = data["islands"]
+    assert isl["piece"] == '70" top' and len(isl["sides"]) == 4
+    assert set(isl["sides"][0]) >= {"side", "min", "max", "seating", "parallel"}
+    assert __import__("json").dumps(data)
+    section = data["report"].split("ISLAND OVERHANG", 1)[1].split("\n\n", 1)[0]
+    assert section.count("\n  ") == 4 and "seating side" in section
+    assert data["report"].index("GREEN EDGES") < data["report"].index("ISLAND OVERHANG") < data["report"].index("RED EDGES - walls")
+    assert tc.to_dict(tc.run(synthetic.vanity(str(tmp_path))))["islands"] == []
 
 
 def test_square_corners(tmp_path):

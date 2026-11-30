@@ -226,6 +226,21 @@ def test_polish_where_the_wall_ends_is_in_the_post(client, tmp_path):
     assert plain["files"][0]["polish_returns"] == [] and "Polish where the wall ends" not in plain["telegram_html"]
 
 
+def test_island_overhang_is_in_the_post(client, tmp_path):
+    body = post(client, upload(synthetic.island_skewed(str(tmp_path)))).json()
+    f = body["files"][0]
+    assert f["islands"][0]["piece"] == '70" top'
+    lines = body["telegram_html"].splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.startswith(f"<b>{os.path.basename(f['name'])}</b>:"))
+    assert lines[i + 1] == ('<b>Island overhang:</b> bottom 1"–1 3/4" (cabinet line not parallel) · right 1 1/2" · '
+                            'top 1 1/2" · left 1 1/2"')
+    assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
+    assert "ISLAND OVERHANG" in body["report_txt"]
+    two = dict(f, name="two islands - kitchen_Exploded View.dxf", islands=[dict(piece='70" <top>', sides=[dict(short="left 1\" & more")])] * 2)
+    msg = svc.telegram_html("s", [two])
+    assert msg.count('<b>Island overhang (70" &lt;top&gt;):</b> left 1" &amp; more') == 2
+
+
 def test_polish_lines_stay_when_the_post_is_cut(tmp_path):
     rets = [dict(piece='60" top', side="left edge", onto="top <edge>", short='3" & more', black=False) for _ in range(6)]
     findings = [dict(id=f"F{k}", rule="R2", severity="WARNING", piece="top", title="w" * 240) for k in range(30)]
@@ -342,7 +357,7 @@ def test_json_matches_the_text_report(tmp_path, make):
     data = __import__("json").loads(out)
     assert text == data["report"] + "\n"
     assert data["version"] == tc.VERSION
-    assert set(data["job"]) == {"name", "customer", "area", "type"}
+    assert set(data["job"]) == {"name", "customer", "area", "type", "type_guessed"}
     assert sum(data["counts"].values()) == len(data["findings"])
     # findings in report order
     heads = [ln.strip() for ln in text.split("\nFINDINGS\n", 1)[1].splitlines() if ln.startswith("  [")]

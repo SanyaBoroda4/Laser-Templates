@@ -36,6 +36,8 @@ Any other colour is reported as unknown.
 
 - **R0 Drawing:** every piece outline closes; colours are in the legend. An open outline cannot be measured or cut.
 - **R1 Overhang:** every green edge has a cabinet line behind it at the standard. A green edge with no cabinet line means the overhang was never added (critical): the templater drew the cabinet, turned it green and did not add the overhang.
+- **R1 Island overhang:** an island is a top with no red edge (it touches no wall) and cabinet lines inside. The checker reports the overhang on each side (left, right, top, bottom as drawn, because an island has no fixed front), says when the cabinet line is not parallel to the edge, and labels a side of 6" or more as seating. Islands are not held to the kitchen front or exposed-side standards; only a side with no cabinet line at all is a problem. The shop decides brackets or steel on every job from the stone and the overhang: never remind about support.
+- **Job type from the file name:** when the file name has no area name, the checker guesses a kitchen if there is a sink cabinet and the tops against a wall are 24–27" deep, and says it guessed; otherwise it asks once what job it is.
 - **R2 Walls:** out of square, not straight, and bumps on every red edge. The limits are a draft, not yet set by the shop.
 - **R3 Sinks:** whose sink it is, whether the lip size is given, the cabinet width, the stone overhang over the sink.
 - **R4 Installation gap:** the 1/16" gap between the wall line and the red edge. With no wall line the gap cannot be confirmed, and the templater is asked.
