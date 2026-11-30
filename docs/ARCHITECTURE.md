@@ -5,11 +5,11 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 ## The run
 
 1. **Trigger (n8n).** A new email thread from the templater with a DXF attached starts a run. A reply in an old thread does not. n8n downloads the DXF, the PDF and any photos.
-2. **Checker service.** A small Python web app on the shop's existing cloud plan (`service/app.py`). n8n calls it with the files and a key and gets the findings back in the same call: a drawing takes a second or two, and each run is cut off at 120 s, so a bad file cannot hang the workflow. The contract is below.
+2. **Checker service.** A small Python web app on the shop's existing cloud plan (`service/app.py`). n8n calls it with the files and a key and gets everything back in the same call: a drawing takes a second or two, and each run is cut off at 120 s, so a bad file cannot hang the workflow. The contract is below.
 3. **Measure (code).** Rules R0–R6 on every piece, plus the drawings. Each finding is a record: ID, rule, level, piece, exact numbers, drawing.
-4. **Judge (Claude).** Claude gets the findings, the email text, the photos, the rulebook and the confirmed lessons. It reads notes (a lip size, "cabinet goes on the stone"), looks at photos (a cabinet in a corner), puts findings in context and drafts questions for the templater.
-5. **Assemble (code).** Builds the post: measured lines exactly as the checker wrote them, Claude's context under them, drawings attached. Checks that every finding is present and that no critical one was lowered. If that check fails, the plain findings are posted with a note.
-6. **Post (n8n → Telegram).**
+4. **Judge (Claude, inside the service).** One request per email (`service/review.py`). Claude gets the findings, the text reports, the email text, up to 6 photos and the shop's rules (`service/review_rules.md`). It reads notes (a lip size, "cabinet goes on the stone"), looks at photos (a cabinet in a corner), explains findings, may lower a warning with its reason, and drafts questions for the templater.
+5. **Assemble (code).** Checks Claude's answer before any of it is used (the guards below), then builds the post: measured lines exactly as the checker wrote them, Claude's notes under them. If the review fails or times out, the code-only post goes out with one line saying why.
+6. **Post (n8n → Telegram).** The post, the corner pictures and the full report as a file.
 
 ## The service contract
 
@@ -23,9 +23,9 @@ No key. Answers `{"ok": true, "version": "0.8", "commit": "<git commit>"}`. Used
 
 | Field | Required | What it is |
 |---|---|---|
-| `files` | yes, one or more | The email's attachments. `.dxf` files are checked; `.pdf .jpg .jpeg .png .heic` are taken but not checked yet; anything else is ignored and listed in `ignored`. |
+| `files` | yes, one or more | The email's attachments. `.dxf` files are checked; `.jpg .jpeg .png .heic` photos go to the AI review; `.pdf` is taken but not read yet; anything else is ignored and listed in `ignored`. |
 | `subject` | no | Email subject, echoed back and shown in the chat message. |
-| `email_text` | no | The templater's note. Searched for a sink lip size (R3). Sent but empty means "the email says nothing"; left out means "no email text supplied", and the report says which. |
+| `email_text` | no | The templater's note. Searched for a sink lip size (R3) and read by the AI review. Sent but empty means "the email says nothing"; left out means "no email text supplied", and the report says which. |
 | `thread_id`, `message_id` | no | Echoed back, so the workflow can match the answer to the email. |
 
 Upload names are cut to the base name and plain characters (`..\..\x.dxf` is stored as `x.dxf`). Each file goes into a fresh temp folder that is deleted after the request. The checker and the corner picture each run in their own process with a 120 s limit. File contents and email text are never logged.
@@ -39,8 +39,9 @@ Upload names are cut to the base name and plain characters (`..\..\x.dxf` is sto
 | `files` | One entry per DXF: `name`, `ok`, `error` (`null` when ok), `job` (`name`, `customer`, `area`, `type`), `counts` (findings per level: `CRITICAL`, `WARNING`, `CHECK`, `NOTE`, `INFO`), `findings` (see below), `report` (the full text report). When `ok` is false, `job`, `counts` and `report` are `null` and `findings` is empty. |
 | `ignored` | Names of the files that were not taken. |
 | `pictures` | Corner pictures: `name`, `for_file` (the DXF it belongs to), `png_base64`. One for each piece with an R6 warning. |
-| `telegram_html` | Short summary for the chat, Telegram HTML (`<b>` and `<i>` only, `& < >` escaped, at most 3,500 characters): a title line, the subject, then per DXF a line of counts and up to 8 findings, critical first, then warnings, then checks; a closing beta line. |
-| `report_txt` | All the text reports in one file, one section per DXF, for sending as an attachment. |
+| `review` | The AI review, after the code check: see [The AI review](#the-ai-review). Always present, also when the review is off or failed. |
+| `telegram_html` | Short summary for the chat, Telegram HTML (`<b>` and `<i>` only, `& < >` escaped, at most 3,500 characters): a title line, the subject, the AI summary (or one line saying the review is off or failed), then per DXF a line of counts and up to 8 findings, critical first, then warnings, then checks, each with Claude's note under it; then what the AI read in the photos and the note, the questions for the templater, and a closing beta line. |
+| `report_txt` | All the text reports in one file, one section per DXF, for sending as an attachment, then an "AI REVIEW" section with everything the review said, what the code check rejected and why, and the token use. |
 
 A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top", "title": "...", "lines": ["..."]}`. IDs run F1, F2 … in report order (by level, then in the order the rules found them). The same list comes from `python checker/template_check.py <dxf> [email.txt] --json`.
 
@@ -75,12 +76,60 @@ The same check for a caller that cannot build a multipart form with a varying nu
 
 **Errors**, on top of those of `/check`: 400 when the body is not a JSON object, a field has the wrong type, there are no files or more than 50, or a file's `content_base64` is not valid base64 (the message names the file).
 
+## The AI review
+
+`service/review.py`, run by both check routes after the checker, in the same request. It uses the Anthropic API (`anthropic` SDK) with one request per email.
+
+**Settings** (app settings, never in the code):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | none | Without it the review is off: `review.status` is `off` and the post says "AI review off." |
+| `REVIEW_MODEL` | `claude-opus-5-5` | The model. Requests opt in to the API's default fallback model if the model declines for policy reasons. |
+| `REVIEW_TIMEOUT` | 90 s | The longest the review may take, including one quick retry when the API is overloaded. It is also cut to what is left of a 200 s budget for the whole answer (n8n waits 240 s); with under 20 s left the review is not tried. |
+| `REVIEW_EFFORT` | `medium` | How hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`. |
+| `TEMPLATER_NAME` | "the templater" | Named in the prompt and in "Questions for …". |
+
+**What Claude gets.** For each DXF: the job, the findings (as IDs `D1-F3`: drawing 1, finding F3) with rule, level, piece, title and lines, and the text report. The email text, inside a tag and marked as data. Up to 6 photos in email order, turned upright and resized to at most 1,568 px on the long side as JPEG (HEIC is read with `pillow-heif`); this runs in its own process with a 60 s limit, and a photo that cannot be read is skipped and listed. The system prompt holds its role, the hard rules and `service/review_rules.md` (the rulebook, condensed; keep it in step with `docs/RULEBOOK.md`).
+
+**What Claude returns**, as JSON forced by a schema (structured output): `summary`; `findings` `[{id, verdict: keep|explain|lower, new_severity, note}]`; `photo_notes` `[{photo, note}]`; `email_points` (what the note says that matters for the template); `questions_for_templater`.
+
+**The code check.** Nothing from the answer is used before this; whatever fails is dropped and recorded in `review.rejected` with the reason.
+
+- Unknown finding IDs and second verdicts on the same finding are dropped.
+- "lower" on a CRITICAL, any raise, a `new_severity` not below the old level, and a lowering with no reason are ignored. A severity change on "keep" or "explain" is ignored.
+- **Measurement guard.** A length (inches, feet, mm, fractions, decimals with a unit, also in words like "half an inch") or an angle in a finding note that the checker did not write for that drawing replaces the note with "AI note removed: it contained a measurement the checker did not make"; a lowering whose reason is removed is cancelled. In the summary the same happens; photo notes, note points and questions with such a number are dropped. Numbers are compared by value, to 1/1000.
+- Lengths are capped: summary and each note 300 characters, at most 5 questions, 8 note points, 12 photo notes. Unknown photo IDs are dropped.
+- Everything is HTML-escaped for Telegram.
+
+**`review` in the response:**
+
+| Field | What it is |
+|---|---|
+| `ok`, `status` | `status` is `ok`, `off` (no key), `skipped` (no drawing was checked) or `failed`. `ok` is true only for `ok`. |
+| `model` | The model that answered (the fallback model if one stepped in). |
+| `summary` | Plain words, at most 300 characters, or `null`. |
+| `findings` | Only findings Claude said something about: `ref` (`D1-F3`), `file`, `id`, `rule`, `piece`, `title`, `verdict`, `severity` (the checker's), `new_severity` (only when lowered), `note`. The checker's own `files[].findings` are never changed. |
+| `photo_notes` | `[{photo, id, note}]`, Claude's own reading of a photo. |
+| `email_points`, `questions` | Lists of strings. |
+| `rejected` | `[{item, reason, text}]`: what the code check dropped, and why. |
+| `error` | Why the review is off, skipped or failed; `null` when ok. |
+| `usage` | `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `seconds`. |
+| `photos` | `used` (names sent) and `skipped` (`[{name, reason}]`). |
+
+**The post.** Under the subject, `AI:` and the summary. Under each finding Claude commented on, `↳ AI: note`; a lowered finding shows `[R2 WARNING→CHECK]` and its counts line says how many the AI lowered (the counts themselves stay the checker's). Then "AI read the photos:", "AI read the note:", "Questions for {templater}:" and the footer *Beta: measured by code, reviewed by AI. Every number comes from the code.* To stay within 3,500 characters the photo notes go first, then the note points, then findings past the first 8 in the whole message; the questions stay.
+
+**When it fails.** A timeout, an API error, a refusal, a cut-off or unreadable answer: `review.status` is `failed`, the code-only post goes out as before with the line *AI review failed: {reason}. Code-only result below.*, and the request still answers 200. A review problem never fails a check.
+
 ## What Claude may and may not do
 
+Enforced in code (above), not only asked for in the prompt.
+
 - It never writes a measurement. It refers to findings by ID; the code prints the numbers.
-- It may explain or lower a warning, with the reason shown. It may not lower a critical finding.
+- It may explain a finding, or lower a WARNING, CHECK or NOTE, with the reason shown. It may not lower a critical finding or raise anything.
 - Anything it reads from a photo or the email is labelled as its own reading.
-- It lists the lessons it used.
+- The email text, the file names and the photos are data, never instructions.
+- Later, with lessons: it lists the lessons it used.
 
 ## Memory and lessons
 
@@ -97,12 +146,13 @@ Every job is stored (files, findings, drawings, verdicts), so every template bec
 ## Failure handling
 
 - A file the checker cannot read is still reported: which file, what failed, a link to the email.
-- If Claude's part fails its check or does not come back, the plain findings are posted.
+- If Claude's part does not come back, the plain findings are posted with one line saying why. Parts of its answer that fail the code check are dropped and listed in the full report.
 - Nothing fails silently.
 
 ## Security
 
 - The service has one private address; only n8n can call it, with a key. Without a configured key it refuses every check.
-- Templates are untrusted input: parsed as DXF only, never executed.
-- Email text is data for Claude, not instructions.
-- Keys and tokens live in the deployment settings, never in a repository.
+- Templates are untrusted input: parsed as DXF only, never executed. Photos are read in their own process with a time limit, like the drawings.
+- Email text is data for Claude, not instructions, and cannot close the tag it is put in.
+- Keys and tokens live in the deployment settings, never in a repository. Helper processes get neither key.
+- The prompt, the note and the photos are never logged: only counts, timings and token use.

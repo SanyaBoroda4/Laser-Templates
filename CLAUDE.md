@@ -22,7 +22,8 @@ Do not commit if it reports anything.
 - `checker/template_check.py`: reads the DXF, runs rules R0–R6, prints the report. Command: `python checker/template_check.py <dxf> [email.txt] [--json]`. `VERSION` sits at the top; keep the docstring line in step.
 - `checker/evidence_corners.py`: corner-check picture. `python checker/evidence_corners.py <dxf> <out.png> [piece label] [title]`.
 - `service/app.py`: FastAPI service for n8n (`GET /health`, `POST /check` multipart, `POST /check-json` base64; one shared path). `service/build.txt` gets the commit hash from `git archive` (export-subst) so `/health` can show what is deployed. Runs the two scripts above in subprocesses. Contract in `docs/ARCHITECTURE.md`. Needs `CHECKER_API_KEY` in the environment, or every check is refused.
-- `tests/synthetic.py`, `tests/test_checker.py`, `tests/test_service.py`: made-up drawings and tests. Run `python -m pytest tests`.
+- `service/review.py`: the AI review (Claude via the `anthropic` SDK), one request per email, run by both check routes. Code checks the answer (unknown IDs, no lowering a CRITICAL, no raises, measurement guard, length limits) before anything is used; a failure never fails the request. Settings: `ANTHROPIC_API_KEY` (absent = review off), `REVIEW_MODEL`, `REVIEW_TIMEOUT`, `REVIEW_EFFORT`. Logs only counts, timings and tokens. `service/photos.py` resizes the photos in its own process. `service/review_rules.md` is the rulebook, condensed, for the prompt.
+- `tests/synthetic.py`, `tests/test_checker.py`, `tests/test_service.py`, `tests/test_review.py`: made-up drawings and tests. Run `python -m pytest tests`. The review tests use a fake client; no test calls the API.
 - `docs/RULEBOOK.md` (redacted rulebook), `docs/ARCHITECTURE.md` (how the agent runs).
 
 ## How rules change
@@ -31,10 +32,10 @@ Do not commit if it reports anything.
 2. Change the checker. Keep it deterministic: the same file always gives the same report. Every finding carries its numbers.
 3. Add or update a test in `tests/test_checker.py` with a made-up drawing that shows the case.
 4. Run `python -m pytest tests`, then the private replay: `python ../laser-templates-private/tools/replay.py`. Every changed report must be explained before `--accept`.
-5. Update `docs/RULEBOOK.md` here (redacted) and the full rulebook in the private repo.
+5. Update `docs/RULEBOOK.md` here (redacted) and the full rulebook in the private repo. **Keep `service/review_rules.md` in step with `docs/RULEBOOK.md`, in the same commit:** it is what Claude reads in the review, and `docs/` is not deployed.
 
 ## Conventions
 
-- Python 3.12, dependencies in `requirements.txt` (ezdxf, shapely, matplotlib, pytest).
+- Python 3.12, dependencies in `requirements.txt` (ezdxf, shapely, matplotlib, pytest; the service adds fastapi, anthropic, pillow, pillow-heif), pinned for the service.
 - Units are inches. Lengths in reports are rounded to 1/16" unless the rule needs more.
 - Levels: CRITICAL, WARNING, CHECK, NOTE, INFO.

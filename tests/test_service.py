@@ -23,6 +23,13 @@ KEY = "test-key-not-a-secret"
 CHECKER = os.path.join(ROOT, "checker", "template_check.py")
 
 
+@pytest.fixture(autouse=True)
+def no_ai(monkeypatch):
+    """These tests never call the API: the AI review is off unless a test turns it on with a fake client."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("TEMPLATER_NAME", raising=False)
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("CHECKER_API_KEY", KEY)
@@ -101,7 +108,10 @@ def test_one_drawing_gives_findings_and_a_clean_telegram_message(client, tmp_pat
     lines = msg.splitlines()
     assert lines[0] == "<b>Template check</b>"
     assert lines[1] == "Job &lt;A&gt; &amp; B"
-    assert lines[-1] == "<i>Beta: checked by code only, no AI review yet.</i>"
+    assert lines[2] == "<i>AI review off.</i>"                 # no ANTHROPIC_API_KEY in the tests
+    assert lines[-1] == "<i>Beta: checked by code only.</i>"
+    assert body["review"]["status"] == "off" and not body["review"]["ok"]
+    assert "AI REVIEW" in body["report_txt"] and "AI review off." in body["report_txt"]
     assert any(ln.startswith("• [R1 CRITICAL]") for ln in lines)
     assert len(msg) <= 3500
     assert f["report"] in body["report_txt"]
@@ -196,7 +206,7 @@ def test_telegram_message_stays_short_and_lists_the_worst_first():
     many = svc.telegram_html("s" * 5000, [dict(one, name=f"{i} " + "n" * 300) for i in range(40)])
     assert len(many) <= 3500
     assert tags(many) <= {"<b>", "</b>", "<i>", "</i>"}
-    assert svc.CUT_LINE in many and many.endswith("<i>Beta: checked by code only, no AI review yet.</i>")
+    assert svc.CUT_LINE in many and many.endswith("<i>Beta: checked by code only.</i>")
 
 
 # ---------------------------------------------------------------------------- /check-json

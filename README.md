@@ -67,15 +67,21 @@ curl -H "X-Api-Key: dev-only-key" \
 
 The answer holds the findings per drawing, a short Telegram message, the full text report and a corner picture for any square-corner warning. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
 
+**AI review.** With `ANTHROPIC_API_KEY` set, the service sends each email's findings, the templater's note and up to six photos to Claude in one request (`service/review.py`, model `claude-opus-5-5` unless `REVIEW_MODEL` says otherwise). Claude answers in a fixed JSON format: a short summary, a plain-words note on the findings that need one, what it sees in the photos and reads in the note, and questions for the templater. Code checks the answer before it is used. A finding ID that does not exist is dropped, a critical finding is never lowered and nothing is raised, and a note with a length the checker did not measure is replaced, so every number in the post still comes from the checker. If the review fails or takes longer than 90 s, the code-only result goes out with one line saying why. Without a key the review is off and the post says so. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-ai-review).
+
 ## Repository layout
 
 ```
 checker/template_check.py     the checker: reads the DXF, runs R0–R6, prints the report
 checker/evidence_corners.py   corner-check picture
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
+service/review.py             AI review: Claude reads the note and photos; code checks its answer
+service/review_rules.md       the rulebook, condensed, for the review prompt
+service/photos.py             resizes job photos for the review (run in its own process)
 tests/synthetic.py            made-up drawings used by the tests
 tests/test_checker.py         checker tests
 tests/test_service.py         service tests
+tests/test_review.py          AI review tests (fake API client, no network)
 docs/RULEBOOK.md              rules, reasoning, open questions
 docs/ARCHITECTURE.md          how the agent runs
 ```

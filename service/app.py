@@ -8,7 +8,8 @@
 Run locally, from the repo root:
     CHECKER_API_KEY=dev-only-key uvicorn service.app:app --port 8000
 
-The request and response are described in docs/ARCHITECTURE.md.
+The request and response are described in docs/ARCHITECTURE.md. After the checks, Claude reviews the findings
+with the email text and the photos (service/review.py); without ANTHROPIC_API_KEY that step is off.
 
 Uploads are untrusted. Only the base name of each file is kept, only drawing, PDF and photo types are taken,
 sizes are capped, and the checker runs in its own process with a time limit, inside a temp folder that is
@@ -40,6 +41,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from service import review as ai
+
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / "checker" / "template_check.py"
 EVIDENCE = ROOT / "checker" / "evidence_corners.py"
@@ -51,12 +54,15 @@ MAX_REQUEST_BYTES = 60 * MB       # the whole request body
 MAX_PARTS = 50                    # files in one request
 MAX_FIELD_BYTES = 1 * MB          # one text field (email_text ...)
 TIMEOUT_S = 120                   # one checker or picture run
+REQUEST_BUDGET_S = 200            # the whole answer; the automation waits 240 s, so the AI review gets what is left
 PARALLEL_CHECKS = 2               # checks running at once in one worker
 TELEGRAM_MAX = 3500               # characters
 TELEGRAM_FINDINGS = 8             # findings listed per drawing
 LISTED = ("CRITICAL", "WARNING", "CHECK")
-BETA_LINE = "<i>Beta: checked by code only, no AI review yet.</i>"
+BETA_LINE = "<i>Beta: checked by code only.</i>"
+AI_BETA_LINE = "<i>Beta: measured by code, reviewed by AI. Every number comes from the code.</i>"
 CUT_LINE = "… message cut short: the rest is in the full report"
+MORE_AI_LINE = "<i>More AI notes in the full report.</i>"
 TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id")
 
 log = logging.getLogger("uvicorn.error")
@@ -140,8 +146,8 @@ async def _limited(request: Request, limit: int):
 # running the checker
 # ----------------------------------------------------------------------------
 def _child_env() -> dict:
-    """The checker needs TEMPLATER_NAME and the usual system settings, never the service key."""
-    return {k: v for k, v in os.environ.items() if k != "CHECKER_API_KEY"}
+    """The checker needs TEMPLATER_NAME and the usual system settings, never a key."""
+    return ai.child_env()
 
 
 def _last_line(stderr: bytes) -> str:
@@ -192,37 +198,43 @@ def corner_pictures(name: str, dxf: Path, result: dict) -> list[dict]:
 
 def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
     """items: (safe name, file object, size) for every file sent. The same for /check and /check-json."""
-    files, ignored, pictures = [], [], []
-    with _slots, tempfile.TemporaryDirectory(prefix="tcheck-", ignore_cleanup_errors=True) as tmp:
+    t0 = time.monotonic()
+    files, ignored, pictures, photos = [], [], [], []
+    with tempfile.TemporaryDirectory(prefix="tcheck-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
-        email = None
-        if fields["email_text"] is not None:
-            email = tmp / "email.txt"
-            email.write_text(fields["email_text"], encoding="utf-8", newline="")
-        dxfs = []
-        for i, (name, src, _) in enumerate(items):
-            if _ext(name) not in ACCEPTED:
-                ignored.append(name)
-                continue
-            path = tmp / f"f{i}" / name          # a folder per file: two uploads with the same name do not clash
-            path.parent.mkdir()
-            src.seek(0)
-            with open(path, "wb") as fh:
-                shutil.copyfileobj(src, fh)
-            if _ext(name) == ".dxf":
-                dxfs.append((name, path))
-        for name, path in dxfs:
-            res, err = check_dxf(path, email)
-            if err:
-                files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[], report=None))
-                continue
-            files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
-                              findings=res["findings"], report=res["report"]))
-            pictures += corner_pictures(name, path, res)
+        with _slots:                              # the checks use the CPU; the review below only waits
+            email = None
+            if fields["email_text"] is not None:
+                email = tmp / "email.txt"
+                email.write_text(fields["email_text"], encoding="utf-8", newline="")
+            dxfs = []
+            for i, (name, src, _) in enumerate(items):
+                if _ext(name) not in ACCEPTED:
+                    ignored.append(name)
+                    continue
+                path = tmp / f"f{i}" / name          # a folder per file: two uploads with the same name do not clash
+                path.parent.mkdir()
+                src.seek(0)
+                with open(path, "wb") as fh:
+                    shutil.copyfileobj(src, fh)
+                if _ext(name) == ".dxf":
+                    dxfs.append((name, path))
+                elif _ext(name) in ai.PHOTO_EXT:
+                    photos.append((name, path))
+            for name, path in dxfs:
+                res, err = check_dxf(path, email)
+                if err:
+                    files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[], report=None))
+                    continue
+                files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
+                                  findings=res["findings"], report=res["report"]))
+                pictures += corner_pictures(name, path, res)
+        review = ai.run(files, fields["email_text"], photos, tmp / "review",
+                        time_left=REQUEST_BUDGET_S - (time.monotonic() - t0))
     subject = fields["subject"]
     return dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
-                files=files, ignored=ignored, pictures=pictures,
-                telegram_html=telegram_html(subject, files), report_txt=report_txt(subject, files))
+                files=files, ignored=ignored, pictures=pictures, review=review,
+                telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review))
 
 
 # ----------------------------------------------------------------------------
@@ -242,42 +254,137 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" + ("" if n == 1 or word == "critical" else "s")
 
 
-def telegram_html(subject: str | None, files: list[dict]) -> str:
-    head = ["<b>Template check</b>", _e(_short(subject, 200)) if subject and subject.strip() else "<i>(no subject)</i>"]
+def _lowered(note: dict | None) -> bool:
+    return bool(note) and note["verdict"] == "lower"
+
+
+def _note(notes: dict, i: int, x: dict) -> dict | None:
+    """The AI note on finding x of drawing i, if any."""
+    return notes.get(f"D{i}-{x.get('id')}") if notes else None
+
+
+def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) -> list[str]:
+    """The drawings, findings and AI blocks. The higher the level, the less is shown: 1 drops the AI photo notes,
+    2 also the AI reading of the note, 3 lists only the first findings across the whole message."""
     body = []
     if not files:
         body.append("No DXF drawing in this email, so nothing was checked.")
-    for f in files:
+    budget = TELEGRAM_FINDINGS if level >= 3 else None
+    shown = 0
+    for i, f in enumerate(files, 1):
         title = f"<b>{_e(_short(f['name'], 150))}</b>"
         if not f["ok"]:
             body.append(f"{title}: not checked, {_e(_short(f['error'], 200))}")
             continue
         c = f["counts"]
-        body.append(f"{title}: " + ", ".join(_plural(c.get(s, 0), s.lower()) for s in LISTED))
+        lowered = sum(1 for x in f["findings"] if _lowered(_note(notes, i, x)))
+        body.append(f"{title}: " + ", ".join(_plural(c.get(s, 0), s.lower()) for s in LISTED)
+                    + (f" (AI lowered {lowered})" if lowered else ""))
         listed = [x for x in f["findings"] if x["severity"] in LISTED]      # already CRITICAL, WARNING, CHECK
-        for x in listed[:TELEGRAM_FINDINGS]:
-            body.append(_e(_short(f"• [{x['rule']} {x['severity']}] {x['piece']}: {x['title']}", 250)))
-        if len(listed) > TELEGRAM_FINDINGS:
-            body.append(f"… and {len(listed) - TELEGRAM_FINDINGS} more in the full report")
-    # whole lines only, so a tag or an escape is never cut in half
-    room = TELEGRAM_MAX - len("\n".join(head + [BETA_LINE])) - len(CUT_LINE) - 2
-    out, used = list(head), 0
+        cap = TELEGRAM_FINDINGS if budget is None else max(0, min(TELEGRAM_FINDINGS, budget - shown))
+        for x in listed[:cap]:
+            note = _note(notes, i, x)
+            level_txt = x["severity"] + (f"→{note['new_severity']}" if _lowered(note) else "")
+            body.append(_e(_short(f"• [{x['rule']} {level_txt}] {x['piece']}: {x['title']}", 250)))
+            if note:
+                body.append("   ↳ AI: " + _e(note["note"]))
+        shown += min(cap, len(listed))
+        if len(listed) > cap:
+            body.append(f"… and {len(listed) - cap} more in the full report")
+    if review and review.get("ok"):
+        if review["photo_notes"] and level < 1:
+            body.append("<b>AI read the photos:</b>")
+            body += [_e(f"• {p['photo']}: {p['note']}") for p in review["photo_notes"]]
+        if review["email_points"] and level < 2:
+            body.append("<b>AI read the note:</b>")
+            body += [_e(f"• {t}") for t in review["email_points"]]
+        if (review["photo_notes"] and level >= 1) or (review["email_points"] and level >= 2):
+            body.append(MORE_AI_LINE)
+    return body
+
+
+def telegram_html(subject: str | None, files: list[dict], review: dict | None = None) -> str:
+    """The chat message. Without a review (None) it is the code-only message. A review that was off or failed adds
+    one line saying so; one that ran puts Claude's words under the checker's own lines."""
+    ok = bool(review and review.get("ok"))
+    head = ["<b>Template check</b>", _e(_short(subject, 200)) if subject and subject.strip() else "<i>(no subject)</i>"]
+    status = ai.status_line(review)
+    if status:
+        head.append(f"<i>{_e(status)}</i>")
+    if ok and review["summary"]:
+        head.append("<b>AI:</b> " + _e(review["summary"]))
+    tail = []
+    if ok and review["questions"]:
+        tail.append(f"<b>Questions for {_e(ai.settings()['templater'])}:</b>")
+        tail += [_e(f"{k}. {q}") for k, q in enumerate(review["questions"], 1)]
+    tail.append(AI_BETA_LINE if ok else BETA_LINE)
+    notes = {n["ref"]: n for n in review["findings"]} if ok else {}
+    for level in range(4):
+        body = _post_body(files, notes, review, level)
+        msg = "\n".join(head + body + tail)
+        if len(msg) <= TELEGRAM_MAX:
+            return msg
+    # still too long: whole lines only, so a tag or an escape is never cut in half; the questions stay
+    room = TELEGRAM_MAX - len("\n".join(head + tail)) - len(CUT_LINE) - 2
+    out, used = [], 0
     for line in body:
         if used + len(line) + 1 > room:
             out.append(CUT_LINE)
             break
         out.append(line)
         used += len(line) + 1
-    return "\n".join(out + [BETA_LINE])
+    return "\n".join(head + out + tail)
 
 
-def report_txt(subject: str | None, files: list[dict]) -> str:
+def _review_txt(review: dict, files: list[dict]) -> str:
+    bar = "=" * 78
+    out = [f"{bar}\nAI REVIEW (beta)\n{bar}"]
+    if not review.get("ok"):
+        out.append(ai.status_line(review) or "")
+        return "\n".join(out)
+    u = review.get("usage") or {}
+    out.append(f"Model: {review['model']}. {u.get('input_tokens')} tokens in, {u.get('output_tokens')} out, "
+               f"{u.get('seconds')} s.")
+    out.append("Every number in this file comes from the checker. The AI may explain a finding, or lower a warning, "
+               "check or note with its reason; it may not lower a critical one. What it says about the photos and "
+               "the note is its own reading.")
+    out.append("Drawings: " + "; ".join(f"D{i} = {f['name']}" for i, f in enumerate(files, 1)))
+    out.append("Summary: " + (review["summary"] or "(none)"))
+    if review["findings"]:
+        out.append("Findings:")
+        for n in review["findings"]:
+            level_txt = n["severity"] + (f" -> {n['new_severity']}" if n["verdict"] == "lower" else "")
+            out.append(f"  {n['ref']} [{n['rule']} {level_txt}] {n['piece']}: {n['title']}")
+            out.append(f"      {n['verdict']}: {n['note']}")
+    if review["photo_notes"]:
+        out.append("Photos (the AI's own reading):")
+        out += [f"  {p['photo']}: {p['note']}" for p in review["photo_notes"]]
+    photos = review.get("photos") or {}
+    if photos.get("used") or photos.get("skipped"):
+        out.append("Photos sent: " + (", ".join(photos.get("used") or []) or "none") + ".")
+        out += [f"  not sent: {p['name']} ({p['reason']})" for p in photos.get("skipped") or []]
+    if review["email_points"]:
+        out.append("From the note (the AI's own reading):")
+        out += [f"  - {t}" for t in review["email_points"]]
+    if review["questions"]:
+        out.append(f"Questions for {ai.settings()['templater']}:")
+        out += [f"  {k}. {q}" for k, q in enumerate(review["questions"], 1)]
+    if review["rejected"]:
+        out.append("Rejected by the code check:")
+        for r in review["rejected"]:
+            out.append(f"  - {r['item']}: {r['reason']}" + (f'\n      "{r["text"]}"' if r.get("text") else ""))
+    return "\n".join(out)
+
+
+def report_txt(subject: str | None, files: list[dict], review: dict | None = None) -> str:
     bar = "=" * 78
     parts = [f"Template check, checker v{VERSION}" + (f"\nSubject: {subject}" if subject else "")]
     if not files:
         parts.append("No DXF drawing in this email, so nothing was checked.")
     for f in files:
         parts.append(f"{bar}\n{f['name']}\n{bar}\n" + (f["report"] if f["ok"] else f"NOT CHECKED: {f['error']}"))
+    if review:
+        parts.append(_review_txt(review, files))
     return "\n\n".join(parts) + "\n"
 
 
@@ -310,8 +417,9 @@ async def _answer(route: str, items: list[tuple[str, BinaryIO, int]], fields: di
         if _ext(name) in ACCEPTED and size > MAX_FILE_BYTES:
             return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")
     body = await run_in_threadpool(run_all, items, fields)
-    log.info("%s: %d file(s), %d DXF, %d ignored, %d picture(s), %.1f s", route, len(items), len(body["files"]),
-             len(body["ignored"]), len(body["pictures"]), time.monotonic() - t0)
+    log.info("%s: %d file(s), %d DXF, %d ignored, %d picture(s), AI review %s, %.1f s", route, len(items),
+             len(body["files"]), len(body["ignored"]), len(body["pictures"]), body["review"]["status"],
+             time.monotonic() - t0)
     return body
 
 

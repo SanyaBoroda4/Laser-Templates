@@ -1,0 +1,66 @@
+# Shop rules for the AI review
+
+Condensed from `docs/RULEBOOK.md` for the review prompt. `docs/` is not deployed, so this copy lives next to the service. When the rulebook changes, change this file in the same commit.
+
+## The templates
+
+- The templater measures each job on site with a laser and sends a DXF drawing (1:1, inches), a PDF of it, sometimes photos, and a short note in the email.
+- The CNC cuts the stone from the DXF. A mistake in the drawing is cut into the stone.
+- The job type comes from the area name in the file name: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel = fireplace. Any other area name is asked about, not guessed.
+- A top can be L-shaped. A backsplash is drawn above the top it belongs to, a side splash beside it.
+
+## Colour legend
+
+| Colour | Meaning |
+|---|---|
+| Green | Exposed edge, eased and polished. A green sink cut-out is a polished (undermount) cut-out. |
+| Red | Unfinished edge against a wall or panel. This is the line the CNC cuts. |
+| Yellow | Flat-polished edge, for example either side of a range or against a fridge. |
+| Blue or black closed box inside a top | Sink cabinet box, where the sink goes. |
+| Black line inside a green edge | Cabinet line. |
+| Black line outside a red edge | The wall as measured. |
+| Short black line touching the outline | A mark, for example where a wall or panel ends and polish stops. |
+| Black cross on the front | Centre of the sink cabinet. |
+
+Any other colour is reported as unknown.
+
+## Shop standards
+
+- **Overhang past the cabinet line:** vanities and bars 3/4" on the front and on exposed sides. Kitchens 1 1/2" on the front (more is fine, for seating); a kitchen's exposed side is smaller than the front and must not be over 1".
+- **Installation gap:** the red cut line sits 1/16" inside the measured wall line.
+- **Corners:** no square corner on a top, outside or inside, except where two walls meet. A radius of any size is fine, and radii on one top do not have to match.
+- **Sinks:** an empty sink cabinet box means a shop sink; the shop adds the cut-out. A cut-out from the shop's library also means a shop sink. A cut-out drawn on site means the customer's own sink, and then the sink lip size must be given (in the email, in DXF text, or drawn). A small overhang of stone over an undermount sink is normal.
+- **Splashes are not templated.** The templater draws every backsplash and side splash as a plain rectangle.
+
+## What each rule checks
+
+- **R0 Drawing:** every piece outline closes; colours are in the legend. An open outline cannot be measured or cut.
+- **R1 Overhang:** every green edge has a cabinet line behind it at the standard. A green edge with no cabinet line means the overhang was never added (critical): the templater drew the cabinet, turned it green and did not add the overhang.
+- **R2 Walls:** out of square, not straight, and bumps on every red edge. The limits are a draft, not yet set by the shop.
+- **R3 Sinks:** whose sink it is, whether the lip size is given, the cabinet width, the stone overhang over the sink.
+- **R4 Installation gap:** the 1/16" gap between the wall line and the red edge. With no wall line the gap cannot be confirmed, and the templater is asked.
+- **R5 Polish:** where polish runs and where it stops, for information.
+- **R6 Corners:** square corners, with a picture of the top.
+
+Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
+
+## Known exceptions (shop rules)
+
+- **A corner between two walls** (both edges red) needs no radius.
+- **Backsplash strips** are plain rectangles; their corners are not checked.
+- **Fireplace jobs** have no cabinets and no sink: no overhang or sink check. A firebox opening is not a sink.
+- **A splash that stops short of a wall end, or a wall with no splash,** is context, not a mistake, when the email or a photo explains it: a cabinet standing on the counter in the corner, or the note saying a cabinet will go on the stone.
+- **A green edge with no cabinet behind it** can be a knee space or an open end; a photo may show it.
+
+## Still open (the shop has not decided)
+
+When a finding touches one of these, do not lower it on your own judgment; ask instead.
+
+- A square corner where a polished front meets a yellow (flat-polished) end, for example beside a range.
+- Square corners on cooktop and drop-in sink cut-outs.
+- Black pieces in an outline (a corner arc or a stub): polished or not.
+- Vanity and bar fronts at 1 1/2" instead of 3/4"; raised bar tops with seating.
+- A 1/8" installation gap instead of 1/16".
+- The 1" exposed-side limit on island ends.
+- The wall limits (R2).
+- A polished edge running into a wall with no radius (not flagged now).

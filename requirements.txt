@@ -8,3 +8,7 @@ uvicorn[standard]==0.55.0
 gunicorn==27.0.1
 python-multipart==0.0.34
 httpx==0.29.0
+# AI review (service/review.py)
+anthropic==2.14.0
+pillow==13.0.0
+pillow-heif==1.9.0
