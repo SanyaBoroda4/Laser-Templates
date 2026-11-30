@@ -27,7 +27,7 @@ What the agent checks when the templater emails template files after a template.
 |---|---|
 | Green | Exposed edge: eased, polished. A green sink cutout is a polished cutout (undermount). |
 | Red | Unfinished edge against a wall or panel (whatever the top butts to). This is the line the CNC cuts. |
-| Yellow | Flat-polished edge, e.g. either side of a range, or against a fridge |
+| Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge) |
 | Blue box | Sink cabinet box, where the sink is installed |
 | Black box | Also a sink cabinet box. The templater sometimes draws it black; the agent treats a closed box inside a top as the sink cabinet either way. |
 | Black line inside a green edge | Cabinet line |
@@ -296,6 +296,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 
 - **A corner between walls**, with both edges unfinished (red). It is good at 90 degrees or close to it. The agent lists it with its angle and does not warn.
 - **Backsplash strips.** The templater does not template splashes, only draws plain rectangles. The agent does not check or mention their corners.
+- **An appliance edge (shop rule, 2026-11-30).** The yellow line is an appliance edge: a range or other appliance stands against it, so no radius is needed there. An outside corner where green meets yellow, or yellow meets yellow, is listed with its angle ("appliance edge") and not flagged. Inside corners and cut-out corners are not affected.
 
 **How the agent reads a corner:**
 
@@ -306,7 +307,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 
 **Warning:**
 
-- A square outside corner between two polished edges (green or yellow) on a top.
+- A square outside corner between two green edges on a top. (Green meeting yellow is an appliance edge, above.)
 - Any square inside corner on a top, whatever the finish: the inside of an L, a corner of a cutout.
 
 **Not flagged, the agent's own reading (to be confirmed by the shop):**
@@ -337,7 +338,12 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 - Job B with one corner of the sink cutout squared: warning.
 - A wall jog: its square inside corner gets a warning, its outside corner between walls does not.
 
-**Pictures:** corners are numbered from the top left of the drawing, clockwise, so the same top is numbered the same way every time.
+## What the agent posts
+
+- **One markup picture per drawing**, high resolution (3900 × 2250), sent as a file so the chat does not shrink it: the template in its colours, every critical, warning and check numbered F1, F2 … as in the post, the overhang on every polished edge, every island side, the sink cabinet width and depth, polish where the wall ends, and stretches drawn black.
+- **One close-up picture per email, only for a real problem** to see up close: a corner with no radius where one is needed, or a stretch drawn black. Up to six panels.
+- **No pictures of corners that are fine**: with a radius, between walls, or at an appliance edge.
+- The text post carries the same F numbers, the island overhang, the sink cabinet size and the polish where the wall ends.
 
 ## Replay of the 10 newest templates (2026-11-29)
 
@@ -373,7 +379,7 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 
 ## Open questions
 
-1. **Yellow next to green.** Is a square corner where a polished front meets a flat-polished (yellow) end normal, e.g. beside a range?
+1. **Yellow next to green.** Answered 2026-11-30: no radius where green meets yellow; yellow is an appliance edge (R6).
 2. **Cut-out corners.** Should cooktop and drop-in sink cut-outs be drawn with a radius, or does the shop add it?
 3. **Black pieces in the outline.** What does a black corner or stub on the outline mean: polished or not?
 4. **Magenta.** What does a magenta edge mean (Job J island)?

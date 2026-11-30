@@ -45,7 +45,7 @@ from service import review as ai
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / "checker" / "template_check.py"
-EVIDENCE = ROOT / "checker" / "evidence_corners.py"
+MARKUP = ROOT / "checker" / "markup.py"
 
 MB = 1024 * 1024
 ACCEPTED = (".dxf", ".pdf", ".jpg", ".jpeg", ".png", ".heic")
@@ -53,7 +53,8 @@ MAX_FILE_BYTES = 25 * MB          # one accepted file
 MAX_REQUEST_BYTES = 60 * MB       # the whole request body
 MAX_PARTS = 50                    # files in one request
 MAX_FIELD_BYTES = 1 * MB          # one text field (email_text ...)
-TIMEOUT_S = 120                   # one checker or picture run
+TIMEOUT_S = 120                   # one checker run
+MARKUP_TIMEOUT_S = 60             # the pictures for one email, plus 20 s per drawing
 REQUEST_BUDGET_S = 200            # the whole answer; the automation waits 240 s, so the AI review gets what is left
 PARALLEL_CHECKS = 2               # checks running at once in one worker
 TELEGRAM_MAX = 3500               # characters
@@ -176,23 +177,36 @@ def check_dxf(dxf: Path, email: Path | None) -> tuple[dict | None, str | None]:
         return None, "checker output could not be read"
 
 
-def corner_pictures(name: str, dxf: Path, result: dict) -> list[dict]:
-    """One corner picture for every piece that has an R6 WARNING."""
-    pieces = []
-    for f in result["findings"]:
-        if f["rule"] == "R6" and f["severity"] == "WARNING" and f["piece"] not in pieces:
-            pieces.append(f["piece"])
-    stem = os.path.splitext(name)[0]
+def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path) -> list[dict]:
+    """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
+    close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit."""
+    if not dxfs:
+        return []
+    cmd = [sys.executable, "-I", str(MARKUP), str(out_dir)] + (["--email", str(email)] if email else []) + [str(p) for _, p in dxfs]
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=MARKUP_TIMEOUT_S + 20 * len(dxfs), env=_child_env(), cwd=out_dir.parent)
+    except subprocess.TimeoutExpired:
+        log.warning("markup timed out")
+        return []
+    try:
+        result = json.loads(done.stdout)
+    except ValueError:
+        log.warning("markup failed (exit %s)", done.returncode)
+        return []
     out = []
-    for k, piece in enumerate(pieces):
-        png = dxf.parent / f"corners-{k}.png"
-        done, err = _run([sys.executable, "-I", str(EVIDENCE), str(dxf), str(png), piece], dxf.parent)
-        if err or not png.exists():
-            log.warning("corner picture %s", err or "not written")
+    for (name, _), m in zip(dxfs, result.get("markups", [])):
+        if not m.get("png"):
+            log.warning("markup not drawn: %s", (m.get("error") or "")[:120])
             continue
-        label = stem if len(pieces) == 1 else f"{stem} - {piece}"
-        out.append(dict(name=safe_name(f"{label} corners") + ".png", for_file=name,
-                        png_base64=base64.b64encode(png.read_bytes()).decode("ascii")))
+        out.append(dict(name=safe_name(f"{os.path.splitext(name)[0]} markup") + ".png", for_file=name, kind="markup",
+                        caption=_short(f"{name}: markup, tap to open full size", 1000),
+                        png_base64=base64.b64encode(Path(m["png"]).read_bytes()).decode("ascii")))
+    if result.get("detail"):
+        which = dxfs[0][0] if len(dxfs) == 1 else "close-ups"
+        out.append(dict(name="details.png" if len(dxfs) > 1 else safe_name(f"{os.path.splitext(which)[0]} details") + ".png",
+                        for_file=dxfs[0][0] if len(dxfs) == 1 else None, kind="detail",
+                        caption=_short(f"{which}: close-ups of what needs a look, tap to open full size", 1000),
+                        png_base64=base64.b64encode(Path(result["detail"]).read_bytes()).decode("ascii")))
     return out
 
 
@@ -221,16 +235,19 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                     dxfs.append((name, path))
                 elif _ext(name) in ai.PHOTO_EXT:
                     photos.append((name, path))
+            checked = []
             for name, path in dxfs:
                 res, err = check_dxf(path, email)
                 if err:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
-                                      polish_returns=[], islands=[], report=None))
+                                      polish_returns=[], islands=[], sink_cabinets=[], report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
-                                  islands=res.get("islands", []), report=res["report"]))
-                pictures += corner_pictures(name, path, res)
+                                  islands=res.get("islands", []), sink_cabinets=res.get("sink_cabinets", []),
+                                  report=res["report"]))
+                checked.append((name, path))
+            pictures = markup_pictures(checked, email, tmp / "pictures")
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0))
     subject = fields["subject"]
@@ -266,8 +283,8 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 
 class _Keep(str):
-    """A line of the post that stays when the post is cut to length: drawing names, island overhang and 'polish where
-    the wall ends'."""
+    """A line of the post that stays when the post is cut to length: drawing names, island overhang, sink cabinets and
+    'polish where the wall ends'."""
 
 
 def _return_line(r: dict) -> str:
@@ -297,6 +314,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         for isl in islands:
             label = f" ({_e(isl['piece'])})" if len(islands) > 1 else ""
             body.append(_Keep(f"<b>Island overhang{label}:</b> " + " · ".join(_e(s["short"]) for s in isl["sides"])))
+        for cab in f.get("sink_cabinets") or []:
+            body.append(_Keep(f"<b>Sink cabinet:</b> {_e(_short(cab['short'], 200))}"))
         if f.get("polish_returns"):
             body.append(_Keep("<b>Polish where the wall ends:</b>"))
             body += [_Keep(_return_line(r)) for r in f["polish_returns"]]
@@ -305,7 +324,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         for x in listed[:cap]:
             note = _note(notes, i, x)
             level_txt = x["severity"] + (f"→{note['new_severity']}" if _lowered(note) else "")
-            body.append(_e(_short(f"• [{x['rule']} {level_txt}] {x['piece']}: {x['title']}", 250)))
+            num = f"{x['id']} " if x.get("id") else ""          # the same F number as on the markup picture
+            body.append(_e(_short(f"• {num}[{x['rule']} {level_txt}] {x['piece']}: {x['title']}", 250)))
             if note:
                 body.append("   ↳ AI: " + _e(note["note"]))
         shown += min(cap, len(listed))

@@ -37,14 +37,14 @@ Claude then reads what code can't: the templater's notes, the job photos, and th
 
 The full rulebook, with the reasoning behind each rule and the open questions, is in [docs/RULEBOOK.md](docs/RULEBOOK.md). The service design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-**Colour legend** of the templates: green = polished edge, red = unfinished edge against a wall (the CNC cut line), yellow = flat polish, blue or black box = sink cabinet, black line inside a top = cabinet line, black line outside a red edge = the wall as measured.
+**Colour legend** of the templates: green = polished edge, red = unfinished edge against a wall (the CNC cut line), yellow = flat polish, appliance edge (a range or other appliance sits against it), blue or black box = sink cabinet, black line inside a top = cabinet line, black line outside a red edge = the wall as measured.
 
 ## Run it
 
 ```bash
 pip install -r requirements.txt
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
-python checker/evidence_corners.py "jane doe - kitchen_Exploded View.dxf" corners.png
+python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png (+ out/detail.png)
 python -m pytest tests
 ```
 
@@ -65,7 +65,7 @@ curl -H "X-Api-Key: dev-only-key" \
      http://127.0.0.1:8000/check
 ```
 
-The answer holds the findings per drawing, a short Telegram message, the full text report and a corner picture for any square-corner warning. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
+The answer holds the findings per drawing, a short Telegram message, the full text report, one high-resolution markup picture per drawing (every finding numbered as in the message, overhangs, island sides, sink cabinet sizes, polish where the wall ends) and, only when there is a real problem to see up close, one close-up picture. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
 
 **AI review.** With `ANTHROPIC_API_KEY` set, the service sends each email's findings, the templater's note and up to six photos to Claude in one request (`service/review.py`, model `claude-opus-5-5` unless `REVIEW_MODEL` says otherwise). Claude answers in a fixed JSON format: a short summary, a plain-words note on the findings that need one, what it sees in the photos and reads in the note, and questions for the templater. Code checks the answer before it is used. A finding ID that does not exist is dropped, a critical finding is never lowered and nothing is raised, and a note with a length the checker did not measure is replaced, so every number in the post still comes from the checker. If the review fails or takes longer than 90 s, the code-only result goes out with one line saying why. Without a key the review is off and the post says so. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-ai-review).
 
@@ -73,7 +73,8 @@ The answer holds the findings per drawing, a short Telegram message, the full te
 
 ```
 checker/template_check.py     the checker: reads the DXF, runs R0–R6, prints the report
-checker/evidence_corners.py   corner-check picture
+checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems
+checker/evidence_corners.py   the older corner-check picture (the image above; the service no longer sends it)
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
 service/review.py             AI review: Claude reads the note and photos; code checks its answer
 service/review_rules.md       the rulebook, condensed, for the review prompt

@@ -15,7 +15,7 @@ Condensed from `docs/RULEBOOK.md` for the review prompt. `docs/` is not deployed
 |---|---|
 | Green | Exposed edge, eased and polished. A green sink cut-out is a polished (undermount) cut-out. |
 | Red | Unfinished edge against a wall or panel. This is the line the CNC cuts. |
-| Yellow | Flat-polished edge, for example either side of a range or against a fridge. |
+| Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). |
 | Blue or black closed box inside a top | Sink cabinet box, where the sink goes. |
 | Black line inside a green edge | Cabinet line. |
 | Black line outside a red edge | The wall as measured. |
@@ -43,13 +43,15 @@ Any other colour is reported as unknown.
 - **R4 Installation gap:** the 1/16" gap between the wall line and the red edge. With no wall line the gap cannot be confirmed, and the templater is asked.
 - **R5 Polish:** where polish runs and where it stops, for information.
 - **R5 Polish where the wall ends (returns):** an edge that runs along a wall is red up to where the wall or panel ends; from there to the corner it is green (or yellow), usually round a small radius onto the front. The checker reports, every time, how much to polish there (a NOTE). Such a polished stretch is a return, whatever its length: it needs no cabinet line. A stretch in that place drawn black is asked about (a CHECK): it may be a return left uncoloured, especially when the other end of the same top has a polished return of the same length. A photo may show where the wall or panel really ends; an edge left red all the way although the photo shows the wall ending short is worth a question.
-- **R6 Corners:** square corners, with a picture of the top.
+- **R6 Corners:** square corners where a radius is needed.
+- **What the shop sees:** one markup picture per drawing, with the same F numbers as the post, the overhang on every polished edge, the island sides, the sink cabinet size and the returns; and one close-up picture per email only when there is a real problem to see up close (a corner with no radius where one is needed, or a stretch drawn black). The post lists every sink cabinet: width side to side between the panels and depth front to back.
 
 Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 
 ## Known exceptions (shop rules)
 
 - **A corner between two walls** (both edges red) needs no radius.
+- **A corner at an appliance edge** (green meeting yellow, or yellow meeting yellow, on the outside) needs no radius: the range or appliance stands against the yellow edge (shop rule, 2026-11-30).
 - **Backsplash strips** are plain rectangles; their corners are not checked.
 - **Fireplace jobs** have no cabinets and no sink: no overhang or sink check. A firebox opening is not a sink.
 - **A splash that stops short of a wall end, or a wall with no splash,** is context, not a mistake, when the email or a photo explains it: a cabinet standing on the counter in the corner, or the note saying a cabinet will go on the stone.
@@ -59,7 +61,6 @@ Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 
 When a finding touches one of these, do not lower it on your own judgment; ask instead.
 
-- A square corner where a polished front meets a yellow (flat-polished) end, for example beside a range.
 - Square corners on cooktop and drop-in sink cut-outs.
 - Black pieces in an outline (a corner arc or a stub): polished or not.
 - Vanity and bar fronts at 1 1/2" instead of 3/4"; raised bar tops with seating.

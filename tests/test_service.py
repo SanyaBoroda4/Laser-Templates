@@ -112,20 +112,66 @@ def test_one_drawing_gives_findings_and_a_clean_telegram_message(client, tmp_pat
     assert lines[-1] == "<i>Beta: checked by code only.</i>"
     assert body["review"]["status"] == "off" and not body["review"]["ok"]
     assert "AI REVIEW" in body["report_txt"] and "AI review off." in body["report_txt"]
-    assert any(ln.startswith("• [R1 CRITICAL]") for ln in lines)
+    crit = next(x for x in f["findings"] if x["rule"] == "R1" and x["severity"] == "CRITICAL")
+    assert any(ln.startswith(f"• {crit['id']} [R1 CRITICAL]") for ln in lines)     # numbered as on the markup
     assert len(msg) <= 3500
     assert f["report"] in body["report_txt"]
-    assert body["ignored"] == [] and body["pictures"] == []
+    assert body["ignored"] == []
+    assert [p["kind"] for p in body["pictures"]] == ["markup"]              # nothing to see up close: no detail sheet
 
 
-def test_square_corners_give_one_picture(client, tmp_path):
+def png_size(b64):
+    data = base64.b64decode(b64)
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+
+
+def test_square_corners_give_a_markup_and_a_detail_sheet(client, tmp_path):
     path = synthetic.square_corners(str(tmp_path))
     body = post(client, upload(path)).json()
-    assert len(body["pictures"]) == 1
-    pic = body["pictures"][0]
-    assert pic["for_file"] == os.path.basename(path)
-    assert pic["name"].endswith(".png")
-    assert base64.b64decode(pic["png_base64"])[:8] == b"\x89PNG\r\n\x1a\n"
+    markup, detail = body["pictures"]
+    name = os.path.basename(path)
+    assert (markup["kind"], markup["for_file"], markup["caption"]) == ("markup", name, f"{name}: markup, tap to open full size")
+    assert markup["name"].endswith(".png") and png_size(markup["png_base64"]) == (3900, 2250)
+    assert detail["kind"] == "detail" and detail["caption"].endswith("close-ups of what needs a look, tap to open full size")
+    assert png_size(detail["png_base64"]) == (3900, 2250)
+
+
+def test_no_detail_sheet_without_a_real_problem(client, tmp_path):
+    """A vanity with radius corners, an island, a kitchen run: a markup each, never a detail sheet."""
+    files = upload(synthetic.vanity(str(tmp_path)), synthetic.island_offset(str(tmp_path)), synthetic.kitchen_run(str(tmp_path)))
+    body = post(client, files).json()
+    assert [p["kind"] for p in body["pictures"]] == ["markup"] * 3
+
+
+def test_a_detail_sheet_for_a_black_stretch(client, tmp_path):
+    body = post(client, upload(synthetic.bar_knee_wall(str(tmp_path)))).json()
+    assert [p["kind"] for p in body["pictures"]] == ["markup", "detail"]
+
+
+def test_one_detail_sheet_per_email(client, tmp_path):
+    body = post(client, upload(synthetic.square_corners(str(tmp_path)), synthetic.bar_knee_wall(str(tmp_path)))).json()
+    assert [p["kind"] for p in body["pictures"]] == ["markup", "markup", "detail"]
+    assert body["pictures"][2]["for_file"] is None and body["pictures"][2]["name"] == "details.png"
+
+
+def test_the_service_no_longer_makes_corner_pictures():
+    assert not hasattr(svc, "corner_pictures") and "evidence_corners" not in open(svc.__file__, encoding="utf-8").read()
+
+
+def test_sink_cabinet_line_in_the_post(client, tmp_path):
+    data = open(synthetic.no_area(str(tmp_path)), "rb").read()
+    body = post(client, upload(("demo & co_Exploded View.dxf", data))).json()
+    f = body["files"][0]
+    (cab,) = f["sink_cabinets"]
+    assert cab["short"] == '20" wide × 23 1/2" deep (60" top, EMG sink, cut-out added by the shop)'
+    lines = body["telegram_html"].splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.startswith("<b>demo &amp; co_Exploded View.dxf</b>:"))
+    assert lines[i + 1] == '<b>Sink cabinet:</b> 20" wide × 23 1/2" deep (60" top, EMG sink, cut-out added by the shop)'
+    assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
+    many = [dict(f, sink_cabinets=[dict(short="<b>" + "x" * 150)] * 3, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 4
+    msg = svc.telegram_html("s", many)
+    assert len(msg) <= 3500 and msg.count("<b>Sink cabinet:</b> &lt;b&gt;") == 12          # kept when the post is cut
 
 
 def test_other_file_types_are_ignored(client, tmp_path):
@@ -252,7 +298,7 @@ def test_polish_lines_stay_when_the_post_is_cut(tmp_path):
     assert lines.count("<b>Polish where the wall ends:</b>") == 4
     assert lines.count('• 60" top, left edge, at the top &lt;edge&gt;: 3" &amp; more') == 24
     assert sum(1 for ln in lines if ln.endswith("30 warnings, 0 checks")) == 4      # every drawing is still named
-    assert 0 < sum(1 for ln in lines if ln.startswith("• [R2 WARNING]")) < 8
+    assert 0 < sum(1 for ln in lines if ln.startswith("• F") and "[R2 WARNING]" in ln) < 8
     assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}
 
 

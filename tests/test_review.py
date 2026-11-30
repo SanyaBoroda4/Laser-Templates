@@ -165,7 +165,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert lines[:3] == ["<b>Template check</b>", "Demo &lt;job&gt;",
                          "<b>AI:</b> The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen."]
     assert "   ↳ AI: The front was drawn on the cabinet line, so the overhang must be added before cutting." in lines
-    assert any(ln.startswith("• [R2 WARNING→CHECK] 60\" top:") for ln in lines)
+    assert any(ln.startswith("• F1 [R2 WARNING→CHECK] 60\" top:") for ln in lines)
     assert any(ln.endswith("(AI lowered 1)") for ln in lines)
     i = lines.index("<b>AI read the photos:</b>")
     assert lines[i + 1] == "• kitchen.jpg: A tall pantry cabinet stands at the left end of the run."
@@ -231,7 +231,7 @@ def test_a_failed_review_gives_the_code_only_result_and_one_line(env, monkeypatc
     lines = body["telegram_html"].splitlines()
     assert lines[2] == f"<i>AI review failed: {why}. Code-only result below.</i>"
     assert lines[-1] == svc.BETA_LINE
-    assert any(ln.startswith("• [R1 CRITICAL]") for ln in lines) and not any("↳ AI" in ln for ln in lines)
+    assert any(ln.startswith("• F1 [R1 CRITICAL]") for ln in lines) and not any("↳ AI" in ln for ln in lines)
     assert f"AI review failed: {why}." in body["report_txt"]
 
 
@@ -435,7 +435,7 @@ def test_the_post_stays_under_the_limit_with_30_findings(env, n_files):
     assert lines[-7] == f"<b>Questions for {TEMPLATER}:</b>" and lines[-2].startswith("5. Question 5?")
     assert "<b>AI read the photos:</b>" not in msg and "<b>AI read the note:</b>" not in msg
     assert svc.CUT_LINE in msg                               # 30 notes of 300 characters cannot all fit
-    assert sum(1 for ln in lines if ln.startswith("• [R2 WARNING→CHECK]")) <= svc.TELEGRAM_FINDINGS
+    assert sum(1 for ln in lines if ln.startswith("• F") and "[R2 WARNING→CHECK]" in ln) <= svc.TELEGRAM_FINDINGS
 
 
 def test_photo_notes_go_first_then_note_points_then_findings():

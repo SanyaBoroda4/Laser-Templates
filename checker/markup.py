@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""Pictures of a template check for the shop's chat: one markup sheet per drawing, and close-ups only for real problems.
+
+    python checker/markup.py <out_dir> [--email email.txt] <dxf> [<dxf> ...]
+
+Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 2250 px, white):
+  - every piece in its finish colours, black linework thin, the templater's dimension labels in light grey, piece labels
+  - a numbered marker (F1, F2 ...) for every CRITICAL, WARNING and CHECK, at the place it is about, coloured by level,
+    with the same numbers as the chat post and the report
+  - the overhang past the cabinet line on every polished edge (green), a range when the line is not parallel
+  - islands: every side in large type, an arrow from the edge to the cabinet line, the seating side marked
+  - every sink cabinet: width and depth, with arrows
+  - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
+  - a title line, and on the right the findings list and a key
+
+Detail sheet, one per email (detail.png), made only when there is something to see up close: a corner with no radius
+where one is needed (R6 WARNING), or a stretch drawn black (R5 or R0 CHECK). Up to 6 zoomed panels, each titled with
+its F number. Never for corners that are fine (a radius, between walls, at an appliance edge).
+
+Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}.
+A drawing that fails is reported in its entry; the others are still drawn.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import textwrap
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Circle, FancyArrowPatch
+from shapely.geometry import Point
+
+import template_check as tc
+
+W_IN, H_IN, DPI = 26, 15, 150
+EDGE = {"green": "#139a13", "red": "#d42020", "yellow": "#c9a000", "black": "#2a2a2a", "blue": "#1f4fd1"}
+OTHER = "#c000c0"                    # a colour outside the legend
+SEV = {"CRITICAL": "#c00000", "WARNING": "#e07000", "CHECK": "#6a3fb5"}
+OH = "#0b6b0b"                       # overhang numbers
+SINK = "#1f4fd1"
+POL = "#d97a00"                      # polish where the wall ends
+BLK = "#7a00cc"                      # drawn black
+TEXT = "#222222"
+DIM = "#a8a8a8"                      # the templater's dimension labels
+MAX_PANELS = 6
+SAVE = dict(dpi=DPI, metadata={"Software": None})      # the same drawing gives the same file
+
+
+# ----------------------------------------------------------------------------
+# small helpers
+# ----------------------------------------------------------------------------
+def numbered(res):
+    """(number, finding) in report order: F1, F2 ... as in the post and the JSON."""
+    return list(enumerate(tc.ordered_findings(res), 1))
+
+
+def seg_xy(s):
+    pts = s.points(0.05) if s.kind in ("ARC", "CIRCLE") else [s.p0, s.p1]
+    return [q[0] for q in pts], [q[1] for q in pts]
+
+
+def colour(name):
+    return EDGE.get(name, OTHER)
+
+
+def range_text(lo, hi):
+    return tc.inch((lo + hi) / 2) if hi - lo <= tc.NOT_PARALLEL else f"{tc.inch(lo)}–{tc.inch(hi)}"
+
+
+def inward(sd):
+    return (-sd.normal[0], -sd.normal[1])
+
+
+def extent(res):
+    xs, ys = [], []
+    for p in res["pieces"]:
+        b = p.bbox
+        xs += [b[0], b[2]]
+        ys += [b[1], b[3]]
+    if not xs:                                       # nothing closed: frame whatever is drawn
+        for s in res["data"]["segs"]:
+            if s.layer not in tc.ANNOTATION_LAYERS:
+                xs += [s.p0[0], s.p1[0]]
+                ys += [s.p0[1], s.p1[1]]
+    if not xs:
+        return 0.0, 1.0, 0.0, 1.0
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+class Layout:
+    """Keeps labels and markers apart. Every placed box (centre, width, height in drawing inches) is remembered;
+    a new one moves outward in rings from where it wants to be until it overlaps nothing."""
+
+    def __init__(self, ppu, bounds=None):
+        self.ppu = ppu                               # points per drawing inch
+        self.bounds = bounds                         # (x0, x1, y0, y1): a box must stay on the sheet
+        self.boxes = []
+
+    def size(self, text, fs, pad=0.35):
+        lines = text.split("\n")
+        return ((max(len(ln) for ln in lines) * 0.68 + 2 * pad) * fs / self.ppu,
+                (len(lines) * 1.25 + 2 * pad) * fs / self.ppu)
+
+    def free(self, x, y, w, h):
+        if self.bounds is not None:
+            x0, x1, y0, y1 = self.bounds
+            if x - w / 2 < x0 or x + w / 2 > x1 or y - h / 2 < y0 or y + h / 2 > y1:
+                return False
+        return all(abs(x - bx) * 2 >= w + bw or abs(y - by) * 2 >= h + bh for bx, by, bw, bh in self.boxes)
+
+    def add(self, x, y, w, h):
+        self.boxes.append((x, y, w, h))
+
+    def place(self, x, y, w, h, rings=30):
+        step = max(h, w * 0.3) * 0.5
+        for k in range(rings):
+            for a in ([0] if k == 0 else range(0, 360, 20)):
+                cx, cy = x + math.cos(math.radians(a)) * k * step, y + math.sin(math.radians(a)) * k * step
+                if self.free(cx, cy, w, h):
+                    self.add(cx, cy, w, h)
+                    return cx, cy
+        self.add(x, y, w, h)
+        return x, y
+
+
+def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None):
+    """The template as drawn: finish colours thick, black and blue linework thin, dimension labels light grey."""
+    data = res["data"]
+
+    def near(s):
+        if window is None:
+            return True
+        x0, x1, y0, y1 = window
+        return not (max(s.p0[0], s.p1[0]) < x0 or min(s.p0[0], s.p1[0]) > x1 or max(s.p0[1], s.p1[1]) < y0 or min(s.p0[1], s.p1[1]) > y1) \
+            or s.kind in ("ARC", "CIRCLE")
+    for s in data["segs"]:
+        if s.layer in tc.ANNOTATION_LAYERS or not near(s):
+            continue
+        x, y = seg_xy(s)
+        heavy = s.color in tc.OUTLINE_COLORS or s.color.startswith("colour#")
+        ax.plot(x, y, color=colour(s.color), lw=lw if heavy else thin, zorder=3 if heavy else 2, solid_capstyle="round")
+    out = []
+    if texts:
+        for t in data.get("texts", []):
+            if window is not None and not (window[0] <= t["p"][0] <= window[1] and window[2] <= t["p"][1] <= window[3]):
+                continue
+            ax.text(t["p"][0], t["p"][1], t["text"], color=DIM, fontsize=fs, rotation=t.get("rot", 0) or 0,
+                    ha="center", va="center", zorder=2, clip_on=True)
+            out.append(t)
+    return out
+
+
+def beside(lay, at, direction, text, fs, gap_pt):
+    """Where a label goes so that its near side sits gap_pt points from `at`, in `direction` (a unit vector)."""
+    w, h = lay.size(text, fs)
+    reach = abs(direction[0]) * w / 2 + abs(direction[1]) * h / 2 + gap_pt / lay.ppu
+    return at[0] + direction[0] * reach, at[1] + direction[1] * reach
+
+
+def label(ax, lay, x, y, text, color, fs, weight="bold", box=True, ec=None, z=7):
+    """A text box placed where it overlaps nothing else; returns where it went."""
+    w, h = lay.size(text, fs)
+    px, py = lay.place(x, y, w, h)
+    kw = dict(boxstyle="round,pad=0.25", fc="white", ec=ec or "none", lw=1.2, alpha=0.92) if box else None
+    ax.text(px, py, text, color=color, fontsize=fs, weight=weight, ha="center", va="center", zorder=z, bbox=kw)
+    return px, py
+
+
+# ----------------------------------------------------------------------------
+# the markup sheet
+# ----------------------------------------------------------------------------
+def markup_sheet(res, out_png):
+    data, job = res["data"], res["job"]
+    nf = numbered(res)
+    marked = [(i, f) for i, f in nf if f.severity in SEV]
+    minx, maxx, miny, maxy = extent(res)
+    span = max(maxx - minx, maxy - miny, 1.0)
+    pad = 0.09 * span
+
+    fig = plt.figure(figsize=(W_IN, H_IN), dpi=DPI, facecolor="white")
+    ax = fig.add_axes([0.01, 0.03, 0.70, 0.86])
+    side = fig.add_axes([0.725, 0.03, 0.265, 0.86])
+    side.axis("off")
+    ax.axis("off")
+    scale =min(0.70 * W_IN / (maxx - minx + 2 * pad), 0.86 * H_IN / (maxy - miny + 2 * pad))   # inches of paper per drawing inch
+    # with equal aspect the axes show more than the limits along one direction: that is all room for labels
+    cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
+    hw, hh = 0.70 * W_IN / scale / 2, 0.86 * H_IN / scale / 2
+    lay = Layout(72 * scale, bounds=(cx - hw, cx + hw, cy - hh, cy + hh))
+    ax.set_xlim(cx - hw, cx + hw)                    # exactly the axes' shape, so equal aspect changes nothing
+    ax.set_ylim(cy - hh, cy + hh)
+    ax.set_aspect("equal")
+    unit = 1 / (72 * scale)                          # drawing inches per point
+
+    for t in draw_template(ax, res):                 # the templater's labels are obstacles too
+        w, h = lay.size(t["text"], 9, pad=0.1)
+        lay.add(t["p"][0], t["p"][1], w, h)
+    for r in res["returns"]:                         # so are the rings, and the spots the markers point at
+        lay.add(r["point"][0], r["point"][1], 40 * unit, 40 * unit)
+    for c in res["corners"]:
+        if c["verdict"] == "flag":
+            lay.add(c["at"][0], c["at"][1], 52 * unit, 52 * unit)
+    for _, f in marked:
+        if f.at is not None:
+            lay.add(f.at[0], f.at[1], 12 * unit, 12 * unit)
+
+    # piece labels
+    for p in res["pieces"]:
+        b = p.bbox
+        txt = p.label + ("  ·  island" if tc.is_island(p) else "")
+        w, h = lay.size(txt, 15)
+        label(ax, lay, b[0] + w / 2, b[3] + h, txt, TEXT, 15, box=False)
+
+    # sink cabinets: width and depth, with arrows
+    for cab in tc.sink_cabinets(res["survey"]):
+        r = cab["_row"]
+        poly, front = r["cabinet"]["poly"], r["box"]["front"]
+        u, n = front.direction, inward(front)
+        pts = list(poly.exterior.coords)[:-1]
+        if len(pts) != 4:
+            pts = list(poly.minimum_rotated_rectangle.exterior.coords)[:-1]
+        along = sorted(tc.dot(q, u) for q in pts)
+        across = sorted(tc.dot(q, n) for q in pts)
+
+        def P(a, b):
+            return (u[0] * a + n[0] * b, u[1] * a + n[1] * b)
+        u0, u1, n0, n1 = along[0], along[-1], across[0], across[-1]
+        yb = n1 - 0.15 * (n1 - n0)
+        xb = u0 + 0.12 * (u1 - u0)
+        for a, b in ((P(u0, yb), P(u1, yb)), (P(xb, n0), P(xb, n1))):
+            ax.add_patch(FancyArrowPatch(a, b, arrowstyle="<|-|>", mutation_scale=16, color=SINK, lw=2.0, zorder=8, shrinkA=0, shrinkB=0))
+        width = cab["short"].split(" wide")[0]
+        txt = f"sink cabinet\n{width} wide × {tc.inch(cab['depth'])} deep"
+        c = poly.centroid
+        label(ax, lay, *beside(lay, P(u1, tc.dot((c.x, c.y), n)), u, txt, 14, 10), txt, SINK, 14, ec=SINK, z=9)
+
+    # overhang past the cabinet line on every polished edge; islands in large type with an arrow
+    for r in res["rows"]:
+        p, sd = r["piece"], r["side"]
+        m, n = sd.middle, inward(sd)
+        if r["cab"] is None or r["cab_cover"] < 0.5:
+            label(ax, lay, *beside(lay, m, n, "no cabinet line", 13, 8), "no cabinet line", SEV["CRITICAL"], 13)
+            continue
+        lo, hi = r["cab"][1], r["cab"][2]
+        txt = range_text(lo, hi)
+        if tc.is_island(p):
+            mid = (lo + hi) / 2
+            ln = sd.line
+            q = ln.interpolate(0.3 * ln.length).coords[0]
+            ax.add_patch(FancyArrowPatch(q, (q[0] + n[0] * mid, q[1] + n[1] * mid), arrowstyle="<|-|>", mutation_scale=20,
+                                         color=OH, lw=2.4, zorder=6, shrinkA=0, shrinkB=0))
+            big = f"{tc.sheet_side(sd)}  {txt}" + ("\nseating side" if mid >= tc.SEATING_MIN else "") \
+                  + ("" if hi - lo <= tc.NOT_PARALLEL else "\nline not parallel")
+            if mid >= tc.SEATING_MIN:               # in the seating overhang itself
+                spot = (m[0] + n[0] * mid / 2, m[1] + n[1] * mid / 2)
+            else:                                   # just inside the cabinet line
+                spot = beside(lay, (m[0] + n[0] * mid, m[1] + n[1] * mid), n, big, 18, 10)
+            label(ax, lay, *spot, big, OH, 18, ec=OH)
+        else:
+            label(ax, lay, *beside(lay, m, n, txt, 13, 6), txt, OH, 13)
+
+    # stretches drawn black, polish where the wall ends, corners with no radius
+    for path in data.get("bridged", []):
+        for s in path:
+            x, y = seg_xy(s)
+            ax.plot(x, y, color=BLK, lw=10, alpha=0.35, zorder=4, solid_capstyle="round")
+    piece_of = {p.label: p for p in res["pieces"]}
+    for r in res["returns"]:
+        q, col = r["point"], (BLK if r["black"] else POL)
+        ax.add_patch(Circle(q, 16 * unit, fc="none", ec=col, lw=3, zorder=8))
+        txt = tc.return_short(r) if r["black"] else "polish " + tc.return_short(r).replace(", corner", ",\ncorner")
+        p = piece_of.get(r["piece"])
+        c = p.poly.centroid if p is not None else Point(q)
+        v = tc.unit((q[0] - c.x, q[1] - c.y))
+        tx, ty = label(ax, lay, q[0] + v[0] * 70 * unit, q[1] + v[1] * 70 * unit, txt, col, 14, ec=col)
+        ax.add_patch(FancyArrowPatch((tx, ty), q, arrowstyle="-", color=col, lw=1.5, zorder=6, shrinkA=0, shrinkB=16))
+    for c in res["corners"]:
+        if c["verdict"] == "flag":
+            ax.add_patch(Circle(c["at"], 22 * unit, fc="none", ec=SEV["CRITICAL"], lw=3.2, zorder=8))
+
+    # numbered markers, away from the piece, with a leader to the spot
+    for i, f in marked:
+        if f.at is None:
+            continue
+        a = f.at
+        p = piece_of.get(f.piece)
+        c = p.poly.centroid if p is not None else Point((minx + maxx) / 2, (miny + maxy) / 2)
+        base = math.atan2(a[1] - c.y, a[0] - c.x) if math.dist(a, (c.x, c.y)) > 1e-6 else math.pi / 2
+        txt = f"F{i}"
+        w, h = lay.size(txt, 16, pad=0.6)
+        spot = None
+        for outside in (True, False):               # off the stone if there is room, else anywhere free
+            for dist_pt in (55, 85, 120, 165, 220, 280):
+                for da in (0, 25, -25, 50, -50, 80, -80, 115, -115, 150, -150, 180):
+                    ang = base + math.radians(da)
+                    x, y = a[0] + math.cos(ang) * dist_pt * unit, a[1] + math.sin(ang) * dist_pt * unit
+                    if lay.free(x, y, w, h) and (not outside or not any(q.poly.buffer(w / 2).contains(Point(x, y)) for q in res["pieces"])):
+                        spot = (x, y)
+                        break
+                if spot:
+                    break
+            if spot:
+                break
+        if spot is None:
+            spot = lay.place(a[0] + math.cos(base) * 60 * unit, a[1] + math.sin(base) * 60 * unit, w, h)
+        else:
+            lay.add(spot[0], spot[1], w, h)
+        col = SEV[f.severity]
+        ax.add_patch(FancyArrowPatch(spot, a, arrowstyle="-|>", mutation_scale=12, color=col, lw=1.8, zorder=9, shrinkA=15, shrinkB=1))
+        ax.text(spot[0], spot[1], txt, fontsize=16, weight="bold", color="white", ha="center", va="center", zorder=11,
+                bbox=dict(boxstyle="circle,pad=0.32", fc=col, ec="white", lw=1.5))
+
+    # title
+    counts = {s: sum(1 for _, f in nf if f.severity == s) for s in SEV}
+    jt = (job["type"] + (" (guessed)" if job.get("guessed") else "")) if job["type"] else "not known"
+    fig.text(0.01, 0.962, f"{job['name']}  —  template check {tc.VERSION}", fontsize=24, weight="bold", va="center", color=TEXT)
+    fig.text(0.01, 0.927, f"type: {jt}   ·   {counts['CRITICAL']} critical   ·   {counts['WARNING']} warnings   ·   "
+             f"{counts['CHECK']} checks   ·   green numbers = overhang past the cabinet line", fontsize=15, va="center", color="#333")
+
+    findings_panel(side, marked)
+    fig.savefig(out_png, **SAVE)
+    plt.close(fig)
+
+
+def findings_panel(side, marked):
+    """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many."""
+    key = [(OH, "overhang past the cabinet line"), (SINK, "sink cabinet: width × depth"), (POL, "polish where the wall ends"),
+           (BLK, "drawn black: polished or not?"), (SEV["CRITICAL"], "red ring: corner with no radius")]
+    for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
+        rows = [textwrap.fill(f.title if f.piece in ("job", "drawing") else f"{f.piece}: {f.title}", wrap) for _, f in marked]
+        need = sum(r.count("\n") + 1 for r in rows) * fs * 1.32 + len(rows) * fs * 0.5
+        if need <= (0.86 * H_IN * 72) * 0.72:
+            break
+    line = fs * 1.32 / (0.86 * H_IN * 72)                       # one text line, in panel fractions
+    y = 1.0
+    side.text(0, y, "Findings", fontsize=18, weight="bold", va="top", color=TEXT)
+    y -= 0.045
+    room = 0.27                                                # keep the key
+    for k, ((i, f), body) in enumerate(zip(marked, rows)):
+        h = (body.count("\n") + 1) * line + 0.5 * fs / (0.86 * H_IN * 72)
+        if y - h < room:
+            side.text(0, y, f"… and {len(marked) - k} more in the full report", fontsize=fs, va="top", color="#555")
+            y -= 1.5 * line
+            break
+        side.text(0, y, f"F{i}", fontsize=fs, weight="bold", color="white", va="top",
+                  bbox=dict(boxstyle="round,pad=0.25", fc=SEV[f.severity], ec="none"))
+        side.text(0.1, y, body, fontsize=fs, va="top", color=TEXT)
+        y -= h
+    if not marked:
+        side.text(0, y, "Nothing to fix: no critical, warning or check.", fontsize=13, va="top", color="#333")
+        y -= 0.04
+    y = min(y - 0.02, room)
+    side.text(0, y, "On the drawing", fontsize=15, weight="bold", va="top", color=TEXT)
+    y -= 0.036
+    for col, txt in key:
+        side.text(0, y, "■", color=col, fontsize=15, va="top")
+        side.text(0.07, y, txt, fontsize=12, va="top", color=TEXT)
+        y -= 0.032
+    side.set_xlim(0, 1)
+    side.set_ylim(0, 1)
+
+
+# ----------------------------------------------------------------------------
+# the detail sheet
+# ----------------------------------------------------------------------------
+def detail_items(res):
+    """What deserves a close-up: corners with no radius where one is needed, and stretches drawn black."""
+    out = []
+    for i, f in numbered(res):
+        if f.at is None:
+            continue
+        if f.rule == "R6" and f.severity == "WARNING":
+            out.append(dict(n=i, finding=f, kind="corner"))
+        elif f.severity == "CHECK" and (f.rule == "R5" or (f.rule == "R0" and "no finish colour" in f.title)):
+            out.append(dict(n=i, finding=f, kind="black"))
+    return out
+
+
+def _window(res, item):
+    a = item["finding"].at
+    half = 7.0
+    if item["kind"] == "black":
+        pts = [q for path in res["data"].get("bridged", []) for s in path for q in s.points(0.1)]
+        near = [q for q in pts if math.dist(q, a) < 15]
+        if near:
+            ext = max(math.dist(q, a) for q in near)
+            half = max(half, ext + 4)
+    return a[0] - half, a[0] + half, a[1] - half, a[1] + half
+
+
+def detail_sheet(entries, out_png):
+    """entries: [(label or None, res, item)] in report order. Up to MAX_PANELS zoomed panels on one sheet; stretches
+    drawn black get a panel first (there are few, and each is a question), then corners, shown in report order."""
+    total = len(entries)
+    pick = sorted(range(total), key=lambda k: (entries[k][2]["kind"] != "black", k))[:MAX_PANELS]
+    entries = [entries[k] for k in sorted(pick)]
+    cols = min(3, len(entries))
+    rows = math.ceil(len(entries) / cols)
+    fig = plt.figure(figsize=(W_IN, H_IN), dpi=DPI, facecolor="white")
+    fig.text(0.01, 0.965, "Close-ups: only what needs a look", fontsize=24, weight="bold", va="center", color=TEXT)
+    more = f"   {len(entries)} of {total} shown; all are on the markup and in the report." if total > len(entries) else ""
+    fig.text(0.01, 0.93, "Red ring: a corner with no radius where one is needed.   Purple: drawn black, polished or not?   "
+             "F numbers as in the post and on the markup." + more, fontsize=15, va="center", color="#333")
+    gw, gh = 0.98 / cols, 0.86 / rows
+    for k, (name, res, item) in enumerate(entries):
+        r_, c_ = divmod(k, cols)
+        ax = fig.add_axes([0.01 + c_ * gw + 0.01, 0.03 + (rows - 1 - r_) * gh + 0.01, gw - 0.02, gh - 0.07])
+        x0, x1, y0, y1 = _window(res, item)
+        draw_template(ax, res, lw=4.5, thin=1.6, fs=11, window=(x0 - 2, x1 + 2, y0 - 2, y1 + 2))
+        f, a = item["finding"], item["finding"].at
+        if item["kind"] == "corner":
+            ax.add_patch(Circle(a, (x1 - x0) * 0.08, fc="none", ec=SEV["CRITICAL"], lw=3.5, zorder=8))
+            c = next((c for c in res["corners"] if c["verdict"] == "flag" and math.dist(c["at"], a) < 1e-6), None)
+            if c is not None:
+                ax.text(a[0], a[1] - (y1 - y0) * 0.16, f"{c['angle']:.1f}°, no radius\n{c['colors'][0]} / {c['colors'][1]}",
+                        color=SEV["CRITICAL"], fontsize=15, weight="bold", ha="center", va="top", zorder=9,
+                        bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=SEV["CRITICAL"], lw=1.2))
+        else:
+            for path in res["data"].get("bridged", []):
+                for s in path:
+                    x, y = seg_xy(s)
+                    ax.plot(x, y, color=BLK, lw=14, alpha=0.35, zorder=4, solid_capstyle="round")
+            ret = next((r for r in res["returns"] if r["black"] and math.dist(r["point"], a) < 1e-6), None)
+            txt = f"drawn black\n{tc.inch(ret['depth'])} if polished" if ret and ret["depth"] is not None else "drawn black"
+            ax.text(a[0], a[1] - (y1 - y0) * 0.18, txt, color=BLK, fontsize=15, weight="bold", ha="center", va="top", zorder=9,
+                    bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=BLK, lw=1.2))
+        ax.set_xlim(x0, x1)
+        ax.set_ylim(y0, y1)
+        ax.set_aspect("equal")
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spn in ax.spines.values():
+            spn.set_color("#bbbbbb")
+        title = f"F{item['n']}  ·  {f.piece}: {f.title}" if f.piece not in ("job", "drawing") else f"F{item['n']}  ·  {f.title}"
+        if name:
+            title = f"{name}  ·  " + title
+        ax.set_title(textwrap.fill(title, 62), fontsize=15, weight="bold", color=SEV[f.severity], loc="left")
+    fig.savefig(out_png, **SAVE)
+    plt.close(fig)
+
+
+# ----------------------------------------------------------------------------
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    out_dir, rest = argv[0], argv[1:]
+    email = None
+    if rest[:1] == ["--email"]:
+        with open(rest[1], encoding="utf-8", errors="replace") as fh:
+            email = fh.read()
+        rest = rest[2:]
+    os.makedirs(out_dir, exist_ok=True)
+    result, panels = dict(markups=[], detail=None, panels=0), []
+    for k, dxf in enumerate(rest):
+        png = os.path.join(out_dir, f"markup-{k}.png")
+        try:
+            res = tc.run(dxf, email)
+            markup_sheet(res, png)
+            name = (res["job"]["area"] or res["job"]["name"]) if len(rest) > 1 else None
+            panels += [(name, res, it) for it in detail_items(res)]
+            result["markups"].append(dict(dxf=dxf, png=png, error=None))
+        except Exception as exc:                     # one bad drawing does not stop the others
+            plt.close("all")
+            result["markups"].append(dict(dxf=dxf, png=None, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
+    if panels:
+        path = os.path.join(out_dir, "detail.png")
+        try:
+            detail_sheet(panels, path)
+            result.update(detail=path, panels=min(len(panels), MAX_PANELS))
+        except Exception as exc:
+            plt.close("all")
+            result["detail_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    print(json.dumps(result))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

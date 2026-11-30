@@ -82,6 +82,19 @@ def square_corners(folder, name="demo - kitchen square corners"):
     return _save(d, folder, name)
 
 
+def range_end(folder, name="demo - kitchen range"):
+    """A run ending at a range: walls at the back and on the left, polished front, and a yellow (flat polish, appliance)
+    right end meeting the front at a square corner."""
+    d, m = _doc()
+    L, D = 60.0, 25.5
+    m.add_line((0, 0), (L, 0), dxfattribs=G)
+    m.add_line((L, 0), (L, D), dxfattribs=Y)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L, 1.5), dxfattribs=K)
+    return _save(d, folder, name)
+
+
 def _island_outline(m, L=70.0, D=40.0, r=0.5):
     m.add_line((r, 0), (L - r, 0), dxfattribs=G); m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
     m.add_line((L, r), (L, D - r), dxfattribs=G); m.add_arc((L - r, D - r), r, 0, 90, dxfattribs=G)

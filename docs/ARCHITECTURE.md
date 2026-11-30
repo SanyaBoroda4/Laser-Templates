@@ -9,13 +9,13 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 3. **Measure (code).** Rules R0–R6 on every piece, plus the drawings. Each finding is a record: ID, rule, level, piece, exact numbers, drawing.
 4. **Judge (Claude, inside the service).** One request per email (`service/review.py`). Claude gets the findings, the text reports, the email text, up to 6 photos and the shop's rules (`service/review_rules.md`). It reads notes (a lip size, "cabinet goes on the stone"), looks at photos (a cabinet in a corner), explains findings, may lower a warning with its reason, and drafts questions for the templater.
 5. **Assemble (code).** Checks Claude's answer before any of it is used (the guards below), then builds the post: measured lines exactly as the checker wrote them, Claude's notes under them. If the review fails or times out, the code-only post goes out with one line saying why.
-6. **Post (n8n → Telegram).** The post, the corner pictures and the full report as a file.
+6. **Post (n8n → Telegram).** The post, the pictures (sent as files, so the chat does not shrink them) and the full report as a file.
 
 ## The service contract
 
 ### `GET /health`
 
-No key. Answers `{"ok": true, "version": "0.10", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
+No key. Answers `{"ok": true, "version": "0.11", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
 
 ### `POST /check`
 
@@ -38,12 +38,12 @@ Upload names are cut to the base name and plain characters (`..\..\x.dxf` is sto
 | `subject`, `thread_id`, `message_id` | As sent, or `null`. |
 | `files` | One entry per DXF: `name`, `ok`, `error` (`null` when ok), `job` (`name`, `customer`, `area`, `type`, `type_guessed`: true when the file name has no area name and the type was guessed), `counts` (findings per level: `CRITICAL`, `WARNING`, `CHECK`, `NOTE`, `INFO`), `findings` (see below), `polish_returns` and `islands` (see below), `report` (the full text report). When `ok` is false, `job`, `counts` and `report` are `null` and `findings`, `polish_returns` and `islands` are empty. |
 | `ignored` | Names of the files that were not taken. |
-| `pictures` | Corner pictures: `name`, `for_file` (the DXF it belongs to), `png_base64`. One for each piece with an R6 warning. |
+| `pictures` | One markup sheet per checked drawing, then one detail sheet for the email when there is something to see up close: `name`, `for_file` (the DXF; `null` on a detail sheet for several drawings), `kind` (`markup` or `detail`), `caption` (`"{file}: markup, tap to open full size"`), `png_base64` (3900 × 2250). See [The pictures](#the-pictures). |
 | `review` | The AI review, after the code check: see [The AI review](#the-ai-review). Always present, also when the review is off or failed. |
 | `telegram_html` | Short summary for the chat, Telegram HTML (`<b>` and `<i>` only, `& < >` escaped, at most 3,500 characters): a title line, the subject, the AI summary (or one line saying the review is off or failed), then per DXF a line of counts and up to 8 findings, critical first, then warnings, then checks, each with Claude's note under it; then what the AI read in the photos and the note, the questions for the templater, and a closing beta line. |
 | `report_txt` | All the text reports in one file, one section per DXF, for sending as an attachment, then an "AI REVIEW" section with everything the review said, what the code check rejected and why, and the token use. |
 
-A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top", "title": "...", "lines": ["..."]}`. IDs run F1, F2 … in report order (by level, then in the order the rules found them). The same list comes from `python checker/template_check.py <dxf> [email.txt] --json`.
+A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top", "title": "...", "lines": ["..."], "at": [x, y]}`. `at` is where on the drawing it is about, in drawing inches: the corner (R6), the middle of the side (R1, R2, R4), the sink cabinet box (R3), where the wall ends (R5), the start of the black stretch (R0), else the middle of the piece; `null` for the job as a whole. IDs run F1, F2 … in report order (by level, then in the order the rules found them). The same list comes from `python checker/template_check.py <dxf> [email.txt] --json`.
 
 A polish return (R5a, polish where the wall ends), one per place where a red edge turns green, yellow or black part-way along one straight edge. Lengths are in inches, to 1/1000:
 
@@ -71,7 +71,14 @@ An island (R1i: a top with no red edge and cabinet lines inside): `{"piece": "70
 | `parallel` | False when `max` − `min` is over 1/8": the cabinet line is not parallel to the edge. `null` with no cabinet line. |
 | `short` | The side in a few words for the chat: `left 27" (seating)`, `bottom 1"–1 13/16" (cabinet line not parallel)`, `top: no cabinet line`. |
 
-In `telegram_html`, right after each drawing's counts line, one line per island: `<b>Island overhang:</b> left 27" (seating) · top 13/16"–1" (cabinet line not parallel) · right 13/16" · bottom 1"–1 13/16" (cabinet line not parallel)`, with the top's name in it when a drawing has more than one island. Then the block "Polish where the wall ends:" lists every return, one line each (`• 64" top, left edge, at the top edge: 3"`). Neither counts toward the 8 findings and neither is cut: when the post is too long, findings are cut first.
+In `telegram_html`, right after each drawing's counts line, one line per island: `<b>Island overhang:</b> left 27" (seating) · top 13/16"–1" (cabinet line not parallel) · right 13/16" · bottom 1"–1 13/16" (cabinet line not parallel)`, with the top's name in it when a drawing has more than one island. Then the block "Polish where the wall ends:" lists every return, one line each (`• 64" top, left edge, at the top edge: 3"`). Then one line per sink cabinet box drawn: `<b>Sink cabinet:</b> 34 9/16" wide × 22 13/16" deep (139 11/16" top, customer's sink)`, from `sink_cabinets` (`piece`, `width_front`, `width_back`, `depth`, `kind`, `short`): width side to side between the panels, depth front to back. None of these count toward the 8 findings and none is cut: when the post is too long, findings are cut first. Every finding line starts with its number, as on the markup picture: `• F4 [R3 WARNING] 139 11/16" top: …`.
+
+## The pictures
+
+`checker/markup.py`, run by the service in its own process after the checks, with a time limit (60 s plus 20 s per drawing). A drawing it cannot draw is left out; the check itself is not affected.
+
+- **Markup sheet**, one per drawing, 26 × 15 in at 150 dpi (3900 × 2250 px), white: every piece in its finish colours, black linework thin, the templater's dimension labels light grey, piece labels; a numbered marker for every critical, warning and check at its `at`, coloured by level, with the post's numbers; the overhang past the cabinet line on every polished edge (a range when the line is not parallel); islands in large type with an arrow from the edge to the cabinet line and the seating side marked; every sink cabinet's width and depth with arrows; polish where the wall ends (orange ring), stretches drawn black (purple); a red ring only on corners that are flagged; a title line, the findings list and a key. Labels and markers are kept apart.
+- **Detail sheet**, at most one per email, only when there is a corner with no radius where one is needed (R6 warning) or a stretch drawn black (R5 or R0 check): up to 6 zoomed panels, stretches drawn black first, each titled with its F number. Never for corners that are fine (a radius, between walls, at an appliance edge).
 
 **Errors** (JSON `{"detail": "..."}`).
 

@@ -20,10 +20,11 @@ Do not commit if it reports anything.
 ## Layout
 
 - `checker/template_check.py`: reads the DXF, runs rules R0–R6, prints the report. Command: `python checker/template_check.py <dxf> [email.txt] [--json]`. `VERSION` sits at the top; keep the docstring line in step.
-- `checker/evidence_corners.py`: corner-check picture. `python checker/evidence_corners.py <dxf> <out.png> [piece label] [title]`.
-- `service/app.py`: FastAPI service for n8n (`GET /health`, `POST /check` multipart, `POST /check-json` base64; one shared path). `service/build.txt` gets the commit hash from `git archive` (export-subst) so `/health` can show what is deployed. Runs the two scripts above in subprocesses. Contract in `docs/ARCHITECTURE.md`. Needs `CHECKER_API_KEY` in the environment, or every check is refused.
+- `checker/markup.py`: the pictures for the chat. `python checker/markup.py <out_dir> [--email email.txt] <dxf> [<dxf> ...]` writes one markup sheet per drawing (3900 × 2250: the template, every CRITICAL/WARNING/CHECK numbered F1… at its `at`, overhangs, islands, sink cabinets, returns) and `detail.png` only when there is an R6 warning or a stretch drawn black. Every Finding carries `at` (where on the drawing it is about), set where the finding is made.
+- `checker/evidence_corners.py`: the older corner-check picture, kept for the README image; the service no longer calls it.
+- `service/app.py`: FastAPI service for n8n (`GET /health`, `POST /check` multipart, `POST /check-json` base64; one shared path). `service/build.txt` gets the commit hash from `git archive` (export-subst) so `/health` can show what is deployed. Runs `template_check.py` and `markup.py` in subprocesses. Contract in `docs/ARCHITECTURE.md`. Needs `CHECKER_API_KEY` in the environment, or every check is refused.
 - `service/review.py`: the AI review (Claude via the `anthropic` SDK), one request per email, run by both check routes. Code checks the answer (unknown IDs, no lowering a CRITICAL, no raises, measurement guard, length limits) before anything is used; a failure never fails the request. Settings: `ANTHROPIC_API_KEY` (absent = review off), `REVIEW_MODEL`, `REVIEW_TIMEOUT`, `REVIEW_EFFORT`. Logs only counts, timings and tokens. `service/photos.py` resizes the photos in its own process. `service/review_rules.md` is the rulebook, condensed, for the prompt.
-- `tests/synthetic.py`, `tests/test_checker.py`, `tests/test_service.py`, `tests/test_review.py`: made-up drawings and tests. Run `python -m pytest tests`. The review tests use a fake client; no test calls the API.
+- `tests/synthetic.py`, `tests/test_checker.py`, `tests/test_service.py`, `tests/test_review.py`, `tests/test_markup.py`: made-up drawings and tests. Run `python -m pytest tests`. The review tests use a fake client; no test calls the API.
 - `docs/RULEBOOK.md` (redacted rulebook), `docs/ARCHITECTURE.md` (how the agent runs).
 
 ## How rules change

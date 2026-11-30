@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.10, beta).
+Laser-Templates: countertop template checker (v0.11, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -24,7 +24,7 @@ Rules
 Colour legend (shop standard)
   green  exposed edge, eased + polished (a green sink cut-out is a polished, undermount cut-out)
   red    unfinished edge against a wall or panel; the line the CNC cuts
-  yellow flat-polished edge (beside a range, against a fridge ...)
+  yellow flat polish, appliance edge: a range or other appliance sits against it (no radius needed at its corners)
   blue or black closed box = sink cabinet box
   black  line inside a green edge = cabinet line; outside a red edge = wall as measured
   black  cross = centre of the sink cabinet (on the front edge)
@@ -43,7 +43,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.10"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.11"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -338,6 +338,14 @@ class Finding:
     piece: str
     title: str
     lines: list
+    at: tuple = None      # where on the drawing it is about (x, y in drawing inches); None for the job as a whole
+
+
+def centre(piece):
+    """A point inside the piece, for findings about a piece as a whole."""
+    c = piece.poly.centroid
+    q = c if piece.poly.contains(c) else piece.poly.representative_point()
+    return (q.x, q.y)
 
 
 # ----------------------------------------------------------------------------
@@ -907,7 +915,7 @@ def rule_overhang(pieces, rows, job):
                 if r in good:
                     r["verdict"] = "island"
             isl = next(i for i in island_overhangs([p], rs))
-            findings.append(Finding("R1", "NOTE", p.label, "island overhang", island_lines(isl)))
+            findings.append(Finding("R1", "NOTE", p.label, "island overhang", island_lines(isl), at=centre(p)))
         for r in (x for x in rs if x in good and not is_island(p)):
             oh, sd = r["cab"][0], r["side"]
             what = "front" if r["role"] == "front" else "exposed side"
@@ -920,7 +928,7 @@ def rule_overhang(pieces, rows, job):
                     continue
                 findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}, job type not known", [
                     f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line.",
-                    f"Area name '{job['area']}' is not classed as vanity, bar or kitchen."]))
+                    f"Area name '{job['area']}' is not classed as vanity, bar or kitchen."], at=sd.middle))
             elif kitchen and r["role"] == "side":
                 # shop rule: on a kitchen the exposed side is less than the front; anything bigger than 1" is flagged
                 if round32(oh) > KITCHEN_SIDE_MAX:
@@ -928,12 +936,12 @@ def rule_overhang(pieces, rows, job):
                         r["verdict"] = "front or side?"
                         findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
                             f"{where}: right for a front, more than {inch(KITCHEN_SIDE_MAX)} for an exposed side. "
-                            "On a piece this small the agent cannot tell which of the two this edge is."]))
+                            "On a piece this small the agent cannot tell which of the two this edge is."], at=sd.middle))
                     else:
                         r["verdict"] = "side over 1 in"
                         findings.append(Finding("R1", "WARNING", p.label, f"{sd.name} overhang is {inch(oh)} on an exposed side, more than {inch(KITCHEN_SIDE_MAX)}", [
                             f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line. "
-                            f"On a kitchen's exposed side anything bigger than {inch(KITCHEN_SIDE_MAX)} is flagged."]))
+                            f"On a kitchen's exposed side anything bigger than {inch(KITCHEN_SIDE_MAX)} is flagged."], at=sd.middle))
                 else:
                     ok_lines.append(f"{where}: {inch(oh)} overhang. Not more than {inch(KITCHEN_SIDE_MAX)}, correct for a kitchen's exposed side.")
             elif oh < std - OVERHANG_TOL:
@@ -941,20 +949,21 @@ def rule_overhang(pieces, rows, job):
                     r["verdict"] = "front or side?"
                     findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
                         f"{where}: short for a front ({inch(std)}), right for an exposed side. "
-                        "On a piece this small the agent cannot tell which of the two this edge is."]))
+                        "On a piece this small the agent cannot tell which of the two this edge is."], at=sd.middle))
                     continue
                 r["verdict"] = "short"
                 findings.append(Finding("R1", "CRITICAL", p.label, f"{sd.name} overhang is {inch(oh)}, standard for a {job['type']} is {inch(std)}",
-                                        [f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line, {inch(std - oh)} short."]))
+                                        [f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line, {inch(std - oh)} short."],
+                                        at=sd.middle))
             elif oh > std + OVERHANG_TOL:
                 r["verdict"] = "long"
                 sev = "NOTE" if kitchen else "WARNING"
                 why = "fine if it is seating space" if kitchen else f"standard for a {job['type']} is {inch(std)}"
-                findings.append(Finding("R1", sev, p.label, f"{sd.name} overhang is {inch(oh)}", [f"{where}: {why}."]))
+                findings.append(Finding("R1", sev, p.label, f"{sd.name} overhang is {inch(oh)}", [f"{where}: {why}."], at=sd.middle))
             else:
                 ok_lines.append(f"{where}: {inch(oh)} overhang, standard.")
         if ok_lines:
-            findings.append(Finding("R1", "INFO", p.label, "overhang as it should be", ok_lines))
+            findings.append(Finding("R1", "INFO", p.label, "overhang as it should be", ok_lines, at=centre(p)))
         if not missing:
             continue
         add = std if std is not None else (seen[len(seen) // 2] if seen else None)
@@ -973,7 +982,7 @@ def rule_overhang(pieces, rows, job):
             lines.append("Corrected size: " + ", ".join(f"{d.text.strip()}\" -> {inch(new)}" for d, new in fx["dims"])
                          + f"  ({inch(add)} {job['type'] or 'job'} overhang added per missing edge)")
             fixes.append(fx)
-        findings.append(Finding("R1", "CRITICAL", p.label, "overhang not added", lines))
+        findings.append(Finding("R1", "CRITICAL", p.label, "overhang not added", lines, at=missing[0]["side"].middle))
     if unknown:
         findings.append(Finding("R1", "CHECK", "job", "job type not known: overhang standards not checked", unknown + [
             "The file name has no area name, and the agent could not tell the job type (a kitchen needs a sink cabinet "
@@ -1014,7 +1023,8 @@ def splash_followups(pieces, fixes, findings):
             length = max(s.length for s in sp.sides)
             fx["splashes"].append((sp, length, length + grow))
             findings.append(Finding("R1", "CRITICAL", top.label, "splash must grow with the corrected edge",
-                                    [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."]))
+                                    [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."],
+                                    at=centre(sp)))
 
 
 def cut_lines(data, piece):
@@ -1056,7 +1066,9 @@ def sink_followups(data, pieces, fixes, findings):
         if others:
             txt += " Other tops in this job: " + ", ".join(f"{x['piece'].label} {inch(x['front'])}" for x in others) + "."
         fx["sink"] = (now, after)
-        findings.append(Finding("R1", "CHECK", fx["piece"].label, "sink setback changes with the corrected front edge", [txt]))
+        front = next(sd for sd in fx["sides"] if sd.name == "front")
+        findings.append(Finding("R1", "CHECK", fx["piece"].label, "sink setback changes with the corrected front edge", [txt],
+                                at=front.middle))
     return rows
 
 
@@ -1215,7 +1227,7 @@ def rule_walls(pieces, walls, findings):
             if r32(bump) >= WALL_NOTE:
                 lines.append(f"Bump: the wall moves {w['bump_dir']} {inch(w['bump_tight'], 32)} ({w['bump_tight']:.2f}) between {inch(w['bump_from'], 4)} and "
                              f"{inch(w['bump_to'], 4)} {w['origin']} ({inch(bump, 32)} inside any {BUMP_SPAN:.0f} in).")
-            findings.append(Finding("R2", sev, p.label, f"{sd.name} wall ({inch(w['length'], 4)} long) is uneven", lines))
+            findings.append(Finding("R2", sev, p.label, f"{sd.name} wall ({inch(w['length'], 4)} long) is uneven", lines, at=sd.middle))
         ts = true_size(p)
         if ts and any(w["severity"] == "WARNING" for w in mine):
             notes = []
@@ -1227,7 +1239,7 @@ def rule_walls(pieces, walls, findings):
                     notes.append(f"Label says {d.text.strip()}\" but the piece is up to {inch(real)} {'long' if d.axis == 'x' else 'deep'}"
                                  + (f" (deepest {inch(ts['depth_at'], 4)} from the left end)" if d.axis == "y" else "") + ".")
             if notes:
-                findings.append(Finding("R2", "NOTE", p.label, "largest size is bigger than the labels", notes))
+                findings.append(Finding("R2", "NOTE", p.label, "largest size is bigger than the labels", notes, at=centre(p)))
 
 
 # ----------------------------------------------------------------------------
@@ -1345,6 +1357,25 @@ def sink_survey(data, pieces):
     return rows
 
 
+def sink_cabinets(survey):
+    """Every sink cabinet box drawn, once: width side to side between the panels, depth front to back, and whose sink."""
+    out, seen = [], set()
+    for r in survey:
+        bx, cab = r.get("box"), r.get("cabinet")
+        if not bx or id(cab) in seen:
+            continue
+        seen.add(id(cab))
+        wf, wb = bx["width_front"], bx["width_back"]
+        depth = (bx["depth_a"] + bx["depth_b"]) / 2
+        width = inch((wf + wb) / 2) if inch(wf) == inch(wb) else f"{inch(wf)}–{inch(wb)}"
+        sk = r["sink"]
+        kind = ("EMG sink, cut-out added by the shop" if sk is None
+                else "EMG library sink" if sk["source"] == "library" else "customer's sink")
+        out.append(dict(piece=r["piece"].label, width_front=wf, width_back=wb, depth=depth, kind=kind,
+                        short=f"{width} wide × {inch(depth)} deep ({r['piece'].label}, {kind})", _row=r))
+    return out
+
+
 def over_sink_line(r):
     """Shop rule: 1/4" over the sink is acceptable; there is no limit to check, but say what it is whenever the drawing shows it."""
     if r.get("over_sink") is None:
@@ -1362,6 +1393,8 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
     dxf_notes = [t["text"] for t in data["texts"] if t["layer"] != "Dimensions" or LIP_RE.search(t["text"])]
     for r in rows:
         p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
+        shape = cab["poly"] if cab else (sk["poly"] if sk else None)
+        at = (shape.centroid.x, shape.centroid.y) if shape is not None else centre(p)
         if bx:
             same = abs(bx["width_front"] - bx["width_back"]) < 1 / 32
             width = inch(bx["width_front"]) if same else f"{inch(bx['width_front'])} at the front, {inch(bx['width_back'])} at the back"
@@ -1371,7 +1404,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             box = "No sink cabinet box drawn."
         if sk is None:
             r["verdict"] = "empty box: EMG sink, shop adds the cut-out"
-            findings.append(Finding("R3", "INFO", p.label, "sink cabinet box is empty: EMG sink, cut-out to be added by the shop", [box]))
+            findings.append(Finding("R3", "INFO", p.label, "sink cabinet box is empty: EMG sink, cut-out to be added by the shop", [box], at=at))
             continue
         size = f"{inch(r['size'][0])} x {inch(r['size'][1])}"
         if sk["source"] == "library":
@@ -1383,7 +1416,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             if job["type"] not in (None, "vanity"):
                 sev = "CHECK"
                 lines.append(f"Library cut-outs are for vanities only, and this job is a {job['type']}.")
-            findings.append(Finding("R3", sev, p.label, f"library cut-out '{sk['name']}'", lines))
+            findings.append(Finding("R3", sev, p.label, f"library cut-out '{sk['name']}'", lines, at=at))
             continue
         # cut-out templated on site -> customer's sink -> lip size must be given
         in_email = find_lip(email_text) if email_text is not None else None
@@ -1409,7 +1442,8 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
         r["verdict"] = "customer's sink, lip " + (f"{inch(r['lip_drawn'], 32)} (from the drawing)" if r["lip_drawn"] is not None
                                                   else ("stated" if found else "NOT stated")) + ", " + over
         findings.append(Finding("R3", "INFO" if found else "WARNING", p.label,
-                                "customer's sink: lip size " + ("found" if found else "is not in the email, the DXF text or the drawing") + "; " + over, lines))
+                                "customer's sink: lip size " + ("found" if found else "is not in the email, the DXF text or the drawing") + "; " + over, lines,
+                                at=at))
     return rows
 
 
@@ -1460,11 +1494,12 @@ def rule_gaps(pieces, gaps, findings):
             name = side_tag(g["side"], 4)
             if g["cover"] < 0.9:
                 findings.append(Finding("R4", "WARNING", p.label, f"wall line covers only {g['cover']:.0%} of the {g['side'].name}",
-                                        [f"{name.capitalize()}: black wall line is missing along part of this red edge."]))
+                                        [f"{name.capitalize()}: black wall line is missing along part of this red edge."], at=g["side"].middle))
             elif abs(g["gap"][1] - INSTALL_GAP) > INSTALL_GAP_TOL:
                 findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 0.062 (1/16\")",
                                         [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
-                                         f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\")."]))
+                                         f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\")."],
+                                        at=g["side"].middle))
         if none:
             lines = ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
                      + f". Either the 1/16\" gap was added and the wall line deleted, or the wall line was turned red with no gap. Ask {TEMPLATER} which."]
@@ -1475,7 +1510,7 @@ def rule_gaps(pieces, gaps, findings):
                 for m, d in g["marks"]:
                     lines.append(f"Hint: a black mark ({inch(m.length, 16)} long) ends {d:.3f} in from the {g['side'].name}, i.e. on the red line itself. "
                                  "If black is the wall as measured, there is no 1/16 between wall and red line at that spot.")
-            findings.append(Finding("R4", "CHECK", p.label, "1/16\" installation gap cannot be confirmed", lines))
+            findings.append(Finding("R4", "CHECK", p.label, "1/16\" installation gap cannot be confirmed", lines, at=none[0]["side"].middle))
 
 
 # ----------------------------------------------------------------------------
@@ -1669,9 +1704,11 @@ def rule_polish(data, pieces, findings, returns=()):
         mine = [r for r in returns if r["_piece"] is p]
         if [r for r in mine if not r["black"]]:
             findings.append(Finding("R5", "NOTE", p.label, "polish where the wall ends",
-                                    [return_line(r) for r in mine if not r["black"]]))
+                                    [return_line(r) for r in mine if not r["black"]],
+                                    at=next(r["point"] for r in mine if not r["black"])))
         for r in (x for x in mine if x["black"]):
-            findings.append(Finding("R5", "CHECK", p.label, "part of an edge past the wall end is drawn black", [black_return_line(r)]))
+            findings.append(Finding("R5", "CHECK", p.label, "part of an edge past the wall end is drawn black", [black_return_line(r)],
+                                    at=r["point"]))
         pm = polish_map(p)
         pm["piece"] = p
         maps.append(pm)
@@ -1691,7 +1728,7 @@ def rule_polish(data, pieces, findings, returns=()):
             lines.append(f"Sink cut-out drawn on this top: {inch(cuts)} of polished cut line ({cuts:.2f} in), not counted in the edge total.")
         red = pm["totals"].get("red", 0.0)
         lines.append(f"Unfinished (red): {inch(red)}.")
-        findings.append(Finding("R5", "INFO", p.label, f"polish: {inch(pol)} of edge = {feet(pol)}", lines))
+        findings.append(Finding("R5", "INFO", p.label, f"polish: {inch(pol)} of edge = {feet(pol)}", lines, at=centre(p)))
     return dict(maps=maps, total=job_total, cutouts=cut_total)
 
 
@@ -1743,6 +1780,8 @@ def corner_survey(data, pieces):
             c["verdict"] = "radius"
         elif c["stone"] == "inside" or c["where"] == "cut-out":
             c["verdict"] = "flag"            # an inside corner cannot be square, whatever the finish
+        elif "yellow" in (a, b) and a in POLISHED and b in POLISHED:
+            c["verdict"] = "appliance edge"  # shop rule (2026-11-30): yellow is an appliance edge, the range sits against it
         elif a in POLISHED and b in POLISHED:
             c["verdict"] = "flag"            # outside corner between two polished edges
         elif a not in POLISHED and b not in POLISHED:
@@ -1773,7 +1812,8 @@ def rule_corners(data, pieces, findings):
             tiny = f" An arc is drawn but its radius is only {c['r']:.3f} in." if c["arc"] is not None else ""
             word = "square" if 80 <= c["angle"] <= 100 else "sharp"
             findings.append(Finding("R6", "WARNING", p.label, f"{word} {c['stone']} corner, no radius", [
-                f"{c['stone'].capitalize()} corner {corner_place(c)}: the two edges meet at a point, at {c['angle']:.1f} degrees, with no radius. {why}{tiny}"]))
+                f"{c['stone'].capitalize()} corner {corner_place(c)}: the two edges meet at a point, at {c['angle']:.1f} degrees, with no radius. {why}{tiny}"],
+                at=c["at"]))
         lines = []
         for c in (x for x in mine if x["verdict"] == "radius" and x["where"] == "outline"):
             lines.append(f"{c['stone'].capitalize()} corner {corner_place(c)}: {inch(c['r'], 32)} radius.")
@@ -1787,10 +1827,14 @@ def rule_corners(data, pieces, findings):
             lines.append(f"Corner between walls, no radius: {len(walls)} ({', '.join(f'{x['angle']:.1f} deg' for x in walls)} as drawn). None needed there.")
         for c in (x for x in mine if x["verdict"] == "meets wall"):
             lines.append(f"Polished edge runs into a wall with no radius, not flagged: {corner_place(c)}, {c['angle']:.1f} deg.")
+        for c in (x for x in mine if x["verdict"] == "appliance edge"):
+            lines.append(f"Square at an appliance edge (yellow), no radius needed: {corner_place(c)}, {c['angle']:.1f} deg.")
         nr = sum(1 for x in mine if x["verdict"] == "radius")
         nf = sum(1 for x in mine if x["verdict"] == "flag")
         nw = sum(1 for x in mine if x["verdict"] in ("wall", "meets wall"))
-        findings.append(Finding("R6", "INFO", p.label, f"corners: {nr} with a radius, {nw} square at a wall, {nf} flagged", lines))
+        na = sum(1 for x in mine if x["verdict"] == "appliance edge")
+        findings.append(Finding("R6", "INFO", p.label, f"corners: {nr} with a radius, {nw} square at a wall, "
+                                + (f"{na} at an appliance edge, " if na else "") + f"{nf} flagged", lines, at=centre(p)))
     return rows
 
 
@@ -1804,7 +1848,7 @@ def legend_checks(data, pieces, findings):
         unknown = sorted({s.color for s in data["segs"] if s.layer not in ANNOTATION_LAYERS and s.color.startswith("colour#")
                           and p.poly.buffer(0.3).contains(Point(s.mid))})
         if unknown:
-            findings.append(Finding("LEGEND", "CHECK", p.label, "colour outside the legend", [", ".join(unknown)]))
+            findings.append(Finding("LEGEND", "CHECK", p.label, "colour outside the legend", [", ".join(unknown)], at=centre(p)))
 
 
 # ----------------------------------------------------------------------------
@@ -1849,7 +1893,7 @@ def outline_findings(data, pieces, open_chains, returns=()):
     if not pieces:
         out.append(Finding("R0", "CRITICAL", "drawing", "no closed piece outline: the drawing cannot be checked", [
             f"The green/red/yellow lines form {len(open_chains)} open chain{'s' if len(open_chains) != 1 else ''} and no closed shape. "
-            "Either pieces are drawn touching each other (T-joints), or the outline has gaps."]))
+            "Either pieces are drawn touching each other (T-joints), or the outline has gaps."], at=open_chains[0][0].p0 if open_chains else None))
     asked = set().union(*(r["_handles"] for r in returns if r["black"])) if returns else set()
     for path in data.get("bridged", []):
         if any(s.handle in asked for s in path):
@@ -1857,11 +1901,11 @@ def outline_findings(data, pieces, open_chains, returns=()):
         a, b = path[0].p0, path[-1].p1
         kinds = " + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
         out.append(Finding("R0", "CHECK", "drawing", "part of the outline has no finish colour (drawn black)", [
-            f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"]))
+            f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"], at=a))
     if pieces and open_chains:
         left = sum(len(c) for c in open_chains)
         out.append(Finding("R0", "WARNING", "drawing", f"{len(open_chains)} outline chain{'s' if len(open_chains) != 1 else ''} do not close", [
-            f"{left} green/red/yellow segments are not part of any closed piece."]))
+            f"{left} green/red/yellow segments are not part of any closed piece."], at=open_chains[0][0].p0))
     return out
 
 
@@ -1971,10 +2015,13 @@ def to_dict(res):
         version=VERSION,
         job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed"))),
         pieces=[dict(label=p.label, kind=p.kind) for p in res["pieces"]],
-        findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines])
+        findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines],
+                       at=[round(f.at[0], 3), round(f.at[1], 3)] if f.at is not None else None)
                   for i, f in enumerate(fs, 1)],
         counts=counts,
         polish_returns=[returns_json(r) for r in res["returns"]],
+        sink_cabinets=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in c.items() if not k.startswith("_")}
+                       for c in sink_cabinets(res["survey"])],
         islands=[dict(piece=i["piece"], sides=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.items()}
                                                for s in i["sides"]]) for i in res["islands"]],
         report=report(res),
