@@ -1,6 +1,6 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-11-30 (rules R0 to R6). Developed on 13 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-02 (rules R0 to R6; the sink fit, R3f, has draft limits). Developed on 13 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
@@ -11,6 +11,7 @@ What the agent checks when the templater emails template files after a template.
 - **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel = fireplace. Any other area name (mud room, mil suite) is asked about, not guessed.
 - **Fireplace jobs** have no cabinets and no sink: the overhang rule (R1) and the sink rule (R3) are skipped. The firebox opening is not a sink.
 - **When the agent cannot tell, it asks.** A reading the drawing does not settle is raised as a question, not as a warning.
+- **Only the templater's files are checked.** The shop has a second templater who rarely sends templates; his program draws differently (another layout, and colours that mean other things), and the automation does not pass his emails to the agent. One of his jobs, *Job K – kitchen*, is the reference case for the sink fit (R3f), redrawn in the templater's layers as a test copy.
 
 ## Layers and layout in the templater's DXF
 
@@ -19,6 +20,7 @@ What the agent checks when the templater emails template files after a template.
 - `Dimensions`, `Connector_lines`: labels and their extension lines.
 - Exploded view: every stone piece is a closed outline. A backsplash is drawn above the top it belongs to, a side splash beside it. A top can be L-shaped, with two legs in one outline.
 - Corner radii are drawn as arcs.
+- **Notes on the drawing.** Any text on the drawing that is not a dimension label, a piece label or a lip note is a note from the templater (e.g. "3/8 in bevel" on the Job G hearth). The agent copies every note word for word into the report and the post, whatever the numbers say; lines stacked as one note are joined with " / ".
 - **Splashes are not templated (shop rule).** The templater creates each backsplash and side splash as a plain rectangle.
 
 ## Color legend (shop standard)
@@ -34,8 +36,9 @@ What the agent checks when the templater emails template files after a template.
 | Black line outside a red edge | The wall as measured |
 | Short black line touching the outline | A mark, e.g. where a wall or panel ends and polish stops |
 | Black cross on the front | Centre of the sink cabinet |
+| Black line round a sink cutout, further out than the sink line | The sink's outer edge (the lip): drawn all round, or only behind the sink |
 
-Any other color on a piece or cutout is reported as unknown.
+Any other color on a piece or cutout is reported as unknown. This legend is the templater's; the other templater's program uses colours that mean different things.
 
 ## Rules
 
@@ -191,6 +194,9 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 
 - A black line further out, about 1" away, is the lip. It cannot be the overhang, because the stone never overhangs a sink by 1".
 - A line that touches the edge of a hole or runs through its centre belongs to the hole, not the lip.
+- A black outline drawn all round the cutout, with no sink line inside it (the other templater draws one), counts as the lip drawn: the agent reads it as the sink's outer edge (R3f) and does not ask for the lip.
+- A closed black loop lying mostly inside a sink cabinet box is that outline, not a second sink cabinet: two cabinets do not overlap. (On Job K the outline crosses a panel line, so it is not wholly inside the box.)
+- With the sink cabinet set at an angle (a corner sink), the cut line size is measured along the box, not across the sheet.
 
 **Reference case:** *Job B – bar*, templated 2026-07-08.
 
@@ -210,6 +216,47 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 | Job A 79" vanity | blue, library Large Rectangle | 22 5/16" |
 | Job A 40 3/16" vanity | blue, library Large Rectangle | 22 3/8" at the front, 22 5/16" at the back |
 | Job B bar | black, customer's sink | 15 3/4" |
+| Job K kitchen (the other templater) | dashed, corner sink base at 45°, customer's sink | 30" |
+
+### R3f — Does the sink fit between the cabinet panels? (draft limits)
+
+**Shop rule (2026-12-02),** on Job K: the sink barely fits and comes very close to the right panel of the sink cabinet, so the installers must put the sink in the cabinet before the countertop is laid on it; otherwise the sink is hard to install.
+
+**Why.** An undermount sink hangs under the stone, between the side panels of the sink cabinet. With little room at the sides, the top cannot be set with the sink already hanging from it. The installers put the sink in the cabinet first, set the top, then lift the sink up to the stone.
+
+**What the agent measures,** for every sink cutout inside a sink cabinet box:
+- the space between the two side panels (already reported under R3)
+- the sink's outer size, from the first of:
+  - a black outline drawn all round the cutout, as drawn (the other templater draws one; the shop's library block has one too)
+  - the templater's lip line, which he draws only behind the sink: the cutout plus the stone's overhang over the sink plus the lip, on each side. The rim is taken as the same all round.
+  - the cutout plus the lip stated in the email or DXF text (plus the overhang over the sink when the sink line is drawn), when exactly one lip size is given there
+
+  With none of these, the outer size is not known.
+- as drawn: the free space from the sink's outer edge to each side panel, and the spare in total (the space between the panels minus the sink's width). Left and right are as seen from the front of the cabinet. Lengths are given to 1/32"; the spare is often under 1/16".
+
+**What the agent says,** in one finding per sink at the worst level that applies:
+1. **Sink wider than the space between the panels:** CRITICAL. The sink does not fit.
+2. **Sink fits in total, but as drawn its outer edge crosses a side panel line** (more than 1/64"): WARNING. The agent gives how far it crosses and how far the cutout would have to move to centre the sink between the panels, and asks the templater. The installers' line goes with it when, centred, less than 1/2" a side would be left. The front and back lines of the box are not checked.
+3. **Less than 1/2" free on either side** (draft limit): WARNING, with the line for the installers: "Installers: put the sink in the cabinet before the countertop goes on."
+4. **Outer size not known, and the cutout is less than 1 1/2" from a panel:** CHECK, asking for the sink's outer size. (A sink's rim usually reaches about 1" past the cutout.)
+5. **A note the templater wrote on the drawing** is repeated word for word in the post, whatever the numbers say.
+
+A sink that fits with 1/2" or more on each side gets no finding; the post still gives its size and the spare.
+
+**Reference case:** *Job K – kitchen*, the other templater, templated 2026-11-30, measured by hand from the drawing's coordinates and checked by the agent on a copy redrawn in the templater's layers.
+- Corner sink cabinet set at 45°: 30" between the panels (dashed), 23 7/8" deep.
+- Sink outline (black): 29 7/8" × 18 7/8", 1 1/8" outside the cutout on every side.
+- Cutout (green): 27 5/8" × 16 5/8", 1/2" radius corners.
+- Spare: 1/8" in total. Centred between the panels, that is 1/16" a side.
+- As drawn, the cutout is centred on the countertop's front edge, 31/32" right of the cabinet's centre. So the sink runs 29/32" past the right panel line, with 1 1/32" free on the left.
+- Note on the drawing: "Put the sink in the cabinet / Before countertops".
+- **The agent's result:** one WARNING: the sink runs 29/32" past the right panel line, 1/8" spare, 1/16" a side when centred, the cutout moves 31/32" left; with the installers' line, and the note repeated.
+
+**On the 13 real emails:**
+- *Job I – kitchen*: CHECK. No outline, lip line or stated lip, and the 31 1/2" cutout is about 1 1/2" from the left panel and 1 13/32" from the right in a 34 1/2" box.
+- *Job A* vanities: the library block's outer line is a full outline, 20 25/32" wide, in boxes of 22 5/16". 0.68" to 0.86" free on each side: fits.
+- *Job B – bar*: sink 11 5/8" from the lip line (9 1/8" cutout + 1/4" overhang + 1" lip each side), 2 1/16" free on each side: fits.
+- *Job J – kitchen* and one more kitchen: outer size not known, but the cutouts are 3 7/16" or more from the panels. Nothing asked.
 
 ### R4 — 1/16" installation gap on red edges
 
@@ -341,9 +388,10 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 ## What the agent posts
 
 - **One markup picture per drawing**, high resolution (3900 × 2250), sent as a file so the chat does not shrink it: the template in its colours, every critical, warning and check numbered F1, F2 … as in the post, the overhang on every polished edge, every island side, the sink cabinet width and depth, polish where the wall ends, and stretches drawn black.
-- **One close-up picture per email, only for a real problem** to see up close: a corner with no radius where one is needed, or a stretch drawn black. Up to six panels.
+- **One close-up picture per email, only for a real problem** to see up close: a corner with no radius where one is needed, a stretch drawn black, or a sink that does not fit or barely fits between its cabinet panels. Up to six panels.
+- **Sink fit (R3f):** on the markup, at the sink, the free space to each panel, and in red any part of the sink past a panel line.
 - **No pictures of corners that are fine**: with a radius, between walls, or at an appliance edge.
-- The text post carries the same F numbers, the island overhang, the sink cabinet size and the polish where the wall ends.
+- The text post carries the same F numbers, the notes written on the drawing (word for word), the island overhang, the sink cabinet size with the sink's outer size and the spare (e.g. "sink 29 7/8" (1/8" spare)"), the line for the installers when the sink barely fits, and the polish where the wall ends. Those lines stay when the post is cut to length.
 
 ## Replay of the 10 newest templates (2026-11-29)
 
@@ -394,3 +442,4 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 13. **Sink setback.** Is 3 1/2" from the finished front edge the standard, and should the agent say the sink must move when the front edge is corrected?
 14. **Green edges with no cabinet behind them** (knee space, like the Job H vanity): how should the agent recognise them?
 15. **Island support.** Answered 2026-11-30: no reminder. Brackets or steel are decided on every job, from the stone and the overhang length.
+16. **"Barely fits" (R3f).** The draft limit is less than 1/2" between the sink's outer edge and a side panel, and a cutout within 1 1/2" of a panel is asked about when the sink's size is not known. Are those right?

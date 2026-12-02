@@ -18,7 +18,7 @@ import template_check as tc  # noqa: E402
 
 DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic.square_corners, synthetic.open_outline,
             synthetic.vanity_return, synthetic.bar_knee_wall, synthetic.island_offset, synthetic.island_skewed,
-            synthetic.island_open_side, synthetic.no_area, synthetic.range_end]
+            synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -79,7 +79,7 @@ def test_the_markup_renders_for_every_made_up_drawing(tmp_path, make):
     (synthetic.square_corners, ["corner", "corner"]),       # R6 warnings
     (synthetic.bar_knee_wall, ["black"]),                   # a stretch drawn black
     (synthetic.vanity, []), (synthetic.island_offset, []), (synthetic.range_end, []), (synthetic.vanity_return, []),
-    (synthetic.kitchen_run, []), (synthetic.no_area, []),
+    (synthetic.kitchen_run, []), (synthetic.no_area, []), (synthetic.sink_fit, []),
 ])
 def test_detail_only_for_real_problems(tmp_path, make, kinds):
     assert [it["kind"] for it in markup.detail_items(tc.run(make(str(tmp_path))))] == kinds
@@ -108,3 +108,18 @@ def test_the_command_line(tmp_path):
     result = json.loads(bad.stdout)
     assert result["markups"][0]["png"] is None and result["markups"][0]["error"]
     assert result["markups"][1]["png"] and result["detail"] is None
+
+
+def test_a_sink_that_does_not_fit_gets_a_close_up_with_the_free_space(tmp_path):
+    res = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45))
+    (item,) = markup.detail_items(res)
+    assert item["kind"] == "sink" and item["fit"]["level"] == "WARNING"
+    fr = item["fit"]["_frame"]
+    assert round(fr["s1"] - fr["sR"], 3) == 0.906 and round(fr["s0"] - fr["sL"], 3) == 1.031      # 29/32" past, 1 1/32" free
+    markup.markup_sheet(res, str(tmp_path / "m.png"))
+    markup.detail_sheet([(None, res, item)], str(tmp_path / "d.png"))
+    for name in ("m.png", "d.png"):
+        with Image.open(tmp_path / name) as img:
+            assert img.size == (3900, 2250)
+    ok = tc.run(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1))                # fits with room: no close-up
+    assert markup.detail_items(ok) == []

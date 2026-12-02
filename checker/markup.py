@@ -9,13 +9,15 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
     with the same numbers as the chat post and the report
   - the overhang past the cabinet line on every polished edge (green), a range when the line is not parallel
   - islands: every side in large type, an arrow from the edge to the cabinet line, the seating side marked
-  - every sink cabinet: width and depth, with arrows
+  - every sink cabinet: width and depth, with arrows; where the sink's outer size is known, the free space from the
+    sink to each side panel, and in red any part of the sink past a panel line (R3f)
   - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
   - a title line, and on the right the findings list and a key
 
 Detail sheet, one per email (detail.png), made only when there is something to see up close: a corner with no radius
-where one is needed (R6 WARNING), or a stretch drawn black (R5 or R0 CHECK). Up to 6 zoomed panels, each titled with
-its F number. Never for corners that are fine (a radius, between walls, at an appliance edge).
+where one is needed (R6 WARNING), a stretch drawn black (R5 or R0 CHECK), or a sink that does not fit or barely fits
+between the cabinet panels (R3f CRITICAL or WARNING). Up to 6 zoomed panels, each titled with its F number. Never for
+corners that are fine (a radius, between walls, at an appliance edge).
 
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}.
 A drawing that fails is reported in its entry; the others are still drawn.
@@ -172,6 +174,41 @@ def label(ax, lay, x, y, text, color, fs, weight="bold", box=True, ec=None, z=7)
     return px, py
 
 
+def draw_sink_fit(ax, lay, fit, fs, space=False):
+    """R3f at the sink, in the cabinet box's own frame: an arrow from each side panel to the sink's outer edge with the
+    free space, or a red band where the sink runs past the panel line. A rim worked out from the lip (not drawn) is
+    shown dashed. With space=True, also the space between the panels, in front of the box."""
+    fr = fit["_frame"]
+    rt, n_in = fr["rt"], fr["n_in"]
+
+    def P(s, t):
+        return (rt[0] * s + n_in[0] * t, rt[1] * s + n_in[1] * t)
+    s0, s1, o0, o1, tm = fr["s0"], fr["s1"], fr["o0"], fr["o1"], fr["tm"]
+    if fit["how"] != "outline":
+        rim = [P(s0, o0), P(s1, o0), P(s1, o1), P(s0, o1), P(s0, o0)]
+        ax.plot([q[0] for q in rim], [q[1] for q in rim], color=SINK, lw=1.4, ls=(0, (4, 3)), zorder=5)
+    for name, panel, edge, free, out in (("left", fr["sL"], s0, fit["left"], -1), ("right", fr["sR"], s1, fit["right"], 1)):
+        if free < -1 / 64:                                       # the sink runs past the panel line: red band
+            a, b = sorted((panel, edge))
+            band = [P(a, o0), P(b, o0), P(b, o1), P(a, o1)]
+            ax.fill([q[0] for q in band], [q[1] for q in band], color=SEV["CRITICAL"], alpha=0.55, zorder=7, lw=0)
+            txt = f"sink {tc.inch(-free, 32)}\npast the {name} panel"
+            at, col = P(b if out > 0 else a, tm), SEV["CRITICAL"]
+        else:
+            ax.add_patch(FancyArrowPatch(P(panel, tm), P(edge, tm), arrowstyle="<|-|>", mutation_scale=10, color=SINK, lw=1.6,
+                                         zorder=8, shrinkA=0, shrinkB=0))
+            txt = f"{tc.inch(max(free, 0), 32)} free"
+            at, col = P((panel + edge) / 2, tm), SINK
+        tx, ty = label(ax, lay, *beside(lay, at, (rt[0] * out, rt[1] * out), txt, fs, 8), txt, col, fs, ec=col, z=9)
+        ax.add_patch(FancyArrowPatch((tx, ty), at, arrowstyle="-", color=col, lw=1.2, zorder=6, shrinkA=0, shrinkB=2))
+    if space:
+        t = min(fr["n0"], o0) - 0.15 * (fr["n1"] - fr["n0"])
+        ax.add_patch(FancyArrowPatch(P(fr["sL"], t), P(fr["sR"], t), arrowstyle="<|-|>", mutation_scale=12, color=SINK, lw=1.8,
+                                     zorder=8, shrinkA=0, shrinkB=0))
+        txt = f"{tc.inch(fit['space'], 32)} between the panels · sink {tc.inch(fit['sink'], 32)}"
+        label(ax, lay, *beside(lay, P((fr["sL"] + fr["sR"]) / 2, t), (-n_in[0], -n_in[1]), txt, fs, 6), txt, SINK, fs, ec=SINK, z=9)
+
+
 # ----------------------------------------------------------------------------
 # the markup sheet
 # ----------------------------------------------------------------------------
@@ -239,6 +276,9 @@ def markup_sheet(res, out_png):
         txt = f"sink cabinet\n{width} wide × {tc.inch(cab['depth'])} deep"
         c = poly.centroid
         label(ax, lay, *beside(lay, P(u1, tc.dot((c.x, c.y), n)), u, txt, 14, 10), txt, SINK, 14, ec=SINK, z=9)
+    for r in res["survey"]:
+        if r.get("fit") and r["fit"]["sink"] is not None:
+            draw_sink_fit(ax, lay, r["fit"], 13)
 
     # overhang past the cabinet line on every polished edge; islands in large type with an arrow
     for r in res["rows"]:
@@ -330,8 +370,9 @@ def markup_sheet(res, out_png):
 
 def findings_panel(side, marked):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many."""
-    key = [(OH, "overhang past the cabinet line"), (SINK, "sink cabinet: width × depth"), (POL, "polish where the wall ends"),
-           (BLK, "drawn black: polished or not?"), (SEV["CRITICAL"], "red ring: corner with no radius")]
+    key = [(OH, "overhang past the cabinet line"), (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
+           (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
+           (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
         rows = [textwrap.fill(f.title if f.piece in ("job", "drawing") else f"{f.piece}: {f.title}", wrap) for _, f in marked]
         need = sum(r.count("\n") + 1 for r in rows) * fs * 1.32 + len(rows) * fs * 0.5
@@ -379,12 +420,20 @@ def detail_items(res):
             out.append(dict(n=i, finding=f, kind="corner"))
         elif f.severity == "CHECK" and (f.rule == "R5" or (f.rule == "R0" and "no finish colour" in f.title)):
             out.append(dict(n=i, finding=f, kind="black"))
+        elif f.rule == "R3" and f.severity in ("CRITICAL", "WARNING") and f.title.startswith("sink "):
+            fit = next((r["fit"] for r in res["survey"] if r.get("fit") and r["fit"]["sink"] is not None
+                        and r["fit"]["level"] == f.severity and math.dist(r["fit"]["at"], f.at) < 1e-6), None)
+            if fit is not None:
+                out.append(dict(n=i, finding=f, kind="sink", fit=fit))
     return out
 
 
 def _window(res, item):
     a = item["finding"].at
     half = 7.0
+    if item["kind"] == "sink":                       # the whole sink cabinet, with room round it
+        fr = item["fit"]["_frame"]
+        half = max(fr["sR"] - fr["sL"], fr["s1"] - fr["s0"], fr["o1"] - fr["o0"]) / 2 + 8
     if item["kind"] == "black":
         pts = [q for path in res["data"].get("bridged", []) for s in path for q in s.points(0.1)]
         near = [q for q in pts if math.dist(q, a) < 15]
@@ -398,7 +447,7 @@ def detail_sheet(entries, out_png):
     """entries: [(label or None, res, item)] in report order. Up to MAX_PANELS zoomed panels on one sheet; stretches
     drawn black get a panel first (there are few, and each is a question), then corners, shown in report order."""
     total = len(entries)
-    pick = sorted(range(total), key=lambda k: (entries[k][2]["kind"] != "black", k))[:MAX_PANELS]
+    pick = sorted(range(total), key=lambda k: (entries[k][2]["kind"] not in ("black", "sink"), k))[:MAX_PANELS]
     entries = [entries[k] for k in sorted(pick)]
     cols = min(3, len(entries))
     rows = math.ceil(len(entries) / cols)
@@ -406,7 +455,8 @@ def detail_sheet(entries, out_png):
     fig.text(0.01, 0.965, "Close-ups: only what needs a look", fontsize=24, weight="bold", va="center", color=TEXT)
     more = f"   {len(entries)} of {total} shown; all are on the markup and in the report." if total > len(entries) else ""
     fig.text(0.01, 0.93, "Red ring: a corner with no radius where one is needed.   Purple: drawn black, polished or not?   "
-             "F numbers as in the post and on the markup." + more, fontsize=15, va="center", color="#333")
+             "Red band: sink past a panel line.   F numbers as in the post and on the markup." + more,
+             fontsize=15, va="center", color="#333")
     gw, gh = 0.98 / cols, 0.86 / rows
     for k, (name, res, item) in enumerate(entries):
         r_, c_ = divmod(k, cols)
@@ -421,6 +471,9 @@ def detail_sheet(entries, out_png):
                 ax.text(a[0], a[1] - (y1 - y0) * 0.16, f"{c['angle']:.1f}°, no radius\n{c['colors'][0]} / {c['colors'][1]}",
                         color=SEV["CRITICAL"], fontsize=15, weight="bold", ha="center", va="top", zorder=9,
                         bbox=dict(boxstyle="round,pad=0.3", fc="white", ec=SEV["CRITICAL"], lw=1.2))
+        elif item["kind"] == "sink":
+            w_pt = min((gw - 0.02) * W_IN, (gh - 0.07) * H_IN) * 72    # a square window: the shorter side sets the scale
+            draw_sink_fit(ax, Layout(w_pt / (x1 - x0), bounds=(x0, x1, y0, y1)), item["fit"], 14, space=True)
         else:
             for path in res["data"].get("bridged", []):
                 for s in path:

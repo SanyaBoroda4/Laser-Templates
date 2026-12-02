@@ -244,3 +244,89 @@ def test_job_type_from_file_name(name, kind):
 
 def test_templater_name_comes_from_the_environment(tmp_path):
     assert tc.TEMPLATER in ("the templater", os.environ.get("TEMPLATER_NAME"))
+
+
+# ---------------------------------------------------------------------------- R3f: does the sink fit between the panels?
+def sink_fit_of(path, email=None):
+    res = tc.run(path, email)
+    (fit,) = [r["fit"] for r in res["survey"] if r.get("fit")]        # one sink: the outline is not a second cabinet
+    return res, fit, [f for f in res["findings"] if f.rule == "R3" and f.title.startswith("sink")]
+
+
+def test_sink_with_room_on_each_side_gives_no_fit_finding(tmp_path):
+    res, fit, fs = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1))
+    assert not fs, titles(fs)
+    assert (fit["how"], round(fit["sink"], 3), round(fit["left"], 3), round(fit["right"], 3)) == ("outline", 28.0, 3.0, 3.0)
+    (cab,) = tc.sink_cabinets(res["survey"])
+    assert cab["short"] == '34" wide × 21 3/4" deep (72" top, customer\'s sink), sink 28" (6" spare)'
+    assert cab["fit"]["installers"] is False
+    (r3,) = [f for f in res["findings"] if f.rule == "R3"]
+    assert r3.severity == "INFO" and "Sink outline drawn round the cut-out, 1\" past it" in " ".join(r3.lines)
+
+
+def test_sink_that_barely_fits_carries_the_installers_line(tmp_path):
+    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27.25, lip=1, shift=0.125))
+    assert f.severity == "WARNING" and f.title == 'sink barely fits between the cabinet panels: 1/4" free on the right'
+    assert f.lines[-1] == tc.INSTALLERS_LINE == "Installers: put the sink in the cabinet before the countertop goes on."
+    assert f.at == pytest.approx((35.125, 13.0))                                       # the sink
+
+
+def test_sink_past_a_panel_line_says_how_far_to_move_the_cut_out(tmp_path):
+    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1, shift=3.5))
+    assert f.severity == "WARNING"
+    assert f.title == 'sink runs 1/2" past the right panel line: the cut-out must move 3 1/2" left to centre it'
+    assert 'on the right the sink runs 1/2" (0.500) past the panel line' in f.lines[1]
+    assert tc.INSTALLERS_LINE not in f.lines                                          # 3" a side once it is centred
+
+
+def test_sink_wider_than_the_space_is_critical(tmp_path):
+    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=29, lip=1))
+    assert f.severity == "CRITICAL" and f.title == 'sink does not fit between the cabinet panels: 1" too wide'
+    assert round(fit["spare"], 3) == -1.0
+
+
+def test_sink_size_not_known_and_the_cut_out_near_a_panel_is_asked(tmp_path):
+    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27, lip=None, shift=0.5))
+    assert fit["sink"] is None
+    assert f.severity == "CHECK" and f.title == "sink's outer size not known, and the cut-out is 1\" from the right panel"
+    _, _, fs = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None))   # 3 1/2" a side: nothing to ask
+    assert not fs, titles(fs)
+
+
+def test_the_lip_stated_in_the_email_gives_the_sink_size(tmp_path):
+    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27, lip=None), "Customer's sink, lip 1 1/4 inch.")
+    assert fit["how"] == "lip in the email" and round(fit["sink"], 3) == 29.5
+    assert f.severity == "WARNING" and f.lines[-1] == tc.INSTALLERS_LINE
+    assert "the cut-out 27\" plus 1 1/4\" a side (the 1 1/4\" lip stated in the email)" in f.lines[0]
+
+
+def test_a_corner_sink_at_45_degrees_like_the_reference_case(tmp_path):
+    """30" between the panels, a 29 7/8" sink 1 1/8" outside the cut-out, the cut-out 31/32" right of the centre."""
+    res, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45))
+    assert f.severity == "WARNING"
+    assert f.title == 'sink runs 29/32" past the right panel line: the cut-out must move 31/32" left to centre it'
+    assert 'Spare 1/8" in total (0.125): 1/16" a side when centred.' in f.lines[0]
+    assert f.lines[1].startswith('As drawn: 1 1/32" (1.031) free on the left; on the right the sink runs 29/32" (0.906)')
+    assert f.lines[-1] == tc.INSTALLERS_LINE
+    (cab,) = tc.sink_cabinets(res["survey"])
+    assert cab["short"].endswith(', sink 29 7/8" (1/8" spare)') and cab["fit"]["installers"] is True
+    (r3,) = [x for x in res["findings"] if x.rule == "R3" and x.title.startswith("customer's sink")]
+    assert r3.severity == "INFO" and 'Cut line 27 5/8" x 16", drawn on site' in r3.lines[1]     # measured along the box
+
+
+def test_notes_on_the_drawing_come_through_word_for_word(tmp_path):
+    res = tc.run(synthetic.sink_fit(str(tmp_path), note=True, angle=45))
+    assert res["notes"] == ["Put the sink in the cabinet / Before countertops"]
+    text = tc.report(res)
+    assert 'NOTES ON THE DRAWING   (word for word)\n  "Put the sink in the cabinet / Before countertops"' in text
+    assert tc.to_dict(res)["notes"] == res["notes"]
+    plain = tc.run(synthetic.vanity(str(tmp_path)))
+    assert plain["notes"] == [] and "NOTES ON THE DRAWING" not in tc.report(plain)
+
+
+def test_dimension_labels_piece_labels_and_lip_notes_are_not_notes():
+    def t(text, y, layer="External"):
+        return dict(text=text, plain=text, p=(0.0, y), rot=0.0, h=1.0, layer=layer)
+    data = dict(texts=[t("25 1/2", 0, "Dimensions"), t('R 1/2"', 10), t("A", 20), t('sink lip 1"', 30), t("3/8 in bevel", 40),
+                       t("Bracket", 60), t("Bracket", 80)])
+    assert tc.drawing_notes(data) == ["3/8 in bevel", "Bracket", "Bracket"]

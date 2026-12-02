@@ -174,6 +174,25 @@ def test_sink_cabinet_line_in_the_post(client, tmp_path):
     assert len(msg) <= 3500 and msg.count("<b>Sink cabinet:</b> &lt;b&gt;") == 12          # kept when the post is cut
 
 
+
+def test_sink_fit_installers_line_and_drawing_notes_in_the_post(client, tmp_path):
+    path = synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45, note=True)
+    body = post(client, upload(path)).json()
+    f = body["files"][0]
+    assert f["notes"] == ["Put the sink in the cabinet / Before countertops"]
+    (cab,) = f["sink_cabinets"]
+    assert cab["fit"]["level"] == "WARNING" and cab["fit"]["installers"] is True and cab["fit"]["spare"] == 0.125
+    lines = body["telegram_html"].splitlines()
+    i = next(k for k, ln in enumerate(lines) if ln.startswith("<b>demo - kitchen sink_Exploded View.dxf</b>:"))
+    assert lines[i + 1] == '<b>Note on the drawing:</b> "Put the sink in the cabinet / Before countertops"'
+    assert lines[i + 2].startswith('<b>Sink cabinet:</b> 30" wide') and lines[i + 2].endswith(', sink 29 7/8" (1/8" spare)')
+    assert lines[i + 3] == svc.INSTALLERS == "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
+    assert [p["kind"] for p in body["pictures"]] == ["markup", "detail"]
+    many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 3
+    msg = svc.telegram_html("s", many)
+    assert len(msg) <= 3500 and msg.count(svc.INSTALLERS) == 3 and msg.count("<b>Note on the drawing:</b>") == 3   # kept when cut
+
+
 def test_other_file_types_are_ignored(client, tmp_path):
     path = synthetic.vanity(str(tmp_path))
     body = post(client, upload(path, ("setup.exe", b"MZ not a program"), ("plan.pdf", b"%PDF-1.4"))).json()

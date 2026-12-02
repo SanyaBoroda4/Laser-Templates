@@ -240,12 +240,12 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                 res, err = check_dxf(path, email)
                 if err:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
-                                      polish_returns=[], islands=[], sink_cabinets=[], report=None))
+                                      polish_returns=[], islands=[], sink_cabinets=[], notes=[], report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
                                   islands=res.get("islands", []), sink_cabinets=res.get("sink_cabinets", []),
-                                  report=res["report"]))
+                                  notes=res.get("notes", []), report=res["report"]))
                 checked.append((name, path))
             pictures = markup_pictures(checked, email, tmp / "pictures")
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
@@ -283,8 +283,11 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 
 class _Keep(str):
-    """A line of the post that stays when the post is cut to length: drawing names, island overhang, sink cabinets and
-    'polish where the wall ends'."""
+    """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, island
+    overhang, sink cabinets, the installers' line and 'polish where the wall ends'."""
+
+
+INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
 
 
 def _return_line(r: dict) -> str:
@@ -310,12 +313,16 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         lowered = sum(1 for x in f["findings"] if _lowered(_note(notes, i, x)))
         body.append(_Keep(f"{title}: " + ", ".join(_plural(c.get(s, 0), s.lower()) for s in LISTED)
                           + (f" (AI lowered {lowered})" if lowered else "")))
+        for n in f.get("notes") or []:                      # word for word, whatever the numbers say
+            body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
         islands = f.get("islands") or []
         for isl in islands:
             label = f" ({_e(isl['piece'])})" if len(islands) > 1 else ""
             body.append(_Keep(f"<b>Island overhang{label}:</b> " + " · ".join(_e(s["short"]) for s in isl["sides"])))
         for cab in f.get("sink_cabinets") or []:
             body.append(_Keep(f"<b>Sink cabinet:</b> {_e(_short(cab['short'], 200))}"))
+            if (cab.get("fit") or {}).get("installers"):
+                body.append(_Keep(INSTALLERS))
         if f.get("polish_returns"):
             body.append(_Keep("<b>Polish where the wall ends:</b>"))
             body += [_Keep(_return_line(r)) for r in f["polish_returns"]]

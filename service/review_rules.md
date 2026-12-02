@@ -21,6 +21,7 @@ Condensed from `docs/RULEBOOK.md` for the review prompt. `docs/` is not deployed
 | Black line outside a red edge | The wall as measured. |
 | Short black line touching the outline | A mark, for example where a wall or panel ends and polish stops. |
 | Black cross on the front | Centre of the sink cabinet. |
+| Black line round a sink cut-out, further out than the sink edge line | The sink's outer edge (the lip): all round, or only behind the sink. |
 
 Any other colour is reported as unknown.
 
@@ -40,11 +41,15 @@ Any other colour is reported as unknown.
 - **Job type from the file name:** when the file name has no area name, the checker guesses a kitchen if there is a sink cabinet and the tops against a wall are 24–27" deep, and says it guessed; otherwise it asks once what job it is.
 - **R2 Walls:** out of square, not straight, and bumps on every red edge. The limits are a draft, not yet set by the shop.
 - **R3 Sinks:** whose sink it is, whether the lip size is given, the cabinet width, the stone overhang over the sink.
+- **R3 Sink fit (draft):** an undermount sink hangs under the stone between the side panels of its cabinet. For every sink in a cabinet box the checker measures the sink's outer size (from an outline drawn round the cut-out, the lip line behind the sink, or the lip stated in the email or DXF text) against the space between the panels, and the free space to each panel as drawn. One finding per sink: CRITICAL when the sink is wider than the space; WARNING when, as drawn, the sink runs past a panel line (with how far the cut-out must move to centre it); WARNING when less than 1/2" is free on a side. With little room at the sides the top cannot be set with the sink hanging from it, so those findings carry the installers' line: "Installers: put the sink in the cabinet before the countertop goes on." When the sink's outer size is not known and the cut-out is within 1 1/2" of a panel, a CHECK asks for the size. A photo of the cabinet may show how tight it is; it never makes the sink fit.
+- **Notes on the drawing:** text the templater wrote on the drawing (not a dimension, a piece label or a lip note) is copied word for word into the report and the post.
 - **R4 Installation gap:** the 1/16" gap between the wall line and the red edge. With no wall line the gap cannot be confirmed, and the templater is asked.
 - **R5 Polish:** where polish runs and where it stops, for information.
 - **R5 Polish where the wall ends (returns):** an edge that runs along a wall is red up to where the wall or panel ends; from there to the corner it is green (or yellow), usually round a small radius onto the front. The checker reports, every time, how much to polish there (a NOTE). Such a polished stretch is a return, whatever its length: it needs no cabinet line. A stretch in that place drawn black is asked about (a CHECK): it may be a return left uncoloured, especially when the other end of the same top has a polished return of the same length. A photo may show where the wall or panel really ends; an edge left red all the way although the photo shows the wall ending short is worth a question.
 - **R6 Corners:** square corners where a radius is needed.
-- **What the shop sees:** one markup picture per drawing, with the same F numbers as the post, the overhang on every polished edge, the island sides, the sink cabinet size and the returns; and one close-up picture per email only when there is a real problem to see up close (a corner with no radius where one is needed, or a stretch drawn black). The post lists every sink cabinet: width side to side between the panels and depth front to back.
+- **What the shop sees:** one markup picture per drawing, with the same F numbers as the post, the overhang on every polished edge, the island sides, the sink cabinet size, the free space from the sink to each panel (red where the sink runs past a panel line) and the returns; and one close-up picture per email only when there is a real problem to see up close (a corner with no radius where one is needed, a stretch drawn black, or a sink that does not fit or barely fits). The post lists every sink cabinet: width side to side between the panels, depth front to back, and the sink's outer size with the spare when it is known. It repeats the notes written on the drawing and the installers' line, and they stay when the post is cut to length.
+
+**In your review:** repeat in the summary, in words, every note written on a drawing and the installers' line when a finding carries it. Never leave them out. A note that says the same as the installers' line confirms it; it is no reason to lower the sink-fit finding.
 
 Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 
@@ -68,3 +73,4 @@ When a finding touches one of these, do not lower it on your own judgment; ask i
 - The 1" exposed-side limit on island ends.
 - The wall limits (R2).
 - A polished edge running into a wall with no radius (not flagged now).
+- Sink fit (draft limits): "barely fits" is less than 1/2" free on a side; a cut-out within 1 1/2" of a panel, with the sink's size not known, is asked about.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.11, beta).
+Laser-Templates: countertop template checker (v0.12, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -13,6 +13,9 @@ Rules
   R3  Whose sink: empty sink cabinet box = EMG sink; library cut-out = EMG sink (vanities);
       a cut-out templated on site = customer's sink -> lip size needed. Box width reported every time,
       and how far the stone overhangs the sink whenever the drawing shows it.
+      R3f (draft) sink fit: the sink's outer size against the space between the side panels of its cabinet box.
+      Wider: critical. Past a panel line as drawn: warning, with how far to move the cut-out. Under 1/2" free on a side:
+      warning, with the installers' line. Size not known and the cut-out within 1 1/2" of a panel: asked.
   R4  Installation gap: red (CNC) edge must sit 1/16" inside the black wall line.
   R5  Polish map: where polish runs, where it stops, exact lengths.
       Polish where the wall ends (returns): where a red edge turns green or yellow part-way, how much to polish,
@@ -20,6 +23,7 @@ Rules
   R6  Corners: no square corner, outside or inside. Every corner is listed with its radius.
       A corner between walls is fine square. Splash strips are plain rectangles and are not checked.
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about.
+  Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
 
 Colour legend (shop standard)
   green  exposed edge, eased + polished (a green sink cut-out is a polished, undermount cut-out)
@@ -28,6 +32,7 @@ Colour legend (shop standard)
   blue or black closed box = sink cabinet box
   black  line inside a green edge = cabinet line; outside a red edge = wall as measured
   black  cross = centre of the sink cabinet (on the front edge)
+  black  line round a sink cut-out, further out than the sink edge line = the sink's outer edge (the lip)
 """
 from __future__ import annotations
 
@@ -43,7 +48,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.11"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.12"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -99,6 +104,9 @@ CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped c
 CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
 JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
 FLUSH_TOL = 0.15           # in, a splash end this close to a top end is "flush" with it
+SINK_TIGHT = 0.5           # in, less than this between the sink's outer edge and a side panel: the sink goes in first (R3f, draft)
+SINK_CUTOUT_NEAR = 1.5     # in, sink's outer size not known and the cut-out this close to a panel: ask for the size (R3f, draft)
+LIP_MIN, LIP_MAX = 0.375, 3.0   # in, a line this far past the sink edge line is the lip (the sink's outer edge), not the overhang
 
 
 # ----------------------------------------------------------------------------
@@ -376,8 +384,11 @@ def load(path):
             points.append(dict(p=(e.dxf.location.x, e.dxf.location.y), **base))
         elif t in ("MTEXT", "TEXT"):
             txt = e.text if t == "MTEXT" else e.dxf.text
+            plain = e.plain_text()                    # without formatting codes; MTEXT may have several lines
             ins = e.dxf.insert
-            texts.append(dict(text=txt.strip(), p=(ins.x, ins.y), rot=e.dxf.get("rotation", 0.0), **base))
+            h = e.dxf.get("char_height", 1.0) if t == "MTEXT" else e.dxf.get("height", 1.0)
+            texts.append(dict(text=txt.strip(), plain=" / ".join(ln.strip() for ln in plain.splitlines() if ln.strip()),
+                              p=(ins.x, ins.y), rot=e.dxf.get("rotation", 0.0), h=h or 1.0, **base))
         else:
             skipped[t] = skipped.get(t, 0) + 1
     return dict(segs=segs, points=points, texts=texts, skipped=skipped, path=path,
@@ -680,6 +691,16 @@ def build_pieces(data):
             if p:
                 p.sink_cabinets.append(dict(color="blue", poly=poly))
     for p in pieces:
+        # a closed black loop lying mostly inside a bigger box is the sink's outline (the other templater draws one; it
+        # may cross a panel line when the sink is too far over), not a second cabinet: two cabinets do not overlap.
+        # It is left to R3, which reads it as a line round the cut-out.
+        polys = [c["poly"] for c in p.sink_cabinets] + [chain_polygon(c) for c in p.black_boxes]
+        keep = []
+        for chain in p.black_boxes:
+            box = chain_polygon(chain)
+            if not any(q.area > box.area and q.intersection(box).area >= 0.5 * box.area for q in polys):
+                keep.append(chain)
+        p.black_boxes = keep
         for chain in p.black_boxes:
             p.sink_cabinets.append(dict(color="black", poly=chain_polygon(chain)))
 
@@ -1276,8 +1297,11 @@ def box_size(piece, cab):
     near, far = by_depth[:2], by_depth[2:]                     # the two corners at the front of the box, the two at the back
     by_side = sorted(pts, key=lambda q: dot(q, u))
     left, right = by_side[:2], by_side[2:]
+    rt = (n_in[1], -n_in[0])                    # to the right of someone standing at the front edge, facing the wall
+    by_rt = sorted(pts, key=lambda q: dot(q, rt))
     return dict(front=front, width_front=dist(*near), width_back=dist(*far), depth_a=dist(*left), depth_b=dist(*right),
-                behind_front=min(front.line.distance(Point(q)) for q in near))
+                behind_front=min(front.line.distance(Point(q)) for q in near),
+                right=rt, n_in=n_in, left_panel=tuple(by_rt[:2]), right_panel=tuple(by_rt[2:]))
 
 
 def sink_survey(data, pieces):
@@ -1321,6 +1345,11 @@ def sink_survey(data, pieces):
             g, poly = r["sink"]["geom"], r["sink"]["poly"]
             b = g.bounds
             r["size"] = (b[2] - b[0], b[3] - b[1])
+            bx = r["box"]
+            if bx and min(abs(bx["right"][0]), abs(bx["right"][1])) > math.sin(math.radians(5)):
+                # a sink cabinet set at an angle (a corner sink): the cut line measured along the box, not across the sheet
+                pts = geom_points(g)
+                r["size"] = tuple(max(dot(q, a) for q in pts) - min(dot(q, a) for q in pts) for a in (bx["right"], bx["n_in"]))
             outside = [s for s in blacks if s.handle not in skip and not poly.buffer(-0.02).contains(Point(s.mid)) and g.distance(Point(s.mid)) < 6]
             offs = sorted(min(g.distance(Point(q)) for q in s.points(0.1)) for s in outside)
             rings = []                                                 # distances of black lines outside the cut line,
@@ -1334,9 +1363,11 @@ def sink_survey(data, pieces):
             # just outside it. A line that merely crosses or touches the cut line (a centre line) is not the sink edge.
             r["over_sink"] = r["over_sides"] = r["over_corners"] = r["lip_drawn"] = None
             spans = []
+            r["outside"] = []                                          # (line, nearest, farthest from the cut line): for R3f
             for s in outside:
                 ds = [g.distance(Point(q)) for q in resample(s.points(0.05), 0.1)]
                 spans.append((min(ds), max(ds), s.length))
+                r["outside"].append((s, min(ds), max(ds)))
             edge = [t for t in spans if t[0] <= 0.5 and t[1] - t[0] <= 0.4]
             if edge:
                 sides_ = [t for t in edge if t[2] >= 3.0] or edge              # the long pieces are the sides of the sink,
@@ -1371,8 +1402,267 @@ def sink_cabinets(survey):
         sk = r["sink"]
         kind = ("EMG sink, cut-out added by the shop" if sk is None
                 else "EMG library sink" if sk["source"] == "library" else "customer's sink")
-        out.append(dict(piece=r["piece"].label, width_front=wf, width_back=wb, depth=depth, kind=kind,
-                        short=f"{width} wide × {inch(depth)} deep ({r['piece'].label}, {kind})", _row=r))
+        short = f"{width} wide × {inch(depth)} deep ({r['piece'].label}, {kind})"
+        fit = r.get("fit")
+        if fit and fit["sink"] is not None:
+            short += f", sink {inch(fit['sink'], 32)} ({spare_text(fit['spare'])})"
+        out.append(dict(piece=r["piece"].label, width_front=wf, width_back=wb, depth=depth, kind=kind, short=short,
+                        fit=fit_json(fit), _row=r))
+    return out
+
+
+# ----------------------------------------------------------------------------
+# R3f - does the sink fit between the panels of its cabinet? (draft, 2026-12-02)
+# ----------------------------------------------------------------------------
+INSTALLERS_LINE = "Installers: put the sink in the cabinet before the countertop goes on."
+
+
+def geom_points(g):
+    """Every vertex of a line, a polygon or a collection of them."""
+    if hasattr(g, "geoms"):
+        return [q for part in g.geoms for q in geom_points(part)]
+    if hasattr(g, "exterior"):
+        return list(g.exterior.coords)
+    return list(g.coords)
+
+
+def num_value(txt):
+    """'1 1/8' -> 1.125, '3/4' -> 0.75, '.75' -> 0.75, '1' -> 1.0."""
+    txt = txt.strip()
+    m = re.fullmatch(r"(\d+)\s+(\d+)/(\d+)", txt)
+    if m:
+        return int(m[1]) + int(m[2]) / int(m[3]) if int(m[3]) else None
+    m = re.fullmatch(r"(\d+)/(\d+)", txt)
+    if m:
+        return int(m[1]) / int(m[2]) if int(m[2]) else None
+    try:
+        return float(txt)
+    except ValueError:
+        return None
+
+
+def stated_lip(email_text, dxf_texts):
+    """The lip size stated in the email or in DXF text, when exactly one size is given there: (inches, where) or None."""
+    found = {}
+    for where, hits in (("the email", find_lip(email_text) if email_text else []),
+                        ("the DXF text", [(t, re.findall(NUM_RE, t)) for t in dxf_texts if LIP_RE.search(t)])):
+        for _, nums in hits:
+            for n in nums:
+                v = num_value(n)
+                if v is not None and 0.25 <= v <= LIP_MAX:
+                    found.setdefault(round(v, 4), where)
+    if len(found) != 1:
+        return None
+    (v, where), = found.items()
+    return v, where
+
+
+def sink_fit(r, lip=None):
+    """R3f: does the sink fit between the side panels of its cabinet box? Measured across the box; left and right as
+    seen by someone standing at the front edge. The sink's outer size comes from the first of: a black outline drawn
+    round the cut-out, the lip line behind the sink (the rim taken as the same all round), the lip stated in the email
+    or DXF text. With none of these the outer size is not known, and only the cut-out is measured."""
+    bx, sk = r.get("box"), r.get("sink")
+    if not bx or not sk:
+        return None
+    rt, n_in = bx["right"], bx["n_in"]
+
+    def inward_from(panel, other):
+        a, b = panel
+        d = unit(sub(b, a))
+        n = (-d[1], d[0])
+        mid_other = ((other[0][0] + other[1][0]) / 2, (other[0][1] + other[1][1]) / 2)
+        if dot(sub(mid_other, a), n) < 0:
+            n = (-n[0], -n[1])
+        return lambda q: dot(sub(q, a), n)          # how far q is inside the box from this panel line
+    from_left = inward_from(bx["left_panel"], bx["right_panel"])
+    from_right = inward_from(bx["right_panel"], bx["left_panel"])
+    cut = [q for q in resample(geom_points(sk["geom"]), 0.1)] if sk["source"] == "drawn" else geom_points(sk["geom"])
+    c_rt = [dot(q, rt) for q in cut]
+    c_in = [dot(q, n_in) for q in cut]
+    fit = dict(piece=r["piece"].label, cut=max(c_rt) - min(c_rt), cut_left=min(from_left(q) for q in cut),
+               cut_right=min(from_right(q) for q in cut), sink=None, how=None, left=None, right=None, space=None,
+               spare=None, move=None, beside=None, offset=None, at=(sk["poly"].centroid.x, sk["poly"].centroid.y))
+
+    # 1. a black outline drawn round the cut-out: the nearest ring of lines past the sink edge that runs along both sides
+    base = r.get("over_sink") or 0.0
+    lo, hi = min(c_rt), max(c_rt)
+    n0, n1 = min(c_in), max(c_in)
+    rings = sorted(((d0, s) for s, d0, _ in r.get("outside", []) if LIP_MIN <= d0 - base <= LIP_MAX), key=lambda x: x[0])
+    groups = []
+    for d0, s in rings:
+        if groups and d0 - groups[-1][0] <= 0.125:
+            groups[-1][1].append(s)
+        else:
+            groups.append((d0, [s]))
+    for d0, segs in groups:
+        pts = [q for s in segs for q in resample(s.points(0.05), 0.1)]
+        beside = [q for q in pts if n0 <= dot(q, n_in) <= n1]
+        left = [q for q in beside if dot(q, rt) < lo - 0.1]
+        right = [q for q in beside if dot(q, rt) > hi + 0.1]
+        ends = [q for q in pts if dot(q, n_in) < n0 - 0.1 or dot(q, n_in) > n1 + 0.1]
+        if left and right and ends:
+            fit.update(how="outline", ring=d0, sink=max(dot(q, rt) for q in right) - min(dot(q, rt) for q in left),
+                       left=min(from_left(q) for q in left), right=min(from_right(q) for q in right),
+                       beside=[(q[0], q[1]) for q in left + right])
+            break
+    else:
+        # 2. the templater's lip line behind the sink, or 3. the lip stated in the email or DXF text: the cut-out plus that much
+        if r.get("lip_drawn") is not None:
+            fit.update(how="lip line", offset=base + r["lip_drawn"], lip=r["lip_drawn"])
+        elif lip is not None:
+            fit.update(how=f"lip in {lip[1]}", offset=base + lip[0], lip=lip[0])
+        if fit["offset"] is not None:
+            e = fit["offset"]
+            fit.update(sink=fit["cut"] + 2 * e, left=fit["cut_left"] - e, right=fit["cut_right"] - e)
+    fit["over"] = base
+    if fit["sink"] is not None:
+        fit["space"] = fit["left"] + fit["sink"] + fit["right"]
+        fit["spare"] = fit["left"] + fit["right"]
+        fit["move"] = (fit["left"] - fit["right"]) / 2          # + = the cut-out moves to the left
+    fit["level"], fit["installers"] = fit_level(fit)
+
+    # for the pictures: the box frame (s across the box to the right, t from the front toward the wall)
+    tm = (n0 + n1) / 2
+
+    def panel_s(panel):
+        (a, b), ta, tb = panel, dot(panel[0], n_in), dot(panel[1], n_in)
+        k = (tm - ta) / (tb - ta) if abs(tb - ta) > 1e-9 else 0.5
+        return dot((a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k), rt)
+    frame = dict(rt=rt, n_in=n_in, tm=tm, sL=panel_s(bx["left_panel"]), sR=panel_s(bx["right_panel"]), c0=lo, c1=hi, n0=n0, n1=n1)
+    if fit["how"] == "outline":                                 # the outline as drawn, front to back about the ring's distance out
+        frame.update(s0=min(dot(q, rt) for q in fit["beside"]), s1=max(dot(q, rt) for q in fit["beside"]),
+                     o0=n0 - fit["ring"], o1=n1 + fit["ring"])
+    elif fit["sink"] is not None:
+        e = fit["offset"]
+        frame.update(s0=lo - e, s1=hi + e, o0=n0 - e, o1=n1 + e)
+    fit["_frame"] = frame
+    return fit
+
+
+def fit_level(fit):
+    """The worst R3f level that applies, and whether the installers' line goes with it."""
+    if fit["sink"] is None:
+        return ("CHECK" if min(fit["cut_left"], fit["cut_right"]) < SINK_CUTOUT_NEAR else None), False
+    if fit["spare"] < -1 / 64:
+        return "CRITICAL", False
+    if min(fit["left"], fit["right"]) < -1 / 64:                   # crosses a panel line as drawn
+        return "WARNING", fit["spare"] / 2 < SINK_TIGHT
+    if min(fit["left"], fit["right"]) < SINK_TIGHT:
+        return "WARNING", True
+    return None, False
+
+
+def spare_text(spare):
+    return f"{inch(spare, 32)} spare" if spare >= -1 / 64 else f"{inch(-spare, 32)} too wide"
+
+
+def fit_json(fit):
+    if not fit:
+        return None
+    keys = ("how", "lip", "cut", "sink", "space", "left", "right", "spare", "move", "cut_left", "cut_right", "level", "installers")
+    return {k: (round(fit[k], 3) if isinstance(fit.get(k), float) else fit.get(k)) for k in keys}
+
+
+def fit_source(fit):
+    c = inch(fit["cut"], 32)
+    if fit["how"] == "outline":
+        return "from the black outline drawn round the cut-out"
+    if fit["how"] == "lip line":
+        over = f"{inch(fit['over'], 32)} overhang over the sink + " if fit["over"] else ""
+        return (f"the cut-out {c} plus {inch(fit['offset'], 32)} a side ({over}the {inch(fit['lip'], 32)} lip read from the "
+                "drawing; the rim taken as the same all round)")
+    over = f"{inch(fit['over'], 32)} overhang over the sink + " if fit["over"] else ""
+    return f"the cut-out {c} plus {inch(fit['offset'], 32)} a side ({over}the {inch(fit['lip'], 32)} lip stated in {fit['how'][7:]})"
+
+
+def side_free(name, v):
+    return f"on the {name} the sink runs {inch(-v, 32)} ({-v:.3f}) past the panel line" if v < -1 / 64 \
+        else f"{inch(max(v, 0), 32)} ({v:.3f}) free on the {name}"
+
+
+def rule_sink_fit(rows, findings):
+    """One R3f finding per sink in a cabinet box, at the worst level that applies (none when it fits with room)."""
+    for r in rows:
+        fit = r.get("fit")
+        if not fit or not fit["level"]:
+            continue
+        p, f = r["piece"], fit
+        space = f"Sink cabinet box: {inch(f['space'], 32)} between the side panels ({f['space']:.3f})" if f["sink"] is not None else None
+        if f["level"] == "CHECK":
+            near = "left" if f["cut_left"] <= f["cut_right"] else "right"
+            d = min(f["cut_left"], f["cut_right"])
+            where = f"runs {inch(-d, 32)} past the {near} panel line" if d < -1 / 64 else f"is {inch(max(d, 0), 32)} from the {near} panel"
+            lines = [f"Cut-out {inch(f['cut'], 32)} side to side ({f['cut']:.3f}); as drawn {inch(max(f['cut_left'], 0), 32)} "
+                     f"({f['cut_left']:.3f}) to the left panel and {inch(max(f['cut_right'], 0), 32)} ({f['cut_right']:.3f}) to the right "
+                     "panel, left and right as seen from the front of the cabinet.",
+                     "No outline round the cut-out, no lip line and no single lip size in the email or DXF text: the sink's outer size "
+                     f"is not known. A sink's rim usually reaches about 1\" past the cut-out, so it may not fit between the panels. "
+                     f"Ask {TEMPLATER} for the sink's outer size."]
+            findings.append(Finding("R3", "CHECK", p.label, f"sink's outer size not known, and the cut-out {where}", lines, at=f["at"]))
+            continue
+        lines = [f"{space}. Sink {inch(f['sink'], 32)} side to side ({f['sink']:.3f}), {fit_source(f)}. "
+                 + (f"Spare {inch(f['spare'], 32)} in total ({f['spare']:.3f}): {inch(f['spare'] / 2, 32)} a side when centred."
+                    if f["spare"] >= -1 / 64 else f"The sink is {inch(-f['spare'], 32)} ({-f['spare']:.3f}) wider than the space."),
+                 f"As drawn: {side_free('left', f['left'])}; {side_free('right', f['right'])}. Left and right as seen from the front "
+                 "of the cabinet."]
+        if f["level"] == "CRITICAL":
+            title = f"sink does not fit between the cabinet panels: {inch(-f['spare'], 32)} too wide"
+            lines.append(f"The sink, the cabinet or the drawing is wrong. Ask {TEMPLATER}.")
+        elif min(f["left"], f["right"]) < -1 / 64:
+            side, over = ("left", -f["left"]) if f["left"] < f["right"] else ("right", -f["right"])
+            way = "left" if f["move"] > 0 else "right"
+            title = f"sink runs {inch(over, 32)} past the {side} panel line: the cut-out must move {inch(abs(f['move']), 32)} {way} to centre it"
+            lines.append(f"To centre the sink between the panels, the cut-out moves {inch(abs(f['move']), 32)} ({abs(f['move']):.3f}) "
+                         f"to the {way}. Ask {TEMPLATER} where the sink goes.")
+        else:
+            side = "left" if f["left"] <= f["right"] else "right"
+            title = f"sink barely fits between the cabinet panels: {inch(max(min(f['left'], f['right']), 0), 32)} free on the {side}"
+        if f["installers"]:
+            lines.append(INSTALLERS_LINE)
+        findings.append(Finding("R3", f["level"], p.label, title, lines, at=f["at"]))
+
+
+# ----------------------------------------------------------------------------
+# notes on the drawing: text that is not a dimension, a piece label or a lip note, word for word
+# ----------------------------------------------------------------------------
+LENGTH_LABEL_RE = re.compile(r"^\s*(?:R\s*)?(?:\d+(?:\s+\d+/\d+)?|\d+/\d+|\d*\.\d+)\s*(?:\"|''|in\.?|inch(?:es)?)?\s*(?:dia\.?)?\s*$", re.I)
+PIECE_LABEL_RE = re.compile(r"^\s*(?:(?:piece|top|splash|pc\.?|#)\s*)?(?:[A-Z]|\d{1,2})\s*$", re.I)
+
+
+def drawing_notes(data):
+    """The templater's notes written on the drawing, word for word. Lines of one note (the same angle, stacked within
+    2.5 text heights) are joined with ' / ', top line first."""
+    def plain(t):
+        return (t.get("plain") or t["text"]).strip()
+    texts = [t for t in data["texts"] if plain(t)
+             and not LENGTH_LABEL_RE.match(plain(t)) and not PIECE_LABEL_RE.match(plain(t)) and not LIP_RE.search(plain(t))]
+    group = list(range(len(texts)))
+
+    def root(k):
+        while group[k] != k:
+            k = group[k]
+        return k
+    for i, a in enumerate(texts):
+        for j in range(i + 1, len(texts)):
+            b = texts[j]
+            if abs(((a["rot"] - b["rot"] + 180) % 360) - 180) > 1 or a["layer"] != b["layer"]:
+                continue
+            ang = math.radians(a["rot"])
+            d, n = (math.cos(ang), math.sin(ang)), (-math.sin(ang), math.cos(ang))
+            v, h = sub(b["p"], a["p"]), max(a["h"], b["h"])
+            if abs(dot(v, n)) <= 2.5 * h and abs(dot(v, d)) <= 3 * h:
+                group[root(j)] = root(i)
+    notes = {}
+    for k, t in enumerate(texts):
+        notes.setdefault(root(k), []).append(t)
+    out = []
+    for k in sorted(notes):
+        ts = notes[k]
+        ang = math.radians(ts[0]["rot"])
+        n = (-math.sin(ang), math.cos(ang))
+        ts.sort(key=lambda t: -dot(t["p"], n))
+        out.append(" / ".join(plain(t) for t in ts))
     return out
 
 
@@ -1391,8 +1681,10 @@ def over_sink_line(r):
 def rule_sinks(data, pieces, findings, job, email_text=None):
     rows = sink_survey(data, pieces)
     dxf_notes = [t["text"] for t in data["texts"] if t["layer"] != "Dimensions" or LIP_RE.search(t["text"])]
+    lip = stated_lip(email_text, [t for t in dxf_notes if LIP_RE.search(t)])
     for r in rows:
         p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
+        r["fit"] = sink_fit(r, lip)
         shape = cab["poly"] if cab else (sk["poly"] if sk else None)
         at = (shape.centroid.x, shape.centroid.y) if shape is not None else centre(p)
         if bx:
@@ -1433,17 +1725,23 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             lines.append("DXF text states the lip: " + "; ".join(in_dxf))
         if r["lip_drawn"] is not None:
             lines.append(f"Lip read from the drawing: {inch(r['lip_drawn'], 32)} (a line that far behind the sink edge; too far to be the stone's overhang).")
+        outline = r["fit"] and r["fit"]["how"] == "outline"
+        if outline:
+            lines.append(f"Sink outline drawn round the cut-out, {inch(r['fit']['ring'] - (r['over_sink'] or 0), 32)} past "
+                         + ("the sink edge" if r["over_sink"] is not None else "it") + ": read as the sink's outer edge (the lip).")
         for h in r["holes"]:
             base = r["over_sink"] or 0
             lines.append(f"{h['color'].capitalize()} hole {inch(h['dia'], 32)} dia: centre {inch(h['centre'] - base, 32)} and near edge "
                          f"{inch(h['edge'] - base, 32)} behind the sink edge.")
-        found = bool(in_email or in_dxf or r["lip_drawn"] is not None)
+        found = bool(in_email or in_dxf or r["lip_drawn"] is not None or outline)
         over = f"stone overhangs the sink by {inch(r['over_sink'], 32)}" if r["over_sink"] is not None else "overhang over the sink not drawn"
         r["verdict"] = "customer's sink, lip " + (f"{inch(r['lip_drawn'], 32)} (from the drawing)" if r["lip_drawn"] is not None
+                                                  else "drawn as an outline round the cut-out" if outline
                                                   else ("stated" if found else "NOT stated")) + ", " + over
         findings.append(Finding("R3", "INFO" if found else "WARNING", p.label,
                                 "customer's sink: lip size " + ("found" if found else "is not in the email, the DXF text or the drawing") + "; " + over, lines,
                                 at=at))
+    rule_sink_fit(rows, findings)
     return rows
 
 
@@ -1885,7 +2183,7 @@ def run(path, email_text=None):
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
-                fixes=fixes)
+                fixes=fixes, notes=drawing_notes(data))
 
 
 def outline_findings(data, pieces, open_chains, returns=()):
@@ -1920,6 +2218,11 @@ def report(res):
     P(f"  colours outside the legend: {unknown or 'none'}   | entity types not read: {d['skipped'] or 'none'}")
     P(f"  outline chains that do not close: {len(res['open_chains'])}")
     P("")
+    if res.get("notes"):
+        P("NOTES ON THE DRAWING   (word for word)")
+        for n in res["notes"]:
+            P(f'  "{n}"')
+        P("")
     P("PIECES")
     for p in res["pieces"]:
         sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color != 'red' else ''} {inch(s.length)}" for s in p.sides)
@@ -1958,6 +2261,14 @@ def report(res):
             c = r["over_corners"]
             P(f"  {'':14s} {'':34s}    stone over the sink: {r['over_sides'][0]:.3f} to {r['over_sides'][1]:.3f} in along the sides"
               + (f", {c[0]:.3f} to {c[1]:.3f} in at the corners" if c else ""))
+        f = r.get("fit")
+        if f:
+            if f["sink"] is not None:
+                P(f"  {'':14s} {'':34s}    sink fit ({f['how']}): sink {f['sink']:.3f} in {f['space']:.3f} between the panels, "
+                  f"free left {f['left']:.3f} / right {f['right']:.3f}, spare {f['spare']:.3f}")
+            else:
+                P(f"  {'':14s} {'':34s}    sink fit: outer size not known; cut-out {f['cut']:.3f}, "
+                  f"to the left panel {f['cut_left']:.3f} / right panel {f['cut_right']:.3f}")
     P("")
     P("RED EDGES - installation gap to the black wall line")
     for g in res["gaps"]:
@@ -2024,6 +2335,7 @@ def to_dict(res):
                        for c in sink_cabinets(res["survey"])],
         islands=[dict(piece=i["piece"], sides=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.items()}
                                                for s in i["sides"]]) for i in res["islands"]],
+        notes=list(res.get("notes") or []),
         report=report(res),
     )
 

@@ -30,10 +30,12 @@ Claude then reads what code can't: the templater's notes, the job photos, and th
 | R0 Drawing | Every piece outline closes. Pieces with no finish colour, and colours outside the legend, are asked about. |
 | R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard: 3/4" vanities and bars, 1 1/2" kitchen fronts, at most 1" on a kitchen's exposed end. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled. |
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. |
-| R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. |
+| R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels; a sink that does not fit, runs past a panel line, or has under 1/2" on a side is reported, with how far to move the cut-out and, when it is tight, a line for the installers: put the sink in the cabinet before the countertop goes on. |
 | R4 Installation gap | The cut line sits 1/16" inside the measured wall. |
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it, every time and in the chat post; a black stretch in that place is asked about. |
 | R6 Corners | No square corner, outside or inside, except where two walls meet. |
+
+Notes the templater writes on the drawing (anything that is not a dimension, a piece label or a lip note) are copied word for word into the report and the post.
 
 The full rulebook, with the reasoning behind each rule and the open questions, is in [docs/RULEBOOK.md](docs/RULEBOOK.md). The service design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -65,7 +67,7 @@ curl -H "X-Api-Key: dev-only-key" \
      http://127.0.0.1:8000/check
 ```
 
-The answer holds the findings per drawing, a short Telegram message, the full text report, one high-resolution markup picture per drawing (every finding numbered as in the message, overhangs, island sides, sink cabinet sizes, polish where the wall ends) and, only when there is a real problem to see up close, one close-up picture. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
+The answer holds the findings per drawing, a short Telegram message, the full text report, one high-resolution markup picture per drawing (every finding numbered as in the message, overhangs, island sides, sink cabinet sizes and the free space round the sink, polish where the wall ends) and, only when there is a real problem to see up close, one close-up picture. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
 
 **AI review.** With `ANTHROPIC_API_KEY` set, the service sends each email's findings, the templater's note and up to six photos to Claude in one request (`service/review.py`, model `claude-opus-5-5` unless `REVIEW_MODEL` says otherwise). Claude answers in a fixed JSON format: a short summary, a plain-words note on the findings that need one, what it sees in the photos and reads in the note, and questions for the templater. Code checks the answer before it is used. A finding ID that does not exist is dropped, a critical finding is never lowered and nothing is raised, and a note with a length the checker did not measure is replaced, so every number in the post still comes from the checker. If the review fails or takes longer than 90 s, the code-only result goes out with one line saying why. Without a key the review is off and the post says so. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-ai-review).
 

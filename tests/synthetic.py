@@ -4,6 +4,7 @@ Each function writes one DXF in the same layout the templating software uses: la
 green = polished edge, red = unfinished edge against a wall, yellow = flat polish, black = cabinet line inside a top.
 None of these is a real job.
 """
+import math
 import os
 
 import ezdxf
@@ -208,4 +209,52 @@ def open_outline(folder, name="demo - vanity open"):
     m.add_line((48, 22), (25, 22), dxfattribs=R)
     m.add_line((24, 22), (0, 22), dxfattribs=R)
     m.add_line((0, 22), (0, 0), dxfattribs=R)
+    return _save(d, folder, name)
+
+
+def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=False, name="demo - kitchen sink"):
+    """A 72" x 25 1/2" kitchen run with a blue sink cabinet box `box` wide (between the side panels), 2 1/4" to 24" from
+    the front, and a green cut-out `cut` wide x 16" deep with 1/2" radius corners, its centre `shift` to the right of
+    the box's centre. lip: a closed black outline that far outside the cut-out (the sink's outer edge), or None.
+    angle: the whole drawing turned this many degrees (a corner sink is set at 45). note: a two-line note on the drawing
+    and a dimension label."""
+    d, m = _doc()
+    d.layers.add("Dimensions", color=1)
+    c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+
+    def P(x, y):
+        return (x * c - y * s, x * s + y * c)
+
+    def line(a, b, attrs):
+        m.add_line(P(*a), P(*b), dxfattribs=attrs)
+
+    def arc(ctr, r, a0, a1, attrs):
+        m.add_arc(P(*ctr), r, a0 + angle, a1 + angle, dxfattribs=attrs)
+    L, D, r = 72.0, 25.5, 0.25
+    line((0, 0), (L - r, 0), G)
+    arc((L - r, r), r, 270, 0, G)
+    line((L, r), (L, D), G)
+    line((L, D), (0, D), R)
+    line((0, D), (0, 0), R)
+    line((0, 1.5), (L - 1.0, 1.5), K)
+    line((L - 1.0, 1.5), (L - 1.0, D), K)
+    B = dict(layer="External", color=5)
+    x0, y0, y1 = 20.0, 2.25, 24.0
+    box_pts = [(x0, y0), (x0 + box, y0), (x0 + box, y1), (x0, y1)]
+    for a, b in zip(box_pts, box_pts[1:] + box_pts[:1]):
+        line(a, b, B)
+    cx = x0 + box / 2 + shift
+    cl, cr, cb, ct, k = cx - cut / 2, cx + cut / 2, 5.0, 21.0, 0.5
+    line((cl + k, cb), (cr - k, cb), G); arc((cr - k, cb + k), k, 270, 0, G)
+    line((cr, cb + k), (cr, ct - k), G); arc((cr - k, ct - k), k, 0, 90, G)
+    line((cr - k, ct), (cl + k, ct), G); arc((cl + k, ct - k), k, 90, 180, G)
+    line((cl, ct - k), (cl, cb + k), G); arc((cl + k, cb + k), k, 180, 270, G)
+    if lip is not None:
+        o = [(cl - lip, cb - lip), (cr + lip, cb - lip), (cr + lip, ct + lip), (cl - lip, ct + lip)]
+        for a, b in zip(o, o[1:] + o[:1]):
+            line(a, b, K)
+    if note:
+        for txt, y in (("Put the sink in the cabinet", -4.0), ("Before countertops", -6.0)):
+            m.add_text(txt, dxfattribs=dict(layer="External", color=7, height=1.0, rotation=angle, insert=P(20.0, y)))
+        m.add_text("72", dxfattribs=dict(layer="Dimensions", height=1.0, insert=P(36.0, -10.0)))
     return _save(d, folder, name)
