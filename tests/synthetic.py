@@ -258,3 +258,27 @@ def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=Fal
             m.add_text(txt, dxfattribs=dict(layer="External", color=7, height=1.0, rotation=angle, insert=P(20.0, y)))
         m.add_text("72", dxfattribs=dict(layer="Dimensions", height=1.0, insert=P(36.0, -10.0)))
     return _save(d, folder, name)
+
+
+def uneven_wall(folder, square=0.0, gap=0.0, bump=0.0, name="demo - kitchen wall"):
+    """A 60" x 25 1/2" kitchen run like kitchen_run, with an uneven back wall (red), measured from its left end:
+    square: the right end of the wall this much further back (not parallel to the front);
+    gap: the wall bowing back this much at the middle (a straight cut corner to corner leaves this gap);
+    bump: the wall bowing back this much at 30" from the left end, inside 6" (27" to 33")."""
+    d, m = _doc()
+    L, D, r = 60.0, 25.5, 0.25
+
+    def y(x):
+        tent = gap * (1 - abs(x - L / 2) / (L / 2))
+        step = bump * max(0.0, 1 - abs(x - L / 2) / 3.0)
+        return D + square * x / L + tent + step
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, y(L)), dxfattribs=G)
+    xs = [L, 33.0, 30.0, 27.0, 0.0]
+    for a, b in zip(xs, xs[1:]):
+        m.add_line((a, y(a)), (b, y(b)), dxfattribs=R)                                   # back wall, right to left
+    m.add_line((0, D), (0, 0), dxfattribs=R)                                                # left wall
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    return _save(d, folder, name)

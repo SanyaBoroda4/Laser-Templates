@@ -39,7 +39,7 @@ Any other colour is reported as unknown.
 - **R1 Overhang:** every green edge has a cabinet line behind it at the standard. A green edge with no cabinet line means the overhang was never added (critical): the templater drew the cabinet, turned it green and did not add the overhang.
 - **R1 Island overhang:** an island is a top with no red edge (it touches no wall) and cabinet lines inside. The checker reports the overhang on each side (left, right, top, bottom as drawn, because an island has no fixed front), says when the cabinet line is not parallel to the edge, and labels a side of 6" or more as seating. Islands are not held to the kitchen front or exposed-side standards; only a side with no cabinet line at all is a problem. The shop decides brackets or steel on every job from the stone and the overhang: never remind about support.
 - **Job type from the file name:** when the file name has no area name, the checker guesses a kitchen if there is a sink cabinet and the tops against a wall are 24–27" deep, and says it guessed; otherwise it asks once what job it is.
-- **R2 Walls:** out of square, not straight, and bumps on every red edge. The limits are a draft, not yet set by the shop.
+- **R2 Walls:** out of square, not straight, and bumps on every red edge. Limits set by the shop (2026-12-04), raised so there are fewer warnings: WARNING at 1/2" out of square (or not parallel to the front), a 3/8" straight-cut gap, or a 7/32" bump inside 6"; NOTE from 1/8" (report only, not in the post). The stone is cut to the templated wall line, so an uneven wall causes no trouble by itself; what matters at install is a gap behind a straight splash, a swing the splash can't follow, or a reading so far off that the template may be wrong. Not checked on fireplace jobs (no splash).
 - **R3 Sinks:** whose sink it is, whether the lip size is given, the cabinet width, the stone overhang over the sink.
 - **R3 Sink fit (draft):** an undermount sink hangs under the stone between the side panels of its cabinet. For every sink in a cabinet box the checker measures the sink's outer size (from an outline drawn round the cut-out, the lip line behind the sink, or the lip stated in the email or DXF text) against the space between the panels, and the free space to each panel as drawn. One finding per sink: CRITICAL when the sink is wider than the space; WARNING when, as drawn, the sink runs past a panel line (with how far the cut-out must move to centre it); WARNING when less than 1/2" is free on a side. With little room at the sides the top cannot be set with the sink hanging from it, so those findings carry the installers' line: "Installers: put the sink in the cabinet before the countertop goes on." When the sink's outer size is not known and the cut-out is within 1 1/2" of a panel, a CHECK asks for the size. A photo of the cabinet may show how tight it is; it never makes the sink fit.
 - **Notes on the drawing:** text the templater wrote on the drawing (not a dimension, a piece label or a lip note) is copied word for word into the report and the post.
@@ -58,7 +58,7 @@ Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 - **A corner between two walls** (both edges red) needs no radius.
 - **A corner at an appliance edge** (green meeting yellow, or yellow meeting yellow, on the outside) needs no radius: the range or appliance stands against the yellow edge (shop rule, 2026-11-30).
 - **Backsplash strips** are plain rectangles; their corners are not checked.
-- **Fireplace jobs** have no cabinets and no sink: no overhang or sink check. A firebox opening is not a sink.
+- **Fireplace jobs** have no cabinets, no sink and no splash: no overhang, sink or wall check. A firebox opening is not a sink.
 - **A splash that stops short of a wall end, or a wall with no splash,** is context, not a mistake, when the email or a photo explains it: a cabinet standing on the counter in the corner, or the note saying a cabinet will go on the stone.
 - **A green edge with no cabinet behind it** can be a knee space or an open end; a photo may show it.
 
@@ -71,6 +71,5 @@ When a finding touches one of these, do not lower it on your own judgment; ask i
 - Vanity and bar fronts at 1 1/2" instead of 3/4"; raised bar tops with seating.
 - A 1/8" installation gap instead of 1/16".
 - The 1" exposed-side limit on island ends.
-- The wall limits (R2).
 - A polished edge running into a wall with no radius (not flagged now).
 - Sink fit (draft limits): "barely fits" is less than 1/2" free on a side; a cut-out within 1 1/2" of a panel, with the sink's size not known, is asked about.

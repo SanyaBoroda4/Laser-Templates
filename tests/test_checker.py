@@ -159,6 +159,37 @@ def test_open_outline_is_reported_not_crashed(tmp_path):
     assert any("no closed piece outline" in f.title for f in crit), titles(crit)
 
 
+# ---------------------------------------------------------------------------- R2: uneven wall (limits set 2026-12-04)
+def r2_of(path):
+    return [(f.severity, f.title) for f in findings(path, "R2")]
+
+
+def test_a_straight_square_wall_is_not_mentioned(tmp_path):
+    assert r2_of(synthetic.uneven_wall(str(tmp_path))) == []
+
+
+@pytest.mark.parametrize("kw,level", [
+    (dict(square=15 / 32), "NOTE"), (dict(square=1 / 2), "WARNING"),       # not parallel to the front: warning at 1/2"
+    (dict(gap=11 / 32), "NOTE"), (dict(gap=3 / 8), "WARNING"),             # straight-cut gap: warning at 3/8"
+    (dict(bump=3 / 16), "NOTE"), (dict(bump=7 / 32), "WARNING"),           # bump inside 6": warning at 7/32"
+    (dict(square=1 / 8), "NOTE"), (dict(square=3 / 32), None),             # a note from 1/8"; below that, not mentioned
+])
+def test_wall_limits(tmp_path, kw, level):
+    want = [(level, 'back wall (60" long) is uneven')] if level else []
+    assert r2_of(synthetic.uneven_wall(str(tmp_path), **kw)) == want
+
+
+def test_wall_warning_gives_its_numbers(tmp_path):
+    (f,) = findings(synthetic.uneven_wall(str(tmp_path), square=0.5), "R2")
+    assert f.lines == ['Not parallel to the front: the top is 1/2" (0.50) deeper at the right end than at the left end.']
+
+
+def test_fireplace_job_skips_the_wall_rule(tmp_path):
+    res = tc.run(synthetic.uneven_wall(str(tmp_path), square=1.0, gap=1.0, name="demo - hearth"))
+    assert res["walls"] == []
+    assert [(f.severity, f.title) for f in res["findings"] if f.rule == "R2"] == [("INFO", "walls not checked: a fireplace job has no splash")]
+
+
 # ---------------------------------------------------------------------------- R5: polish where the wall ends
 def returns(path):
     return [r for r in tc.run(path)["returns"]]

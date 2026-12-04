@@ -1,6 +1,6 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-02 (rules R0 to R6; the sink fit, R3f, has draft limits). Developed on 13 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-04 (rules R0 to R6; the wall limits, R2, are set; the sink fit, R3f, has draft limits). Developed on 13 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
@@ -9,7 +9,7 @@ What the agent checks when the templater emails template files after a template.
 - **The whole email counts, not just the DXF.** The agent reads the templater's full email, including any photos of the cabinets, and uses common sense before judging the drawing. Example: on *Job A – master* the backsplash stops short because a cabinet stands on the counter in the corner; a photo in the email shows it. On *Job B – bar* the templater's text says a cabinet will be added on the stone, which explains the short backsplash there.
 - **Context items are notes, not warnings.** A splash that does not cover a whole wall, or a wall with no splash, is checked against the email and photos first and raised only as a note when nothing explains it.
 - **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel = fireplace. Any other area name (mud room, mil suite) is asked about, not guessed.
-- **Fireplace jobs** have no cabinets and no sink: the overhang rule (R1) and the sink rule (R3) are skipped. The firebox opening is not a sink.
+- **Fireplace jobs** have no cabinets, no sink and no splash: the overhang rule (R1), the sink rule (R3) and, from 2026-12-04, the wall rule (R2) are skipped. The firebox opening is not a sink.
 - **When the agent cannot tell, it asks.** A reading the drawing does not settle is raised as a question, not as a warning.
 - **Only the templater's files are checked.** The shop has a second templater who rarely sends templates; his program draws differently (another layout, and colours that mean other things), and the automation does not pass his emails to the agent. One of his jobs, *Job K – kitchen*, is the reference case for the sink fit (R3f), redrawn in the templater's layers as a test copy.
 
@@ -136,7 +136,7 @@ Any other color on a piece or cutout is reported as unknown. This legend is the 
 
 An area name the agent does not know (a mud room) is still asked about edge by edge.
 
-### R2 — Uneven wall on red edges (draft, limits to be confirmed)
+### R2 — Uneven wall on red edges (limits set 2026-12-04)
 
 **Shop rule:** walls normally have a bump. When it is really big the agent measures it and warns. His example of a wall that deserves a warning: the left wall on *Job B – bar*.
 
@@ -146,7 +146,27 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 - **Not straight:** the biggest gap a straight cut from corner to corner would leave.
 - **Bump:** the most the wall moves in or out inside any 6" stretch.
 
-**Draft limits:** warning at 1/4" out of square, 1/4" straight-cut gap, or a 3/16" bump inside 6". Note from 1/8". Below that the wall is not mentioned.
+**Limits (set 2026-12-04).** The shop: "Well you can reduce the warning threshold to best of your knowledge so we get a little less warnings." At the draft limits (1/4" out of square, 1/4" straight-cut gap, 3/16" bump), 20 of the templater's 31 stored tops with a wall got a wall warning.
+
+- **Why higher.** The stone is cut to the templated wall line, so a wall that is out of square or bowed is built into the piece and causes no trouble by itself. What shows at install:
+  - a gap behind a straight splash, where the wall bows more than a caulk line fills
+  - a sharp swing the splash can't follow
+  - a reading so far off that the template itself may be wrong
+- **Warning** at any of:
+  - 1/2" out of square (or not parallel to the front)
+  - a 3/8" straight-cut gap
+  - a 7/32" bump inside 6"
+
+  The shop's own example, the Job B bar left wall (7/32" bump), stays a warning.
+- **Note** from 1/8" on any of the three. Notes appear in the report only, not in the post. Below 1/8" the wall is not mentioned.
+- **Fireplace jobs are skipped.** They have no splash, and the Job G surround read 22" "out of square".
+- **On the 31 stored templates,** 29 wall warnings on 20 tops become 6 warnings on 6 tops:
+  - Job I kitchen, back of the 96 3/8" top: 13/32" gap
+  - Job J kitchen, left edge of the 73 13/16" top: 15/32" gap
+  - Job F drybar, right end: 7/32" bump
+  - Job L (no area name), top edge of the 139 11/16" top: 5/8" out of square, 7/16" gap
+  - Job D kitchen, top edge of the 106" top: 1/2" (0.516) out of square
+  - Job B bar, left end: 7/32" bump
 
 **The warning also gives the largest real size of the piece** when it is bigger than the labels, because a label is measured at one spot only.
 
@@ -159,12 +179,12 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 
 **All walls measured so far:**
 
-| Wall | Length | Out of square | Straight-cut gap | Bump in 6" | At draft limits |
+| Wall | Length | Out of square | Straight-cut gap | Bump in 6" | At the 2026-12-04 limits |
 |---|---|---|---|---|---|
-| Job C kitchen, right | 138 1/2" | 11/32" | 3/16" | 5/32" | Warning |
+| Job C kitchen, right | 138 1/2" | 11/32" | 3/16" | 5/32" | Note |
 | Job B bar, left | 24 3/4" | 9/32" | 5/32" | 7/32" | Warning |
-| Job A 79", back | 78 3/4" | 1/8" | 1/4" | 3/32" | Warning (just) |
-| Job C kitchen, left end | 25" | 1/4" | 0 | 1/16" | Warning (just) |
+| Job A 79", back | 78 3/4" | 1/8" | 1/4" | 3/32" | Note |
+| Job C kitchen, left end | 25" | 1/4" | 0 | 1/16" | Note |
 | Job B bar, back | 65 1/4" | 7/32" | 3/16" | 5/32" | Note |
 | Job A 79", left | 21" | 7/32" | 3/32" | 3/32" | Note |
 | Job C kitchen, back | 48" | 1/32" | 3/16" | 3/32" | Note |
@@ -421,7 +441,7 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 - **Square corners on cut-outs:** cooktop cut-outs, red cut-outs inside a sink box (drop-in sinks?), and one 30" × 17" undermount sink. 6 cut-outs in 5 jobs.
 - **Raised bar tops** (Job F, Job D): a ledge with seating overhang on one side. The bar standard of 3/4" does not fit.
 - **Curved bar ends** (Job G bar): the photo shows round end shelves, so no cabinet line at the ends is probably right.
-- **Wall limits:** at the draft limits more than half the tops get a wall warning. Too noisy until the shop sets the limits.
+- **Wall limits:** at the draft limits more than half the tops get a wall warning. Too noisy until the shop sets the limits. Set 2026-12-04 (R2): 6 of 31 tops.
 - **Area names it does not know:** mud room, mil suite.
 - **The templater's email text** is not used by the code yet. Examples the Claude step must read: "add a 4 in backsplash all around", "our single bowl r1", "3/8 in bevel on hearth. No need to stop polish", and on Job E that the customer decided not to do the fireplace surround.
 
@@ -438,7 +458,7 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 9. **Polished edge running into a wall with no radius.** The agent does not flag it. Is that right?
 10. **Notch round a wall jog or column.** The agent warns when its inside corners are square. None seen yet. Is that right?
 11. **Islands.** Answered in part (2026-11-30): the agent reports each island side and does not judge it. Correction: the island once listed here as 1 1/2" all round has 1 1/2" on two sides and 12" seating overhangs on the other two. Open: is there an island standard (non-seating sides 1 1/2"? 1"?) and a support limit?
-12. **Wall limits.** What size of out-of-square, gap or bump deserves a warning?
+12. **Wall limits.** Answered 2026-12-04: the shop asked for the limits to be set so there are fewer warnings; see R2.
 13. **Sink setback.** Is 3 1/2" from the finished front edge the standard, and should the agent say the sink must move when the front edge is corrected?
 14. **Green edges with no cabinet behind them** (knee space, like the Job H vanity): how should the agent recognise them?
 15. **Island support.** Answered 2026-11-30: no reminder. Brackets or steel are decided on every job, from the stone and the overhang length.

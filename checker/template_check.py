@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.12, beta).
+Laser-Templates: countertop template checker (v0.13, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -9,7 +9,8 @@ Rules
       Kitchen: 1 1/2" on a front (more is fine), at most 1" on an exposed side.
       Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
       No area name in the file name: kitchen guessed from a sink cabinet and 24-27" deep wall tops, else asked once.
-  R2  Uneven wall on unfinished (red) edges: out of square / not straight / bump.
+  R2  Uneven wall on unfinished (red) edges: out of square / not straight / bump. Warning at 1/2" out of square,
+      a 3/8" straight-cut gap or a 7/32" bump inside 6"; note from 1/8". Not checked on fireplace jobs.
   R3  Whose sink: empty sink cabinet box = EMG sink; library cut-out = EMG sink (vanities);
       a cut-out templated on site = customer's sink -> lip size needed. Box width reported every time,
       and how far the stone overhangs the sink whenever the drawing shows it.
@@ -48,7 +49,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.12"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.13"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -80,7 +81,7 @@ JOB_WORDS = {
     "vanity": ("master", "bath", "vanity", "powder", "guest", "hall", "primary", "ensuite", "jack"),
     "bar": ("bar", "drybar"),
     "kitchen": ("kitchen", "island", "pantry", "butler", "perimeter"),
-    "fireplace": ("surround", "hearth", "fireplace", "mantel"),     # no cabinets, no sink: R1 and R3 do not apply
+    "fireplace": ("surround", "hearth", "fireplace", "mantel"),     # no cabinets, no sink, no splash: R1, R2 and R3 do not apply
 }
 NO_CABINET_JOBS = ("fireplace",)
 BRIDGE_MAX_SEGS = 3        # black outline pieces that close a gap in the finish-coloured outline (ASSUMED: left uncoloured by mistake)
@@ -94,10 +95,13 @@ INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062
 # settings still to be confirmed by the shop
 # ----------------------------------------------------------------------------
 OVERHANG_TOL = 1 / 16      # in, how far from standard before it is worth a warning
-WALL_WARN = 0.25           # in, wall this far out of square / off straight -> warning
+# R2 wall limits, set 2026-12-04. The shop: "Well you can reduce the warning threshold to best of your knowledge
+# so we get a little less warnings." (At 1/4", 1/4" and 3/16", 20 of 31 stored tops with a wall got a warning.)
+SQUARE_WARN = 0.5          # in, wall this far out of square / not parallel to the front -> warning
+GAP_WARN = 0.375           # in, a straight cut corner to corner leaves a gap this big -> warning
 WALL_NOTE = 0.125          # in, below this the wall is not mentioned at all
 BUMP_SPAN = 6.0            # in, a "bump" is in/out movement inside a stretch this long
-BUMP_WARN = 0.1875         # in, bump this big -> warning
+BUMP_WARN = 0.21875        # in, bump this big -> warning (7/32": the shop's own example wall stays a warning)
 RUN_DEPTH_MAX = 36.0       # in, a front edge shorter than this could itself be the end of a run: front / side not certain
 RETURN_MAX = 2.0           # in, a green stretch shorter than this is a polish return, not an edge of its own
 CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped corner, return) only connects two edges
@@ -1234,7 +1238,7 @@ def rule_walls(pieces, walls, findings):
             w["severity"] = "quiet"
             if worst < WALL_NOTE and r32(bump) < WALL_NOTE:
                 continue
-            sev = "WARNING" if (worst >= WALL_WARN or r32(bump) >= BUMP_WARN) else "NOTE"
+            sev = "WARNING" if (r32(sq) >= SQUARE_WARN or r32(gap) >= GAP_WARN or r32(bump) >= BUMP_WARN) else "NOTE"
             w["severity"] = sev
             sd = w["side"]
             lines = []
@@ -2169,8 +2173,12 @@ def run(path, email_text=None):
     findings = pre + findings
     splash_followups(pieces, fixes, findings)
     sinks = sink_followups(data, pieces, fixes, findings)
-    walls = measure_walls(pieces)
-    rule_walls(pieces, walls, findings)
+    if no_cab:
+        walls = []
+        findings.append(Finding("R2", "INFO", "job", f"walls not checked: a {job['type']} job has no splash", []))
+    else:
+        walls = measure_walls(pieces)
+        rule_walls(pieces, walls, findings)
     if no_cab:
         survey = []
         findings.append(Finding("R3", "INFO", "job", f"sinks not checked: a {job['type']} job has no sink (an opening is the firebox)", []))

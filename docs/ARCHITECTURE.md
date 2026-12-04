@@ -15,7 +15,7 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 
 ### `GET /health`
 
-No key. Answers `{"ok": true, "version": "0.12", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
+No key. Answers `{"ok": true, "version": "0.13", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
 
 ### `POST /check`
 
