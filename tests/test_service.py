@@ -193,6 +193,21 @@ def test_sink_fit_installers_line_and_drawing_notes_in_the_post(client, tmp_path
     assert len(msg) <= 3500 and msg.count(svc.INSTALLERS) == 3 and msg.count("<b>Note on the drawing:</b>") == 3   # kept when cut
 
 
+def test_seam_and_setback_lines_in_the_post(client, tmp_path):
+    body = post(client, upload(synthetic.seam_top(str(tmp_path), short=0.6875))).json()
+    f = body["files"][0]
+    assert [s["text"] for s in f["seams"]] == ['96" top: 24 13/16" across the cooktop cut-out and the cooktop box, stops 11/16" short of the front']
+    assert [r["short"] for r in f["setbacks"]] == ['96" top, cooktop cut-out: front 3", back 2 1/2"']
+    lines = body["telegram_html"].splitlines()
+    i = lines.index('<b>Seam:</b> 96" top: 24 13/16" across the cooktop cut-out and the cooktop box, stops 11/16" short of the front')
+    assert lines[i + 1] == "<b>Setbacks</b> (cut-out to the front edge and to the wall):"
+    assert lines[i + 2] == '• 96" top, cooktop cut-out: front 3", back 2 1/2"'
+    assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
+    many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 3
+    msg = svc.telegram_html("s", many)
+    assert len(msg) <= 3500 and msg.count("<b>Seam:</b>") == 3 and msg.count("• 96\" top, cooktop cut-out") == 3   # kept when cut
+
+
 def test_other_file_types_are_ignored(client, tmp_path):
     path = synthetic.vanity(str(tmp_path))
     body = post(client, upload(path, ("setup.exe", b"MZ not a program"), ("plan.pdf", b"%PDF-1.4"))).json()

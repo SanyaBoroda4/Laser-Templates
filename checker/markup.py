@@ -11,6 +11,8 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - islands: every side in large type, an arrow from the edge to the cabinet line, the seating side marked
   - every sink cabinet: width and depth, with arrows; where the sink's outer size is known, the free space from the
     sink to each side panel, and in red any part of the sink past a panel line (R3f)
+  - every cut-out and empty sink box: two small arrows, to the front edge and to the wall, with the setback (R3s);
+    a red cut-out is labelled as the cooktop, and a seam drawn across a top as a seam
   - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
   - a title line, and on the right the findings list and a key
 
@@ -48,6 +50,7 @@ OH = "#0b6b0b"                       # overhang numbers
 SINK = "#1f4fd1"
 POL = "#d97a00"                      # polish where the wall ends
 BLK = "#7a00cc"                      # drawn black
+SET = "#00838f"                      # setbacks (R3s): cut-out to the front edge and to the wall
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
 MAX_PANELS = 6
@@ -280,6 +283,25 @@ def markup_sheet(res, out_png):
         if r.get("fit") and r["fit"]["sink"] is not None:
             draw_sink_fit(ax, lay, r["fit"], 13)
 
+    # setbacks (R3s): an arrow from each cut-out to the front edge and to the wall, with the distance
+    for r in res.get("setbacks", []):
+        for v in (r["front"], r["back"]):
+            q, h = v["arrow"]
+            ax.add_patch(FancyArrowPatch(q, h, arrowstyle="<|-|>", mutation_scale=9, color=SET, lw=1.4, zorder=8, shrinkA=0, shrinkB=0))
+            txt = tc.setback_short(v)
+            d = tc.unit((q[0] - h[0], q[1] - h[1]))
+            side_ = (-d[1], d[0])                    # the label beside the arrow, not on it
+            mid = ((q[0] + h[0]) / 2, (q[1] + h[1]) / 2)
+            label(ax, lay, *beside(lay, mid, side_, txt, 11, 5), txt, SET, 11)
+    for p in res["pieces"]:
+        for lp in p.inner_loops:
+            if lp["kind"] == "cooktop":
+                c = lp["poly"].centroid
+                label(ax, lay, c.x, c.y, "cooktop", EDGE["red"], 13, box=False)
+    for sm in res.get("seams", []):
+        s0 = sm["seg"]
+        label(ax, lay, *beside(lay, s0.mid, tc.unit((-(s0.p1[1] - s0.p0[1]), s0.p1[0] - s0.p0[0])), "seam", 12, 6), "seam", EDGE["red"], 12)
+
     # overhang past the cabinet line on every polished edge; islands in large type with an arrow
     for r in res["rows"]:
         p, sd = r["piece"], r["side"]
@@ -371,6 +393,7 @@ def markup_sheet(res, out_png):
 def findings_panel(side, marked):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many."""
     key = [(OH, "overhang past the cabinet line"), (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
+           (SET, "setback: cut-out to the front edge and to the wall"),
            (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
            (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):

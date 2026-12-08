@@ -291,7 +291,7 @@ def test_sink_with_room_on_each_side_gives_no_fit_finding(tmp_path):
     (cab,) = tc.sink_cabinets(res["survey"])
     assert cab["short"] == '34" wide × 21 3/4" deep (72" top, customer\'s sink), sink 28" (6" spare)'
     assert cab["fit"]["installers"] is False
-    (r3,) = [f for f in res["findings"] if f.rule == "R3"]
+    (r3,) = [f for f in res["findings"] if f.rule == "R3" and not f.title.startswith("cut-out setbacks")]
     assert r3.severity == "INFO" and "Sink outline drawn round the cut-out, 1\" past it" in " ".join(r3.lines)
 
 
@@ -361,3 +361,117 @@ def test_dimension_labels_piece_labels_and_lip_notes_are_not_notes():
     data = dict(texts=[t("25 1/2", 0, "Dimensions"), t('R 1/2"', 10), t("A", 20), t('sink lip 1"', 30), t("3/8 in bevel", 40),
                        t("Bracket", 60), t("Bracket", 80)])
     assert tc.drawing_notes(data) == ["3/8 in bevel", "Bracket", "Bracket"]
+
+
+# ---------------------------------------------------------------------------- R0: seams and loose stubs (2026-12-04)
+def test_a_red_seam_across_a_top_is_left_out_and_reported(tmp_path):
+    res = tc.run(synthetic.seam_top(str(tmp_path)))
+    assert [p.kind for p in res["pieces"]] == ["top"] and not res["open_chains"]
+    assert not [f for f in res["findings"] if f.rule == "R0" and f.severity in ("CRITICAL", "WARNING", "CHECK")]
+    (sm,) = res["seams"]
+    assert round(sm["length"], 3) == 25.5 and sm["crosses"] == ['the cooktop cut-out (30" × 20")', "the cooktop box"]
+    (info,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "INFO"]
+    assert info.title == "1 seam drawn across the top (red line)"
+    assert info.lines[0] == ('Seam 25 1/2" (25.500) long, from the back (red, 96") to the front (green, 95 3/4"), '
+                             'across the cooktop cut-out (30" × 20") and the cooktop box.')
+    j = tc.to_dict(res)["seams"]
+    assert j == [dict(piece='96" top', length=25.5, crosses=sm["crosses"], short=0.0, short_of=None,
+                      text='96" top: 25 1/2" across the cooktop cut-out and the cooktop box')]
+
+
+def test_a_seam_that_stops_short_of_the_edge_is_asked_about(tmp_path):
+    res = tc.run(synthetic.seam_top(str(tmp_path), short=0.6875))
+    assert [p.kind for p in res["pieces"]] == ["top"]
+    (chk,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "CHECK"]
+    assert chk.title == 'seam stops 11/16" short of the front'
+    assert '11/16" (0.688) short of the front (green, 95 3/4")' in chk.lines[0]
+    assert tc.to_dict(res)["seams"][0]["short"] == 0.688
+
+
+def test_a_real_red_edge_is_not_a_seam(tmp_path):
+    """An open outline whose red lines all run along it: nothing is taken for a seam, the outline stays open."""
+    res = tc.run(synthetic.open_outline(str(tmp_path)))
+    assert res["seams"] == [] and not res["data"]["stubs"]
+    assert [f for f in res["findings"] if f.rule == "R0" and f.severity == "CRITICAL"]
+
+
+def test_a_loose_stub_is_left_out_and_noted(tmp_path):
+    res = tc.run(synthetic.seam_top(str(tmp_path), stub=True))
+    assert [p.kind for p in res["pieces"]] == ["top"] and not res["open_chains"] and len(res["seams"]) == 1
+    (note,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "NOTE"]
+    assert note.title == 'loose 3/16" green stub left out of the outline'
+    assert not [f for f in res["findings"] if f.rule == "R0" and f.severity in ("CRITICAL", "WARNING")]
+
+
+# ---------------------------------------------------------------------------- R1: one cabinet line behind several edges
+def test_one_long_cabinet_line_behind_a_stepped_front(tmp_path):
+    res = tc.run(synthetic.stepped_front(str(tmp_path)))
+    assert not [f for f in res["findings"] if f.rule == "R1" and f.severity == "CRITICAL"], titles(res["findings"])
+    fronts = [r for r in res["rows"] if r["role"] == "front"]
+    assert len(fronts) == 3 and all(r["cab"] and r["cab_cover"] >= 0.5 for r in fronts)
+    assert all(round(r["cab"][1], 3) == round(r["cab"][2], 3) == 1.5 for r in fronts)
+
+
+# ---------------------------------------------------------------------------- R3: cooktops, R3s: setbacks
+def setback(path):
+    res = tc.run(path)
+    (r,) = res["setbacks"]
+    return res, r, tc.setback_line(r)
+
+
+def test_setbacks_of_a_square_cut_out(tmp_path):
+    res, r, line = setback(synthetic.cutout(str(tmp_path), "square"))
+    assert line == 'Sink cut-out 30" × 16": front 4" (4.000) to the finished edge; back 5 1/2" (5.500) to the wall.'
+    (f,) = [f for f in res["findings"] if f.title.startswith("cut-out setbacks (R3s)")]
+    assert f.severity == "INFO" and f.lines[0] == line
+    j = tc.to_dict(res)["setbacks"][0]
+    assert j["front"]["min"] == j["front"]["max"] == 4.0 and j["back"]["to"] == "wall"
+    assert j["short"] == '72" top, sink cut-out: front 4", back 5 1/2"'
+
+
+def test_setbacks_of_a_cut_out_not_parallel_to_the_front(tmp_path):
+    _, r, line = setback(synthetic.cutout(str(tmp_path), "skew"))
+    assert ('front 4" (left end, 4.000) to 4 1/4" (right end, 4.250) to the finished edge; '
+            'back 5 1/4" (right end, 5.250) to 5 1/2" (left end, 5.500) to the wall.') in line
+    assert tc.setback_post(r) == '72" top, sink cut-out: front 4" (left) to 4 1/4" (right), back 5 1/4" (right) to 5 1/2" (left)'
+
+
+def test_setbacks_are_taken_from_the_straight_side_not_the_corner_radius(tmp_path):
+    _, r, line = setback(synthetic.cutout(str(tmp_path), "radius"))
+    assert line == 'Sink cut-out 13" × 15": front 4 1/2" (4.500) to the finished edge; back 6" (6.000) to the wall.'
+    assert r["front"]["min"] == r["front"]["max"]
+
+
+def test_setbacks_of_a_cut_out_turned_long_side_front_to_back(tmp_path):
+    _, _, line = setback(synthetic.cutout(str(tmp_path), "turned"))
+    assert line == 'Sink cut-out 13" × 17": front 4" (4.000) to the finished edge; back 4 1/2" (4.500) to the wall.'
+
+
+def test_setbacks_on_an_island_go_to_both_edges(tmp_path):
+    _, r, line = setback(synthetic.island_sink(str(tmp_path)))
+    assert line == 'Sink cut-out 30" × 16": 6" (6.000) to the bottom edge, 18" (18.000) to the top edge.'
+    assert tc.setback_post(r) == '80" top, sink cut-out: 6" to the bottom edge, 18" to the top edge'
+
+
+def test_setbacks_of_an_empty_sink_box(tmp_path):
+    _, r, line = setback(synthetic.cutout(str(tmp_path), "box"))
+    assert r["kind"] == "sink box"
+    assert line == 'Sink box (no cut-out drawn) 30" × 21 3/4": front 2 1/4" (2.250) to the finished edge; back 1 1/2" (1.500) to the wall.'
+
+
+def test_a_red_cut_out_in_a_box_is_a_cooktop_not_a_sink(tmp_path):
+    res, r, line = setback(synthetic.cutout(str(tmp_path), "cooktop"))
+    assert line.startswith('Cooktop cut-out 30" × 21": front 2 1/2" (2.500)')
+    (ck,) = res["cooktops"]
+    assert [c for c in res["pieces"][0].sink_cabinets if c.get("cooktop")]
+    assert tc.sink_cabinets(res["survey"]) == []                                         # not in the post's sink cabinet lines
+    assert not [f for f in res["findings"] if f.rule == "R3" and ("empty" in f.title or "sink" in f.title)]
+    (info,) = [f for f in res["findings"] if f.title == "cooktop box: the red cut-out inside it is the cooktop"]
+    assert 'with the cooktop cut-out (30" × 21") inside' in info.lines[0]
+    assert {c["cutout"] for c in res["corners"] if c["where"] == "cut-out"} == {"cooktop cut-out"}
+    assert "cooktop box: red cooktop cut-out" in tc.report(res)
+
+
+def test_reports_without_cut_outs_or_seams_have_no_new_sections(tmp_path):
+    text = tc.report(tc.run(synthetic.vanity(str(tmp_path))))
+    assert "SETBACKS" not in text and "SEAMS" not in text

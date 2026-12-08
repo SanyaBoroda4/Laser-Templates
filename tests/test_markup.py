@@ -18,7 +18,8 @@ import template_check as tc  # noqa: E402
 
 DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic.square_corners, synthetic.open_outline,
             synthetic.vanity_return, synthetic.bar_knee_wall, synthetic.island_offset, synthetic.island_skewed,
-            synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit]
+            synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit, synthetic.seam_top,
+            synthetic.stepped_front, synthetic.cutout, synthetic.island_sink]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -62,7 +63,7 @@ def test_anchors_point_at_the_right_place(tmp_path):
     (check,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "CHECK"]
     assert check.at == next(r["point"] for r in res["returns"] if r["black"])   # R5: where the wall ends
     res = tc.run(synthetic.no_area(str(tmp_path)))
-    (r3,) = [f for f in res["findings"] if f.rule == "R3"]
+    (r3,) = [f for f in res["findings"] if f.rule == "R3" and not f.title.startswith("cut-out setbacks")]
     assert r3.at == pytest.approx((30.0, 13.25))                           # R3: the middle of the sink cabinet box
 
 

@@ -282,3 +282,112 @@ def uneven_wall(folder, square=0.0, gap=0.0, bump=0.0, name="demo - kitchen wall
     m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
     m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
     return _save(d, folder, name)
+
+
+def _box(m, x0, y0, x1, y1, attrs):
+    for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+        m.add_line(a, b, dxfattribs=attrs)
+
+
+def _rounded(m, x0, y0, x1, y1, k, attrs):
+    """A cut-out x0..x1 by y0..y1 with radius k corners."""
+    m.add_line((x0 + k, y0), (x1 - k, y0), dxfattribs=attrs); m.add_arc((x1 - k, y0 + k), k, 270, 0, dxfattribs=attrs)
+    m.add_line((x1, y0 + k), (x1, y1 - k), dxfattribs=attrs); m.add_arc((x1 - k, y1 - k), k, 0, 90, dxfattribs=attrs)
+    m.add_line((x1 - k, y1), (x0 + k, y1), dxfattribs=attrs); m.add_arc((x0 + k, y1 - k), k, 90, 180, dxfattribs=attrs)
+    m.add_line((x0, y1 - k), (x0, y0 + k), dxfattribs=attrs); m.add_arc((x0 + k, y0 + k), k, 180, 270, dxfattribs=attrs)
+
+
+def seam_top(folder, short=0.0, stub=False, name="demo - kitchen seam"):
+    """A 96" x 25 1/2" kitchen run drawn as one outline with a red seam across it at 48" (walls at the back and on the
+    left, polished front and right end), through a red 30" x 20" cooktop cut-out in a black box. The seam starts at a
+    corner of the back wall (the wall is drawn as two lines meeting there) and ends on the front, or `short` before it.
+    stub: a loose 3/16" green line carrying on from the top of the right end."""
+    d, m = _doc()
+    L, D, r = 96.0, 25.5, 0.25
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (48.0, D), dxfattribs=R)                                         # back wall, in two lines
+    m.add_line((48.0, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)                                  # cabinet lines
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    m.add_line((48.0, D), (48.0, short), dxfattribs=R)                                  # the seam
+    _box(m, 31.5, 2.0, 64.5, 24.5, K)                                                   # cooktop box
+    _box(m, 33.0, 3.0, 63.0, 23.0, R)                                                   # cooktop cut-out (red)
+    if stub:
+        m.add_line((L, D), (L, D + 0.1875), dxfattribs=G)
+    return _save(d, folder, name)
+
+
+def stepped_front(folder, name="demo - kitchen stepped"):
+    """A 96" x 25 1/2" kitchen run whose front steps out 11/16" for 30" in the middle (at a cooktop), with 1/4" radius
+    corners at the step. One cabinet line 1 1/2" behind the main front runs the whole length; the stepped part has its
+    own short line 1 1/2" behind it. Walls at the back and on the left, exposed right end 1" past its line."""
+    d, m = _doc()
+    L, D, s, k = 96.0, 25.5, 0.6875, 0.25
+    a, b = 33.0, 63.0                                                                   # the step, from a to b
+    m.add_line((0, 0), (a - k, 0), dxfattribs=G)
+    m.add_arc((a - k, -k), k, 0, 90, dxfattribs=G)
+    m.add_line((a, -k), (a, -s + k), dxfattribs=G)
+    m.add_arc((a + k, -s + k), k, 180, 270, dxfattribs=G)
+    m.add_line((a + k, -s), (b - k, -s), dxfattribs=G)
+    m.add_arc((b - k, -s + k), k, 270, 0, dxfattribs=G)
+    m.add_line((b, -s + k), (b, -k), dxfattribs=G)
+    m.add_arc((b + k, -k), k, 90, 180, dxfattribs=G)
+    m.add_line((b + k, 0), (L - k, 0), dxfattribs=G)
+    m.add_arc((L - k, k), k, 270, 0, dxfattribs=G)
+    m.add_line((L, k), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)                                  # the one long cabinet line
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    m.add_line((a + 0.5, 1.5 - s), (b - 0.5, 1.5 - s), dxfattribs=K)                    # the cooktop base's own line
+    return _save(d, folder, name)
+
+
+def cutout(folder, shape="square", name="demo - kitchen cut-out"):
+    """A 72" x 25 1/2" kitchen run (walls at the back and on the left, polished front and right end, cabinet lines
+    1 1/2" and 1" in) with one cut-out, for the setbacks (R3s):
+    square:  a green 30" x 16" sink cut-out with square corners, 4" from the front and 5 1/2" from the wall
+    skew:    the same, its right end 1/4" further back: 4" / 4 1/4" from the front, 5 1/2" / 5 1/4" from the wall
+    radius:  a green 13" x 15" cut-out with 3" radius corners, 4 1/2" from the front, 6" from the wall
+    turned:  a green 13" wide x 17" deep cut-out (long side front to back), 4" from the front, 4 1/2" from the wall
+    box:     an empty blue sink cabinet box 30" wide, 2 1/4" to 24" from the front (EMG sink): 1 1/2" from the wall
+    cooktop: a red 30" x 21" cut-out inside a black box 33" x 23": the cooktop's cabinet"""
+    d, m = _doc()
+    L, D, r = 72.0, 25.5, 0.25
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    if shape == "square":
+        _box(m, 20.0, 4.0, 50.0, 20.0, G)
+    elif shape == "skew":
+        pts = [(20.0, 4.0), (50.0, 4.25), (50.0, 20.25), (20.0, 20.0)]
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            m.add_line(a, b, dxfattribs=G)
+    elif shape == "radius":
+        _rounded(m, 40.0, 4.5, 53.0, 19.5, 3.0, G)
+    elif shape == "turned":
+        _box(m, 20.0, 4.0, 33.0, 21.0, G)
+    elif shape == "box":
+        _box(m, 20.0, 2.25, 50.0, 24.0, dict(layer="External", color=5))
+    elif shape == "cooktop":
+        _box(m, 18.0, 1.75, 51.0, 24.75, K)
+        _box(m, 19.5, 2.5, 49.5, 23.5, R)
+    return _save(d, folder, name)
+
+
+def island_sink(folder, name="demo - island sink"):
+    """80" x 40" island (1/2" radius corners, 1 1/2" overhang all round, the cabinet outline a closed black box) with a
+    green 30" x 16" sink cut-out 6" from the bottom edge and 18" from the top edge."""
+    d, m = _doc()
+    L, D, r, o = 80.0, 40.0, 0.5, 1.5
+    _island_outline(m, L, D, r)
+    _box(m, o, o, L - o, D - o, K)
+    _box(m, 25.0, 6.0, 55.0, 22.0, G)
+    return _save(d, folder, name)

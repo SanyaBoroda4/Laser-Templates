@@ -240,12 +240,14 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                 res, err = check_dxf(path, email)
                 if err:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
-                                      polish_returns=[], islands=[], sink_cabinets=[], notes=[], report=None))
+                                      polish_returns=[], islands=[], sink_cabinets=[], notes=[], seams=[], setbacks=[],
+                                      report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
                                   islands=res.get("islands", []), sink_cabinets=res.get("sink_cabinets", []),
-                                  notes=res.get("notes", []), report=res["report"]))
+                                  notes=res.get("notes", []), seams=res.get("seams", []), setbacks=res.get("setbacks", []),
+                                  report=res["report"]))
                 checked.append((name, path))
             pictures = markup_pictures(checked, email, tmp / "pictures")
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
@@ -284,7 +286,7 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 class _Keep(str):
     """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, island
-    overhang, sink cabinets, the installers' line and 'polish where the wall ends'."""
+    overhang, sink cabinets, the installers' line, seams, setbacks and 'polish where the wall ends'."""
 
 
 INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
@@ -297,8 +299,8 @@ def _return_line(r: dict) -> str:
 
 def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) -> list[str]:
     """The drawings, findings and AI blocks. The higher the level, the less is shown: 1 drops the AI photo notes,
-    2 also the AI reading of the note, 3 lists only the first findings across the whole message. The polish-where-
-    the-wall-ends block is always shown and does not count as findings."""
+    2 also the AI reading of the note, 3 lists only the first findings across the whole message. The seam, setback
+    and polish-where-the-wall-ends lines are always shown and do not count as findings."""
     body = []
     if not files:
         body.append("No DXF drawing in this email, so nothing was checked.")
@@ -323,6 +325,11 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
             body.append(_Keep(f"<b>Sink cabinet:</b> {_e(_short(cab['short'], 200))}"))
             if (cab.get("fit") or {}).get("installers"):
                 body.append(_Keep(INSTALLERS))
+        for sm in f.get("seams") or []:
+            body.append(_Keep(f"<b>Seam:</b> {_e(_short(sm['text'], 200))}"))
+        if f.get("setbacks"):
+            body.append(_Keep("<b>Setbacks</b> (cut-out to the front edge and to the wall):"))
+            body += [_Keep(_e(_short(f"• {r['short']}", 200))) for r in f["setbacks"]]
         if f.get("polish_returns"):
             body.append(_Keep("<b>Polish where the wall ends:</b>"))
             body += [_Keep(_return_line(r)) for r in f["polish_returns"]]

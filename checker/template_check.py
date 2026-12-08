@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.13, beta).
+Laser-Templates: countertop template checker (v0.14, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -49,7 +49,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.13"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.14"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -90,6 +90,11 @@ MARK_MAX = 3.0             # in, a black line inside a top shorter than this, to
 LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular small")   # EMG library, vanities only
 INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
 INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062
+# seams (2026-12-04): a straight red line across a top, from the outline to the outline, is a seam, not an edge
+SEAM_SHORT_MAX = 1.5       # in, a seam may stop this far short of the edge (one stopped 11/16" short of a stepped-out front)
+SEAM_SHORT_CHECK = 1 / 16  # in, a seam that stops short by more than this is asked about
+STUB_MAX = 0.5             # in, an outline line shorter than this with one free end is a loose stub, left out
+SETBACK_ENDS = 1 / 16      # in, R3s: a cut-out side whose two ends are further apart than this from the edge: both given
 
 # ----------------------------------------------------------------------------
 # settings still to be confirmed by the shop
@@ -598,14 +603,130 @@ def classify_sides(piece):
             sd.role = "front"
 
 
+def close_outline(outline, blacks):
+    """Chain the outline into loops, closing gaps with short black pieces where that works."""
+    loops = build_loops(outline)
+    bridged = bridge_gaps(loops, blacks)
+    if bridged:
+        loops = build_loops(outline + [s for path in bridged for s in path])
+    return loops, bridged
+
+
+# ----------------------------------------------------------------------------
+# seams and loose stubs: lines that keep an outline from closing (2026-12-04)
+# ----------------------------------------------------------------------------
+def end_kind(pt, seg, segs):
+    """How one end of `seg` meets the rest of the outline: 'free' (nothing there), 'link' (one other end there: an
+    ordinary corner of a chain), 'run' (two or more other ends there, and the line runs straight on from one of them:
+    it is part of the outline that passes through) or 'joint' (a T: the outline passes through there without it,
+    meeting at ends or in the middle of another line)."""
+    others = [s for s in segs if s is not seg and (dist(s.p0, pt) <= JOIN_TOL or dist(s.p1, pt) <= JOIN_TOL)]
+    if not others:
+        on = any(s is not seg and LineString(s.points(0.05)).distance(Point(pt)) <= JOIN_TOL for s in segs)
+        return "joint" if on else "free"
+    if len(others) == 1:
+        return "link"
+
+    def away(s):                                 # the direction a segment leaves this point in
+        return s.tangent(False) if dist(s.p0, pt) <= JOIN_TOL else (-s.tangent(True)[0], -s.tangent(True)[1])
+    mine = away(seg)
+    return "run" if any(abs(dot(mine, away(o))) > math.cos(math.radians(10)) for o in others) else "joint"
+
+
+def stub_candidates(outline):
+    """Outline lines under STUB_MAX with one free end, the other on the outline where it carries on without them."""
+    out = []
+    for s in outline:
+        if s.kind == "LINE" and s.length < STUB_MAX:
+            kinds = sorted((end_kind(s.p0, s, outline), end_kind(s.p1, s, outline)))
+            if kinds in (["free", "joint"], ["free", "run"]):
+                out.append(s)
+    return out
+
+
+def seam_candidates(outline):
+    """Straight red lines that meet the outline in a T at one end at least (the outline passes straight on there, or
+    turns, without them), the other end a T too or free. Candidates only: find_seams keeps those the outline closes
+    without."""
+    out = []
+    for s in outline:
+        if s.kind == "LINE" and s.color == "red":
+            kinds = {end_kind(s.p0, s, outline), end_kind(s.p1, s, outline)}
+            if "joint" in kinds and kinds <= {"joint", "free"}:
+                out.append(s)
+    return out
+
+
+def seam_fits(s, polys):
+    """A seam left out of the outline: its middle is inside a closed piece, each end is on that piece's outline or
+    stops short of it (inside, at most SEAM_SHORT_MAX away), at least one end is on it, and the line does not run
+    along the outline. Returns the seam as a dict, or None when the line is not a seam."""
+    mid = Point((s.p0[0] + s.p1[0]) / 2, (s.p0[1] + s.p1[1]) / 2)
+    home = [q for q in polys if q.buffer(-0.05).contains(mid)]
+    if not home:
+        return None
+    poly = max(home, key=lambda q: q.area)
+    ext = poly.exterior
+    ends = []
+    for a, b in ((s.p0, s.p1), (s.p1, s.p0)):
+        d = ext.distance(Point(a))
+        if d <= 2 * JOIN_TOL:
+            ends.append(dict(p=a, short=0.0))
+        elif poly.contains(Point(a)) and d <= SEAM_SHORT_MAX:
+            u = unit(sub(a, b))                  # carry the line on past its end: how far to the outline that way
+            ray = LineString([a, (a[0] + u[0] * 2 * SEAM_SHORT_MAX, a[1] + u[1] * 2 * SEAM_SHORT_MAX)])
+            hits = [Point(q).distance(Point(a)) for q in geom_points(ray.intersection(ext))] if ray.intersects(ext) else []
+            ends.append(dict(p=a, short=min(hits) if hits else d))
+        else:
+            return None
+    if all(e["short"] > 0 for e in ends):
+        return None
+    inner = [(s.p0[0] + (s.p1[0] - s.p0[0]) * k / 20, s.p0[1] + (s.p1[1] - s.p0[1]) * k / 20) for k in range(2, 19)]
+    if any(ext.distance(Point(q)) <= 0.05 for q in inner):
+        return None                              # runs along the outline: an edge, not a seam
+    return dict(seg=s, ends=ends, length=s.length)
+
+
+def find_seams(outline, blacks):
+    """When the outline does not close: leave out the loose stubs and the seams it closes without.
+    Returns (outline, loops, bridged, seams, stubs)."""
+    loops, bridged = close_outline(outline, blacks)
+    if all(ok for _, ok in loops):
+        return outline, loops, bridged, [], []
+    stubs = stub_candidates(outline)
+    rest = [s for s in outline if not any(s is t for t in stubs)]
+    cands = seam_candidates(rest)
+    for _ in range(2):                           # a candidate that turns out not to be a seam goes back in, once
+        if not cands and not stubs:
+            break
+        trial = [s for s in rest if not any(s is c for c in cands)]
+        loops2, bridged2 = close_outline(trial, blacks)
+        polys = [chain_polygon(c) for c, ok in loops2 if ok]
+        seams = [x for x in (seam_fits(c, polys) for c in cands) if x]
+        kept = [t for t in stubs if any(q.exterior.distance(Point(e)) <= JOIN_TOL for q in polys for e in (t.p0, t.p1))]
+        if len(seams) == len(cands) and len(kept) == len(stubs):
+            return trial, loops2, bridged2, seams, [dict(seg=t) for t in stubs]
+        cands, stubs = [x["seg"] for x in seams], kept
+        rest = [s for s in outline if not any(s is t for t in stubs)]
+    return outline, loops, bridged, [], []
+
+
+def cutout_kind(colors):
+    """A loop drawn inside a top: a red one is a cooktop (the shop, 2026-12-04: "red cut out is always most of the time
+    cook top"), a green one an undermount sink."""
+    return "cooktop" if colors == ["red"] else "sink" if "green" in colors else "cut-out"
+
+
+CUTOUT_NAME = {"cooktop": "cooktop cut-out", "sink": "cut-out drawn on site", "cut-out": "cut-out drawn on site"}   # R6
+CUTOUT_LABEL = {"cooktop": "cooktop cut-out", "sink": "sink cut-out", "cut-out": "cut-out"}                         # R3s, seams
+
+
 def build_pieces(data):
     ext = [s for s in data["segs"] if s.layer == OUTLINE_LAYER]
     outline = [s for s in ext if s.color in OUTLINE_COLORS and s.kind != "CIRCLE"]
     circles = [s for s in ext if s.color in OUTLINE_COLORS and s.kind == "CIRCLE"]
-    loops = build_loops(outline)
-    data["bridged"] = bridge_gaps(loops, [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")])
-    if data["bridged"]:
-        loops = build_loops(outline + [s for path in data["bridged"] for s in path])
+    outline, loops, data["bridged"], data["seams"], data["stubs"] = find_seams(
+        outline, [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")])
     open_chains = [c for c, ok in loops if not ok]
     closed = [(c, chain_polygon(c)) for c, ok in loops if ok]
 
@@ -623,7 +744,8 @@ def build_pieces(data):
     for i, j in parent.items():
         while j in parent:
             j = parent[j]
-        index[j].inner_loops.append(dict(segs=closed[i][0], poly=closed[i][1], colors=sorted({s.color for s in closed[i][0]})))
+        colors = sorted({s.color for s in closed[i][0]})
+        index[j].inner_loops.append(dict(segs=closed[i][0], poly=closed[i][1], colors=colors, kind=cutout_kind(colors)))
 
     def owner(pt):
         for p in pieces:
@@ -707,6 +829,10 @@ def build_pieces(data):
         p.black_boxes = keep
         for chain in p.black_boxes:
             p.sink_cabinets.append(dict(color="black", poly=chain_polygon(chain)))
+        # a box with a red cut-out (a cooktop) inside, and no sink, is the cooktop's cabinet, not a sink cabinet (2026-12-04)
+        for cab in p.sink_cabinets:
+            inside = {lp["kind"] for lp in p.inner_loops if cab["poly"].buffer(0.5).contains(lp["poly"].representative_point())}
+            cab["cooktop"] = "cooktop" in inside and "sink" not in inside
 
     for p in pieces:
         minx, miny, maxx, maxy = p.bbox
@@ -783,25 +909,39 @@ def side_tag(sd, den=16):
 # measuring a line that runs inside a piece, parallel to one of its sides
 # ----------------------------------------------------------------------------
 def parallel_inside(side, lines, max_off=None, max_angle=3.0):
-    """Lines roughly parallel to `side`, lying inside the piece.
+    """Lines roughly parallel to `side`, lying inside the piece. A line counts when at least half of it runs alongside
+    the edge, or when it runs alongside at least half of the edge, however long the line is (2026-12-04: where the
+    front steps out, one long cabinet line runs behind several shorter front edges).
     Returns [(mean offset, min, max, (a0,a1) covered stretch along the side, seg)], nearest first."""
     u, n_in, L = side.direction, (-side.normal[0], -side.normal[1]), side.chord
     edge = side.line
     out = []
+
+    def sample(t0, t1, keep_all):
+        offs, along = [], []
+        for i in range(41):
+            t = t0 + (t1 - t0) * i / 40
+            p = (ln.p0[0] + (ln.p1[0] - ln.p0[0]) * t, ln.p0[1] + (ln.p1[1] - ln.p0[1]) * t)
+            a = dot(sub(p, side.p0), u)
+            if keep_all or -0.01 <= a <= L + 0.01:
+                sign = 1 if dot(sub(p, side.p0), n_in) >= 0 else -1
+                offs.append(sign * edge.distance(Point(p)))
+                along.append(a)
+        return offs, along
     for ln in lines:
         d = unit(sub(ln.p1, ln.p0))
         if math.degrees(math.acos(min(1.0, abs(dot(u, d))))) > max_angle:
             continue
-        offs, along = [], []
-        for i in range(41):
-            p = (ln.p0[0] + (ln.p1[0] - ln.p0[0]) * i / 40, ln.p0[1] + (ln.p1[1] - ln.p0[1]) * i / 40)
-            a = dot(sub(p, side.p0), u)
-            if -0.01 <= a <= L + 0.01:
-                sign = 1 if dot(sub(p, side.p0), n_in) >= 0 else -1
-                offs.append(sign * edge.distance(Point(p)))
-                along.append(a)
-        if len(offs) < 21:                       # less than half of the line runs alongside this edge
-            continue
+        offs, along = sample(0.0, 1.0, False)
+        if len(offs) < 21:                       # less than half of the line runs alongside this edge:
+            a0, a1 = dot(sub(ln.p0, side.p0), u), dot(sub(ln.p1, side.p0), u)
+            if abs(a1 - a0) < 1e-9:
+                continue
+            t0, t1 = sorted(((-0.01 - a0) / (a1 - a0), (L + 0.01 - a0) / (a1 - a0)))
+            t0, t1 = max(0.0, t0), min(1.0, t1)
+            if t1 <= t0 or (t1 - t0) * abs(a1 - a0) < 0.5 * L:
+                continue                         # ... and it runs alongside less than half of the edge
+            offs, along = sample(t0, t1, True)   # 41 points along the part of the line beside the edge
         mean = sum(offs) / len(offs)
         if mean > 0.05 and (max_off is None or mean <= max_off):
             out.append((mean, min(offs), max(offs), (min(along), max(along)), ln))
@@ -909,7 +1049,7 @@ def guess_job_type(job, pieces):
     walled = [p for p in pieces if p.kind == "top" and not is_island(p) and any(s.color == "red" for s in p.sides)]
     depths = [sd.depth_behind for p in walled for sd in p.sides
               if sd.role == "front" and sd.behind is not None and sd.behind.color == "red" and sd.depth_behind]
-    sink = any(p.sink_cabinets for p in pieces if p.kind == "top")
+    sink = any(not c.get("cooktop") for p in pieces if p.kind == "top" for c in p.sink_cabinets)
     if sink and depths and all(KITCHEN_DEPTH[0] <= d <= KITCHEN_DEPTH[1] for d in depths):
         job.update(type="kitchen", guessed=True, depths=(min(depths), max(depths)))
 
@@ -1325,7 +1465,7 @@ def sink_survey(data, pieces):
                 g = unary_union([LineString(s.points(0.02)) for s in segs])
                 sinks.append(dict(source="library", name=layer.replace("_", " "), geom=g, poly=g.convex_hull))
         mine, used = [], set()
-        for cab in p.sink_cabinets or [None]:
+        for cab in [c for c in p.sink_cabinets if not c.get("cooktop")] or [None]:     # a cooktop box is not a sink cabinet
             inside = [k for k, sk in enumerate(sinks) if cab is None or cab["poly"].buffer(0.5).contains(sk["poly"].representative_point())]
             used |= set(inside)
             if not inside:
@@ -1625,6 +1765,334 @@ def rule_sink_fit(rows, findings):
         if f["installers"]:
             lines.append(INSTALLERS_LINE)
         findings.append(Finding("R3", f["level"], p.label, title, lines, at=f["at"]))
+
+
+# ----------------------------------------------------------------------------
+# cooktops: a red cut-out, and the box round it (2026-12-04)
+# ----------------------------------------------------------------------------
+def loop_size(poly, segs, rt):
+    """Size of a cut-out along its own sides: the longest chord across it each way, (side to side, front to back), the
+    size more nearly along `rt` (across the top, seen from the front) first. A cut-out drawn a hair out of square still
+    reads as drawn (29 1/2" x 20 1/2", not the 29 9/16" of the box round it), and a rounded one at its full size."""
+    parts = sorted(straight_parts(segs), key=lambda ab: -dist(*ab))
+    if parts:
+        a = unit(sub(parts[0][1], parts[0][0]))
+        b = next((unit(sub(y, x)) for x, y in parts[1:] if abs(dot(unit(sub(y, x)), a)) < math.cos(math.radians(45))), (-a[1], a[0]))
+    else:                                    # round or oval: its own long axis
+        pts = list(poly.minimum_rotated_rectangle.exterior.coords)[:3]
+        a, b = unit(sub(pts[1], pts[0])), unit(sub(pts[2], pts[1]))
+    def chord(u):
+        v = (-u[1], u[0])
+        ts = [dot(q, v) for q in poly.exterior.coords]
+        best = 0.0
+        for k in range(1, 40):
+            t = min(ts) + (max(ts) - min(ts)) * k / 40
+            o = (v[0] * t, v[1] * t)
+            ln = LineString([(o[0] - 2000 * u[0], o[1] - 2000 * u[1]), (o[0] + 2000 * u[0], o[1] + 2000 * u[1])])
+            best = max(best, ln.intersection(poly).length)
+        return best
+    la, lb = chord(a), chord(b)
+    return (la, lb) if abs(dot(a, rt)) >= abs(dot(b, rt)) else (lb, la)
+
+
+def front_for(piece, poly):
+    """The finished edge a cut-out is measured from: the nearest front edge of the top (any polished edge but a return
+    when the top has no front)."""
+    cands = ([sd for sd in piece.sides if sd.color in POLISHED and sd.role == "front"]
+             or [sd for sd in piece.sides if sd.color in POLISHED and sd.role != "return"])
+    return min(cands, key=lambda sd: sd.line.distance(poly)) if cands else None
+
+
+def right_for(piece, poly):
+    """Across the top, to the right of someone standing at the front edge in front of `poly`, facing the wall."""
+    f = front_for(piece, poly)
+    return (-f.normal[1], f.normal[0]) if f is not None else (1.0, 0.0)
+
+
+def size_text(w, d):
+    return f"{inch(w)} × {inch(d)}"
+
+
+def cooktop_boxes(pieces):
+    """Every box with a red cut-out (a cooktop) inside it: the cooktop's cabinet."""
+    out = []
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        for cab in (c for c in p.sink_cabinets if c.get("cooktop")):
+            lp = next(lp for lp in p.inner_loops if lp["kind"] == "cooktop" and cab["poly"].buffer(0.5).contains(lp["poly"].representative_point()))
+            bx = box_size(p, cab)
+            rt = bx["right"] if bx else (1.0, 0.0)
+            out.append(dict(piece=p, cabinet=cab, box=bx, cutout=lp, size=loop_size(lp["poly"], lp["segs"], rt)))
+    return out
+
+
+def rule_cooktops(rows, findings):
+    for r in rows:
+        bx, cab = r["box"], r["cabinet"]
+        if bx:
+            width = inch(bx["width_front"]) if inch(bx["width_front"]) == inch(bx["width_back"]) else f"{inch(bx['width_front'])}–{inch(bx['width_back'])}"
+            box = f"{width} side to side, {inch((bx['depth_a'] + bx['depth_b']) / 2)} front to back"
+        else:
+            box = "size not measured"
+        c = cab["poly"].centroid
+        findings.append(Finding("R3", "INFO", r["piece"].label, "cooktop box: the red cut-out inside it is the cooktop", [
+            f"Box ({cab['color']}) {box}, with the cooktop cut-out ({size_text(*r['size'])}) inside: the cooktop's cabinet, "
+            "not a sink cabinet. No sink checks."], at=(c.x, c.y)))
+
+
+# ----------------------------------------------------------------------------
+# R3s - setbacks: how far every cut-out sits from the finished edge in front of it and from the wall behind it
+# (the shop, 2026-12-04). Information: there is no standard yet.
+# ----------------------------------------------------------------------------
+def straight_parts(segs):
+    """The straight stretches of a loop (lines, and very flat arcs), without its corner radii: [(a, b)]."""
+    return [(s.p0, s.p1) for s in segs if s.kind == "LINE" or (s.kind == "ARC" and s.r > CORNER_MAX_RADIUS)]
+
+
+def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim):
+    """Distances from one side of a cut-out to the top's outline, square to the front edge: toward=-1 to the front,
+    +1 to the back. Measured from the straight parts of the cut-out that face that way (the outermost of them), every
+    1/20 of their length; a cut-out with no straight side (round, oval) from its outermost point. Only the distances
+    to an edge aim(side) accepts count (the front edge, the wall), unless none of them reaches one."""
+    look = (n_in[0] * toward, n_in[1] * toward)
+    facing = []
+    for a, b in parts:
+        if dist(a, b) < 0.25:
+            continue
+        m, d = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), unit(sub(b, a))
+        out = (-d[1], d[0])
+        if poly.contains(Point(m[0] + 0.05 * out[0], m[1] + 0.05 * out[1])):
+            out = (-out[0], -out[1])
+        if dot(out, look) >= math.cos(math.radians(45)):
+            facing.append((a, b))
+    if facing:
+        reach = [max(dot(q, look) for q in ab) for ab in facing]
+        facing = [ab for ab, r in zip(facing, reach) if max(reach) - r <= 0.5]
+        pts = [(a[0] + (b[0] - a[0]) * k / 20, a[1] + (b[1] - a[1]) * k / 20) for a, b in facing for k in range(21)]
+    else:
+        pts = [max(poly.exterior.coords, key=lambda q: dot(q, look))]
+    ext = piece.poly.exterior
+    got = []
+    for q in pts:
+        ray = LineString([q, (q[0] + look[0] * 600, q[1] + look[1] * 600)])
+        if not ray.intersects(ext):
+            continue
+        hits = [h for h in geom_points(ray.intersection(ext)) if dist(h, q) > 1e-6]
+        if hits:
+            h = min(hits, key=lambda h: dist(h, q))
+            got.append((dot(q, rt), dist(h, q), q, h))
+    if not got:
+        return None
+    got.sort(key=lambda g: g[0])
+    hit = [min(range(len(side_lines)), key=lambda k: side_lines[k][1].distance(Point(g[3]))) for g in got]
+    kept = [(g, k) for g, k in zip(got, hit) if aim(side_lines[k][0])]
+    if kept:                                     # e.g. a corner sink longer than the angled front: its ends look past it
+        got, hit = [g for g, _ in kept], [k for _, k in kept]
+    ds = [g[1] for g in got]
+    edge = side_lines[max(sorted(set(hit)), key=hit.count)][0]          # the edge most of the rays hit
+    at = got[int(0.3 * (len(got) - 1))]          # the picture's arrow, a third of the way along (a seam often runs mid-way)
+    return dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=edge, arrow=(at[2], at[3]))
+
+
+def setback_text(v):
+    """'2 15/16" (2.905–2.958)'; both ends when they are more than 1/16" apart: '2" (right end, 2.018) to 2 3/16" (left
+    end, 2.168)', with the closest point when it is 1/16" closer than both; the range when only the middle differs (a
+    bowed side): '4" to 4 1/8" (4.000–4.145)'."""
+    if abs(v["left"] - v["right"]) > SETBACK_ENDS:
+        (n1, a), (n2, b) = sorted((("left", v["left"]), ("right", v["right"])), key=lambda t: t[1])
+        return (f"{inch(a)} ({n1} end, {a:.3f}) to {inch(b)} ({n2} end, {b:.3f})"
+                + (f", {inch(v['min'])} ({v['min']:.3f}) at the closest" if v["min"] < a - SETBACK_ENDS else ""))
+    if v["max"] - v["min"] > SETBACK_ENDS:
+        return f"{inch(v['min'])} to {inch(v['max'])} ({v['min']:.3f}–{v['max']:.3f})"
+    dec = f"{v['min']:.3f}" if f"{v['min']:.3f}" == f"{v['max']:.3f}" else f"{v['min']:.3f}–{v['max']:.3f}"
+    return f"{inch((v['min'] + v['max']) / 2)} ({dec})"
+
+
+def setback_short(v):
+    if abs(v["left"] - v["right"]) > SETBACK_ENDS:
+        (n1, a), (n2, b) = sorted((("left", v["left"]), ("right", v["right"])), key=lambda t: t[1])
+        return f"{inch(a)} ({n1}) to {inch(b)} ({n2})"
+    if v["max"] - v["min"] > SETBACK_ENDS:
+        return f"{inch(v['min'])}–{inch(v['max'])}"
+    return inch((v["min"] + v["max"]) / 2)
+
+
+def measure_setbacks(data, pieces, survey):
+    """R3s: one row per cut-out on a top (sink or cooktop, drawn on site or from the library), and per empty sink box
+    (EMG sink, the shop adds the cut-out): front = to the finished edge in front of it, back = to the wall behind it
+    (on an island, to the other edge). Square to the front edge, from the straight part of the cut-out's sides."""
+    rows = []
+    for p in pieces:
+        if p.kind != "top":
+            continue
+        items = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["poly"], lp["segs"], None) for lp in p.inner_loops]
+        near = p.poly.buffer(0.1)
+        for layer in sorted(p.cutouts):
+            segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
+                    and near.contains(Point(s.mid))]
+            items += [("library", f"library sink '{layer.replace('_', ' ')}'", chain_polygon(ch), ch, None)
+                      for ch, ok in build_loops(segs) if ok and len(ch) >= 2]
+        for r in survey:
+            if r["piece"] is p and r["sink"] is None and r["cabinet"] is not None:
+                cs = list(r["cabinet"]["poly"].exterior.coords)
+                items.append(("sink box", "sink box (no cut-out drawn)", r["cabinet"]["poly"],
+                              [Seg("LINE", "", "", "", a, b) for a, b in zip(cs, cs[1:])], r))
+        side_lines = [(sd, sd.line) for sd in p.sides]
+        island = is_island(p)
+        for kind, name, poly, segs, r in items:
+            parts = straight_parts(segs)
+            front = front_for(p, poly)
+            if front is None:
+                continue
+            n_in = (-front.normal[0], -front.normal[1])
+            rt = (n_in[1], -n_in[0])               # to the right of someone at the front edge, facing the wall
+
+            def along_front(sd, front=front):    # the front edge, or a finished edge parallel to it (a stepped front)
+                return sd is front or (sd.color in POLISHED and abs(dot(sd.direction, front.direction)) > math.cos(math.radians(10)))
+            f = setback_side(p, poly, parts, n_in, rt, -1, side_lines, along_front)
+            b = setback_side(p, poly, parts, n_in, rt, +1, side_lines,
+                             (lambda sd: sd.color == "red") if not island else along_front)
+            if f is None or b is None:
+                continue
+            if r is not None and r.get("box"):
+                bx = r["box"]
+                size = f"{inch((bx['width_front'] + bx['width_back']) / 2)} × {inch((bx['depth_a'] + bx['depth_b']) / 2)}"
+            else:
+                size = size_text(*loop_size(poly, segs, rt))
+            c = poly.centroid
+            rows.append(dict(piece=p, kind=kind, name=name, size=size, front=f, back=b, island=island, at=(c.x, c.y)))
+    return rows
+
+
+def setback_where(v, island, which):
+    """What the distance runs to: 'the finished edge' / 'the wall' as expected, else the edge by name."""
+    sd = v["edge"]
+    if island:
+        return f"the {sheet_side(sd)} edge"
+    if which == "front" and sd.color in POLISHED:
+        return "the finished edge"
+    if which == "back" and sd.color == "red":
+        return "the wall"
+    return f"the {sd.name} ({sd.color})"
+
+
+def setback_line(r):
+    f, b = r["front"], r["back"]
+    head = f"{r['name'][0].upper() + r['name'][1:]} {r['size']}"
+    if r["island"]:
+        return f"{head}: {setback_text(f)} to {setback_where(f, True, 'front')}, {setback_text(b)} to {setback_where(b, True, 'back')}."
+    return f"{head}: front {setback_text(f)} to {setback_where(f, False, 'front')}; back {setback_text(b)} to {setback_where(b, False, 'back')}."
+
+
+def setback_post(r):
+    """One line for the chat: '119 3/8" top, cooktop cut-out: front 2 15/16", back 2" (right) to 2 3/16" (left)'."""
+    f, b = r["front"], r["back"]
+    if r["island"]:
+        txt = f"{setback_short(f)} to the {sheet_side(f['edge'])} edge, {setback_short(b)} to the {sheet_side(b['edge'])} edge"
+    else:
+        txt = f"front {setback_short(f)}, back {setback_short(b)}"
+    return f"{r['piece'].label}, {r['name']}: {txt}"
+
+
+def rule_setbacks(rows, findings):
+    for p in {id(r["piece"]): r["piece"] for r in rows}.values():
+        mine = [r for r in rows if r["piece"] is p]
+        findings.append(Finding("R3", "INFO", p.label, "cut-out setbacks (R3s): from the front edge and from the wall"
+                                if not mine[0]["island"] else "cut-out setbacks (R3s): from the edges",
+                                [setback_line(r) for r in mine]
+                                + ["Measured square to the front edge, from the straight part of the cut-out's sides; left and right as "
+                                   "seen from the front. For information: there is no standard yet."], at=mine[0]["at"]))
+
+
+def setback_json(r):
+    def side(v, which):
+        return dict(edge=v["edge"].name, color=v["edge"].color, min=round(v["min"], 3), max=round(v["max"], 3),
+                    left=round(v["left"], 3), right=round(v["right"], 3), text=setback_text(v),
+                    to=setback_where(v, r["island"], which).removeprefix("the "))
+    return dict(piece=r["piece"].label, cutout=r["name"], kind=r["kind"], size=r["size"], island=r["island"],
+                front=side(r["front"], "front"), back=side(r["back"], "back"), short=setback_post(r))
+
+
+# ----------------------------------------------------------------------------
+# R0 - seams across a top, and loose stubs left out of the outline (2026-12-04)
+# ----------------------------------------------------------------------------
+def describe_seams(data, pieces, cooktops):
+    """Each seam with the top it is on, what it crosses, and how far a free end stops short of the edge."""
+    out = []
+    cook_ids = {id(r["cabinet"]) for r in cooktops}
+    for sm in data.get("seams", []):
+        s = sm["seg"]
+        line, mid = LineString([s.p0, s.p1]), Point((s.p0[0] + s.p1[0]) / 2, (s.p0[1] + s.p1[1]) / 2)
+        p = next((q for q in pieces if q.poly.contains(mid)), None)
+        if p is None:
+            continue
+        crosses = []
+        for lp in p.inner_loops:
+            if line.intersects(lp["poly"]):
+                crosses.append(f"the {CUTOUT_LABEL[lp['kind']]} ({size_text(*loop_size(lp['poly'], lp['segs'], right_for(p, lp['poly'])))})")
+        for cab in p.sink_cabinets:
+            if line.intersects(cab["poly"]):
+                full = any(cab["poly"].buffer(0.5).contains(lp["poly"].representative_point()) for lp in p.inner_loops)
+                crosses.append("the cooktop box" if id(cab) in cook_ids or cab.get("cooktop")
+                               else "the sink box" if full else "the sink box (no cut-out drawn)")
+        ends = []
+        for e in sm["ends"]:
+            near = min(p.sides, key=lambda sd: sd.line.distance(Point(e["p"])))
+            ends.append(dict(e, side=near))
+        out.append(dict(seg=s, piece=p, length=sm["length"], crosses=crosses, ends=ends))
+    return out
+
+
+def colour_tag(sd):
+    return f"{sd.name} ({sd.color}, {inch(sd.length)})"
+
+
+def seam_text(sm):
+    on = [e for e in sm["ends"] if e["short"] <= JOIN_TOL]
+    short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
+    txt = f"{inch(sm['length'])} ({sm['length']:.3f}) long, "
+    if short:
+        e = short[0]
+        txt += f"from the {colour_tag(on[0]['side'])} to {inch(e['short'])} ({e['short']:.3f}) short of the {colour_tag(e['side'])}"
+    else:
+        txt += f"from the {colour_tag(on[0]['side'])} to the {colour_tag(on[1]['side'])}"
+    return txt + (", across " + " and ".join(sm["crosses"]) if sm["crosses"] else ", across no cut-out or box")
+
+
+def seam_short(sm):
+    """For the chat: '119 3/8" top: 24 7/8" across the cooktop cut-out and the cooktop box, stops 11/16" short of the bottom edge'."""
+    short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
+    return (f"{sm['piece'].label}: {inch(sm['length'])}" + (" across " + " and ".join(c.split(" (")[0] for c in sm["crosses"]) if sm["crosses"] else "")
+            + (f", stops {inch(short[0]['short'])} short of the {short[0]['side'].name}" if short else ""))
+
+
+def rule_seams(seams, data, pieces, findings):
+    for p in {id(sm["piece"]): sm["piece"] for sm in seams}.values():
+        mine = [sm for sm in seams if sm["piece"] is p]
+        findings.append(Finding("R0", "INFO", p.label, f"{len(mine)} seam{'s' if len(mine) != 1 else ''} drawn across the top (red line)", [
+            f"Seam {seam_text(sm)}." for sm in mine]
+            + ["A seam is not an edge: it is left out of the outline, so the top reads as one piece."],
+            at=mine[0]["seg"].mid))
+        for sm in mine:
+            for e in (e for e in sm["ends"] if e["short"] > SEAM_SHORT_CHECK):
+                findings.append(Finding("R0", "CHECK", p.label, f"seam stops {inch(e['short'])} short of the {e['side'].name}", [
+                    f"The seam ({inch(sm['length'])}" + (", across " + " and ".join(sm["crosses"]) if sm["crosses"] else "")
+                    + f") ends {inch(e['short'])} ({e['short']:.3f}) short of the {colour_tag(e['side'])}. A seam runs right through the stone: "
+                    f"should it carry on to the edge? Ask {TEMPLATER}."], at=e["p"]))
+    for st in data.get("stubs", []):
+        s = st["seg"]
+        p = min(pieces, key=lambda q: q.poly.exterior.distance(Point(s.mid))) if pieces else None
+        findings.append(Finding("R0", "NOTE", p.label if p else "drawing", f"loose {inch(s.length)} {s.color} stub left out of the outline", [
+            f"A {s.color} line {inch(s.length)} ({s.length:.3f}) long near ({s.mid[0]:.1f}, {s.mid[1]:.1f}) has one free end. "
+            "It is left out, so the piece closes; it is not an edge of the stone."], at=s.mid))
+
+
+def seam_json(sm):
+    short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
+    return dict(piece=sm["piece"].label, length=round(sm["length"], 3), crosses=sm["crosses"],
+                short=round(short[0]["short"], 3) if short else 0.0, short_of=short[0]["side"].name if short else None,
+                text=seam_short(sm))
 
 
 # ----------------------------------------------------------------------------
@@ -2064,7 +2532,7 @@ def corner_survey(data, pieces):
             c.update(piece=p, where="outline", cutout=None, stone="outside" if c["convex"] else "inside",
                      side_a=side_of.get(c["before"].handle), side_b=side_of.get(c["after"].handle))
             rows.append(c)
-        loops = [("cut-out drawn on site", lp["segs"]) for lp in p.inner_loops]
+        loops = [(CUTOUT_NAME[lp["kind"]], lp["segs"]) for lp in p.inner_loops]
         near = p.poly.buffer(0.1)
         for layer in sorted(p.cutouts):
             segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
@@ -2160,9 +2628,12 @@ def run(path, email_text=None):
     pieces, open_chains = build_pieces(data)
     dims = read_dims(data, pieces)
     name_pieces(pieces)
+    no_cab = job["type"] in NO_CABINET_JOBS
+    cooktops = [] if no_cab else cooktop_boxes(pieces)
+    seams = describe_seams(data, pieces, cooktops)
     returns = [r for p in pieces for r in polish_returns(p, data)]
     pre = outline_findings(data, pieces, open_chains, returns)
-    no_cab = job["type"] in NO_CABINET_JOBS
+    rule_seams(seams, data, pieces, pre)
     guess_job_type(job, pieces)
     rows = measure_overhangs(pieces)
     islands = island_overhangs(pieces, rows)
@@ -2180,10 +2651,13 @@ def run(path, email_text=None):
         walls = measure_walls(pieces)
         rule_walls(pieces, walls, findings)
     if no_cab:
-        survey = []
+        survey, setbacks = [], []
         findings.append(Finding("R3", "INFO", "job", f"sinks not checked: a {job['type']} job has no sink (an opening is the firebox)", []))
     else:
         survey = rule_sinks(data, pieces, findings, job, email_text)
+        rule_cooktops(cooktops, findings)
+        setbacks = measure_setbacks(data, pieces, survey)
+        rule_setbacks(setbacks, findings)
     gaps = measure_gaps(pieces)
     rule_gaps(pieces, gaps, findings)
     polish = rule_polish(data, pieces, findings, returns)
@@ -2191,7 +2665,7 @@ def run(path, email_text=None):
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
-                fixes=fixes, notes=drawing_notes(data))
+                fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks)
 
 
 def outline_findings(data, pieces, open_chains, returns=()):
@@ -2240,6 +2714,14 @@ def report(res):
               f"sink cabinets {[c['color'] for c in p.sink_cabinets] or 'none'}, cut-out layers {sorted(p.cutouts) or 'none'}, "
               f"loops drawn inside {[lp['colors'] for lp in p.inner_loops] or 'none'}, holes {[(h.color, round(2 * h.r, 3)) for h in p.holes] or 'none'}")
     P("")
+    if res.get("seams") or d.get("stubs"):
+        P("SEAMS AND LOOSE STUBS   (left out of the outline)")
+        for sm in res.get("seams", []):
+            P(f"  {sm['piece'].label:22s} seam {seam_text(sm)}")
+        for st in d.get("stubs", []):
+            s = st["seg"]
+            P(f"  {'':22s} loose stub: {s.color} line {s.length:.3f} long at ({s.mid[0]:.2f}, {s.mid[1]:.2f}), one free end")
+        P("")
     P("GREEN EDGES - cabinet line")
     for r in res["rows"]:
         cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
@@ -2277,7 +2759,19 @@ def report(res):
             else:
                 P(f"  {'':14s} {'':34s}    sink fit: outer size not known; cut-out {f['cut']:.3f}, "
                   f"to the left panel {f['cut_left']:.3f} / right panel {f['cut_right']:.3f}")
+    for r in res.get("cooktops", []):
+        bx = r["box"]
+        cab = f"{r['cabinet']['color']} box {bx['width_front']:.3f}/{bx['width_back']:.3f} wide" if bx else f"{r['cabinet']['color']} box"
+        P(f"  {r['piece'].label:14s} {cab:34s} -> cooktop box: red cooktop cut-out {size_text(*r['size'])} inside, not a sink cabinet")
     P("")
+    if res.get("setbacks"):
+        P("SETBACKS (R3s)   square to the front edge, from the straight part of each side; left/right as seen from the front")
+        for r in res["setbacks"]:
+            f, b = r["front"], r["back"]
+            P(f"  {r['piece'].label:14s} {r['name'] + ' ' + r['size']:44s} front {f['min']:.3f}-{f['max']:.3f} (left {f['left']:.3f}, "
+              f"right {f['right']:.3f}) to the {f['edge'].name}; back {b['min']:.3f}-{b['max']:.3f} (left {b['left']:.3f}, "
+              f"right {b['right']:.3f}) to the {b['edge'].name}")
+        P("")
     P("RED EDGES - installation gap to the black wall line")
     for g in res["gaps"]:
         gap = f"{g['gap'][0]:.3f}-{g['gap'][2]:.3f} in (wall line along {g['cover']:.0%})" if g["gap"] else "NO WALL LINE"
@@ -2344,6 +2838,8 @@ def to_dict(res):
         islands=[dict(piece=i["piece"], sides=[{k: (round(v, 3) if isinstance(v, float) else v) for k, v in s.items()}
                                                for s in i["sides"]]) for i in res["islands"]],
         notes=list(res.get("notes") or []),
+        seams=[seam_json(sm) for sm in res.get("seams", [])],
+        setbacks=[setback_json(r) for r in res.get("setbacks", [])],
         report=report(res),
     )
 
