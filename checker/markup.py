@@ -7,21 +7,22 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - every piece in its finish colours, black linework thin, the templater's dimension labels in light grey, piece labels
   - a numbered marker (F1, F2 ...) for every CRITICAL, WARNING and CHECK, at the place it is about, coloured by level,
     with the same numbers as the chat post and the report
-  - the overhang past the cabinet line on every polished edge (green), a range when the line is not parallel
+  - the overhang past the cabinet line on every polished edge (green), a range when the line is not parallel; a green
+    end inside a front's overhang (R1) is labelled as the end of the overhang
   - islands: every side in large type, an arrow from the edge to the cabinet line, the seating side marked
   - every sink cabinet: width and depth, with arrows; where the sink's outer size is known, the free space from the
     sink to each side panel, and in red any part of the sink past a panel line (R3f)
   - every cut-out and empty sink box: two small arrows, to the front edge and to the wall, with the setback (R3s);
-    a red cut-out is labelled as the cooktop, and a seam drawn across a top as a seam
+    a red cut-out is labelled as the cooktop or, under 21", the drop-in sink cut-out, and a seam drawn across a top as a seam
   - an overhang over 8" as a large dimension from the cabinet line to the edge (R1b); the range opening as three
-    arrows across it (R7); the installation gap written along each red edge with a wall line (R4); every splash's
+    arrows across it, with the standard range width it is for (R7); the installation gap written along each red edge with a wall line (R4); every splash's
     height written across it
   - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
   - a title line, and on the right the findings list and a key
 
 Detail sheet, one per email (detail.png), made only when there is something to see up close: a corner with no radius
 where one is needed (R6 WARNING), a stretch drawn black (R5 or R0 CHECK), or a sink that does not fit or barely fits
-between the cabinet panels (R3f CRITICAL or WARNING). Up to 6 zoomed panels, each titled with its F number. Never for
+between the cabinet panels (R3f CRITICAL or WARNING; for a drop-in sink, only a cut-out wider than the space). Up to 6 zoomed panels, each titled with its F number. Never for
 corners that are fine (a radius, between walls, at an appliance edge).
 
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}.
@@ -285,7 +286,7 @@ def markup_sheet(res, out_png):
         c = poly.centroid
         label(ax, lay, *beside(lay, P(u1, tc.dot((c.x, c.y), n)), u, txt, 14, 10), txt, SINK, 14, ec=SINK, z=9)
     for r in res["survey"]:
-        if r.get("fit") and r["fit"]["sink"] is not None:
+        if r.get("fit") and r["fit"]["sink"] is not None and (r["fit"]["how"] != "drop-in" or r["fit"]["level"]):
             draw_sink_fit(ax, lay, r["fit"], 13)
 
     # setbacks (R3s): an arrow from each cut-out to the front edge and to the wall, with the distance
@@ -300,9 +301,10 @@ def markup_sheet(res, out_png):
             label(ax, lay, *beside(lay, mid, side_, txt, 11, 5), txt, SET, 11)
     for p in res["pieces"]:
         for lp in p.inner_loops:
-            if lp["kind"] == "cooktop":
+            if lp["kind"] in tc.RED_CUTOUTS:
                 c = lp["poly"].centroid
-                label(ax, lay, c.x, c.y, "cooktop", EDGE["red"], 13, box=False)
+                txt = "cooktop" if lp["kind"] == "cooktop" else "drop-in sink cut-out"
+                label(ax, lay, c.x, c.y, txt, EDGE["red"], 13, box=False)
     for sm in res.get("seams", []):
         s0 = sm["seg"]
         label(ax, lay, *beside(lay, s0.mid, tc.unit((-(s0.p1[1] - s0.p0[1]), s0.p1[0] - s0.p0[0])), "seam", 12, 6), "seam", EDGE["red"], 12)
@@ -319,6 +321,10 @@ def markup_sheet(res, out_png):
             txt = f"{b['short']} overhang"
             at = (m[0] + n[0] * b["mean"] / 2, m[1] + n[1] * b["mean"] / 2)
             label(ax, lay, *beside(lay, at, (sd.direction[0], sd.direction[1]), txt, 17, 8), txt, OH, 17, ec=OH, z=9)
+            continue
+        if r.get("verdict") == "overhang end":               # the end of a front's overhang (R1): fine
+            txt = "end of overhang"
+            label(ax, lay, *beside(lay, m, n, txt, 12, 8), txt, OH, 12)
             continue
         if r["cab"] is None or r["cab_cover"] < 0.5:
             label(ax, lay, *beside(lay, m, n, "no cabinet line", 13, 8), "no cabinet line", SEV["CRITICAL"], 13)
@@ -363,7 +369,7 @@ def markup_sheet(res, out_png):
             mid = ((q[0] + h[0]) / 2, (q[1] + h[1]) / 2)
             label(ax, lay, mid[0], mid[1], tc.inch(v), RNG, 14, ec=RNG, z=9)
         a = r["arrows"][1]
-        txt = "range opening"
+        txt = f"range opening · a {r['width']}\" range" + (" · too narrow" if r["narrow"] else "")
         label(ax, lay, *beside(lay, ((a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2), r["sides"][0].direction, txt, 13, 40),
               txt, RNG, 13, box=False)
 

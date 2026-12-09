@@ -1,6 +1,6 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-08 (rules R0 to R7; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2)). Developed on 13 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-09 (rules R0 to R7; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19)). Developed on 13 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
@@ -22,7 +22,7 @@ What the agent checks when the templater emails template files after a template.
 - Corner radii are drawn as arcs.
 - The tops sit where they go, so a gap between two tops is real: the range opening is 30" on *Job N* and 48" on *Job O* (R7).
 - **Seams (2026-12-04).** Usually every stone piece is its own outline. On *Job M – kitchen* the templater drew an L-shaped top as one outline with two straight red lines across it, through the cooktop and through the sink; the email says "Seam on sink and cooktop". The line at the cooktop stops 11/16" short of the front edge, where the front steps out at the cooktop.
-- **Cut-outs.** A red cut-out is a cooktop (the shop, 2026-12-04: "always most of the time"). Usually there is no box round it (four jobs). An undermount sink is a green loop inside a blue or black sink cabinet box. On *Job M – kitchen* the cooktop is a red cut-out, 29 1/2" × 20 1/2", inside a black box (the cooktop's cabinet), and the sink is a black box with nothing inside: an EMG sink, so the shop adds the cut-out.
+- **Cut-outs.** A red cut-out is unpolished: a cooktop or a drop-in sink (the shop, 2026-12-04: "red cut out is always most of the time cook top"; 2026-12-09, on *Job E*: "It is a bar sink. Cook top are always bigger"). The agent tells them apart by size (see "Standard sizes"): 21" or more on the longer side is a cooktop, anything smaller a drop-in sink. A cooktop usually has no box round it (four jobs); *Job E*'s 19 3/4" × 18 1/2" red cut-out, in a 33 1/8" blue box, is a bar sink. An undermount sink is a green loop inside a blue or black sink cabinet box. On *Job M – kitchen* the cooktop is a red cut-out, 29 1/2" × 20 1/2", inside a black box (the cooktop's cabinet), and the sink is a black box with nothing inside: an EMG sink, so the shop adds the cut-out.
 - **Stepped front.** On *Job M – kitchen* the front steps out 11/16" for 35 1/2" at the cooktop. One 89 13/16" cabinet line runs behind the whole run, and the cooktop base has its own short front line.
 - **Notes on the drawing.** Any text on the drawing that is not a dimension label, a piece label or a lip note is a note from the templater (e.g. "3/8 in bevel" on the Job G hearth). The agent copies every note word for word into the report and the post, whatever the numbers say; lines stacked as one note are joined with " / ".
 - **Splashes are not templated (shop rule).** The templater creates each backsplash and side splash as a plain rectangle.
@@ -43,6 +43,24 @@ What the agent checks when the templater emails template files after a template.
 | Black line round a sink cutout, further out than the sink line | The sink's outer edge (the lip): drawn all round, or only behind the sink |
 
 Any other color on a piece or cutout is reported as unknown. This legend is the templater's; the other templater's program uses colours that mean different things.
+
+## Standard sizes (research, 2026-12-09)
+
+**The shop (2026-12-09):** "Cook top are always bigger, you should know that. Do some research please so you will not ask such stupid questions about cooktops and ranges regular dimensions."
+
+From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, Wolf, JennAir, Summit, Elkay) and two home-store buying guides:
+
+| Item | Common sizes | Countertop cut-out or opening |
+|---|---|---|
+| Cooktop | 30" and 36" most; also 15", 24", 45", 48" | Smaller than the cooktop. 24": about 22" wide. 30": 28 3/8"–28 15/16". 36": 34 3/8"–34 7/16". About 19"–21" deep. The same size varies by model, up to about 1 1/2". |
+| 15" cooktop module | two burners, often paired with a 30" or 36" cooktop | 10 3/4"–14 1/2" wide × 19"–20 1/2" deep |
+| Range (freestanding or slide-in) | 30" most; 36", 48"; compact 20"–24"; pro double-oven 48"–60" | The opening is the nominal width: a 30" range is about 29 7/8" wide and needs a 30" opening. Measure front and back and go by the smaller. |
+| Kitchen sink | single about 30" × 22"; double 33" and up | — |
+| Bar or prep sink | 15"–25" long, about 15" wide; round 9"–18" | drop-in examples: 15" × 15" with 1" corners; 16 3/8" × 18 3/8" with 1 1/2" corners |
+
+**How the agent uses them:**
+- **Cooktop or drop-in sink (R3).** A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink. One stored kitchen's 28 15/16" × 19 1/8" is a 30" cooktop's cut-out; *Job E*'s 19 3/4" × 18 1/2" is a bar sink. Limits, none seen yet: a 15" cooktop module would read as a sink, and a red drop-in kitchen sink (30" and up) as a cooktop.
+- **Range opening (R7):** the agent names the standard range width the opening is for, and warns when the opening is narrower than that width.
 
 ## Rules
 
@@ -84,6 +102,13 @@ Any other color on a piece or cutout is reported as unknown. This legend is the 
 **Cabinet line or mark:** a black line inside a top counts as a cabinet line when it is at least 3" long, even if both its ends touch the outline. A shorter black line touching the outline is a mark.
 
 **One cabinet line behind several edges** (2026-12-04). When the front steps out, as at the *Job M* cooktop, one long cabinet line runs behind several shorter front edges. It counts for each edge it runs behind along at least half of that edge. Before this, the two front stretches beside the step got a false CRITICAL, "overhang not added": the agent wanted at least half of the line to run alongside the edge, instead of half of the edge. None of the 31 earlier templates changed.
+
+**The end of an overhang is not a missing cabinet line** (the shop, 2026-12-09, on the *Job M* kitchen bar: "Sometime overhangs are 6" which is fine. Only if the overhang is greater than 8" i need agent to draw and reflect it as it may requite support brackets for the installation.")
+- A green edge with no cabinet line inside it that turns off a front at a corner, lies wholly between that front and the front's cabinet line carried on, and is no longer than that front's overhang plus 1/8", is the end of the overhang: no cabinet stands behind it.
+- The agent lists it (INFO, "end of the 7" overhang, no cabinet behind it") and adds nothing to the corrected size. On the picture it is labelled "end of overhang".
+- When the front itself has no cabinet line (*Job A*), it is still "overhang not added", critical. Islands are left to R1i.
+- The *Job M* kitchen bar has a 7" seating overhang along its 87 3/16" bottom edge, and green ends of 6" and 6 1/8" past the walls. Checkers 0.14 and 0.15 gave it a CRITICAL, "overhang not added", with a corrected size of 90 11/16". From 0.16 it is INFO. No other stored top has such an end.
+- An overhang up to 8" is only reported; over 8" it is drawn large (R1b).
 
 **Front or exposed side:** an exposed side is the end of a run. It turns an outside corner off a longer polished edge (the front), and its other end runs to a wall. On a peninsula the end turns an outside corner at both ends. Every other green edge is a front, including the front of each leg of an L. A green stretch shorter than 2" is a polish return and is not checked for overhang; so is a polished stretch of any length that carries straight on from a red edge (R5a, 2026-11-30).
 
@@ -152,7 +177,7 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 
 ### R1b — Overhang over 8" (information, 2026-12-07)
 
-**The shop (2026-12-07), with the *Job O* kitchen:** "Whenever overhang is greater than 8 inches I need agent to reflect it on the drawing."
+**The shop (2026-12-07), with the *Job O* kitchen:** "Whenever overhang is greater than 8 inches I need agent to reflect it on the drawing." On 2026-12-09 the shop said why: "as it may requite support brackets for the installation". The agent draws and lists the number only; it does not remind anyone about brackets (support, R1i).
 
 **What the agent shows,** for every green edge more than 8" past its cabinet line, on any top but an island (R1i already shows every island side):
 - On the picture: a clear dimension from the cabinet line to the edge, square to it, e.g. "12 1/4" overhang". Both ends when they differ by more than 1/16".
@@ -229,13 +254,15 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 1. **Box is empty:** EMG sink, cutout to be added by the shop. Nothing to check.
 2. **Cutout placed from the EMG library on its own layer:** EMG sink, no lip check. The library has four: oval large, oval small, rectangular large, rectangular small. They are for vanities only, so a library cutout on a kitchen or bar is flagged.
 3. **Cutout drawn on the `External` layer inside the box:** customer's sink templated on site. The lip size must be found in one of three places: the email text, text in the DXF, or the drawing itself. Not found in any is a warning.
-4. **A red cut-out inside the box is a cooktop** (the shop, 2026-12-04). The box is the cooktop's cabinet, not a sink cabinet box: R3 and R3f skip it, it is not in the post's sink cabinet lines, and the report names it "cooktop box". On the stored templates this turned two "empty box: EMG sink" readings into cooktop boxes (a 28 15/16" × 19 1/8" and a 19 3/4" × 18 1/2" red cut-out in blue boxes).
+4. **A red cut-out inside the box: a cooktop or a drop-in sink, by size** (the shop, 2026-12-04 and 2026-12-09; see "Standard sizes").
+   - **21" or more on its longer side: a cooktop.** The box is the cooktop's cabinet, not a sink cabinet box: R3 and R3f skip it, it is not in the post's sink cabinet lines, and the report names it "cooktop box". Example: a stored kitchen's 28 15/16" × 19 1/8" red cut-out, a 30" cooktop's, in a 31 5/8" blue box.
+   - **Smaller: a drop-in sink**, set in from above with its rim on the stone. The box is a sink cabinet, named "drop-in sink, cut-out W × D" on the post's sink cabinet line. No lip check and no anchors warning; R3f only checks that the cut-out fits between the panels. Example: *Job E*, a 19 3/4" × 18 1/2" cut-out in a 33 1/8" blue box (13 3/8" spare). Checkers 0.14 and 0.15 called it a cooktop box.
 
 **Overhang over the sink (shop rule):** undermount sinks are installed with the stone overhanging the sink a little. 1/4" is acceptable. There is no limit to check. Whenever the drawing shows it, the agent states how far the stone overhangs the sink, so everyone is aware.
 
 - The black line that runs alongside the green cut line, just outside it, is the sink line. The distance between the two is the overhang.
 - A black line that only crosses or touches the cut line (a centre line) is not the sink line.
-- A customer's sink with no such line: the agent says the overhang cannot be read from the drawing.
+- A customer's sink with no such line: the templater drew the cut-out with the overhang, the reveal, already in it, normally 1/8" all round. The shop (2026-12-09): "the green cut out is already cut out for sink - [the templater] templated it. He added minimal overhang alrady so stone is overhaning above sink lip. It is called reveal. No sure how much he added - normally is it 1/8 everywhere." The agent counts 1/8" and says so: "reveal not drawn: counted as the usual 1/8"". Where the sink's size comes from an outline drawn round it, the reveal is not needed and the agent says only "reveal not drawn".
 
 **Reading the lip of a customer's sink from the drawing (shop rule):**
 
@@ -277,7 +304,7 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 - the sink's outer size, from the first of:
   - a black outline drawn all round the cutout, as drawn (the other templater draws one; the shop's library block has one too)
   - the templater's lip line, which he draws only behind the sink: the cutout plus the stone's overhang over the sink plus the lip, on each side. The rim is taken as the same all round.
-  - the cutout plus the lip stated in the email or DXF text (plus the overhang over the sink when the sink line is drawn; with no sink line none is added, Q19), when exactly one lip size is given there
+  - the cutout plus the lip stated in the email or DXF text, when exactly one lip size is given there, plus the reveal on each side: the drawn overhang when the sink line is drawn, otherwise the usual 1/8" (Q19, answered 2026-12-09). The size is given as "sink 30" (cut-out + 1/8" reveal + 3/4" lip each side)", and the blue dashed rim on the markup sits that far out.
 
   With none of these, the outer size is not known.
 - as drawn: the free space from the sink's outer edge to each side panel, and the spare in total (the space between the panels minus the sink's width). Left and right are as seen from the front of the cabinet. Lengths are given to 1/32"; the spare is often under 1/16".
@@ -290,7 +317,9 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 4. **Outer size not known, and the cutout is less than 1 1/2" from a panel:** CHECK, asking for the sink's outer size. (A sink's rim usually reaches about 1" past the cutout.)
 5. **A note the templater wrote on the drawing** is repeated word for word in the post, whatever the numbers say.
 
-A sink that fits with 1/2" or more on each side gets no finding; the post still gives its size and the spare.
+A sink that fits with 3/4" or more on each side gets no finding; the post still gives its size and the spare.
+
+**A drop-in sink** (a red cut-out under 21", R3): only point 1, for the cut-out itself: a cut-out wider than the space between the panels is CRITICAL. Nothing else; no anchors warning and no installers' line, because the sink hangs from its rim on the stone.
 
 **Reference case:** *Job K – kitchen*, the other templater, templated 2026-11-30, measured by hand from the drawing's coordinates and checked by the agent on a copy redrawn in the templater's layers.
 - Corner sink cabinet set at 45°: 30" between the panels (dashed), 23 7/8" deep.
@@ -306,13 +335,16 @@ A sink that fits with 1/2" or more on each side gets no finding; the post still 
 - *Job A* vanities: the library block's outer line is a full outline, 20 25/32" wide, in boxes of 22 5/16". 0.68" to 0.86" free on each side: fits. From 2026-12-07 each gets the 3/4" anchors warning: 23/32" free on the right of the 79" vanity, 11/16" on the left of the 40 3/16" one.
 - *Job B – bar*: sink 11 5/8" from the lip line (9 1/8" cutout + 1/4" overhang + 1" lip each side), 2 1/16" free on each side: fits.
 - *Job J – kitchen* and one more kitchen: outer size not known, but the cutouts are 3 7/16" or more from the panels. Nothing asked.
-- *Job N – kitchen* (2026-12-07): island sink, green cutout 28 1/4" × 17 3/8", in a cabinet 31 1/2"–31 5/8" between the panels. Lip 3/4" from the email ("Sink lip 3/4 in"); no sink line is drawn, so the sink is 29 3/4" wide, shown as the blue dashed line. The shop: "If the blue dotted line is the sink lip then it is good job." Free: 7/8" (0.868) on the left, 29/32" (0.909) on the right. Over 3/4", so no warning (Q19 could change that).
+- *Job N – kitchen* (2026-12-07): island sink, green cutout 28 1/4" × 17 3/8", in a cabinet 31 1/2"–31 5/8" between the panels. Lip 3/4" from the email ("Sink lip 3/4 in"); no sink line is drawn.
+  - Up to checker 0.15 the agent took the sink as 29 3/4" wide (cut-out + lip), shown as the blue dashed line. The shop: "If the blue dotted line is the sink lip then it is good job."
+  - From 0.16 it also adds the usual 1/8" reveal on each side: 30", spare 1 17/32".
+  - Free: 3/4" (0.743) on the left, 25/32" (0.784) on the right; before, 7/8" (0.868) and 29/32" (0.909). Not under 3/4" as shown (to 1/32"), so no warning. It is the only stored sink with a stated lip and no sink line.
 
 ### R3s — Setbacks of every cut-out (information, 2026-12-04)
 
 **The shop (2026-12-04), on *Job M – kitchen*:** measure the setback at the front and at the back, between the counter edge and where the cut-out starts, for the cooktop and the sink: from the wall to the cut-out, and from the finished (green) edge to the cut-out.
 
-**What the agent reports,** every time and in the post, for every cut-out on a top: sinks and cooktops, in any colour, library cut-outs too.
+**What the agent reports,** every time and in the post, for every cut-out on a top: sinks, drop-in sinks and cooktops, in any colour, library cut-outs too.
 - **Front:** from the finished edge in front of the cut-out (or a finished edge parallel to it, where the front steps), to the cut-out.
 - **Back:** from the wall behind it, to the cut-out. On an island both sides are finished edges, and both are measured to the edge.
 - **Direction:** square to the finished front edge, not along the cut-out's own long side.
@@ -343,6 +375,7 @@ A sink that fits with 1/2" or more on each side gets no finding; the post still 
 1. A black wall line runs along the whole edge and the red edge sits 1/16" or 1/8" inside it (within 0.010"): fine, INFO. The gap is written along the edge on the picture, and the post has one line for the drawing, e.g. "Installation gap: 1/8" on the 55 3/16" top (left and bottom edges)". The templater's software writes the gaps as 0.062" and 0.125". The agent judges the gap along most of the edge (the middle value), because wall lines bend away at the corners.
 2. Wall line is there but the gap is another size, or it covers only part of the edge: warning. Example: the *Job O* dry bar's 24 1/4" angled wall, where the gap runs from 0.005" to 0.224" (middle value 0.200").
 3. No wall line at all: "gap cannot be confirmed", and the agent asks the templater which of the two it is.
+4. **A short red step (under 2") at the end of a wall** is not judged and not listed, because the wall line turns away there (2026-12-09, the agent's own reading). It is a red edge that reaches a longer red edge (the wall) one way and a finished edge the other, through other short red edges. Example: the 1 1/8" steps at both ends of the *Job M* kitchen bar; up to checker 0.15 each got a "wall line covers only 33%" warning. On four more drawings, *Job N*, *Job O* kitchen, *Job E* and one more kitchen, steps of 1/4"–1 7/16" with no wall line drop out of the "gap cannot be confirmed" list; the question stays for the walls themselves.
 
 **Hints the agent adds when there is no wall line:**
 
@@ -422,7 +455,9 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 - **Where two red edges meet: never a radius** (the shop, 2026-12-07: "there should be never a radius when 2 red lines meet. It is unfinished, maybe wall or panel to which counter adhere to.").
   - Outside or inside, at any angle: the agent lists the corner with its angle ("wall") and does not warn.
   - Before this, a red inside corner was flagged: a 1/4" step in the wall on *Job N*, two on *Job O*, and five on the earlier templates.
-  - This is about walls and panels, on the outline. The square corners of a red cut-out (a cooktop) are still flagged until Q2 is answered (the shop, 2026-12-09).
+- **Red cut-outs: never a radius either** (the shop, 2026-12-09: "cook top cut out is always red lines (unpolished) so there should be never any radiuses").
+  - The corners of a red cut-out, cooktop or drop-in sink, are listed ("red cut-out") and never flagged.
+  - Up to checker 0.15 every cooktop got four warnings: *Job E*, *Job M* kitchen, the 78 5/16" island and two more kitchens.
 - **Backsplash strips.** The templater does not template splashes, only draws plain rectangles. The agent does not check or mention their corners.
 - **An appliance edge (shop rule, 2026-11-30).** The yellow line is an appliance edge: a range or other appliance stands against it, so no radius is needed there. An outside corner where green meets yellow, or yellow meets yellow, is listed with its angle ("appliance edge") and not flagged. Inside corners and cut-out corners are not affected.
 
@@ -436,7 +471,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 **Warning:**
 
 - A square outside corner between two green edges on a top. (Green meeting yellow is an appliance edge, above.)
-- Any square inside corner on a top, unless both its edges are red: the inside of an L, a corner of a cutout.
+- Any square inside corner on a top, unless both its edges are red: the inside of an L, a corner of a green (polished) cut-out.
 
 **Not flagged, the agent's own reading (to be confirmed by the shop):**
 
@@ -445,6 +480,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 **Asked, the agent's own reading of the shop's "never a radius" (not seen on a real template yet):**
 
 - A radius drawn where two red edges meet: CHECK. The corner sits against a wall or panel, so it should be sharp.
+- A cooktop cut-out drawn with rounded corners (1/32" or more): CHECK, "cooktop cut-out drawn with rounded corners: should be square", because the shop says a cooktop cut-out never has a radius. Drop-in sink cut-outs are left alone: the makers' templates often have round corners (1"–1 1/2").
 
 **Limit:** the agent cannot tell a wall from a panel, because both are red. Where a front corner stays visible beside a panel, the templater wraps the polish round a radius (Job C, left end). If he drew such a corner square, green meeting red, the agent would not flag it.
 
@@ -482,6 +518,12 @@ Otherwise it says nothing. A range at the end of a run has only one yellow edge.
 - measured square to the edges, to the nearest 1/16", with the decimals
 - if the three differ by 1/8" or more, a CHECK (the agent's own reading): the opening is wider at one end
 
+**Standard widths** (2026-12-09, from the makers' instructions; see "Standard sizes"):
+- The agent names the standard range width the opening is for: the nearest of 24", 30", 36", 48" and 60" to the narrowest of the three. Example: "Range opening: 30" at the back, 30" in the middle, 30" at the front (a 30" range)". It is in the finding, the JSON (`range_width`), the post and the markup label.
+- A range needs its full nominal width: a 30" range is about 29 7/8" wide and needs a 30" opening.
+- When the narrowest of the three is 1/16" or more under that width: WARNING, "range opening 29 13/16": narrower than a 30" range needs" (the agent's own reading).
+- So far every opening is exactly 30" or 48"; the *Job K* test copy is 30 3/16". No warnings.
+
 **Reference cases:**
 
 | Job | Between | Back | Middle | Front |
@@ -496,13 +538,13 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 - **One markup picture per drawing**, high resolution (3900 × 2250), sent as a file so the chat does not shrink it: the template in its colours, every critical, warning and check numbered F1, F2 … as in the post, the overhang on every polished edge, every island side, the sink cabinet width and depth, polish where the wall ends, and stretches drawn black.
 - **One close-up picture per email, only for a real problem** to see up close: a corner with no radius where one is needed, a stretch drawn black, or a sink that does not fit or barely fits between its cabinet panels. Up to six panels.
 - **Sink fit (R3f):** on the markup, at the sink, the free space to each panel, and in red any part of the sink past a panel line.
-- **Setbacks (R3s):** two small arrows at each cut-out, to the front edge and to the wall, with the distance. A red cut-out is labelled "cooktop", and a seam "seam".
-- **Range opening (R7):** on the picture, three arrows across the opening with their lengths. In the post, one line, e.g. "Range opening: 30" at the back, 30" in the middle, 30" at the front".
+- **Setbacks (R3s):** two small arrows at each cut-out, to the front edge and to the wall, with the distance. A red cut-out is labelled "cooktop" or, under 21", "drop-in sink cut-out", and a seam "seam".
+- **Range opening (R7):** on the picture, three arrows across the opening with their lengths. In the post, one line, e.g. "Range opening: 30" at the back, 30" in the middle, 30" at the front (a 30" range)".
 - **Installation gap (R4):** on the picture, the gap written along each red edge that has a wall line. In the post, one line, e.g. "Installation gap: 1/8" on the 55 3/16" top (left and bottom edges)".
 - **Splash heights (the shop, 2026-12-07):** "I want agent to reflect splash heigh always in the drawings he sends." Every splash shows its height written on the splash itself, not only in its label ("45" x 6" splash"). The post has one line, e.g. "Splashes: 55 3/16" × 6", 45" × 6", 22 1/4" × 6"", or "Splashes: none in the drawing".
 - **Overhang over 8" (R1b):** a dimension on the picture from the cabinet line to the edge, and one line in the post.
 - **No pictures of corners that are fine**: with a radius, between walls, or at an appliance edge.
-- The text post carries the same F numbers, the notes written on the drawing (word for word), the island overhang, the sink cabinet size with the sink's outer size and the spare (e.g. "sink 29 7/8" (1/8" spare)"), the line for the installers when the sink barely fits, each seam, the setbacks (one line per cut-out), the polish where the wall ends, any overhang over 8", the range opening, the installation gap and the splashes. Those lines stay when the post is cut to length.
+- The text post carries the same F numbers, the notes written on the drawing (word for word), the island overhang, the sink cabinet size with the sink's outer size and the spare (e.g. "sink 29 7/8" (1/8" spare)", or "sink 30" (cut-out + 1/8" reveal + 3/4" lip each side; 1 17/32" spare)"; a drop-in sink as "drop-in sink, cut-out 19 3/4" × 18 1/2""), the line for the installers when the sink barely fits, each seam, the setbacks (one line per cut-out), the polish where the wall ends, any overhang over 8", the range opening, the installation gap and the splashes. Those lines stay when the post is cut to length.
 
 ## Replay of the 10 newest templates (2026-11-29)
 
@@ -529,7 +571,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 
 **Where the agent is wrong or does not know yet:**
 - **Square corner where a polished front meets a yellow end** (beside a range): 9 such corners in 4 jobs. Probably normal.
-- **Square corners on cut-outs:** cooktop cut-outs, red cut-outs inside a sink box (drop-in sinks?), and one 30" × 17" undermount sink. 6 cut-outs in 5 jobs. (2026-12-04, the shop: a red cut-out is a cooktop "always most of the time".)
+- **Square corners on cut-outs:** cooktop cut-outs, red cut-outs inside a sink box (drop-in sinks?), and one 30" × 17" undermount sink. 6 cut-outs in 5 jobs. (2026-12-04, the shop: a red cut-out is a cooktop "always most of the time".) Answered 2026-12-09: a red cut-out needs no radius (R6).
 - **Raised bar tops** (Job F, Job D): a ledge with seating overhang on one side. The bar standard of 3/4" does not fit.
 - **Curved bar ends** (Job G bar): the photo shows round end shelves, so no cabinet line at the ends is probably right.
 - **Wall limits:** at the draft limits more than half the tops get a wall warning. Too noisy until the shop sets the limits. Set 2026-12-04 (R2): 6 of 31 tops.
@@ -539,7 +581,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 ## Open questions
 
 1. **Yellow next to green.** Answered 2026-11-30: no radius where green meets yellow; yellow is an appliance edge (R6).
-2. **Cut-out corners.** Should cooktop and drop-in sink cut-outs be drawn with a radius, or does the shop add it?
+2. **Cut-out corners.** Answered 2026-12-09: "cook top cut out is always red lines (unpolished) so there should be never any radiuses" (R6).
 3. **Black pieces in the outline.** What does a black corner or stub on the outline mean: polished or not? Answered 2026-12-07 for black between two green edges: read as green, no question; "We adjust it manually later" (R0).
 4. **Magenta.** What does a magenta edge mean (Job J island)?
 5. **Vanity and bar fronts at 1 1/2".** Four jobs in the replay. Mistake, or a second standard?
@@ -551,9 +593,9 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 11. **Islands.** Answered in part (2026-11-30): the agent reports each island side and does not judge it. Correction: the island once listed here as 1 1/2" all round has 1 1/2" on two sides and 12" seating overhangs on the other two. Open: is there an island standard (non-seating sides 1 1/2"? 1"?) and a support limit?
 12. **Wall limits.** Answered 2026-12-04: the shop asked for the limits to be set so there are fewer warnings; see R2.
 13. **Sink setback.** Is 3 1/2" from the finished front edge the standard, and should the agent say the sink must move when the front edge is corrected? Partly answered 2026-12-04: the agent reports the front and back setback of every cut-out (R3s). There is no standard to check yet.
-14. **Green edges with no cabinet behind them** (knee space, like the Job H vanity): how should the agent recognise them?
+14. **Green edges with no cabinet behind them** (knee space, like the Job H vanity): how should the agent recognise them? Partly answered 2026-12-09: the end of an overhang, like the *Job M* kitchen bar's, is fine, and overhangs up to 8" are fine (R1).
 15. **Island support.** Answered 2026-11-30: no reminder. Brackets or steel are decided on every job, from the stone and the overhang length.
 16. **"Barely fits" (R3f).** Partly answered 2026-12-07: less than 3/4" between the sink's outer edge and a side panel is a warning, so the installers know the room for the anchors. Open: is less than 1/2" the right point to tell them to put the sink in the cabinet first, and is a cutout within 1 1/2" of a panel worth asking about when the sink's size is not known?
 17. **A red cut-out inside a box** (*Job M* kitchen). Answered 2026-12-04: a red cut-out is a cooktop, "always most of the time", and the box round it is the cooktop's cabinet.
 18. **The empty black box on the *Job M* kitchen's right leg.** Answered 2026-12-04: it is the sink. Empty, so it is an EMG sink, and the shop adds the cut-out.
-19. **The stone's overhang over the sink, when the sink line isn't drawn.** Should the agent count it? On *Job N* it took the cutout as the sink's edge: 7/8" and 29/32" free. With a 1/4" overhang (as on the Job B bar) it would be 5/8" and 21/32": a warning on both sides.
+19. **The stone's overhang over the sink, when the sink line isn't drawn.** Should the agent count it? On *Job N* it took the cutout as the sink's edge: 7/8" and 29/32" free. Answered 2026-12-09: "the green cut out is already cut out for sink - [the templater] templated it. He added minimal overhang alrady so stone is overhaning above sink lip. It is called reveal. No sure how much he added - normally is it 1/8 everywhere." The agent counts a 1/8" reveal when no sink line is drawn (R3, R3f).

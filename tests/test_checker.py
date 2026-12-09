@@ -336,11 +336,24 @@ def test_sink_size_not_known_and_the_cut_out_near_a_panel_is_asked(tmp_path):
     assert not fs, titles(fs)
 
 
-def test_the_lip_stated_in_the_email_gives_the_sink_size(tmp_path):
-    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27, lip=None), "Customer's sink, lip 1 1/4 inch.")
-    assert fit["how"] == "lip in the email" and round(fit["sink"], 3) == 29.5
+def test_the_lip_stated_in_the_email_gives_the_sink_size_with_the_reveal(tmp_path):
+    # no sink line drawn: the cut-out has the usual 1/8" reveal in it, so the rim is the cut-out + 1/8" + the lip a side
+    res, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27, lip=None), "Customer's sink, lip 1 1/4 inch.")
+    assert fit["how"] == "lip in the email" and round(fit["sink"], 3) == 29.75 and fit["reveal"] == 0.125
     assert f.severity == "WARNING" and f.lines[-1] == tc.INSTALLERS_LINE
-    assert "the cut-out 27\" plus 1 1/4\" a side (the 1 1/4\" lip stated in the email)" in f.lines[0]
+    assert ('Sink 29 3/4" side to side (29.750), the cut-out 27" + 1/8" reveal + 1 1/4" lip each side (no sink line drawn: '
+            'the usual 1/8" reveal counted; the lip stated in the email)') in f.lines[0]
+    (cab,) = tc.sink_cabinets(res["survey"])
+    assert cab["short"].endswith('sink 29 3/4" (cut-out + 1/8" reveal + 1 1/4" lip each side; 1/4" spare)')
+    (r3,) = [x for x in res["findings"] if x.title.startswith("customer's sink")]
+    assert r3.title == 'customer\'s sink: lip size found; reveal not drawn: counted as the usual 1/8"'
+
+
+def test_a_drawn_sink_line_is_used_instead_of_the_reveal(tmp_path):
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None, sink_line=0.25)
+    res, fit, _ = sink_fit_of(path, "Customer's sink, lip 3/4 inch.")
+    assert fit["how"] == "lip in the email" and fit["reveal"] == 0.0 and round(fit["over"], 3) == 0.25
+    assert round(fit["sink"], 3) == 29.0                                              # 27 + 2 x (1/4" drawn + 3/4" lip)
 
 
 def test_a_corner_sink_at_45_degrees_like_the_reference_case(tmp_path):
@@ -528,8 +541,10 @@ def test_range_opening_at_three_points(tmp_path):
     (r,) = res["ranges"]
     assert [round(v, 3) for v in r["values"]] == [30.0, 30.0, 30.0] and r["names"] == ("the back", "the middle", "the front")
     (info,) = [f for f in res["findings"] if f.rule == "R7"]
-    assert info.severity == "INFO" and info.title == 'range opening: 30" at the back, 30" in the middle, 30" at the front'
-    assert tc.to_dict(res)["range_openings"][0]["short"] == '30" at the back, 30" in the middle, 30" at the front'
+    assert info.severity == "INFO" and info.title == 'range opening: 30" at the back, 30" in the middle, 30" at the front (a 30" range)'
+    j = tc.to_dict(res)["range_openings"][0]
+    assert j["short"] == '30" at the back, 30" in the middle, 30" at the front (a 30" range)'
+    assert j["range_width"] == 30 and j["narrow"] is False
 
 
 def test_a_tapered_range_opening_is_asked(tmp_path):
@@ -580,3 +595,96 @@ def test_an_island_side_over_8_inches_is_r1i_only(tmp_path):
     res = tc.run(synthetic.island_offset(str(tmp_path)))
     assert res["bigs"] == [] and not [f for f in res["findings"] if f.rule == "R1b"]
     assert any(s["seating"] for s in res["islands"][0]["sides"])
+
+
+# ---------------------------------------------------------------------------- Task 13 (the shop's answers of 2026-12-09)
+def r6(res, severity):
+    return [f for f in res["findings"] if f.rule == "R6" and f.severity == severity]
+
+
+def test_a_square_cornered_red_cut_out_is_a_cooktop_with_no_corner_warning(tmp_path):
+    res = tc.run(synthetic.cutout(str(tmp_path), "cooktop29"))
+    (lp,) = res["pieces"][0].inner_loops
+    assert lp["kind"] == "cooktop"
+    cut = [c for c in res["corners"] if c["where"] == "cut-out"]
+    assert len(cut) == 4 and {c["verdict"] for c in cut} == {"red cut-out"} and {c["cutout"] for c in cut} == {"cooktop cut-out"}
+    assert not r6(res, "WARNING") and not r6(res, "CHECK"), titles(res["findings"])
+    (info,) = r6(res, "INFO")
+    assert "4 square on a red cut-out" in info.title
+    assert "Cooktop cut-out: 4 square corners. A red (unpolished) cut-out has no radius: none needed." in info.lines
+
+
+def test_a_cooktop_drawn_with_rounded_corners_is_asked(tmp_path):
+    res = tc.run(synthetic.cutout(str(tmp_path), "cooktop_round"))
+    assert res["pieces"][0].inner_loops[0]["kind"] == "cooktop" and res["cooktops"]
+    (chk,) = r6(res, "CHECK")
+    assert chk.title == "cooktop cut-out drawn with rounded corners: should be square"
+    assert chk.lines[0].startswith('Cooktop cut-out 30" × 21": 4 corners drawn with a 1/2" radius.')
+    assert not r6(res, "WARNING")
+
+
+def test_a_small_red_cut_out_in_a_box_is_a_drop_in_sink(tmp_path):
+    res = tc.run(synthetic.cutout(str(tmp_path), "dropin"), "lip not given")
+    (lp,) = res["pieces"][0].inner_loops
+    assert lp["kind"] == "drop-in" and res["cooktops"] == []
+    (cab,) = tc.sink_cabinets(res["survey"])
+    assert cab["short"] == '30" wide × 21 3/4" deep (72" top, drop-in sink, cut-out 18" × 16")'
+    assert cab["fit"]["how"] == "drop-in" and cab["fit"]["level"] is None
+    r3 = [f for f in res["findings"] if f.rule == "R3"]
+    assert [f.severity for f in r3 if not f.title.startswith("cut-out setbacks")] == ["INFO"], titles(r3)
+    assert 'drop-in sink: red cut-out 18" × 16"' in titles(r3)
+    assert not [f for f in r3 if "lip" in f.title]
+    assert not r6(res, "WARNING") and not r6(res, "CHECK")
+    assert {c["cutout"] for c in res["corners"] if c["where"] == "cut-out"} == {"drop-in sink cut-out"}
+    assert tc.setback_post(res["setbacks"][0]) == '72" top, drop-in sink cut-out: front 4", back 5 1/2"'
+
+
+def test_a_drop_in_sink_wider_than_its_cabinet_is_critical_and_nothing_else(tmp_path):
+    res = tc.run(synthetic.cutout(str(tmp_path), "dropin", dropin=(20.0, 16.0), box=19.0))
+    (f,) = [f for f in res["findings"] if f.rule == "R3" and f.severity != "INFO"]
+    assert f.severity == "CRITICAL" and f.title == 'drop-in sink cut-out does not fit between the cabinet panels: 1" too wide'
+    res = tc.run(synthetic.cutout(str(tmp_path), "dropin", dropin=(20.0, 16.0), box=20.5))    # 1/4" a side: fine for a drop-in
+    assert not [f for f in res["findings"] if f.rule == "R3" and f.severity != "INFO"], titles(res["findings"])
+
+
+def test_green_ends_inside_a_seating_overhang_are_not_a_missing_cabinet_line(tmp_path):
+    res = tc.run(synthetic.seating_bar(str(tmp_path)))
+    assert not [f for f in res["findings"] if f.severity == "CRITICAL"], titles(res["findings"])
+    (end,) = [f for f in res["findings"] if f.rule == "R1" and f.title.startswith("end of")]
+    assert end.severity == "INFO" and end.title == 'end of the 7" overhang, no cabinet behind it' and len(end.lines) == 2
+    assert res["fixes"] == []
+    (note,) = [f for f in res["findings"] if f.rule == "R1" and f.severity == "NOTE"]
+    assert note.title == 'bottom edge overhang is 7"'
+
+
+def test_green_ends_with_no_cabinet_line_behind_the_front_stay_critical(tmp_path):
+    res = tc.run(synthetic.seating_bar(str(tmp_path), front_line=False))
+    (crit,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
+    assert crit.title == "overhang not added" and len([l for l in crit.lines if "no black cabinet line" in l]) == 3
+
+
+def test_a_short_red_step_at_a_wall_end_is_not_judged(tmp_path):
+    res = tc.run(synthetic.seating_bar(str(tmp_path), wall_lines=True))
+    steps = [g for g in res["gaps"] if g.get("step")]
+    assert len(steps) == 2 and all(round(g["length"], 3) == 1.25 for g in steps)
+    assert not [f for f in res["findings"] if f.rule == "R4" and f.severity != "INFO"], titles(res["findings"])
+    assert "step at the wall end (under 2\"): not judged" in tc.report(res)
+
+
+@pytest.mark.parametrize("gap,width,narrow", [
+    (29.8125, 30, True),             # 29 13/16": narrower than a 30" range needs
+    (47.9375, 48, True),             # 47 15/16": a 48" range, 1/16" short
+    (30.1875, 30, False),            # 30 3/16": a 30" range, nothing
+])
+def test_range_opening_against_the_standard_range_width(tmp_path, gap, width, narrow):
+    res = tc.run(synthetic.range_pair(str(tmp_path), gap=gap))
+    (r,) = res["ranges"]
+    assert r["width"] == width and r["narrow"] is narrow
+    (info,) = [f for f in res["findings"] if f.rule == "R7" and f.severity == "INFO"]
+    assert info.title.endswith(f'(a {width}" range)')
+    warn = [f for f in res["findings"] if f.rule == "R7" and f.severity == "WARNING"]
+    if narrow:
+        (w,) = warn
+        assert w.title == f'range opening {tc.inch(gap)}: narrower than a {width}" range needs'
+    else:
+        assert not warn

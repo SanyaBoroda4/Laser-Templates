@@ -215,7 +215,7 @@ def test_splashes_range_gap_and_big_overhang_lines_in_the_post(client, tmp_path)
     lines = msg.splitlines()
     assert lines.count("<b>Splashes:</b> none in the drawing") == 3
     assert '<b>Splashes:</b> 60" × 4"' in lines
-    assert '<b>Range opening:</b> 30" at the back, 30" in the middle, 30" at the front' in lines
+    assert '<b>Range opening:</b> 30" at the back, 30" in the middle, 30" at the front (a 30" range)' in lines
     assert '<b>Installation gap:</b> 1/8" on the 60" top (back)' in lines
     assert '<b>Overhang over 8":</b> 12" on the 60" top (front)' in lines
     assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}
@@ -466,3 +466,15 @@ def test_json_matches_the_text_report(tmp_path, make):
 
 def test_version_is_in_the_docstring():
     assert f"(v{tc.VERSION}, beta)" in tc.__doc__
+
+
+def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):
+    a = synthetic.cutout(str(tmp_path), "dropin", name="demo - bar drop-in")
+    b = synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None, name="demo - kitchen reveal")
+    body = post(client, upload(a, b), email_text="Customer's sink, lip 3/4 inch.").json()
+    lines = body["telegram_html"].splitlines()
+    assert '<b>Sink cabinet:</b> 30" wide × 21 3/4" deep (72" top, drop-in sink, cut-out 18" × 16")' in lines
+    assert ('<b>Sink cabinet:</b> 34" wide × 21 3/4" deep (72" top, customer\'s sink), sink 28 3/4" '
+            '(cut-out + 1/8" reveal + 3/4" lip each side; 5 1/4" spare)') in lines
+    fits = [c["fit"] for f in body["files"] for c in f["sink_cabinets"]]
+    assert [(x["how"], x["reveal"]) for x in fits] == [("drop-in", 0.0), ("lip in the email", 0.125)]

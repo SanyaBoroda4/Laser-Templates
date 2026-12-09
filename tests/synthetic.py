@@ -216,12 +216,13 @@ def open_outline(folder, name="demo - vanity open"):
     return _save(d, folder, name)
 
 
-def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=False, name="demo - kitchen sink"):
+def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=False, sink_line=None, name="demo - kitchen sink"):
     """A 72" x 25 1/2" kitchen run with a blue sink cabinet box `box` wide (between the side panels), 2 1/4" to 24" from
     the front, and a green cut-out `cut` wide x 16" deep with 1/2" radius corners, its centre `shift` to the right of
     the box's centre. lip: a closed black outline that far outside the cut-out (the sink's outer edge), or None.
     angle: the whole drawing turned this many degrees (a corner sink is set at 45). note: a two-line note on the drawing
-    and a dimension label."""
+    and a dimension label. sink_line: the sink edge drawn as black lines that far outside the cut-out's sides (the
+    stone's overhang over the sink), or None."""
     d, m = _doc()
     d.layers.add("Dimensions", color=1)
     c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
@@ -255,6 +256,11 @@ def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=Fal
     line((cl, ct - k), (cl, cb + k), G); arc((cl + k, cb + k), k, 180, 270, G)
     if lip is not None:
         o = [(cl - lip, cb - lip), (cr + lip, cb - lip), (cr + lip, ct + lip), (cl - lip, ct + lip)]
+        for a, b in zip(o, o[1:] + o[:1]):
+            line(a, b, K)
+    if sink_line is not None:
+        e = sink_line
+        o = [(cl - e, cb - e), (cr + e, cb - e), (cr + e, ct + e), (cl - e, ct + e)]
         for a, b in zip(o, o[1:] + o[:1]):
             line(a, b, K)
     if note:
@@ -350,7 +356,7 @@ def stepped_front(folder, name="demo - kitchen stepped"):
     return _save(d, folder, name)
 
 
-def cutout(folder, shape="square", name="demo - kitchen cut-out"):
+def cutout(folder, shape="square", dropin=(18.0, 16.0), box=30.0, name="demo - kitchen cut-out"):
     """A 72" x 25 1/2" kitchen run (walls at the back and on the left, polished front and right end, cabinet lines
     1 1/2" and 1" in) with one cut-out, for the setbacks (R3s):
     square:  a green 30" x 16" sink cut-out with square corners, 4" from the front and 5 1/2" from the wall
@@ -358,7 +364,11 @@ def cutout(folder, shape="square", name="demo - kitchen cut-out"):
     radius:  a green 13" x 15" cut-out with 3" radius corners, 4 1/2" from the front, 6" from the wall
     turned:  a green 13" wide x 17" deep cut-out (long side front to back), 4" from the front, 4 1/2" from the wall
     box:     an empty blue sink cabinet box 30" wide, 2 1/4" to 24" from the front (EMG sink): 1 1/2" from the wall
-    cooktop: a red 30" x 21" cut-out inside a black box 33" x 23": the cooktop's cabinet"""
+    cooktop: a red 30" x 21" cut-out inside a black box 33" x 23": the cooktop's cabinet
+    cooktop29: a red 29" x 20" cut-out with square corners, no box round it
+    cooktop_round: cooktop's red 30" x 21" cut-out drawn with 1/2" radius corners, in the same black box
+    dropin:  a red cut-out `dropin` (wide, deep; 18" x 16" unless given) centred in a blue sink cabinet box `box` wide,
+             2 1/4" to 24" from the front: a drop-in sink"""
     d, m = _doc()
     L, D, r = 72.0, 25.5, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)
@@ -383,6 +393,38 @@ def cutout(folder, shape="square", name="demo - kitchen cut-out"):
     elif shape == "cooktop":
         _box(m, 18.0, 1.75, 51.0, 24.75, K)
         _box(m, 19.5, 2.5, 49.5, 23.5, R)
+    elif shape == "cooktop29":
+        _box(m, 20.0, 3.0, 49.0, 23.0, R)
+    elif shape == "cooktop_round":
+        _box(m, 18.0, 1.75, 51.0, 24.75, K)
+        _rounded(m, 19.5, 2.5, 49.5, 23.5, 0.5, R)
+    elif shape == "dropin":
+        x0, (w, dd) = 20.0, dropin
+        _box(m, x0, 2.25, x0 + box, 24.0, dict(layer="External", color=5))
+        cx = x0 + box / 2
+        _box(m, cx - w / 2, 4.0, cx + w / 2, 4.0 + dd, R)
+    return _save(d, folder, name)
+
+
+def seating_bar(folder, front_line=True, wall_lines=False, name="demo - kitchen bar"):
+    """A 62 1/2" kitchen bar in an alcove: walls on the left, at the back and on the right (red), a green front with a
+    7" seating overhang (cabinet line 7" in, between the walls), and the overhang carried 1 1/4" past each wall: a green
+    6" end, then a red 1 1/4" step back to the wall. front_line=False: no cabinet line behind the front.
+    wall_lines: the walls as measured, black, 1/16" outside them, turning onto part of each step."""
+    d, m = _doc()
+    s, W, D, e = 1.25, 60.0, 20.0, 6.0
+    L = W + 2 * s
+    pts = [((0, 0), (L, 0), G), ((L, 0), (L, e), G), ((L, e), (L - s, e), R), ((L - s, e), (L - s, D), R),
+           ((L - s, D), (s, D), R), ((s, D), (s, e), R), ((s, e), (0, e), R), ((0, e), (0, 0), G)]
+    for a, b, c in pts:
+        m.add_line(a, b, dxfattribs=c)
+    if front_line:
+        m.add_line((s, 7.0), (L - s, 7.0), dxfattribs=K)
+    if wall_lines:
+        g = 0.0625
+        path = [(s - 0.5, e + g), (s - g, e + g), (s - g, D + g), (L - s + g, D + g), (L - s + g, e + g), (L - s + 0.5, e + g)]
+        for a, b in zip(path, path[1:]):
+            m.add_line(a, b, dxfattribs=K)
     return _save(d, folder, name)
 
 
