@@ -11,7 +11,7 @@ Built for EMG (Eugene's Marble & Granite), Charleston, SC. **Status: beta.** The
 ```mermaid
 flowchart LR
     A[New email from the templater<br/>DXF, PDF, photos] --> B[n8n<br/>trigger, files]
-    B --> C[Measure<br/>Python, rules R0–R6]
+    B --> C[Measure<br/>Python, rules R0–R7]
     C --> D[Judge<br/>Claude reads email + photos]
     D --> E[Assemble<br/>code checks every number]
     E --> F[Telegram group<br/>report + drawings]
@@ -27,15 +27,16 @@ Claude then reads what code can't: the templater's notes, the job photos, and th
 
 | Rule | What it checks |
 |---|---|
-| R0 Drawing | Every piece outline closes. Pieces with no finish colour, and colours outside the legend, are asked about. A straight red line across a top is a seam: left out of the outline and listed (asked about when it stops short of the edge); a loose stub under 1/2" is left out and noted. |
-| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard: 3/4" vanities and bars, 1 1/2" kitchen fronts, at most 1" on a kitchen's exposed end. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled. |
-| R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". Not checked on fireplace jobs. |
-| R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels; a sink that does not fit, runs past a panel line, or has under 1/2" on a side is reported, with how far to move the cut-out and, when it is tight, a line for the installers: put the sink in the cabinet before the countertop goes on. A red cut-out is a cooktop, and a box round it is the cooktop's cabinet, not a sink cabinet. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall, for information. |
-| R4 Installation gap | The cut line sits 1/16" inside the measured wall. |
+| R0 Drawing | Every piece outline closes. Pieces with no finish colour, and colours outside the legend, are asked about; a black piece between two green edges is read as green. A straight red line across a top is a seam: left out of the outline and listed (asked about when it stops short of the edge); a loose stub under 1/2" is left out and noted. |
+| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard: 3/4" vanities and bars, 1 1/2" kitchen fronts, at most 1" on a kitchen's exposed end. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled. Any other overhang over 8" is shown as a dimension on the picture and in the post (R1b). |
+| R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle (a top that narrows on purpose) is measured against its own straight line only. Not checked on fireplace jobs. |
+| R3 Sinks | Whose sink (empty cabinet box, library cut-out, or templated on site), whether the lip size is given, cabinet width, overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels; a sink that does not fit, runs past a panel line, or has under 3/4" on a side (the room for the anchors) is reported, with how far to move the cut-out and, under 1/2", a line for the installers: put the sink in the cabinet before the countertop goes on. A red cut-out is a cooktop, and a box round it is the cooktop's cabinet, not a sink cabinet. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall, for information. |
+| R4 Installation gap | The cut line sits 1/16" or 1/8" inside the measured wall: both are fine, and the gap is written along the edge and in the post. Any other gap is a warning. |
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it, every time and in the chat post; a black stretch in that place is asked about. |
-| R6 Corners | No square corner, outside or inside, except where two walls meet. |
+| R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet: there is never a radius, and one drawn there is asked about. |
+| R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front; asked about when they differ by 1/8" or more. |
 
-Notes the templater writes on the drawing (anything that is not a dimension, a piece label or a lip note) are copied word for word into the report and the post.
+Notes the templater writes on the drawing (anything that is not a dimension, a piece label or a lip note) are copied word for word into the report and the post. Every splash's height is written on the picture and listed in the post.
 
 The full rulebook, with the reasoning behind each rule and the open questions, is in [docs/RULEBOOK.md](docs/RULEBOOK.md). The service design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -74,7 +75,7 @@ The answer holds the findings per drawing, a short Telegram message, the full te
 ## Repository layout
 
 ```
-checker/template_check.py     the checker: reads the DXF, runs R0–R6, prints the report
+checker/template_check.py     the checker: reads the DXF, runs R0–R7, prints the report
 checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems
 checker/evidence_corners.py   the older corner-check picture (the image above; the service no longer sends it)
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back

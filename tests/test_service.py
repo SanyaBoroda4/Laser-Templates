@@ -208,6 +208,25 @@ def test_seam_and_setback_lines_in_the_post(client, tmp_path):
     assert len(msg) <= 3500 and msg.count("<b>Seam:</b>") == 3 and msg.count("• 96\" top, cooktop cut-out") == 3   # kept when cut
 
 
+def test_splashes_range_gap_and_big_overhang_lines_in_the_post(client, tmp_path):
+    body = post(client, upload(synthetic.kitchen_splash(str(tmp_path)), synthetic.range_pair(str(tmp_path)),
+                               synthetic.wall_gap(str(tmp_path), 0.125), synthetic.kitchen_run(str(tmp_path), front=12.0, name="demo - kitchen big"))).json()
+    msg = body["telegram_html"]
+    lines = msg.splitlines()
+    assert lines.count("<b>Splashes:</b> none in the drawing") == 3
+    assert '<b>Splashes:</b> 60" × 4"' in lines
+    assert '<b>Range opening:</b> 30" at the back, 30" in the middle, 30" at the front' in lines
+    assert '<b>Installation gap:</b> 1/8" on the 60" top (back)' in lines
+    assert '<b>Overhang over 8":</b> 12" on the 60" top (front)' in lines
+    assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}
+    many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])
+            for f in body["files"]]
+    cut = svc.telegram_html("s", many)
+    assert len(cut) <= 3500 and "more in the full report" in cut                       # findings are cut, these lines stay
+    for line in ('<b>Splashes:</b> 60" × 4"', "<b>Range opening:</b>", "<b>Installation gap:</b>", "<b>Overhang over 8\":</b>"):
+        assert line in cut
+
+
 def test_other_file_types_are_ignored(client, tmp_path):
     path = synthetic.vanity(str(tmp_path))
     body = post(client, upload(path, ("setup.exe", b"MZ not a program"), ("plan.pdf", b"%PDF-1.4"))).json()

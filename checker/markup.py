@@ -13,6 +13,9 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
     sink to each side panel, and in red any part of the sink past a panel line (R3f)
   - every cut-out and empty sink box: two small arrows, to the front edge and to the wall, with the setback (R3s);
     a red cut-out is labelled as the cooktop, and a seam drawn across a top as a seam
+  - an overhang over 8" as a large dimension from the cabinet line to the edge (R1b); the range opening as three
+    arrows across it (R7); the installation gap written along each red edge with a wall line (R4); every splash's
+    height written across it
   - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
   - a title line, and on the right the findings list and a key
 
@@ -51,6 +54,8 @@ SINK = "#1f4fd1"
 POL = "#d97a00"                      # polish where the wall ends
 BLK = "#7a00cc"                      # drawn black
 SET = "#00838f"                      # setbacks (R3s): cut-out to the front edge and to the wall
+RNG = "#8a6d00"                      # range opening (R7)
+GAP = "#555555"                      # installation gap (R4), written along the red edge
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
 MAX_PANELS = 6
@@ -302,10 +307,19 @@ def markup_sheet(res, out_png):
         s0 = sm["seg"]
         label(ax, lay, *beside(lay, s0.mid, tc.unit((-(s0.p1[1] - s0.p0[1]), s0.p1[0] - s0.p0[0])), "seam", 12, 6), "seam", EDGE["red"], 12)
 
-    # overhang past the cabinet line on every polished edge; islands in large type with an arrow
+    # overhang past the cabinet line on every polished edge; islands in large type with an arrow; over 8" as a dimension
+    bigs = {id(b["side"]): b for b in res.get("bigs", [])}
     for r in res["rows"]:
         p, sd = r["piece"], r["side"]
         m, n = sd.middle, inward(sd)
+        if id(sd) in bigs:
+            b = bigs[id(sd)]
+            ax.add_patch(FancyArrowPatch(m, (m[0] + n[0] * b["mean"], m[1] + n[1] * b["mean"]), arrowstyle="<|-|>", mutation_scale=22,
+                                         color=OH, lw=2.6, zorder=8, shrinkA=0, shrinkB=0))
+            txt = f"{b['short']} overhang"
+            at = (m[0] + n[0] * b["mean"] / 2, m[1] + n[1] * b["mean"] / 2)
+            label(ax, lay, *beside(lay, at, (sd.direction[0], sd.direction[1]), txt, 17, 8), txt, OH, 17, ec=OH, z=9)
+            continue
         if r["cab"] is None or r["cab_cover"] < 0.5:
             label(ax, lay, *beside(lay, m, n, "no cabinet line", 13, 8), "no cabinet line", SEV["CRITICAL"], 13)
             continue
@@ -327,8 +341,50 @@ def markup_sheet(res, out_png):
         else:
             label(ax, lay, *beside(lay, m, n, txt, 13, 6), txt, OH, 13)
 
-    # stretches drawn black, polish where the wall ends, corners with no radius
+    # the installation gap along each red edge with a wall line (R4), written just outside it
+    for g in res.get("gaps", []):
+        if not g.get("gap") or g["cover"] < 0.9:
+            continue
+        sd = g["side"]
+        txt = f"{tc.inch(g['fine'])} gap" if g.get("fine") else f"{g['gap'][1]:.3f} gap"
+        ang = math.degrees(math.atan2(sd.direction[1], sd.direction[0]))
+        ang = ang - 180 if ang > 90 else ang + 180 if ang <= -90 else ang
+        w, h = lay.size(txt, 11)
+        if abs(ang) > 45:
+            w, h = h, w
+        x, y = lay.place(*beside(lay, sd.middle, sd.normal, txt, 11, 10), w, h)
+        ax.text(x, y, txt, color=GAP if g.get("fine") else SEV["WARNING"], fontsize=11, weight="bold", rotation=ang,
+                ha="center", va="center", zorder=7)
+
+    # range opening (R7): three arrows across it with their lengths
+    for r in res.get("ranges", []):
+        for (q, h), v in zip(r["arrows"], r["values"]):
+            ax.add_patch(FancyArrowPatch(q, h, arrowstyle="<|-|>", mutation_scale=14, color=RNG, lw=2.0, zorder=8, shrinkA=0, shrinkB=0))
+            mid = ((q[0] + h[0]) / 2, (q[1] + h[1]) / 2)
+            label(ax, lay, mid[0], mid[1], tc.inch(v), RNG, 14, ec=RNG, z=9)
+        a = r["arrows"][1]
+        txt = "range opening"
+        label(ax, lay, *beside(lay, ((a[0][0] + a[1][0]) / 2, (a[0][1] + a[1][1]) / 2), r["sides"][0].direction, txt, 13, 40),
+              txt, RNG, 13, box=False)
+
+    # every splash's height, written across it
+    for x in res.get("splashes", []):
+        sp = x["piece"]
+        short = min(sp.sides, key=lambda sd: sd.length)
+        v = inward(short)
+        off = min(0.12 * x["length"], 6.0)
+        q0 = (short.p0[0] + v[0] * off, short.p0[1] + v[1] * off)
+        q1 = (short.p1[0] + v[0] * off, short.p1[1] + v[1] * off)
+        ax.add_patch(FancyArrowPatch(q0, q1, arrowstyle="<|-|>", mutation_scale=9, color=TEXT, lw=1.2, zorder=8, shrinkA=0, shrinkB=0))
+        mid = ((q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2)
+        txt = tc.inch(x["height"])
+        label(ax, lay, *beside(lay, mid, v, txt, 12, 4), txt, TEXT, 12, box=False)
+
+    # stretches drawn black (not those between two green edges, read as green), polish where the wall ends, corners
+    greened = {id(path) for path in data.get("greened", [])}
     for path in data.get("bridged", []):
+        if id(path) in greened:
+            continue
         for s in path:
             x, y = seg_xy(s)
             ax.plot(x, y, color=BLK, lw=10, alpha=0.35, zorder=4, solid_capstyle="round")
@@ -392,8 +448,10 @@ def markup_sheet(res, out_png):
 
 def findings_panel(side, marked):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many."""
-    key = [(OH, "overhang past the cabinet line"), (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
-           (SET, "setback: cut-out to the front edge and to the wall"),
+    key = [(OH, "overhang past the cabinet line (over 8\": large dimension)"),
+           (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
+           (SET, "setback: cut-out to the front edge and to the wall"), (RNG, "range opening, at the back, middle and front"),
+           (GAP, "installation gap, along the red edge"),
            (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
            (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
@@ -405,7 +463,7 @@ def findings_panel(side, marked):
     y = 1.0
     side.text(0, y, "Findings", fontsize=18, weight="bold", va="top", color=TEXT)
     y -= 0.045
-    room = 0.27                                                # keep the key
+    room = 0.33                                                # keep the key
     for k, ((i, f), body) in enumerate(zip(marked, rows)):
         h = (body.count("\n") + 1) * line + 0.5 * fs / (0.86 * H_IN * 72)
         if y - h < room:
@@ -498,7 +556,10 @@ def detail_sheet(entries, out_png):
             w_pt = min((gw - 0.02) * W_IN, (gh - 0.07) * H_IN) * 72    # a square window: the shorter side sets the scale
             draw_sink_fit(ax, Layout(w_pt / (x1 - x0), bounds=(x0, x1, y0, y1)), item["fit"], 14, space=True)
         else:
+            greened = {id(path) for path in res["data"].get("greened", [])}
             for path in res["data"].get("bridged", []):
+                if id(path) in greened:
+                    continue
                 for s in path:
                     x, y = seg_xy(s)
                     ax.plot(x, y, color=BLK, lw=14, alpha=0.35, zorder=4, solid_capstyle="round")

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.14, beta).
+Laser-Templates: countertop template checker (v0.15, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -9,21 +9,29 @@ Rules
       Kitchen: 1 1/2" on a front (more is fine), at most 1" on an exposed side.
       Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
       No area name in the file name: kitchen guessed from a sink cabinet and 24-27" deep wall tops, else asked once.
+      R1b: an overhang over 8" (not an island) is shown on the picture and in the post.
   R2  Uneven wall on unfinished (red) edges: out of square / not straight / bump. Warning at 1/2" out of square,
       a 3/8" straight-cut gap or a 7/32" bump inside 6"; note from 1/8". Not checked on fireplace jobs.
+      A back wall more than 10 deg off its front (a top that narrows on purpose) is measured against its own line only.
   R3  Whose sink: empty sink cabinet box = EMG sink; library cut-out = EMG sink (vanities);
       a cut-out templated on site = customer's sink -> lip size needed. Box width reported every time,
       and how far the stone overhangs the sink whenever the drawing shows it.
       R3f (draft) sink fit: the sink's outer size against the space between the side panels of its cabinet box.
-      Wider: critical. Past a panel line as drawn: warning, with how far to move the cut-out. Under 1/2" free on a side:
-      warning, with the installers' line. Size not known and the cut-out within 1 1/2" of a panel: asked.
-  R4  Installation gap: red (CNC) edge must sit 1/16" inside the black wall line.
+      Wider: critical. Past a panel line as drawn: warning, with how far to move the cut-out. Under 3/4" free on a side:
+      warning, with the room for the anchors; under 1/2" also the installers' line. Size not known and the cut-out
+      within 1 1/2" of a panel: asked.
+      R3s setbacks: every cut-out's distance from the finished front edge and from the wall (information).
+  R4  Installation gap: red (CNC) edge sits 1/16" or 1/8" inside the black wall line (both fine, reported).
   R5  Polish map: where polish runs, where it stops, exact lengths.
       Polish where the wall ends (returns): where a red edge turns green or yellow part-way, how much to polish,
       to 1/16". A black stretch in that place is asked about. A return needs no cabinet line (R1), whatever its length.
   R6  Corners: no square corner, outside or inside. Every corner is listed with its radius.
-      A corner between walls is fine square. Splash strips are plain rectangles and are not checked.
-  R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about.
+      Where two red edges meet there is never a radius: listed as a wall corner, a radius drawn there is asked.
+      Splash strips are plain rectangles and are not checked.
+  R7  Range opening: two yellow edges facing each other 20-60" apart, measured at the back, middle and front.
+  R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about, unless between
+      two green edges (read as green). A red line across a top is a seam; a loose stub under 1/2" is left out.
+  Splashes: every splash's height is listed (picture and post).
   Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
 
 Colour legend (shop standard)
@@ -42,14 +50,14 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.14"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.15"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -89,7 +97,8 @@ BRIDGE_MAX_LEN = 12.0      # in
 MARK_MAX = 3.0             # in, a black line inside a top shorter than this, touching the outline, is a mark, not a cabinet line
 LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular small")   # EMG library, vanities only
 INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
-INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062
+INSTALL_GAPS = (1 / 16, 1 / 8)   # in, either is fine (the shop, 2026-12-07: "Installation gap can be 1/8 or 1/16")
+INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062 and 0.125
 # seams (2026-12-04): a straight red line across a top, from the outline to the outline, is a seam, not an edge
 SEAM_SHORT_MAX = 1.5       # in, a seam may stop this far short of the edge (one stopped 11/16" short of a stepped-out front)
 SEAM_SHORT_CHECK = 1 / 16  # in, a seam that stops short by more than this is asked about
@@ -107,12 +116,15 @@ GAP_WARN = 0.375           # in, a straight cut corner to corner leaves a gap th
 WALL_NOTE = 0.125          # in, below this the wall is not mentioned at all
 BUMP_SPAN = 6.0            # in, a "bump" is in/out movement inside a stretch this long
 BUMP_WARN = 0.21875        # in, bump this big -> warning (7/32": the shop's own example wall stays a warning)
+WALL_PARALLEL_MAX = 10.0   # deg, a back wall further off its front than this meets it at an angle on purpose (a top that
+                           # narrows to a point): measured against its own straight line only (2026-12-07)
 RUN_DEPTH_MAX = 36.0       # in, a front edge shorter than this could itself be the end of a run: front / side not certain
 RETURN_MAX = 2.0           # in, a green stretch shorter than this is a polish return, not an edge of its own
 CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped corner, return) only connects two edges
 CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
 JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
 FLUSH_TOL = 0.15           # in, a splash end this close to a top end is "flush" with it
+SINK_ANCHORS = 0.75        # in, less free than this beside the sink, as shown (1/32"): a warning, the room for the anchors (2026-12-07)
 SINK_TIGHT = 0.5           # in, less than this between the sink's outer edge and a side panel: the sink goes in first (R3f, draft)
 SINK_CUTOUT_NEAR = 1.5     # in, sink's outer size not known and the cut-out this close to a panel: ask for the size (R3f, draft)
 LIP_MIN, LIP_MAX = 0.375, 3.0   # in, a line this far past the sink edge line is the lip (the sink's outer edge), not the overhang
@@ -711,6 +723,30 @@ def find_seams(outline, blacks):
     return outline, loops, bridged, [], []
 
 
+def green_between(loops, bridged):
+    """A black piece that closes an outline between two green edges is read as green: polish, and a black arc there is
+    the corner's radius (the shop, 2026-12-07: "agent can just disregard that green lines are interrupted with black.
+    We adjust it manually later."). Its segments in the closed loops are replaced by green copies; the drawing keeps
+    them black. Returns the bridged paths read as green."""
+    handles = {s.handle for path in bridged for s in path}
+    greened = set()
+    for chain, ok in loops:
+        n = len(chain)
+        if not ok or n < 3:
+            continue
+        for i in range(n):
+            if chain[i].handle not in handles or chain[i - 1].handle in handles:
+                continue                         # not the start of a run of black pieces
+            j = i
+            while chain[j % n].handle in handles and j - i < n:
+                j += 1
+            if chain[i - 1].color == "green" and chain[j % n].color == "green":
+                for k in range(i, j):
+                    chain[k % n] = replace(chain[k % n], color="green")
+                    greened.add(chain[k % n].handle)
+    return [path for path in bridged if all(s.handle in greened for s in path)]
+
+
 def cutout_kind(colors):
     """A loop drawn inside a top: a red one is a cooktop (the shop, 2026-12-04: "red cut out is always most of the time
     cook top"), a green one an undermount sink."""
@@ -727,6 +763,7 @@ def build_pieces(data):
     circles = [s for s in ext if s.color in OUTLINE_COLORS and s.kind == "CIRCLE"]
     outline, loops, data["bridged"], data["seams"], data["stubs"] = find_seams(
         outline, [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")])
+    data["greened"] = green_between(loops, data["bridged"])
     open_chains = [c for c, ok in loops if not ok]
     closed = [(c, chain_polygon(c)) for c, ok in loops if ok]
 
@@ -912,7 +949,7 @@ def parallel_inside(side, lines, max_off=None, max_angle=3.0):
     """Lines roughly parallel to `side`, lying inside the piece. A line counts when at least half of it runs alongside
     the edge, or when it runs alongside at least half of the edge, however long the line is (2026-12-04: where the
     front steps out, one long cabinet line runs behind several shorter front edges).
-    Returns [(mean offset, min, max, (a0,a1) covered stretch along the side, seg)], nearest first."""
+    Returns [(mean offset, min, max, (a0,a1) covered stretch along the side, seg, (offset at a0, offset at a1))], nearest first."""
     u, n_in, L = side.direction, (-side.normal[0], -side.normal[1]), side.chord
     edge = side.line
     out = []
@@ -944,7 +981,8 @@ def parallel_inside(side, lines, max_off=None, max_angle=3.0):
             offs, along = sample(t0, t1, True)   # 41 points along the part of the line beside the edge
         mean = sum(offs) / len(offs)
         if mean > 0.05 and (max_off is None or mean <= max_off):
-            out.append((mean, min(offs), max(offs), (min(along), max(along)), ln))
+            ends = (offs[along.index(min(along))], offs[along.index(max(along))])
+            out.append((mean, min(offs), max(offs), (min(along), max(along)), ln, ends))
     return sorted(out, key=lambda t: t[0])
 
 
@@ -979,6 +1017,7 @@ def measure_overhangs(pieces):
 
 
 SEATING_MIN = 6.0          # in, an island side overhanging this much is a seating side
+BIG_OVERHANG = 8.0         # in, R1b: an overhang over this is shown on the picture and in the post (the shop, 2026-12-07)
 NOT_PARALLEL = 0.125       # in, an island side whose overhang varies more than this: the cabinet line is not parallel
 KITCHEN_DEPTH = (24.0, 27.0)   # in, tops against a wall this deep, with a sink cabinet: a kitchen when the file has no area name
 
@@ -1122,6 +1161,8 @@ def rule_overhang(pieces, rows, job):
                                         at=sd.middle))
             elif oh > std + OVERHANG_TOL:
                 r["verdict"] = "long"
+                if kitchen and oh > BIG_OVERHANG:
+                    continue                       # R1b shows it, on the picture and in the post
                 sev = "NOTE" if kitchen else "WARNING"
                 why = "fine if it is seating space" if kitchen else f"standard for a {job['type']} is {inch(std)}"
                 findings.append(Finding("R1", sev, p.label, f"{sd.name} overhang is {inch(oh)}", [f"{where}: {why}."], at=sd.middle))
@@ -1238,6 +1279,151 @@ def sink_followups(data, pieces, fixes, findings):
 
 
 # ----------------------------------------------------------------------------
+# R1b - overhang over 8" (the shop, 2026-12-07: "Whenever overhang is greater than 8 inches I need agent to reflect it
+# on the drawing."). Information, every green edge but an island's (R1i shows every island side).
+# ----------------------------------------------------------------------------
+def end_names(sd):
+    """Names of an edge's two ends as drawn, (end at p0, end at p1): left/right, or top/bottom for an upright edge."""
+    u = sd.direction
+    if abs(u[0]) >= abs(u[1]):
+        return ("left end", "right end") if u[0] > 0 else ("right end", "left end")
+    return ("bottom end", "top end") if u[1] > 0 else ("top end", "bottom end")
+
+
+def big_overhangs(rows):
+    out = []
+    for r in rows:
+        p, sd, cab = r["piece"], r["side"], r["cab"]
+        if is_island(p) or cab is None or r["cab_cover"] < 0.5 or cab[0] <= BIG_OVERHANG:
+            continue
+        (e0, e1), names = cab[5], end_names(sd)
+        if abs(e0 - e1) > SETBACK_ENDS:
+            (n1, a), (n2, b) = sorted(((names[0], e0), (names[1], e1)), key=lambda t: t[1])
+            text, short = f"{inch(a)} ({n1}, {a:.3f}) to {inch(b)} ({n2}, {b:.3f})", f"{inch(a)}–{inch(b)}"
+        else:
+            dec = f"{cab[1]:.3f}" if f"{cab[1]:.3f}" == f"{cab[2]:.3f}" else f"{cab[1]:.3f}–{cab[2]:.3f}"
+            text, short = f"{inch((cab[1] + cab[2]) / 2)} ({dec})", inch((cab[1] + cab[2]) / 2)
+        out.append(dict(piece=p, side=sd, mean=cab[0], min=cab[1], max=cab[2], ends=(e0, e1), text=text, short=short,
+                        post=f"{short} on the {p.label} ({sd.name})"))
+    return out
+
+
+def rule_big_overhangs(bigs, findings):
+    for b in bigs:
+        sd = b["side"]
+        findings.append(Finding("R1b", "INFO", b["piece"].label, f"overhang over 8\": {b['short']} on the {sd.name}", [
+            f"{side_tag(sd).capitalize()}: the green edge is {b['text']} past the cabinet line, more than 8\". Shown on the picture."],
+            at=sd.middle))
+
+
+def big_json(b):
+    return dict(piece=b["piece"].label, edge=b["side"].name, min=round(b["min"], 3), max=round(b["max"], 3),
+                ends=[round(b["ends"][0], 3), round(b["ends"][1], 3)], text=b["text"], short=b["post"])
+
+
+# ----------------------------------------------------------------------------
+# R7 - range opening (the shop, 2026-12-07: "I always need agent to measure in 3 points distance between the 2 pieces
+# where range goes in."). The tops sit where they go in the Exploded View, so the gap between them is the opening.
+# ----------------------------------------------------------------------------
+RANGE_GAP = (20.0, 60.0)   # in, two yellow edges this far apart, facing each other: a range opening
+RANGE_PARALLEL = 5.0       # deg
+RANGE_TAPER = 0.125        # in, the three measurements differ by this much or more: asked
+
+
+def wall_end(piece, sd):
+    """The end of an edge that runs into a red side (the wall), or None."""
+    k, sides = next(i for i, x in enumerate(piece.sides) if x is sd), piece.sides
+    prev, nxt = sides[k - 1], sides[(k + 1) % len(sides)]
+    if prev.color == "red" and nxt.color != "red":
+        return sd.p0
+    if nxt.color == "red" and prev.color != "red":
+        return sd.p1
+    return None
+
+
+def range_openings(pieces):
+    tops = [p for p in pieces if p.kind == "top"]
+    yel = [(p, sd) for p in tops for sd in p.sides if sd.color == "yellow" and sd.chord >= RETURN_MAX]
+    out = []
+    for i, (pa, a) in enumerate(yel):
+        for pb, b in yel[i + 1:]:
+            if pb is pa:
+                continue
+            t = angle_between(a.direction, b.direction)
+            if min(t, 180 - t) > RANGE_PARALLEL:
+                continue
+            ma, mb = a.middle, b.middle
+            if dot(a.normal, sub(mb, ma)) <= 0 or dot(b.normal, sub(ma, mb)) <= 0:
+                continue                         # not facing each other
+            u = a.direction
+            ra, rb = sorted((dot(a.p0, u), dot(a.p1, u))), sorted((dot(b.p0, u), dot(b.p1, u)))
+            lo, hi = max(ra[0], rb[0]), min(ra[1], rb[1])
+            if hi - lo < 0.5 * min(a.chord, b.chord):
+                continue                         # they do not overlap along most of their length
+            gap = abs(dot(sub(mb, ma), a.normal))
+            if not RANGE_GAP[0] <= gap <= RANGE_GAP[1]:
+                continue
+            back = wall_end(pa, a) or wall_end(pb, b)
+            inset = min(1.0, (hi - lo) / 4)
+            ss = [lo + inset, (lo + hi) / 2, hi - inset]
+            names = ("one end", "the middle", "the other end")
+            if back is not None:
+                if abs(dot(back, u) - hi) < abs(dot(back, u) - lo):
+                    ss = ss[::-1]
+                names = ("the back", "the middle", "the front")
+            bl = b.line
+            got = []
+            for s in ss:
+                p0 = (a.p0[0] + u[0] * (s - dot(a.p0, u)), a.p0[1] + u[1] * (s - dot(a.p0, u)))
+                ray = LineString([p0, (p0[0] + a.normal[0] * 2 * RANGE_GAP[1], p0[1] + a.normal[1] * 2 * RANGE_GAP[1])])
+                hits = geom_points(ray.intersection(bl)) if ray.intersects(bl) else []
+                if not hits:
+                    break
+                q = min(hits, key=lambda h: dist(h, p0))
+                got.append((dist(p0, q), p0, q))
+            if len(got) == 3:
+                vals = [g[0] for g in got]
+                out.append(dict(a=pa, b=pb, sides=(a, b), values=vals, names=names, arrows=[(g[1], g[2]) for g in got],
+                                taper=max(vals) - min(vals)))
+    return out
+
+
+def range_text(r, decimals=True):
+    """'30" (30.000) at the back, 30" (30.000) in the middle, 30" (30.000) at the front'."""
+    word = {"the back": "at the back", "the middle": "in the middle", "the front": "at the front",
+            "one end": "at one end", "the other end": "at the other end"}
+    return ", ".join(f"{inch(v)}" + (f" ({v:.3f})" if decimals else "") + f" {word[n]}" for v, n in zip(r["values"], r["names"]))
+
+
+def rule_ranges(ranges, findings):
+    for r in ranges:
+        (a, b), pa, pb = r["sides"], r["a"], r["b"]
+        where = f"{pa.label} and {pb.label}"
+        mid = ((r["arrows"][1][0][0] + r["arrows"][1][1][0]) / 2, (r["arrows"][1][0][1] + r["arrows"][1][1][1]) / 2)
+        findings.append(Finding("R7", "INFO", where, f"range opening: {range_text(r, False)}", [
+            f"Between the {pa.label} ({a.name}, yellow) and the {pb.label} ({b.name}, yellow): {range_text(r)}. Measured square to the "
+            "edges, about 1\" in from each end. The tops sit where they go in the drawing, so this is the opening as templated."], at=mid))
+        if r["taper"] >= RANGE_TAPER - 1e-9:
+            findings.append(Finding("R7", "CHECK", where, f"range opening is {inch(min(r['values']))} at one end and {inch(max(r['values']))} at the other", [
+                f"The opening between the {pa.label} and the {pb.label} differs by {inch(r['taper'], 32)} ({r['taper']:.3f}): {range_text(r)}. "
+                f"Is that right for the range? Ask {TEMPLATER}."], at=mid))
+
+
+def range_json(r):
+    return dict(between=[r["a"].label, r["b"].label], values=[round(v, 3) for v in r["values"]],
+                where=[n.removeprefix("the ") for n in r["names"]], short=range_text(r, False))
+
+
+def splash_list(pieces):
+    """Every splash, length × height (the shop, 2026-12-07: "I want agent to reflect splash heigh always")."""
+    out = []
+    for p in (x for x in pieces if x.kind == "splash"):
+        ls = sorted(sd.length for sd in p.sides)
+        out.append(dict(piece=p, length=ls[-1], height=ls[0], short=f"{inch(ls[-1])} × {inch(ls[0])}"))
+    return out
+
+
+# ----------------------------------------------------------------------------
 # R2 - uneven wall on red edges
 # ----------------------------------------------------------------------------
 def resample(path, step=0.1):
@@ -1319,6 +1505,11 @@ def measure_walls(pieces):
             if dot(perp, inward) < 0:
                 perp = (-perp[0], -perp[1])
             E = [dot(sub(q, ref), perp) for q in pts]                     # + = into the top, vs square line
+            turn = angle_between(sd.direction, front.direction)
+            angle = min(turn, 180.0 - turn)
+            angled = not is_end and angle > WALL_PARALLEL_MAX
+            if angled:       # not meant to run parallel to the front: bumps against its own straight line, nothing square
+                E = list(D)
             L = S[-1]
             # straight cut: the stone rests on the high spots of the wall
             hull = upper_hull(list(zip(S, D)))
@@ -1347,7 +1538,7 @@ def measure_walls(pieces):
                     break
             tight = (abs(E[b] - E[a]), a, b)
             rows.append(dict(piece=p, side=sd, length=L, is_end=is_end, front=front, ref=ref, far=far, S=S, D=D, E=E, pts=pts,
-                             square=E[-1], gap=gaps[gi], gap_at=S[gi], rests=(s1, s2),
+                             square=0.0 if angled else E[-1], angled=angle if angled else None, gap=gaps[gi], gap_at=S[gi], rests=(s1, s2),
                              bump=best[0], bump_tight=tight[0], bump_from=S[tight[1]], bump_to=S[tight[2]],
                              bump_dir="in" if E[tight[2]] > E[tight[1]] else "out",
                              ref_name=names[0], far_name=names[1], origin=names[2]))
@@ -1382,6 +1573,8 @@ def rule_walls(pieces, walls, findings):
             w["severity"] = sev
             sd = w["side"]
             lines = []
+            if w.get("angled"):
+                lines.append(f"Meets the front at an angle ({w['angled']:.0f} deg), so it is measured against its own straight line only.")
             if sq >= 1 / 32 and w["is_end"]:
                 lines.append(f"Out of square: the back corner is {inch(sq, 32)} ({sq:.2f}) further {'in' if w['square'] > 0 else 'out'} than the front corner.")
             elif sq >= 1 / 32:
@@ -1694,6 +1887,8 @@ def fit_level(fit):
         return "WARNING", fit["spare"] / 2 < SINK_TIGHT
     if min(fit["left"], fit["right"]) < SINK_TIGHT:
         return "WARNING", True
+    if round32(min(fit["left"], fit["right"])) < SINK_ANCHORS:     # little room for the anchors (the shop, 2026-12-07)
+        return "WARNING", False
     return None, False
 
 
@@ -1759,9 +1954,15 @@ def rule_sink_fit(rows, findings):
             title = f"sink runs {inch(over, 32)} past the {side} panel line: the cut-out must move {inch(abs(f['move']), 32)} {way} to centre it"
             lines.append(f"To centre the sink between the panels, the cut-out moves {inch(abs(f['move']), 32)} ({abs(f['move']):.3f}) "
                          f"to the {way}. Ask {TEMPLATER} where the sink goes.")
-        else:
+        elif min(f["left"], f["right"]) < SINK_TIGHT:
             side = "left" if f["left"] <= f["right"] else "right"
             title = f"sink barely fits between the cabinet panels: {inch(max(min(f['left'], f['right']), 0), 32)} free on the {side}"
+        else:
+            side = "left" if f["left"] <= f["right"] else "right"
+            title = (f"under {inch(SINK_ANCHORS)} beside the sink for the anchors: {inch(min(f['left'], f['right']), 32)} free on the {side}")
+        if f["level"] == "WARNING" and min(f["left"], f["right"]) >= -1 / 64:
+            lines.append(f"Installers: room for the sink anchors {inch(f['left'], 32)} on the left and {inch(f['right'], 32)} on the right "
+                         f"(under {inch(SINK_ANCHORS)} on a side is a warning).")
         if f["installers"]:
             lines.append(INSTALLERS_LINE)
         findings.append(Finding("R3", f["level"], p.label, title, lines, at=f["at"]))
@@ -2234,7 +2435,7 @@ def measure_gaps(pieces):
             cover = len(near) / len(pts) if pts and ds else 0.0
             if cover < 0.05:
                 near, cover = [], 0.0
-            ok = sum(1 for d in near if abs(d - INSTALL_GAP) <= INSTALL_GAP_TOL) / len(near) if near else 0.0
+            ok = sum(1 for d in near if any(abs(d - g) <= INSTALL_GAP_TOL for g in INSTALL_GAPS)) / len(near) if near else 0.0
             row = dict(piece=p, side=sd, length=sd.chord, cover=cover, ok_share=ok,
                        gap=(near[0], near[len(near) // 2], near[-1]) if near else None, splash=None, marks=[])
             # the splash that stands on this edge, if it runs the whole edge: how long is it compared with the edge?
@@ -2254,22 +2455,55 @@ def measure_gaps(pieces):
     return rows
 
 
+def fine_gap(mid):
+    """1/16 or 1/8 when the gap is one of them (within INSTALL_GAP_TOL), else None."""
+    return next((g for g in INSTALL_GAPS if abs(mid - g) <= INSTALL_GAP_TOL), None)
+
+
+def join_names(names):
+    """['left edge', 'bottom edge'] -> 'left and bottom edges'; ['bottom edge', 'bottom edge'] -> 'bottom edges';
+    ['back', 'left end'] -> 'back and left end'."""
+    many = len(names) > 1
+    names = list(dict.fromkeys(names))
+    if many and all(n.endswith(" edge") for n in names):
+        return _and([n[:-5] for n in names]) + " edges"
+    return _and(names)
+
+
+def _and(words):
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
 def rule_gaps(pieces, gaps, findings):
+    """R4. A wall line along the whole edge with the red line 1/16" or 1/8" inside it is fine: INFO, written along the
+    edge on the picture and one line in the post (the shop, 2026-12-07: "it is not a warning but agent must just mention
+    it and reflect on the drawing"). Any other gap, or a wall line along part of the edge: WARNING. No wall line: CHECK."""
     for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
         mine = [g for g in gaps if g["piece"] is p]
         none = [g for g in mine if g["cover"] == 0]
+        fine = []
         for g in mine:
+            g["fine"] = None
             if g["cover"] == 0:
                 continue
             name = side_tag(g["side"], 4)
             if g["cover"] < 0.9:
                 findings.append(Finding("R4", "WARNING", p.label, f"wall line covers only {g['cover']:.0%} of the {g['side'].name}",
                                         [f"{name.capitalize()}: black wall line is missing along part of this red edge."], at=g["side"].middle))
-            elif abs(g["gap"][1] - INSTALL_GAP) > INSTALL_GAP_TOL:
-                findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 0.062 (1/16\")",
+            elif fine_gap(g["gap"][1]) is None:
+                findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 1/16\" or 1/8\"",
                                         [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
-                                         f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\")."],
+                                         f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\" or 1/8\")."],
                                         at=g["side"].middle))
+            else:
+                g["fine"] = fine_gap(g["gap"][1])
+                fine.append(g)
+        if fine:
+            sizes = sorted({g["fine"] for g in fine})
+            title = "; ".join(f"{inch(z)} on the {join_names([g['side'].name for g in fine if g['fine'] == z])}" for z in sizes)
+            findings.append(Finding("R4", "INFO", p.label, f"installation gap: {title}", [
+                f"{side_tag(g['side'], 4).capitalize()}: {inch(g['fine'])} ({g['gap'][1]:.3f}; from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}) "
+                "inside the black wall line. 1/16\" and 1/8\" are both fine." for g in fine], at=fine[0]["side"].middle))
         if none:
             lines = ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
                      + f". Either the 1/16\" gap was added and the wall line deleted, or the wall line was turned red with no gap. Ask {TEMPLATER} which."]
@@ -2546,6 +2780,11 @@ def corner_survey(data, pieces):
     for c in rows:
         a, b = c["before"].color, c["after"].color
         c["colors"] = (a, b)
+        if c["where"] == "outline" and a == "red" and b == "red":
+            # the shop (2026-12-07): "there should be never a radius when 2 red lines meet. It is unfinished, maybe wall or
+            # panel to which counter adhere to." Inside or outside, any angle: a wall corner. A radius drawn there is asked.
+            c["verdict"] = "wall" if c["square"] else "red radius"
+            continue
         if not c["square"]:
             c["verdict"] = "radius"
         elif c["stone"] == "inside" or c["where"] == "cut-out":
@@ -2592,6 +2831,11 @@ def rule_corners(data, pieces, findings):
             cut.setdefault((c["cutout"], round(c["r"], 3)), []).append(c)
         for (name, r), cs in cut.items():
             lines.append(f"{name[0].upper() + name[1:]}: {len(cs)} corner{'s' if len(cs) != 1 else ''} with a {inch(r, 32)} radius.")
+        for c in (x for x in mine if x["verdict"] == "red radius"):
+            findings.append(Finding("R6", "CHECK", p.label, "corner against a wall or panel drawn round: should it be sharp?", [
+                f"{c['stone'].capitalize()} corner {corner_place(c)}: a {inch(c['r'], 32)} radius between two red (unfinished) edges, "
+                f"at {c['angle']:.1f} degrees. Where two red edges meet there is never a radius: the corner sits against a wall or panel."],
+                at=c["at"]))
         walls = [x for x in mine if x["verdict"] == "wall"]
         if walls:
             lines.append(f"Corner between walls, no radius: {len(walls)} ({', '.join(f'{x['angle']:.1f} deg' for x in walls)} as drawn). None needed there.")
@@ -2603,8 +2847,10 @@ def rule_corners(data, pieces, findings):
         nf = sum(1 for x in mine if x["verdict"] == "flag")
         nw = sum(1 for x in mine if x["verdict"] in ("wall", "meets wall"))
         na = sum(1 for x in mine if x["verdict"] == "appliance edge")
+        nq = sum(1 for x in mine if x["verdict"] == "red radius")
         findings.append(Finding("R6", "INFO", p.label, f"corners: {nr} with a radius, {nw} square at a wall, "
-                                + (f"{na} at an appliance edge, " if na else "") + f"{nf} flagged", lines, at=centre(p)))
+                                + (f"{na} at an appliance edge, " if na else "") + f"{nf} flagged" + (f", {nq} asked" if nq else ""),
+                                lines, at=centre(p)))
     return rows
 
 
@@ -2639,8 +2885,11 @@ def run(path, email_text=None):
     islands = island_overhangs(pieces, rows)
     if no_cab:
         findings, fixes = [Finding("R1", "INFO", "job", f"overhang not checked: a {job['type']} job has no cabinets", [])], []
+        bigs = []
     else:
         findings, fixes = rule_overhang(pieces, rows, job)
+        bigs = big_overhangs(rows)
+        rule_big_overhangs(bigs, findings)
     findings = pre + findings
     splash_followups(pieces, fixes, findings)
     sinks = sink_followups(data, pieces, fixes, findings)
@@ -2662,10 +2911,13 @@ def run(path, email_text=None):
     rule_gaps(pieces, gaps, findings)
     polish = rule_polish(data, pieces, findings, returns)
     corners = rule_corners(data, pieces, findings)
+    ranges = range_openings(pieces)
+    rule_ranges(ranges, findings)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
-                fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks)
+                fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
+                bigs=bigs, ranges=ranges, splashes=splash_list(pieces))
 
 
 def outline_findings(data, pieces, open_chains, returns=()):
@@ -2675,13 +2927,24 @@ def outline_findings(data, pieces, open_chains, returns=()):
             f"The green/red/yellow lines form {len(open_chains)} open chain{'s' if len(open_chains) != 1 else ''} and no closed shape. "
             "Either pieces are drawn touching each other (T-joints), or the outline has gaps."], at=open_chains[0][0].p0 if open_chains else None))
     asked = set().union(*(r["_handles"] for r in returns if r["black"])) if returns else set()
+    greened = {s.handle for path in data.get("greened", []) for s in path}
+    green_lines = []
     for path in data.get("bridged", []):
         if any(s.handle in asked for s in path):
             continue                                  # a black return: R5 asks about it, with the length to polish
+        if all(s.handle in greened for s in path):    # between two green edges: read as green, no question
+            a = path[0].p0
+            green_lines.append(" + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
+                               + f" near ({a[0]:.1f}, {a[1]:.1f})")
+            continue
         a, b = path[0].p0, path[-1].p1
         kinds = " + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
         out.append(Finding("R0", "CHECK", "drawing", "part of the outline has no finish colour (drawn black)", [
             f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"], at=a))
+    if green_lines:
+        out.append(Finding("R0", "INFO", "drawing", "drawn black between two green edges: read as green", [
+            f"{g}: black between two green edges, read as polished (a black arc there is the corner's radius)." for g in green_lines],
+            at=data["greened"][0][0].p0))
     if pieces and open_chains:
         left = sum(len(c) for c in open_chains)
         out.append(Finding("R0", "WARNING", "drawing", f"{len(open_chains)} outline chain{'s' if len(open_chains) != 1 else ''} do not close", [
@@ -2740,7 +3003,8 @@ def report(res):
     P("")
     P("RED EDGES - walls                                   length   out of square   straight-cut gap   bump in 6 in   result")
     for w in res["walls"]:
-        P(f"  {w['piece'].label:14s} {w['side'].name:11s} ({'end ' if w['is_end'] else 'back'})        {w['length']:7.2f}   {w['square']:+13.3f}   {w['gap']:16.3f}   {w['bump']:12.3f}   {w.get('severity', '')}")
+        sq = f"{'angled ' + format(w['angled'], '.0f') + ' deg':>13s}" if w.get("angled") else f"{w['square']:+13.3f}"
+        P(f"  {w['piece'].label:14s} {w['side'].name:11s} ({'end ' if w['is_end'] else 'back'})        {w['length']:7.2f}   {sq}   {w['gap']:16.3f}   {w['bump']:12.3f}   {w.get('severity', '')}")
     P("")
     P("SINKS")
     for r in res["survey"]:
@@ -2777,6 +3041,12 @@ def report(res):
         gap = f"{g['gap'][0]:.3f}-{g['gap'][2]:.3f} in (wall line along {g['cover']:.0%})" if g["gap"] else "NO WALL LINE"
         P(f"  {g['piece'].label:14s} {side_tag(g['side'], 4):26s} {gap}")
     P("")
+    if res.get("ranges"):
+        P("RANGE OPENINGS (R7)   between two yellow edges facing each other, square to them, about 1 in from each end")
+        for r in res["ranges"]:
+            P(f"  {r['a'].label} {r['sides'][0].name} / {r['b'].label} {r['sides'][1].name}: "
+              + ", ".join(f"{n.removeprefix('the ')} {v:.3f}" for v, n in zip(r["values"], r["names"])))
+        P("")
     P(f"POLISH - job total {res['polish']['total']:.2f} in = {feet(res['polish']['total'])} of edge"
       + (f", plus {res['polish']['cutouts']:.2f} in of sink cut-out" if res["polish"]["cutouts"] else ""))
     P("")
@@ -2840,8 +3110,25 @@ def to_dict(res):
         notes=list(res.get("notes") or []),
         seams=[seam_json(sm) for sm in res.get("seams", [])],
         setbacks=[setback_json(r) for r in res.get("setbacks", [])],
+        splashes=[dict(piece=x["piece"].label, length=round(x["length"], 3), height=round(x["height"], 3), short=x["short"])
+                  for x in res.get("splashes", [])],
+        range_openings=[range_json(r) for r in res.get("ranges", [])],
+        big_overhangs=[big_json(b) for b in res.get("bigs", [])],
+        install_gaps=install_gaps_json(res.get("gaps", [])),
         report=report(res),
     )
+
+
+def install_gaps_json(gaps):
+    """The fine gaps (1/16" or 1/8"), one entry per top and size: '1/8" on the 55 3/16" top (left and bottom edges)'."""
+    out = []
+    for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
+        mine = [g for g in gaps if g["piece"] is p and g.get("fine")]
+        for z in sorted({g["fine"] for g in mine}):
+            names = [g["side"].name for g in mine if g["fine"] == z]
+            out.append(dict(piece=p.label, gap=round(z, 3), size=inch(z), edges=names,
+                            short=f"{inch(z)} on the {p.label} ({join_names(names)})"))
+    return out
 
 
 def returns_json(r):

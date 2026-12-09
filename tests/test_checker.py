@@ -133,11 +133,15 @@ def test_islands_in_the_json_and_the_report(tmp_path):
 
 
 def test_square_corners(tmp_path):
-    """A square polished outside corner and a square inside corner both need a radius."""
+    """A square polished outside corner needs a radius. The wall jog's corners (red meets red) never get a warning,
+    inside or outside (the shop, 2026-12-07)."""
     path = synthetic.square_corners(str(tmp_path))
     warn = findings(path, "R6", "WARNING")
-    kinds = sorted(f.title for f in warn)
-    assert kinds == ["square inside corner, no radius", "square outside corner, no radius"], kinds
+    assert [f.title for f in warn] == ["square outside corner, no radius"]
+    res = tc.run(path)
+    jog = [c for c in res["corners"] if c["colors"] == ("red", "red")]
+    assert {c["stone"] for c in jog} == {"inside", "outside"} and {c["verdict"] for c in jog} == {"wall"}
+    assert not findings(path, "R6", "CHECK")
 
 
 def test_corner_between_walls_is_not_flagged(tmp_path):
@@ -147,10 +151,18 @@ def test_corner_between_walls_is_not_flagged(tmp_path):
     assert len(walls) >= 2
 
 
-def test_uncoloured_outline_piece_is_asked_about(tmp_path):
+def test_a_black_corner_between_two_green_edges_reads_as_green(tmp_path):
+    """The shop (2026-12-07): "disregard that green lines are interrupted with black". No question, it counts as polish,
+    and the black arc is the corner's radius."""
     path = synthetic.vanity(str(tmp_path), black_corner=True)
-    check = findings(path, "R0", "CHECK")
-    assert any("no finish colour" in f.title for f in check), titles(check)
+    res = tc.run(path)
+    assert not [f for f in res["findings"] if f.severity == "CHECK" and f.rule in ("R0", "R5")], titles(res["findings"])
+    (info,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "INFO"]
+    assert info.title == "drawn black between two green edges: read as green"
+    plain = tc.run(synthetic.vanity(str(tmp_path), name="demo - vanity plain"))
+    assert round(res["polish"]["total"], 3) == round(plain["polish"]["total"], 3)
+    assert [c["verdict"] for c in res["corners"] if c["colors"] == ("green", "green")] == ["radius"]
+    assert len(res["data"]["greened"]) == 1 and len(res["data"]["bridged"]) == 1
 
 
 def test_open_outline_is_reported_not_crashed(tmp_path):
@@ -281,7 +293,7 @@ def test_templater_name_comes_from_the_environment(tmp_path):
 def sink_fit_of(path, email=None):
     res = tc.run(path, email)
     (fit,) = [r["fit"] for r in res["survey"] if r.get("fit")]        # one sink: the outline is not a second cabinet
-    return res, fit, [f for f in res["findings"] if f.rule == "R3" and f.title.startswith("sink")]
+    return res, fit, [f for f in res["findings"] if f.rule == "R3" and (f.title.startswith("sink") or "for the anchors" in f.title)]
 
 
 def test_sink_with_room_on_each_side_gives_no_fit_finding(tmp_path):
@@ -475,3 +487,96 @@ def test_a_red_cut_out_in_a_box_is_a_cooktop_not_a_sink(tmp_path):
 def test_reports_without_cut_outs_or_seams_have_no_new_sections(tmp_path):
     text = tc.report(tc.run(synthetic.vanity(str(tmp_path))))
     assert "SETBACKS" not in text and "SEAMS" not in text
+
+
+# ---------------------------------------------------------------------------- Task 12 (the shop's notes of 2026-12-07)
+def test_splash_heights_are_listed(tmp_path):
+    res = tc.run(synthetic.kitchen_splash(str(tmp_path)))
+    assert tc.to_dict(res)["splashes"] == [dict(piece='60" x 4" splash', length=60.0, height=4.0, short='60" × 4"')]
+    assert tc.to_dict(tc.run(synthetic.vanity(str(tmp_path))))["splashes"] == []
+
+
+@pytest.mark.parametrize("cut,level,installers", [
+    (26.4375, None, False),          # 25/32" free a side: nothing
+    (26.75, "WARNING", False),       # 5/8": a warning, the room for the anchors
+    (27.25, "WARNING", True),        # 3/8": the same, and the sink goes in first
+])
+def test_room_for_the_sink_anchors(tmp_path, cut, level, installers):
+    res, fit, fs = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=cut, lip=1))
+    assert (fit["level"], fit["installers"]) == (level, installers)
+    if level is None:
+        assert not fs
+        return
+    (f,) = fs
+    free = tc.inch(fit["left"], 32)
+    assert f"Installers: room for the sink anchors {free} on the left and {free} on the right" in " ".join(f.lines)
+    assert (tc.INSTALLERS_LINE in f.lines) is installers
+    if not installers:
+        assert f.title == f'under 3/4" beside the sink for the anchors: 5/8" free on the left'
+
+
+def test_a_round_corner_between_two_red_edges_is_asked(tmp_path):
+    res = tc.run(synthetic.square_corners(str(tmp_path), jog_radius=0.25))
+    (chk,) = [f for f in res["findings"] if f.rule == "R6" and f.severity == "CHECK"]
+    assert chk.title == "corner against a wall or panel drawn round: should it be sharp?"
+    assert "a 1/4\" radius between two red (unfinished) edges" in chk.lines[0]
+    assert [f.title for f in res["findings"] if f.rule == "R6" and f.severity == "WARNING"] == ["square outside corner, no radius"]
+
+
+def test_range_opening_at_three_points(tmp_path):
+    res = tc.run(synthetic.range_pair(str(tmp_path)))
+    (r,) = res["ranges"]
+    assert [round(v, 3) for v in r["values"]] == [30.0, 30.0, 30.0] and r["names"] == ("the back", "the middle", "the front")
+    (info,) = [f for f in res["findings"] if f.rule == "R7"]
+    assert info.severity == "INFO" and info.title == 'range opening: 30" at the back, 30" in the middle, 30" at the front'
+    assert tc.to_dict(res)["range_openings"][0]["short"] == '30" at the back, 30" in the middle, 30" at the front'
+
+
+def test_a_tapered_range_opening_is_asked(tmp_path):
+    res = tc.run(synthetic.range_pair(str(tmp_path), taper=0.25))
+    (r,) = res["ranges"]
+    back, middle, front = r["values"]
+    assert front < middle < back and round(back - front, 2) == round(0.25 * 23.5 / 25.5, 2)
+    (chk,) = [f for f in res["findings"] if f.rule == "R7" and f.severity == "CHECK"]
+    assert chk.title.startswith('range opening is 30" at one end')
+
+
+def test_tops_far_apart_are_not_a_range_opening(tmp_path):
+    res = tc.run(synthetic.range_pair(str(tmp_path), gap=80.0))
+    assert res["ranges"] == [] and not [f for f in res["findings"] if f.rule == "R7"]
+
+
+@pytest.mark.parametrize("gap,severity", [(0.0625, "INFO"), (0.125, "INFO"), (0.2, "WARNING")])
+def test_installation_gap_of_one_sixteenth_or_one_eighth_is_fine(tmp_path, gap, severity):
+    res = tc.run(synthetic.wall_gap(str(tmp_path), gap))
+    (f,) = [f for f in res["findings"] if f.rule == "R4" and "back" in f.title]
+    assert f.severity == severity
+    if severity == "INFO":
+        size = tc.inch(gap)
+        assert f.title == f"installation gap: {size} on the back"
+        assert tc.to_dict(res)["install_gaps"] == [dict(piece='60" top', gap=round(gap, 3), size=size, edges=["back"],
+                                                        short=f'{size} on the 60" top (back)')]
+    else:
+        assert f.title == 'installation gap on the back is 0.200 in, should be 1/16" or 1/8"'
+        assert tc.to_dict(res)["install_gaps"] == []
+
+
+def test_a_top_that_narrows_on_purpose_is_not_an_uneven_wall(tmp_path):
+    res = tc.run(synthetic.wedge_bar(str(tmp_path)))
+    assert not [f for f in res["findings"] if f.rule == "R2" and f.severity == "WARNING"], titles(res["findings"])
+    (w,) = [w for w in res["walls"] if w.get("angled")]
+    assert 50 < w["angled"] < 60 and w["square"] == 0.0 and w["bump"] < 0.01
+
+
+def test_overhang_over_8_inches_is_shown(tmp_path):
+    res = tc.run(synthetic.kitchen_run(str(tmp_path), front=12.0, name="demo - kitchen peninsula"))
+    (b,) = [f for f in res["findings"] if f.rule == "R1b"]
+    assert b.severity == "INFO" and b.title == 'overhang over 8": 12" on the front'
+    assert not [f for f in res["findings"] if f.rule == "R1" and f.severity == "NOTE"]      # it takes the place of R1's note
+    assert tc.to_dict(res)["big_overhangs"][0]["short"] == '12" on the 60" top (front)'
+
+
+def test_an_island_side_over_8_inches_is_r1i_only(tmp_path):
+    res = tc.run(synthetic.island_offset(str(tmp_path)))
+    assert res["bigs"] == [] and not [f for f in res["findings"] if f.rule == "R1b"]
+    assert any(s["seating"] for s in res["islands"][0]["sides"])

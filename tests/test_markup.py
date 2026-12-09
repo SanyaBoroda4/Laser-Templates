@@ -19,7 +19,8 @@ import template_check as tc  # noqa: E402
 DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic.square_corners, synthetic.open_outline,
             synthetic.vanity_return, synthetic.bar_knee_wall, synthetic.island_offset, synthetic.island_skewed,
             synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit, synthetic.seam_top,
-            synthetic.stepped_front, synthetic.cutout, synthetic.island_sink]
+            synthetic.stepped_front, synthetic.cutout, synthetic.island_sink, synthetic.kitchen_splash, synthetic.range_pair,
+            synthetic.wall_gap, synthetic.wedge_bar]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -77,7 +78,7 @@ def test_the_markup_renders_for_every_made_up_drawing(tmp_path, make):
 
 
 @pytest.mark.parametrize("make,kinds", [
-    (synthetic.square_corners, ["corner", "corner"]),       # R6 warnings
+    (synthetic.square_corners, ["corner"]),                 # R6 warning (the wall jog's corners are not flagged)
     (synthetic.bar_knee_wall, ["black"]),                   # a stretch drawn black
     (synthetic.vanity, []), (synthetic.island_offset, []), (synthetic.range_end, []), (synthetic.vanity_return, []),
     (synthetic.kitchen_run, []), (synthetic.no_area, []), (synthetic.sink_fit, []),
@@ -88,7 +89,7 @@ def test_detail_only_for_real_problems(tmp_path, make, kinds):
 
 def test_detail_sheet_renders_and_keeps_black_stretches_first(tmp_path):
     sq, bar = tc.run(synthetic.square_corners(str(tmp_path))), tc.run(synthetic.bar_knee_wall(str(tmp_path)))
-    entries = [("square", sq, it) for it in markup.detail_items(sq)] * 4 + [("bar", bar, it) for it in markup.detail_items(bar)]
+    entries = [("square", sq, it) for it in markup.detail_items(sq)] * 8 + [("bar", bar, it) for it in markup.detail_items(bar)]
     assert len(entries) == 9
     out = tmp_path / "detail.png"
     markup.detail_sheet(entries, str(out))
@@ -103,7 +104,7 @@ def test_the_command_line(tmp_path):
                            "--email", str(tmp_path / "email.txt")] + dxfs, capture_output=True, text=True, check=True)
     result = json.loads(done.stdout)
     assert [os.path.basename(m["png"]) for m in result["markups"]] == ["markup-0.png", "markup-1.png"]
-    assert result["detail"].endswith("detail.png") and result["panels"] == 2
+    assert result["detail"].endswith("detail.png") and result["panels"] == 1
     bad = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py"), str(tmp_path / "out2"),
                           str(tmp_path / "missing_Exploded View.dxf"), dxfs[1]], capture_output=True, text=True, check=True)
     result = json.loads(bad.stdout)

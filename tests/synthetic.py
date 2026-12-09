@@ -69,14 +69,18 @@ def island(folder, name="demo - island"):
     return _save(d, folder, name)
 
 
-def square_corners(folder, name="demo - kitchen square corners"):
-    """A run with a square polished outside corner at (60, 0) and a square inside corner at a wall jog (30, 22)."""
+def square_corners(folder, jog_radius=0.0, name="demo - kitchen square corners"):
+    """A run with a square polished outside corner at (60, 0) and a wall jog: an inside corner at (30, 22) and an outside
+    corner at (30, 25.5), both between red edges. jog_radius: the inside corner drawn as a red arc of that radius."""
     d, m = _doc()
+    k = jog_radius
     m.add_line((0, 0), (60, 0), dxfattribs=G)
     m.add_line((60, 0), (60, 25.5), dxfattribs=G)
     m.add_line((60, 25.5), (30, 25.5), dxfattribs=R)
-    m.add_line((30, 25.5), (30, 22), dxfattribs=R)
-    m.add_line((30, 22), (0, 22), dxfattribs=R)
+    m.add_line((30, 25.5), (30, 22 + k), dxfattribs=R)
+    if k:
+        m.add_arc((30 - k, 22 + k), k, 270, 0, dxfattribs=R)
+    m.add_line((30 - k, 22), (0, 22), dxfattribs=R)
     m.add_line((0, 22), (0, 0), dxfattribs=R)
     m.add_line((0, 1.5), (59, 1.5), dxfattribs=K)
     m.add_line((59, 1.5), (59, 25.5), dxfattribs=K)
@@ -390,4 +394,71 @@ def island_sink(folder, name="demo - island sink"):
     _island_outline(m, L, D, r)
     _box(m, o, o, L - o, D - o, K)
     _box(m, 25.0, 6.0, 55.0, 22.0, G)
+    return _save(d, folder, name)
+
+
+def kitchen_splash(folder, name="demo - kitchen splash"):
+    """kitchen_run's 60" x 25 1/2" top, with a 60" x 4" backsplash drawn above it (red at the bottom and ends, green
+    along the top), as the templater draws a plain rectangle."""
+    d, m = _doc()
+    L, D, r = 60.0, 25.5, 0.25
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    y0, y1 = D + 3.0, D + 7.0
+    m.add_line((0, y0), (L, y0), dxfattribs=R)
+    m.add_line((L, y0), (L, y1), dxfattribs=R)
+    m.add_line((L, y1), (0, y1), dxfattribs=G)
+    m.add_line((0, y1), (0, y0), dxfattribs=R)
+    return _save(d, folder, name)
+
+
+def range_pair(folder, gap=30.0, taper=0.0, name="demo - kitchen range pair"):
+    """Two 40" x 25 1/2" runs with a range between them: walls at the back, green fronts, and yellow (appliance) ends
+    facing each other `gap` apart at the front; taper: the right run's yellow end leans that much further right at the
+    back (the opening is wider at the back)."""
+    d, m = _doc()
+    D = 25.5
+    # left run: wall at the back and on the left, yellow right end
+    m.add_line((0, 0), (40, 0), dxfattribs=G)
+    m.add_line((40, 0), (40, D), dxfattribs=Y)
+    m.add_line((40, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (40, 1.5), dxfattribs=K)
+    # right run: yellow left end, wall at the back and on the right
+    x0 = 40 + gap
+    m.add_line((x0, 0), (x0 + 40, 0), dxfattribs=G)
+    m.add_line((x0 + 40, 0), (x0 + 40, D), dxfattribs=R)
+    m.add_line((x0 + 40, D), (x0 + taper, D), dxfattribs=R)
+    m.add_line((x0 + taper, D), (x0, 0), dxfattribs=Y)
+    m.add_line((x0, 1.5), (x0 + 40, 1.5), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def wall_gap(folder, gap=0.0625, name="demo - kitchen wall gap"):
+    """kitchen_run's top with a black wall line `gap` outside the red back wall (the wall as measured)."""
+    path = kitchen_run(folder, name=name)
+    d = ezdxf.readfile(path)
+    d.modelspace().add_line((0, 25.5 + gap), (60.0, 25.5 + gap), dxfattribs=K)
+    d.saveas(path)
+    return path
+
+
+def wedge_bar(folder, name="demo - bar wedge"):
+    """A 70" bar that narrows on purpose: walls at the back and on the left; the back turns about 31 deg at 50" and runs
+    to a 3/4" end; the front angles up to meet it (cabinet lines 3/4" inside both fronts)."""
+    d, m = _doc()
+    m.add_line((0, 0), (50, 0), dxfattribs=G)                               # front
+    m.add_line((50, 0), (70, 9), dxfattribs=G)                              # angled front
+    m.add_line((70, 9), (70, 9.75), dxfattribs=G)                           # the 3/4" end
+    m.add_line((70, 9.75), (50, 22), dxfattribs=R)                          # angled wall
+    m.add_line((50, 22), (0, 22), dxfattribs=R)                             # back wall
+    m.add_line((0, 22), (0, 0), dxfattribs=R)                               # left wall
+    m.add_line((0, 0.75), (49.8, 0.75), dxfattribs=K)
+    u, n = (20 / math.hypot(20, 9), 9 / math.hypot(20, 9)), (-9 / math.hypot(20, 9), 20 / math.hypot(20, 9))
+    m.add_line((50 + 0.75 * n[0] + 1 * u[0], 0.75 * n[1] + 1 * u[1]), (50 + 0.75 * n[0] + 18 * u[0], 0.75 * n[1] + 18 * u[1]), dxfattribs=K)
     return _save(d, folder, name)

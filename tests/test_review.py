@@ -129,15 +129,15 @@ def answer(**over):
 # ---------------------------------------------------------------------------- the whole path, through the service
 def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # D1: F1 R1 CRITICAL, F2 R4 CHECK
-    square = synthetic.square_corners(str(tmp_path))                     # D2: F1 R2 WARNING, F2/F3 R6 WARNING, F4 R4 CHECK
+    square = synthetic.square_corners(str(tmp_path))                     # D2: F1 R6 WARNING, F2 R4 CHECK
     fake = use(monkeypatch, FakeClient(answer(
         summary="The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen.",
         findings=[
             dict(id="D1-F1", verdict="explain", new_severity=None,
                  note="The front was drawn on the cabinet line, so the overhang must be added before cutting."),
             dict(id="D2-F1", verdict="lower", new_severity="CHECK",
-                 note="The photo shows a short wall return at the left; the uneven wall is that return."),
-            dict(id="D2-F4", verdict="keep", new_severity=None, note=""),
+                 note="The photo shows a tall cabinet against that corner; it may not be exposed."),
+            dict(id="D2-F2", verdict="keep", new_severity=None, note=""),
         ],
         photo_notes=[dict(photo="P1", note="A tall pantry cabinet stands at the left end of the run.")],
         email_points=["The splash goes all round the room."],
@@ -165,7 +165,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert lines[:3] == ["<b>Template check</b>", "Demo &lt;job&gt;",
                          "<b>AI:</b> The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen."]
     assert "   ↳ AI: The front was drawn on the cabinet line, so the overhang must be added before cutting." in lines
-    assert any(ln.startswith("• F1 [R2 WARNING→CHECK] 60\" top:") for ln in lines)
+    assert any(ln.startswith("• F1 [R6 WARNING→CHECK] 60\" top:") for ln in lines)
     assert any(ln.endswith("(AI lowered 1)") for ln in lines)
     i = lines.index("<b>AI read the photos:</b>")
     assert lines[i + 1] == "• kitchen.jpg: A tall pantry cabinet stands at the left end of the run."
@@ -176,7 +176,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     txt = body["report_txt"]
     assert "AI REVIEW (beta)" in txt and "Model: claude-opus-5-5." in txt
     assert f"D2 = {os.path.basename(square)}" in txt
-    assert "D2-F1 [R2 WARNING -> CHECK]" in txt and "lower: The photo shows a short wall return" in txt
+    assert "D2-F1 [R6 WARNING -> CHECK]" in txt and "lower: The photo shows a tall cabinet against that corner" in txt
     assert "Questions for Robin:" in txt and "kitchen.jpg: A tall pantry cabinet" in txt
 
     # what went to the API
@@ -190,7 +190,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert "Robin" in call["system"] and "<shop_rules>" in call["system"] and "Colour legend" in call["system"]
     content = call["messages"][0]["content"]
     text = content[0]["text"]
-    assert '<drawing id="D1"' in text and '<drawing id="D2"' in text and "D2-F1 | R2 | WARNING" in text
+    assert '<drawing id="D1"' in text and '<drawing id="D2"' in text and "D2-F1 | R6 | WARNING" in text
     assert "<templater_note>\nsplash all round\n</templater_note>" in text
     images = [b for b in content if b["type"] == "image"]
     assert len(images) == 1 and images[0]["source"]["media_type"] == "image/jpeg"

@@ -241,12 +241,14 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                 if err:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
                                       polish_returns=[], islands=[], sink_cabinets=[], notes=[], seams=[], setbacks=[],
-                                      report=None))
+                                      splashes=[], range_openings=[], install_gaps=[], big_overhangs=[], report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
                                   islands=res.get("islands", []), sink_cabinets=res.get("sink_cabinets", []),
                                   notes=res.get("notes", []), seams=res.get("seams", []), setbacks=res.get("setbacks", []),
+                                  splashes=res.get("splashes", []), range_openings=res.get("range_openings", []),
+                                  install_gaps=res.get("install_gaps", []), big_overhangs=res.get("big_overhangs", []),
                                   report=res["report"]))
                 checked.append((name, path))
             pictures = markup_pictures(checked, email, tmp / "pictures")
@@ -286,7 +288,8 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 class _Keep(str):
     """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, island
-    overhang, sink cabinets, the installers' line, seams, setbacks and 'polish where the wall ends'."""
+    overhang, sink cabinets, the installers' line, seams, setbacks, overhangs over 8", the range opening, the installation
+    gap, the splashes and 'polish where the wall ends'."""
 
 
 INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
@@ -299,8 +302,9 @@ def _return_line(r: dict) -> str:
 
 def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) -> list[str]:
     """The drawings, findings and AI blocks. The higher the level, the less is shown: 1 drops the AI photo notes,
-    2 also the AI reading of the note, 3 lists only the first findings across the whole message. The seam, setback
-    and polish-where-the-wall-ends lines are always shown and do not count as findings."""
+    2 also the AI reading of the note, 3 lists only the first findings across the whole message. The seam, setback,
+    overhang over 8", range opening, installation gap, splash and polish-where-the-wall-ends lines are always shown
+    and do not count as findings."""
     body = []
     if not files:
         body.append("No DXF drawing in this email, so nothing was checked.")
@@ -333,6 +337,14 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         if f.get("polish_returns"):
             body.append(_Keep("<b>Polish where the wall ends:</b>"))
             body += [_Keep(_return_line(r)) for r in f["polish_returns"]]
+        if f.get("big_overhangs"):
+            body.append(_Keep("<b>Overhang over 8\":</b> " + _e(_short("; ".join(b["short"] for b in f["big_overhangs"]), 300))))
+        for r in f.get("range_openings") or []:
+            body.append(_Keep(f"<b>Range opening:</b> {_e(_short(r['short'], 200))}"))
+        if f.get("install_gaps"):
+            body.append(_Keep("<b>Installation gap:</b> " + _e(_short("; ".join(g["short"] for g in f["install_gaps"]), 300))))
+        splashes = f.get("splashes") or []
+        body.append(_Keep("<b>Splashes:</b> " + (_e(_short(", ".join(x["short"] for x in splashes), 300)) if splashes else "none in the drawing")))
         listed = [x for x in f["findings"] if x["severity"] in LISTED]      # already CRITICAL, WARNING, CHECK
         cap = TELEGRAM_FINDINGS if budget is None else max(0, min(TELEGRAM_FINDINGS, budget - shown))
         for x in listed[:cap]:
