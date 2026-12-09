@@ -18,6 +18,8 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
     arrows across it, with the standard range width it is for (R7); the installation gap written along each red edge with a wall line (R4); every splash's
     height written across it
   - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
+  - on a fireplace job (R8): "flat 1 1/2"" on each flat (yellow) stretch and a tick where it turns into bevel (green);
+    nothing about cabinet lines, no red rings
   - a title line, and on the right the findings list and a key
 
 Detail sheet, one per email (detail.png), made only when there is something to see up close: a corner with no radius
@@ -56,6 +58,7 @@ POL = "#d97a00"                      # polish where the wall ends
 BLK = "#7a00cc"                      # drawn black
 SET = "#00838f"                      # setbacks (R3s): cut-out to the front edge and to the wall
 RNG = "#8a6d00"                      # range opening (R7)
+FLAT = "#8a6d00"                     # flat edge on a fireplace piece (R8); never on the same sheet as a range opening
 GAP = "#555555"                      # installation gap (R4), written along the red edge
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
@@ -386,6 +389,17 @@ def markup_sheet(res, out_png):
         txt = tc.inch(x["height"])
         label(ax, lay, *beside(lay, mid, v, txt, 12, 4), txt, TEXT, 12, box=False)
 
+    # fireplace pieces (R8): the length of every flat (yellow) stretch, and a tick where it turns into bevel (green)
+    for fe in res.get("fireplace", []):
+        for f in fe["flats"]:
+            sd = f["side"]
+            txt = f"flat {tc.inch(f['length'])}"
+            label(ax, lay, *beside(lay, sd.middle, sd.normal, txt, 13, 8), txt, FLAT, 13, ec=FLAT, z=9)
+            for x in f["into"]:
+                q, nrm = x["point"], sd.normal
+                ax.plot([q[0] - nrm[0] * 14 * unit, q[0] + nrm[0] * 14 * unit], [q[1] - nrm[1] * 14 * unit, q[1] + nrm[1] * 14 * unit],
+                        color=TEXT, lw=3.0, zorder=8, solid_capstyle="butt")
+
     # stretches drawn black (not those between two green edges, read as green), polish where the wall ends, corners
     greened = {id(path) for path in data.get("greened", [])}
     for path in data.get("bridged", []):
@@ -442,24 +456,31 @@ def markup_sheet(res, out_png):
 
     # title
     counts = {s: sum(1 for _, f in nf if f.severity == s) for s in SEV}
-    jt = (job["type"] + (" (guessed)" if job.get("guessed") else "")) if job["type"] else "not known"
+    fireplace = job["type"] == "fireplace"
+    jt = tc.type_text(job) or "not known"
     fig.text(0.01, 0.962, f"{job['name']}  —  template check {tc.VERSION}", fontsize=24, weight="bold", va="center", color=TEXT)
     fig.text(0.01, 0.927, f"type: {jt}   ·   {counts['CRITICAL']} critical   ·   {counts['WARNING']} warnings   ·   "
-             f"{counts['CHECK']} checks   ·   green numbers = overhang past the cabinet line", fontsize=15, va="center", color="#333")
+             f"{counts['CHECK']} checks   ·   "
+             + ("yellow = flat edge, green = bevel" if fireplace else "green numbers = overhang past the cabinet line"),
+             fontsize=15, va="center", color="#333")
 
-    findings_panel(side, marked)
+    findings_panel(side, marked, fireplace)
     fig.savefig(out_png, **SAVE)
     plt.close(fig)
 
 
-def findings_panel(side, marked):
-    """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many."""
+def findings_panel(side, marked, fireplace=False):
+    """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
+    A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8)."""
     key = [(OH, "overhang past the cabinet line (over 8\": large dimension)"),
            (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
            (SET, "setback: cut-out to the front edge and to the wall"), (RNG, "range opening, at the back, middle and front"),
            (GAP, "installation gap, along the red edge"),
            (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
            (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
+    if fireplace:
+        key = [(FLAT, "flat edge (yellow): its length; tick: where the bevel (green) starts"),
+               (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?")]
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
         rows = [textwrap.fill(f.title if f.piece in ("job", "drawing") else f"{f.piece}: {f.title}", wrap) for _, f in marked]
         need = sum(r.count("\n") + 1 for r in rows) * fs * 1.32 + len(rows) * fs * 0.5
@@ -594,17 +615,16 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     out_dir, rest = argv[0], argv[1:]
-    email = None
+    subject = email = None
     if rest[:1] == ["--email"]:
-        with open(rest[1], encoding="utf-8", errors="replace") as fh:
-            email = fh.read()
+        subject, email = tc.read_email(rest[1])          # the first line may be the subject (the service writes it)
         rest = rest[2:]
     os.makedirs(out_dir, exist_ok=True)
     result, panels = dict(markups=[], detail=None, panels=0), []
     for k, dxf in enumerate(rest):
         png = os.path.join(out_dir, f"markup-{k}.png")
         try:
-            res = tc.run(dxf, email)
+            res = tc.run(dxf, email, subject)
             markup_sheet(res, png)
             name = (res["job"]["area"] or res["job"]["name"]) if len(rest) > 1 else None
             panels += [(name, res, it) for it in detail_items(res)]

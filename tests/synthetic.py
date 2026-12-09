@@ -504,3 +504,32 @@ def wedge_bar(folder, name="demo - bar wedge"):
     u, n = (20 / math.hypot(20, 9), 9 / math.hypot(20, 9)), (-9 / math.hypot(20, 9), 20 / math.hypot(20, 9))
     m.add_line((50 + 0.75 * n[0] + 1 * u[0], 0.75 * n[1] + 1 * u[1]), (50 + 0.75 * n[0] + 18 * u[0], 0.75 * n[1] + 18 * u[1]), dxfattribs=K)
     return _save(d, folder, name)
+
+
+def hearth(folder, flat=1.5, depth=13.5, length=60.0, ticks=True, name="demo - hearth"):
+    """A 60" x 13 1/2" hearth, square corners: red at the back (against the wall), each end flat (yellow) for `flat`
+    from the back, then bevel (green) to the front, and a bevelled (green) front. ticks: a short black line outside
+    each end where the flat turns into bevel, the way the templater marks it."""
+    d, m = _doc()
+    L, D, y = length, depth, depth - flat
+    m.add_line((0, 0), (L, 0), dxfattribs=G)                    # front: bevel
+    m.add_line((L, 0), (L, y), dxfattribs=G)                    # right end: bevel ...
+    m.add_line((L, y), (L, D), dxfattribs=Y)                    # ... then flat at the back
+    m.add_line((L, D), (0, D), dxfattribs=R)                    # back
+    m.add_line((0, D), (0, y), dxfattribs=Y)                    # left end: flat at the back ...
+    m.add_line((0, y), (0, 0), dxfattribs=G)                    # ... then bevel
+    if ticks:
+        m.add_line((L, y), (L + 1.0, y), dxfattribs=K)
+        m.add_line((0, y), (-1.0, y), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def surround(folder, name="demo - surround"):
+    """A 50" x 40" fireplace surround, square corners: one piece shaped like an upside-down U round a 34" x 30" opening,
+    legs 8" wide. All bevel (green) but the feet of the two legs, which stand on the floor (red)."""
+    d, m = _doc()
+    W, H, leg, top = 50.0, 40.0, 8.0, 30.0
+    pts = [(0, 0), (leg, 0), (leg, top), (W - leg, top), (W - leg, 0), (W, 0), (W, H), (0, H)]
+    for a, b, c in zip(pts, pts[1:] + pts[:1], (R, G, G, G, R, G, G, G)):
+        m.add_line(a, b, dxfattribs=c)
+    return _save(d, folder, name)

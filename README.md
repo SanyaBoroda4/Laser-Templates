@@ -11,7 +11,7 @@ Built for EMG (Eugene's Marble & Granite), Charleston, SC. **Status: beta.** The
 ```mermaid
 flowchart LR
     A[New email from the templater<br/>DXF, PDF, photos] --> B[n8n<br/>trigger, files]
-    B --> C[Measure<br/>Python, rules R0–R7]
+    B --> C[Measure<br/>Python, rules R0–R8]
     C --> D[Judge<br/>Claude reads email + photos]
     D --> E[Assemble<br/>code checks every number]
     E --> F[Telegram group<br/>report + drawings]
@@ -35,6 +35,7 @@ Claude then reads what code can't: the templater's notes, the job photos, and th
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it, every time and in the chat post; a black stretch in that place is asked about. |
 | R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet and on a red cut-out (cooktop or drop-in sink): there is never a radius there. One drawn where two red edges meet, or on a cooktop cut-out, is asked about. |
 | R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front, with the standard range width it is for (24", 30", 36", 48", 60"); asked about when they differ by 1/8" or more, a warning when it is 1/16" or more narrower than that width. |
+| R8 Fireplace jobs | A hearth, surround or mantel: told from the area name in the file name, or, when there is none, from the email subject or text, or from the shape of a surround (an upside-down U round the opening, red only at the feet), never when the drawing shows a cabinet. No radius checks, nothing about cabinet lines, no installation gap, no range opening. Yellow is the flat edge and green the bevel: each flat stretch, where flat turns into bevel along an edge, and the totals per piece, in the report, on the picture and one line per piece in the post. |
 
 Notes the templater writes on the drawing (anything that is not a dimension, a piece label or a lip note) are copied word for word into the report and the post. Every splash's height is written on the picture and listed in the post.
 
@@ -51,7 +52,7 @@ python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/m
 python -m pytest tests
 ```
 
-The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf`. Set `TEMPLATER_NAME` to have reports name the templater. Add `--json` to get the findings as JSON, with the text report inside.
+The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf` (a fireplace job also from the email or the shape, R8). The email file may start with a `Subject: …` line; the service writes one. Set `TEMPLATER_NAME` to have reports name the templater. Add `--json` to get the findings as JSON, with the text report inside.
 
 ### The web service, locally
 
@@ -75,7 +76,7 @@ The answer holds the findings per drawing, a short Telegram message, the full te
 ## Repository layout
 
 ```
-checker/template_check.py     the checker: reads the DXF, runs R0–R7, prints the report
+checker/template_check.py     the checker: reads the DXF, runs R0–R8, prints the report
 checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems
 checker/evidence_corners.py   the older corner-check picture (the image above; the service no longer sends it)
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back

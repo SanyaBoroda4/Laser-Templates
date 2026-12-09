@@ -1,6 +1,6 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-09 (rules R0 to R7; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19)). Developed on 13 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-09 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8)). Developed on 14 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
@@ -8,8 +8,8 @@ What the agent checks when the templater emails template files after a template.
 - **PDF** is used only for the title block (project, date, thickness, overhang, remarks) and to confirm it is the same drawing as the DXF.
 - **The whole email counts, not just the DXF.** The agent reads the templater's full email, including any photos of the cabinets, and uses common sense before judging the drawing. Example: on *Job A – master* the backsplash stops short because a cabinet stands on the counter in the corner; a photo in the email shows it. On *Job B – bar* the templater's text says a cabinet will be added on the stone, which explains the short backsplash there.
 - **Context items are notes, not warnings.** A splash that does not cover a whole wall, or a wall with no splash, is checked against the email and photos first and raised only as a note when nothing explains it.
-- **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel = fireplace. Any other area name (mud room, mil suite) is asked about, not guessed.
-- **Fireplace jobs** have no cabinets, no sink and no splash: the overhang rule (R1), the sink rule (R3) and, from 2026-12-04, the wall rule (R2) are skipped. The firebox opening is not a sink.
+- **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel, firebox = fireplace. Any other area name (mud room, mil suite) is asked about, not guessed, except a fireplace job, which is also told from the email and the shape (R8).
+- **Fireplace jobs** (hearth, surround, mantel) have no cabinets, no sink and no splash. The overhang rule (R1), the sink rule (R3) and, from 2026-12-04, the wall rule (R2) are skipped. The firebox opening is not a sink. From 2026-12-09 (R8) there are also no radius checks, no installation gap and nothing about cabinet lines, and the agent reports the flat edge (yellow) and the bevel (green). The agent also tells a fireplace job from the email and the shape (R8).
 - **When the agent cannot tell, it asks.** A reading the drawing does not settle is raised as a question, not as a warning.
 - **Only the templater's files are checked.** The shop has a second templater who rarely sends templates; his program draws differently (another layout, and colours that mean other things), and the automation does not pass his emails to the agent. One of his jobs, *Job K – kitchen*, is the reference case for the sink fit (R3f), redrawn in the templater's layers as a test copy.
 
@@ -33,7 +33,7 @@ What the agent checks when the templater emails template files after a template.
 |---|---|
 | Green | Exposed edge: eased, polished. A green sink cutout is a polished cutout (undermount). |
 | Red | Unfinished edge against a wall or panel (whatever the top butts to). This is the line the CNC cuts. |
-| Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge) |
+| Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). On a fireplace job: the flat edge, and green the bevel (R8) |
 | Blue box | Sink cabinet box, where the sink is installed |
 | Black box | Also a sink cabinet box. The templater sometimes draws it black; the agent treats a closed box inside a top as the sink cabinet either way. |
 | Black line inside a green edge | Cabinet line |
@@ -533,6 +533,42 @@ Otherwise it says nothing. A range at the end of a run has only one yellow edge.
 
 On the earlier templates four more openings, each 30" (30.000) at all three points between two yellow ends about 25 1/2" long: Job D kitchen, Job F (main file), Job L, and one more kitchen. The *Job K* test copy reads 30 3/16".
 
+### R8 — Fireplace jobs: hearth and surround (2026-12-09)
+
+**The shop (2026-12-09), on *Job P*** (a hearth and a surround, with a photo): "I will agent to determine it from email and general context that sometine it is not counters but fireplaces. So with fireplaces and hearths there are different rules: 1. I attached a drawing created by agent. There no readiuses anywhere. either it is yellow, black, green or red. No radiuses. Agent also should not write anything about cabinet lines. F5 installation gap - should be disregarded. 2. On another screenshot there is hearth and we can see yellow line transits into green. That means yellow is flat edge and green is bevel edge. We need to measure how much of flat edge it is"
+
+**Telling a fireplace job.**
+- The area name in the file name, as before: surround, hearth, fireplace, mantel, and also firebox.
+- When the file name gives no known area:
+  - the email subject, then the email text ("fireplace", "hearth", "surround", "mantel", "firebox" as words; a tub or shower surround is not one)
+  - the shape: a surround is one piece shaped like an upside-down U round the firebox opening, red only at the feet of its two legs (the feet short and on one line, the opening between them)
+- A file named for another area (kitchen, vanity, bar) is never turned into a fireplace by the email. Nor is a drawing that shows a cabinet (a cabinet line, a sink cabinet box, a library or a red cut-out), whatever the email says: a kitchen email can mention a fireplace. On *Job E* the customer decided not to do the fireplace surround, and the mil suite file (no known area name) stays as it was.
+- The report says how the type was found, e.g. "type: fireplace (from the email subject)", and an R8 line says it for every fireplace job.
+- The service writes the email's subject as the first line of the email file it gives the checker ("Subject: …"), so the checker and the markup both have it.
+
+**What changes on a fireplace job.** R1, R2 and R3 were already skipped. On top of that:
+- **No radius checks (R6).** No corner is flagged, whatever its colours. Corners are listed in the report only ("not judged"). No red rings, no close-up.
+- **Nothing about cabinet lines.** No "no cabinet line" on the picture, nothing in the post, and the report leaves out the cabinet-line and island sections.
+- **No installation gap (R4).** A red edge on a fireplace piece stands on the floor or against the wall. No gap reading, and no "cannot be confirmed" CHECK.
+- **No range opening (R7)** (the agent's own reading): yellow is the flat edge here, not an appliance edge.
+- **No splash.** Every piece is a fireplace piece, even a narrow one, and the post has no splash line.
+- **Flat edge and bevel.** Yellow is the flat edge, green the bevel; R5 labels them so. For every piece the agent reports (INFO):
+  - each flat (yellow) stretch: where it is and how long, to the nearest 1/16", with the decimals
+  - along one edge where yellow turns into green: the flat length from the corner, then the bevel length, and whether a black tick marks the change
+  - the bevel by edge, left to right as seen from the front (the front faces away from the red back); on a surround, the bevel outside and round the opening (an opening drawn inside the piece counts too)
+  - the totals, flat and bevel
+  - in the post, one line per piece, e.g. "Hearth 65 7/8": flat 1 1/2" at the back of each end; bevel 90 1/16" (left end 12 1/16", front 65 7/8", right end 12 1/8")"
+  - on the picture, "flat 1 1/2"" on each yellow stretch, and a tick where it turns into bevel
+  - the templater's note on the drawing, word for word as before (on *Job P* "bevel 3/8 - green area only")
+- **For the AI review:** if the email names another edge profile than the drawing shows, the review says so. On *Job P* the templater's reply says "they want eased edge" while the drawing has a bevel.
+
+**Reference cases.**
+- ***Job P***, 2026-12-09. The email subject names the fireplace; the text: "awaiting confirmation on beveled edge profile", and a reply 12 minutes later: "Just confirmed: they want eased edge."
+  - **Hearth, 65 7/8" × 13 5/8":** the back is red (8 13/16" + 47 15/16" + 9 3/16", with two small steps). Each end is 1 1/2" (1.500) flat at the back, then bevel: 12 1/8" (12.116) on the right, 12 1/16" (12.088) on the left; the templater's ticks mark the two changes. The front is bevel, 65 7/8" (65.864). In all: flat 3", bevel 90 1/16".
+  - **Surround, 58" × 42 1/2":** an upside-down U round the firebox opening, all green but the feet of the legs (8" each). No flat edge. Bevel 245 11/16": 142 7/8" outside and 102 7/8" round the opening.
+  - Checker 0.16 gave the surround four R6 warnings and an R4 CHECK, the hearth two R6 warnings and an R4 CHECK, and both pictures "no cabinet line" on every green edge. All of it went with R8.
+- ***Job G*** (checker 0.17): the hearth has no flat edge, bevel 102 1/2" (left end 23 1/8", front 56 3/8", right end 23"); its two R6 warnings and the R4 gap reading went. The surround (an arched top, the opening drawn inside the piece) has bevel 256 15/16" (127 1/4" outside, 129 5/8" round the opening); its six R6 warnings and the R4 CHECK went.
+
 ## What the agent posts
 
 - **One markup picture per drawing**, high resolution (3900 × 2250), sent as a file so the chat does not shrink it: the template in its colours, every critical, warning and check numbered F1, F2 … as in the post, the overhang on every polished edge, every island side, the sink cabinet width and depth, polish where the wall ends, and stretches drawn black.
@@ -543,6 +579,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 - **Installation gap (R4):** on the picture, the gap written along each red edge that has a wall line. In the post, one line, e.g. "Installation gap: 1/8" on the 55 3/16" top (left and bottom edges)".
 - **Splash heights (the shop, 2026-12-07):** "I want agent to reflect splash heigh always in the drawings he sends." Every splash shows its height written on the splash itself, not only in its label ("45" x 6" splash"). The post has one line, e.g. "Splashes: 55 3/16" × 6", 45" × 6", 22 1/4" × 6"", or "Splashes: none in the drawing".
 - **Overhang over 8" (R1b):** a dimension on the picture from the cabinet line to the edge, and one line in the post.
+- **Fireplace jobs (R8):** on the picture, "flat 1 1/2"" on each flat (yellow) stretch and a tick where it turns into bevel, with nothing about cabinet lines and no corner rings. In the post, one line per piece, e.g. "Flat edge and bevel: Hearth 65 7/8": flat 1 1/2" at the back of each end; bevel 90 1/16" (left end 12 1/16", front 65 7/8", right end 12 1/8")", and no splash line.
 - **No pictures of corners that are fine**: with a radius, between walls, or at an appliance edge.
 - The text post carries the same F numbers, the notes written on the drawing (word for word), the island overhang, the sink cabinet size with the sink's outer size and the spare (e.g. "sink 29 7/8" (1/8" spare)", or "sink 30" (cut-out + 1/8" reveal + 3/4" lip each side; 1 17/32" spare)"; a drop-in sink as "drop-in sink, cut-out 19 3/4" × 18 1/2""), the line for the installers when the sink barely fits, each seam, the setbacks (one line per cut-out), the polish where the wall ends, any overhang over 8", the range opening, the installation gap and the splashes. Those lines stay when the post is cut to length.
 
@@ -586,7 +623,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 4. **Magenta.** What does a magenta edge mean (Job J island)?
 5. **Vanity and bar fronts at 1 1/2".** Four jobs in the replay. Mistake, or a second standard?
 6. **1/8" installation gap.** Answered 2026-12-07: "Installation gap can be 1/8 or 1/16 - it is not a warning but agent must just mention it and reflect on the drawing." (R4)
-7. **Raised bar tops and fireplace pieces.** What should the agent check on them?
+7. **Raised bar tops and fireplace pieces.** What should the agent check on them? Answered for fireplace pieces 2026-12-09: no radius, no cabinet lines, no installation gap; flat edge and bevel are measured (R8). Raised bar tops are still open.
 8. **Area names.** What job type are a mud room and a mil suite?
 9. **Polished edge running into a wall with no radius.** The agent does not flag it. Is that right?
 10. **Notch round a wall jog or column.** Answered 2026-12-07: "there should be never a radius when 2 red lines meet." No warning where two red edges meet (R6). *Job N* has such a step.

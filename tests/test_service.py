@@ -456,7 +456,7 @@ def test_json_matches_the_text_report(tmp_path, make):
     data = __import__("json").loads(out)
     assert text == data["report"] + "\n"
     assert data["version"] == tc.VERSION
-    assert set(data["job"]) == {"name", "customer", "area", "type", "type_guessed"}
+    assert set(data["job"]) == {"name", "customer", "area", "type", "type_guessed", "type_from"}
     assert sum(data["counts"].values()) == len(data["findings"])
     # findings in report order
     heads = [ln.strip() for ln in text.split("\nFINDINGS\n", 1)[1].splitlines() if ln.startswith("  [")]
@@ -466,6 +466,25 @@ def test_json_matches_the_text_report(tmp_path, make):
 
 def test_version_is_in_the_docstring():
     assert f"(v{tc.VERSION}, beta)" in tc.__doc__
+
+
+def test_a_fireplace_post_has_the_flat_edge_and_bevel_and_no_splash_line(client, tmp_path):
+    """No area name in the file name: the subject alone (no email text) tells a fireplace job (R8)."""
+    path = synthetic.hearth(str(tmp_path), name="demo")
+    body = post(client, upload(path), subject="Demo - fireplace").json()
+    (f,) = body["files"]
+    assert f["job"]["type"] == "fireplace" and f["job"]["type_from"] == "email subject"
+    assert f["counts"]["CRITICAL"] == f["counts"]["WARNING"] == f["counts"]["CHECK"] == 0, f["findings"]
+    assert f["fireplace_edges"][0]["flat"] == 3.0 and f["fireplace_edges"][0]["bevel"] == 84.0
+    lines = body["telegram_html"].splitlines()
+    assert ('<b>Flat edge and bevel:</b> Fireplace piece 60": flat 1 1/2" at the back of each end; '
+            'bevel 84" (left end 12", front 60", right end 12")') in lines
+    assert not [ln for ln in lines if ln.startswith("<b>Splashes:</b>")]
+    assert "cabinet line" not in body["telegram_html"] and "cabinet line" not in body["report_txt"]
+    kitchen = post(client, upload(synthetic.kitchen_run(str(tmp_path))), subject="Demo - fireplace",
+                   email_text="She decided not to do the fireplace surround.").json()
+    assert kitchen["files"][0]["job"]["type"] == "kitchen" and kitchen["files"][0]["fireplace_edges"] == []
+    assert "<b>Splashes:</b> none in the drawing" in kitchen["telegram_html"]
 
 
 def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):

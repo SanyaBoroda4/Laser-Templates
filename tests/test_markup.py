@@ -20,7 +20,7 @@ DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic
             synthetic.vanity_return, synthetic.bar_knee_wall, synthetic.island_offset, synthetic.island_skewed,
             synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit, synthetic.seam_top,
             synthetic.stepped_front, synthetic.cutout, synthetic.island_sink, synthetic.kitchen_splash, synthetic.range_pair,
-            synthetic.wall_gap, synthetic.wedge_bar]
+            synthetic.wall_gap, synthetic.wedge_bar, synthetic.hearth, synthetic.surround]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -82,6 +82,7 @@ def test_the_markup_renders_for_every_made_up_drawing(tmp_path, make):
     (synthetic.bar_knee_wall, ["black"]),                   # a stretch drawn black
     (synthetic.vanity, []), (synthetic.island_offset, []), (synthetic.range_end, []), (synthetic.vanity_return, []),
     (synthetic.kitchen_run, []), (synthetic.no_area, []), (synthetic.sink_fit, []),
+    (synthetic.hearth, []), (synthetic.surround, []),       # fireplace pieces: square corners are not judged (R8)
 ])
 def test_detail_only_for_real_problems(tmp_path, make, kinds):
     assert [it["kind"] for it in markup.detail_items(tc.run(make(str(tmp_path))))] == kinds
@@ -125,3 +126,20 @@ def test_a_sink_that_does_not_fit_gets_a_close_up_with_the_free_space(tmp_path):
             assert img.size == (3900, 2250)
     ok = tc.run(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1))                # fits with room: no close-up
     assert markup.detail_items(ok) == []
+
+
+# ---------------------------------------------------------------------------- R8: fireplace jobs
+def test_a_fireplace_markup_shows_the_flat_edge_and_nothing_about_cabinet_lines(tmp_path, monkeypatch):
+    seen, real = [], markup.label
+
+    def spy(ax, lay, x, y, text, *a, **k):
+        seen.append(text)
+        return real(ax, lay, x, y, text, *a, **k)
+    monkeypatch.setattr(markup, "label", spy)
+    for make in (synthetic.hearth, synthetic.surround):
+        markup.markup_sheet(tc.run(make(str(tmp_path))), str(tmp_path / "m.png"))
+    assert seen.count('flat 1 1/2"') == 2                    # one on each flat (yellow) stretch of the hearth
+    assert not [t for t in seen if "cabinet" in t], seen
+    seen.clear()
+    markup.markup_sheet(tc.run(synthetic.vanity(str(tmp_path), cabinet_lines=False)), str(tmp_path / "v.png"))
+    assert "no cabinet line" in seen                         # a counter still gets it

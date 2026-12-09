@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.16, beta).
+Laser-Templates: countertop template checker (v0.17, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -26,7 +26,7 @@ Rules
       A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink (no lip check; R3f only
       checks that the cut-out fits between the panels). A customer's sink with no sink line: the usual 1/8" reveal.
   R4  Installation gap: red (CNC) edge sits 1/16" or 1/8" inside the black wall line (both fine, reported).
-      A red step under 2" at the end of a wall is not judged: the wall line turns away there.
+      A red step under 2" at the end of a wall is not judged: the wall line turns away there. Not on fireplace jobs.
   R5  Polish map: where polish runs, where it stops, exact lengths.
       Polish where the wall ends (returns): where a red edge turns green or yellow part-way, how much to polish,
       to 1/16". A black stretch in that place is asked about. A return needs no cabinet line (R1), whatever its length.
@@ -36,6 +36,11 @@ Rules
       Splash strips are plain rectangles and are not checked.
   R7  Range opening: two yellow edges facing each other 20-60" apart, measured at the back, middle and front, with the
       nearest standard range width; narrower than that width by 1/16" or more: warning.
+  R8  Fireplace jobs (hearth, surround, mantel): told from the area name in the file name; with no known area name,
+      from the email subject or text, or from the shape (one piece like an upside-down U round the opening, red only
+      at the feet of its legs), never when the drawing shows a cabinet. No radius checks (R6), no installation gap (R4),
+      nothing about cabinet lines (R1), no range opening (R7). Yellow is the flat edge, green the bevel: every flat
+      stretch, the flat length where it turns into bevel along one edge, and the totals per piece.
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about, unless between
       two green edges (read as green). A red line across a top is a seam; a loose stub under 1/2" is left out.
   Splashes: every splash's height is listed (picture and post).
@@ -45,6 +50,7 @@ Colour legend (shop standard)
   green  exposed edge, eased + polished (a green sink cut-out is a polished, undermount cut-out)
   red    unfinished edge against a wall or panel; the line the CNC cuts
   yellow flat polish, appliance edge: a range or other appliance sits against it (no radius needed at its corners)
+         on a fireplace job: yellow = flat edge, green = bevel (R8)
   blue or black closed box = sink cabinet box
   black  line inside a green edge = cabinet line; outside a red edge = wall as measured
   black  cross = centre of the sink cabinet (on the front edge)
@@ -64,7 +70,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.16"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.17"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -96,7 +102,7 @@ JOB_WORDS = {
     "vanity": ("master", "bath", "vanity", "powder", "guest", "hall", "primary", "ensuite", "jack"),
     "bar": ("bar", "drybar"),
     "kitchen": ("kitchen", "island", "pantry", "butler", "perimeter"),
-    "fireplace": ("surround", "hearth", "fireplace", "mantel"),     # no cabinets, no sink, no splash: R1, R2 and R3 do not apply
+    "fireplace": ("surround", "hearth", "fireplace", "mantel", "firebox"),   # no cabinets, no sink, no splash: R1-R4, R6, R7 off
 }
 NO_CABINET_JOBS = ("fireplace",)
 BRIDGE_MAX_SEGS = 3        # black outline pieces that close a gap in the finish-coloured outline (ASSUMED: left uncoloured by mistake)
@@ -212,7 +218,109 @@ def job_from_filename(path):
     for k, words in JOB_WORDS.items():
         if any(re.search(rf"\b{w}", area.lower()) for w in words):
             kind = k
-    return dict(name=name, customer=customer.strip(), area=area.strip(), type=kind, guessed=False)
+    return dict(name=name, customer=customer.strip(), area=area.strip(), type=kind, guessed=False,
+                found="file name" if kind else None)
+
+
+def read_email(path):
+    """The email as the service writes it: an optional first line 'Subject: ...', then the text. -> (subject, text).
+    A stored email with no such line is all text."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        text = fh.read()
+    m = re.match(r"Subject:[ \t]*([^\r\n]*)(?:\r?\n)?", text)
+    if not m:
+        return None, text
+    return m.group(1).strip() or None, text[m.end():].lstrip("\r\n")
+
+
+FOUND = {"email subject": "from the email subject", "email text": "from the email text",
+         "shape": "from the shape: a surround"}      # how a job type not in the file name was found (R8)
+
+
+def type_text(job):
+    """'kitchen', 'kitchen (guessed)', 'fireplace (from the email subject)' ..., or None when the type is not known."""
+    if not job["type"]:
+        return None
+    how = job.get("found")
+    return job["type"] + (" (guessed)" if job.get("guessed") else f" ({FOUND[how]})" if how in FOUND else "")
+
+
+def names_fireplace(text):
+    """True when the text names a fireplace piece as a word: surround, hearth, fireplace, mantel or firebox (or the
+    plural). A tub, shower or bath surround is not one."""
+    low = (text or "").lower()
+    for w in JOB_WORDS["fireplace"]:
+        for m in re.finditer(rf"\b{w}s?\b", low):
+            if w == "surround" and re.search(r"\b(?:tub|shower|bath)\w*[\s/-]*$", low[:m.start()]):
+                continue
+            return True
+    return False
+
+
+def cabinet_shown(pieces):
+    """The drawing shows a cabinet: a cabinet line, a sink cabinet box, a library cut-out or a red cut-out (a cooktop
+    or a drop-in sink). A fireplace piece has none of them."""
+    return any(p.cabinet_lines or p.sink_cabinets or p.sink_boxes or p.cutouts
+               or any(lp["kind"] in RED_CUTOUTS for lp in p.inner_loops) for p in pieces)
+
+
+def surround_shape(p):
+    """R8: one piece shaped like an upside-down U round the firebox opening. Finished (green or yellow) all round but
+    for the feet of its two legs: red, short, on one line, with the opening between them."""
+    if p.kind != "top" or p.cabinet_lines or p.sink_cabinets or p.sink_boxes or p.cutouts or p.inner_loops or p.holes:
+        return False
+    sides, n = p.sides, len(p.sides)
+    if n < 6 or any(s.color not in OUTLINE_COLORS for s in sides):
+        return False
+    start = next((i for i in range(n) if sides[i].color == "red" and sides[i - 1].color != "red"), None)
+    if start is None:
+        return False
+    feet = []                                    # runs of red sides, in order round the outline
+    for k in range(n):
+        sd = sides[(start + k) % n]
+        if sd.color == "red":
+            if feet and sides[(start + k - 1) % n].color == "red":
+                feet[-1].append(sd)
+            else:
+                feet.append([sd])
+    if len(feet) != 2:
+        return False
+    b = p.bbox
+    width = max(b[2] - b[0], b[3] - b[1])
+    (a0, a1), (c0, c1) = [(f[0].p0, f[-1].p1) for f in feet]
+    ua, uc = unit(sub(a1, a0)), unit(sub(c1, c0))
+    if max(dist(a0, a1), dist(c0, c1)) > 0.35 * width or angle_between(ua, uc) > 5:
+        return False
+    na = (ua[1], -ua[0]) if chain_ccw(p.segs) else (-ua[1], ua[0])        # outward, as for a side
+    if abs(dot(sub(c0, a0), na)) > 0.5:
+        return False                             # the feet are not on one line
+    # the opening: between the feet, just inside their line, is outside the stone but inside its hull
+    q0, q1 = min(((x, y) for x in (a0, a1) for y in (c0, c1)), key=lambda t: dist(*t))
+    probe = Point((q0[0] + q1[0]) / 2 - na[0], (q0[1] + q1[1]) / 2 - na[1])
+    hull = p.poly.convex_hull
+    if p.poly.contains(probe) or not hull.contains(probe):
+        return False
+    gap = hull.difference(p.poly)
+    part = next((g for g in getattr(gap, "geoms", [gap]) if g.contains(probe)), None)
+    return part is not None and part.area >= 0.15 * hull.area
+
+
+def tell_fireplace(job, pieces, subject=None, email_text=None):
+    """R8 (2026-12-09): a file whose name gives no known area is a fireplace job when the email subject names one,
+    else the email text, else when a piece has the shape of a surround. Never when the drawing shows a cabinet: a
+    kitchen email can mention a fireplace (a customer who decided not to do the fireplace surround). A file named for
+    another area is never changed. Sets job['found'] to how the type was found."""
+    if job["type"] or cabinet_shown(pieces):
+        return
+    if names_fireplace(subject):
+        how = "email subject"
+    elif names_fireplace(email_text):
+        how = "email text"
+    elif any(surround_shape(p) for p in pieces):
+        how = "shape"
+    else:
+        return
+    job.update(type="fireplace", found=how)
 
 
 # ----------------------------------------------------------------------------
@@ -1113,7 +1221,7 @@ def guess_job_type(job, pieces):
               if sd.role == "front" and sd.behind is not None and sd.behind.color == "red" and sd.depth_behind]
     sink = any(not c.get("cooktop") for p in pieces if p.kind == "top" for c in p.sink_cabinets)
     if sink and depths and all(KITCHEN_DEPTH[0] <= d <= KITCHEN_DEPTH[1] for d in depths):
-        job.update(type="kitchen", guessed=True, depths=(min(depths), max(depths)))
+        job.update(type="kitchen", guessed=True, found="guess", depths=(min(depths), max(depths)))
 
 
 def overhang_end(r, rs, good):
@@ -2848,7 +2956,8 @@ def black_return_line(r):
             + f" The wall (red) runs {inch(r['red'])} before it. Ask {TEMPLATER} whether it is polished.")
 
 
-def rule_polish(data, pieces, findings, returns=()):
+def rule_polish(data, pieces, findings, returns=(), fireplace=False):
+    """R5. On a fireplace job (R8) yellow is the flat edge and green the bevel, and a loop drawn inside is the opening."""
     maps, job_total, cut_total = [], 0.0, 0.0
     for p in pieces:
         mine = [r for r in returns if r["_piece"] is p]
@@ -2871,15 +2980,172 @@ def rule_polish(data, pieces, findings, returns=()):
         for r in pm["runs"]:
             if r["color"] not in POLISHED:
                 continue
-            what = "eased and polished" if r["color"] == "green" else "flat polished"
+            if fireplace:
+                what = "bevel" if r["color"] == "green" else "flat edge"
+            else:
+                what = "eased and polished" if r["color"] == "green" else "flat polished"
             made = " + ".join(f"{inch(q['length'])} straight" if q["kind"] == "straight" else f"{inch(q['r'], 16)} radius corner" for q in r["parts"])
             lines.append(f"{r['color'].capitalize()} ({what}): {inch(r['length'])} = {r['length']:.2f} in, made of {made}.")
-        if cuts:
+        if cuts and fireplace:
+            lines.append(f"Opening drawn inside this piece: {inch(cuts)} of bevel round it ({cuts:.2f} in), not counted in the edge total.")
+        elif cuts:
             lines.append(f"Sink cut-out drawn on this top: {inch(cuts)} of polished cut line ({cuts:.2f} in), not counted in the edge total.")
         red = pm["totals"].get("red", 0.0)
         lines.append(f"Unfinished (red): {inch(red)}.")
         findings.append(Finding("R5", "INFO", p.label, f"polish: {inch(pol)} of edge = {feet(pol)}", lines, at=centre(p)))
     return dict(maps=maps, total=job_total, cutouts=cut_total)
+
+
+# ----------------------------------------------------------------------------
+# R8 - fireplace jobs: the flat edge (yellow) and the bevel (green). The shop (2026-12-09): "yellow line transits into
+# green. That means yellow is flat edge and green is bevel edge. We need to measure how much of flat edge it is"
+# ----------------------------------------------------------------------------
+FIREPLACE_PIECES = ("hearth", "mantel", "surround", "firebox", "fireplace")   # what a piece is called, from the area name
+
+
+def fireplace_names(piece, surround):
+    """Edge names on a fireplace piece, {id(side): name}, and the direction to the right as seen from the front.
+    A piece against a wall or the firebox (red) is named from it: back, front, left end, right end. A surround, or a
+    piece with no red edge, keeps the names it has (as drawn on the sheet, or front / back / ends for a rectangle)."""
+    names = {id(sd): sd.name for sd in piece.sides}
+    reds = [sd for sd in piece.sides if sd.color == "red"]
+    nb = (sum(sd.normal[0] * sd.chord for sd in reds), sum(sd.normal[1] * sd.chord for sd in reds))
+    if surround or not reds or math.hypot(*nb) < 0.5 * sum(sd.chord for sd in reds):
+        return names, (1.0, 0.0)
+    nb = unit(nb)                                 # towards the back
+    right = (nb[1], -nb[0])                       # the right hand of someone at the front, facing the back
+    for sd in piece.sides:
+        c = dot(sd.normal, nb)
+        names[id(sd)] = ("back" if c >= 0.7 else "front" if c <= -0.7
+                         else "right end" if dot(sd.normal, right) > 0 else "left end")
+    return names, right
+
+
+def flat_text(flats):
+    """The flat stretches in a few words: '1 1/2" at the back of each end', '2" on the front' ..."""
+    groups = {}
+    for f in flats:
+        groups.setdefault((inch(f["length"]), f["corner"] if len(f["into"]) == 1 else None), []).append(f["edge"])
+    out = []
+    for (length, corner), edges in groups.items():
+        if corner in ("back", "front") and sorted(edges) == ["left end", "right end"]:
+            out.append(f"{length} at the {corner} of each end")
+        elif corner in ("back", "front"):
+            out.append(f"{length} at the {corner} of the {join_names(edges)}")
+        elif corner:
+            out.append(f"{length} on the {join_names(edges)}, next to the {corner}")
+        else:
+            out.append(f"{length} on the {join_names(edges)}")
+    return ", ".join(out)
+
+
+def fireplace_edges(data, pieces, job):
+    """R8: on a fireplace piece yellow is the flat edge and green the bevel. One dict per piece: every flat (yellow)
+    stretch with where it is and how long; along one straight edge where flat turns into bevel, the flat length from
+    the corner and the bevel after it, and the point (a tick on the picture); the bevel by edge, or on a surround
+    outside and round the opening; the totals; and `short`, the line for the post."""
+    word = next((w for w in FIREPLACE_PIECES if re.search(rf"\b{w}", (job.get("area") or "").lower())), None)
+    bridged = {s.handle for path in data.get("bridged", []) for s in path}
+    ends = [q for s in data["segs"] if s.layer == OUTLINE_LAYER and s.color == "black" and s.kind == "LINE"
+            and s.handle not in bridged for q in (s.p0, s.p1)]
+
+    def straight_on(a, b):                        # b carries straight on from a, meeting it at one point
+        return dist(a.p1, b.p0) <= JOIN_TOL and angle_between(a.end_dir, b.start_dir) < 10
+    out = []
+    for p in pieces:
+        sides, n = p.sides, len(p.sides)
+        if n < 2:
+            continue
+        surround = surround_shape(p) or bool(p.inner_loops)
+        names, right = fireplace_names(p, surround)
+        flats, bevels = [], []
+        for i, sd in enumerate(sides):
+            if sd.color == "green":
+                bevels.append(dict(edge=names[id(sd)], length=sd.length, side=sd))
+            if sd.color != "yellow":
+                continue
+            prev, nxt = sides[i - 1], sides[(i + 1) % n]
+            into, corner = [], None
+            for nb, pt, on in ((prev, sd.p0, straight_on(prev, sd)), (nxt, sd.p1, straight_on(sd, nxt))):
+                if on and nb.color == "green":
+                    into.append(dict(bevel=nb.length, point=pt, marked=any(dist(q, pt) <= WALL_END_MARK for q in ends)))
+                elif not on and nb is not sd:
+                    corner = names[id(nb)]       # the edge round the corner from this one
+            flats.append(dict(edge=names[id(sd)], length=sd.length, corner=corner, into=into, side=sd))
+        bevels.sort(key=lambda b: dot(b["side"].middle, right))      # left to right, as seen from the front
+        inner = [s for lp in p.inner_loops for s in lp["segs"]]
+        flat = sum((s.length for s in p.segs + inner if s.color == "yellow"), 0.0)
+        bevel = sum((s.length for s in p.segs + inner if s.color == "green"), 0.0)
+        if surround:
+            bevels = []                           # a surround: outside and round the opening, below
+        outside = opening = None
+        if surround:
+            if inner:
+                opening = sum(s.length for s in inner if s.color == "green")
+            else:                                 # the U: the bevel off the piece's hull runs round the opening
+                hull = p.poly.convex_hull.exterior
+                opening = sum(s.length for s in p.segs if s.color == "green" and hull.distance(Point(s.mid)) > 0.05)
+            outside = bevel - opening
+        kind = "Surround" if surround else word.capitalize() if word else "Fireplace piece"
+        name = f"{kind} {p.label.removesuffix(' top')}"
+        if bevel <= 1e-6:
+            btxt = "no bevel"
+        elif surround:
+            btxt = f"bevel {inch(bevel)} ({inch(outside)} outside, {inch(opening)} round the opening)"
+        else:
+            btxt = f"bevel {inch(bevel)} (" + ", ".join(f"{b['edge']} {inch(b['length'])}" for b in bevels) + ")"
+        out.append(dict(piece=p.label, name=name, flat=flat, bevel=bevel, outside=outside, opening=opening, flats=flats,
+                        bevels=bevels, surround=surround, _piece=p,
+                        short=f"{name}: " + (f"flat {flat_text(flats)}" if flats else "no flat edge") + f"; {btxt}"))
+    return out
+
+
+def fireplace_how(job):
+    if job.get("found") == "file name":
+        return f"from the area name in the file name ('{job['area']}')"
+    return FOUND.get(job.get("found"), "type not known")
+
+
+def rule_fireplace(job, edges, findings):
+    """R8 findings: how the job was told to be a fireplace, and for every piece its flat edge and bevel (information)."""
+    findings.append(Finding("R8", "INFO", "job", f"fireplace job, {fireplace_how(job)}", [
+        "On a fireplace job there are no radius checks (R6), no installation gap (R4) and no range opening (R7), and "
+        "the overhang, wall and sink rules (R1-R3) are off. Yellow is the flat edge and green the bevel (R8)."]))
+    for fe in edges:
+        lines = []
+        for f in fe["flats"]:
+            head, L = f["edge"][0].upper() + f["edge"][1:], f"{inch(f['length'])} ({f['length']:.3f})"
+            marks = " A black line marks the change." if any(x["marked"] for x in f["into"]) else ""
+            if len(f["into"]) == 1:
+                b = f["into"][0]["bevel"]
+                at = f" from the corner at the {f['corner']}" if f["corner"] else ""
+                lines.append(f"{head}: flat {L}{at}, then bevel {inch(b)} ({b:.3f}).{marks}")
+            elif len(f["into"]) == 2:
+                b0, b1 = (x["bevel"] for x in f["into"])
+                lines.append(f"{head}: flat {L} between bevel {inch(b0)} ({b0:.3f}) and bevel {inch(b1)} ({b1:.3f}).{marks}")
+            else:
+                lines.append(f"{head}: flat {L}, the whole edge.")
+        if not fe["flats"]:
+            lines.append("No flat (yellow) edge.")
+        if fe["surround"] and fe["bevel"] > 1e-6:
+            lines.append(f"Bevel outside {inch(fe['outside'])} ({fe['outside']:.3f}), round the opening "
+                         f"{inch(fe['opening'])} ({fe['opening']:.3f}).")
+        elif fe["bevels"]:
+            lines.append("Bevel by edge: " + ", ".join(f"{b['edge']} {inch(b['length'])} ({b['length']:.3f})" for b in fe["bevels"]) + ".")
+        lines.append("In all: " + (f"flat {inch(fe['flat'])} ({fe['flat']:.3f}), " if fe["flat"] > 1e-6 else "")
+                     + f"bevel {inch(fe['bevel'])} ({fe['bevel']:.3f}).")
+        title = (f"flat edge {inch(fe['flat'])}" if fe["flat"] > 1e-6 else "no flat edge") + f", bevel {inch(fe['bevel'])}"
+        findings.append(Finding("R8", "INFO", fe["piece"], title, lines, at=centre(fe["_piece"])))
+
+
+def fireplace_json(fe):
+    def num(v):
+        return None if v is None else round(v, 3)
+    return dict(piece=fe["piece"], name=fe["name"], flat=num(fe["flat"]), bevel=num(fe["bevel"]),
+                outside=num(fe["outside"]), opening=num(fe["opening"]),
+                flats=[dict(edge=f["edge"], length=num(f["length"]), corner=f["corner"],
+                            bevel_after=[num(x["bevel"]) for x in f["into"]]) for f in fe["flats"]],
+                bevels=[dict(edge=b["edge"], length=num(b["length"])) for b in fe["bevels"]], short=fe["short"])
 
 
 # ----------------------------------------------------------------------------
@@ -2901,8 +3167,9 @@ def loop_corners(chain, ccw):
     return out
 
 
-def corner_survey(data, pieces):
-    """One row per corner: on the outline of every piece, and on every cut-out (drawn on site or from the library)."""
+def corner_survey(data, pieces, fireplace=False):
+    """One row per corner: on the outline of every piece, and on every cut-out (drawn on site or from the library).
+    On a fireplace job (R8) every corner's verdict is 'not judged'."""
     rows = []
     for p in pieces:
         if p.kind == "splash":
@@ -2912,7 +3179,7 @@ def corner_survey(data, pieces):
             c.update(piece=p, where="outline", cutout=None, stone="outside" if c["convex"] else "inside",
                      side_a=side_of.get(c["before"].handle), side_b=side_of.get(c["after"].handle))
             rows.append(c)
-        loops = [(CUTOUT_NAME[lp["kind"]], lp["segs"], lp) for lp in p.inner_loops]
+        loops = [("opening" if fireplace else CUTOUT_NAME[lp["kind"]], lp["segs"], lp) for lp in p.inner_loops]
         near = p.poly.buffer(0.1)
         for layer in sorted(p.cutouts):
             segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
@@ -2949,6 +3216,11 @@ def corner_survey(data, pieces):
             c["verdict"] = "wall"            # shop rule: a corner between walls is good at 90 degrees or close, no radius needed
         else:
             c["verdict"] = "meets wall"      # a polished edge running square into a wall or panel (agent's reading: not flagged)
+    if fireplace:
+        for c in rows:
+            # the shop (2026-12-09), on fireplaces and hearths: "There no readiuses anywhere. either it is yellow, black,
+            # green or red. No radiuses." Every corner is listed, none is judged (R8).
+            c["verdict"] = "not judged"
     return rows
 
 
@@ -2961,11 +3233,17 @@ def corner_place(c):
     return f"where the {a.name} ({a.color}, {inch(a.length)}) meets the {b.name} ({b.color}, {inch(b.length)})"
 
 
-def rule_corners(data, pieces, findings):
-    rows = corner_survey(data, pieces)
+def rule_corners(data, pieces, findings, fireplace=False):
+    rows = corner_survey(data, pieces, fireplace)
     for p in pieces:
         mine = [c for c in rows if c["piece"] is p]
         if not mine:
+            continue
+        if fireplace:
+            nr = sum(1 for x in mine if not x["square"])
+            findings.append(Finding("R6", "INFO", p.label, f"corners: {len(mine)}, not judged on a fireplace job", [
+                f"{len(mine) - nr} square, {nr} with a radius. A fireplace piece has no radius checks (R8): "
+                "its corners are listed in the report only."], at=centre(p)))
             continue
         for c in (x for x in mine if x["verdict"] == "flag"):
             why = ("An inside corner needs a radius." if c["stone"] == "inside"
@@ -3035,10 +3313,16 @@ def legend_checks(data, pieces, findings):
 
 
 # ----------------------------------------------------------------------------
-def run(path, email_text=None):
+def run(path, email_text=None, subject=None):
+    """Check one drawing. email_text and subject are the templater's email (used for the lip and the job type)."""
     data = load(path)
     job = job_from_filename(path)
     pieces, open_chains = build_pieces(data)
+    tell_fireplace(job, pieces, subject, email_text)
+    fireplace = job["type"] == "fireplace"
+    if fireplace:
+        for p in pieces:
+            p.kind = "top"                # R8: a fireplace job has no splash; a narrow piece is a fireplace piece too
     dims = read_dims(data, pieces)
     name_pieces(pieces)
     no_cab = job["type"] in NO_CABINET_JOBS
@@ -3048,7 +3332,7 @@ def run(path, email_text=None):
     pre = outline_findings(data, pieces, open_chains, returns)
     rule_seams(seams, data, pieces, pre)
     guess_job_type(job, pieces)
-    rows = measure_overhangs(pieces)
+    rows = [] if fireplace else measure_overhangs(pieces)       # R8: nothing about cabinet lines on a fireplace job
     islands = island_overhangs(pieces, rows)
     if no_cab:
         findings, fixes = [Finding("R1", "INFO", "job", f"overhang not checked: a {job['type']} job has no cabinets", [])], []
@@ -3074,17 +3358,25 @@ def run(path, email_text=None):
         rule_cooktops(cooktops, findings)
         setbacks = measure_setbacks(data, pieces, survey)
         rule_setbacks(setbacks, findings)
-    gaps = measure_gaps(pieces)
-    rule_gaps(pieces, gaps, findings)
-    polish = rule_polish(data, pieces, findings, returns)
-    corners = rule_corners(data, pieces, findings)
-    ranges = range_openings(pieces)
+    if fireplace:
+        gaps = []                         # R8: a red edge on a fireplace piece stands on the floor or against the wall
+        findings.append(Finding("R4", "INFO", "job", "installation gap not checked: on a fireplace job a red edge "
+                                "stands on the floor or against the wall", []))
+    else:
+        gaps = measure_gaps(pieces)
+        rule_gaps(pieces, gaps, findings)
+    polish = rule_polish(data, pieces, findings, returns, fireplace)
+    corners = rule_corners(data, pieces, findings, fireplace)
+    ranges = [] if fireplace else range_openings(pieces)          # R8: on a fireplace job yellow is the flat edge
     rule_ranges(ranges, findings)
+    fp_edges = fireplace_edges(data, pieces, job) if fireplace else []
+    if fireplace:
+        rule_fireplace(job, fp_edges, findings)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
-                bigs=bigs, ranges=ranges, splashes=splash_list(pieces))
+                bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges)
 
 
 def outline_findings(data, pieces, open_chains, returns=()):
@@ -3123,7 +3415,8 @@ def report(res):
     d, job = res["data"], res["job"]
     out = []
     P = out.append
-    P(f"JOB  {job['name']}   (customer: {job['customer']}, area: {job['area']}, type: {(job['type'] + (' (guessed)' if job.get('guessed') else '')) if job['type'] else 'NOT KNOWN'})")
+    P(f"JOB  {job['name']}   (customer: {job['customer']}, area: {job['area']}, type: {type_text(job) or 'NOT KNOWN'})")
+    fireplace = job["type"] == "fireplace"
     ok = [x for x in res["dims"] if x.measured is not None and abs(round(x.measured * 16) / 16 - x.value) < 1e-6]
     P(f"  units: {'declared' if d['insunits'] else 'not declared in file'}; {len(ok)}/{len(res['dims'])} labels match the geometry in inches")
     unknown = sorted({s.color for s in d["segs"] if s.layer not in ANNOTATION_LAYERS and s.color.startswith('colour#')})
@@ -3139,7 +3432,10 @@ def report(res):
     for p in res["pieces"]:
         sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color != 'red' else ''} {inch(s.length)}" for s in p.sides)
         P(f"  [{p.kind:6s}] {p.label:22s} {'' if p.rect else '(not a plain rectangle) '}{sides}")
-        if p.kind == "top":
+        if p.kind == "top" and fireplace:     # R8: nothing about cabinet lines on a fireplace job
+            P(f"           wall lines {len(p.wall_lines)}, marks {len(p.marks)}, centre lines {len(p.centerlines)}, "
+              f"loops drawn inside {[lp['colors'] for lp in p.inner_loops] or 'none'}, holes {[(h.color, round(2 * h.r, 3)) for h in p.holes] or 'none'}")
+        elif p.kind == "top":
             P(f"           cabinet lines {len(p.cabinet_lines)}, wall lines {len(p.wall_lines)}, marks {len(p.marks)}, centre lines {len(p.centerlines)}, "
               f"sink cabinets {[c['color'] for c in p.sink_cabinets] or 'none'}, cut-out layers {sorted(p.cutouts) or 'none'}, "
               f"loops drawn inside {[lp['colors'] for lp in p.inner_loops] or 'none'}, holes {[(h.color, round(2 * h.r, 3)) for h in p.holes] or 'none'}")
@@ -3152,22 +3448,23 @@ def report(res):
             s = st["seg"]
             P(f"  {'':22s} loose stub: {s.color} line {s.length:.3f} long at ({s.mid[0]:.2f}, {s.mid[1]:.2f}), one free end")
         P("")
-    P("GREEN EDGES - cabinet line")
-    for r in res["rows"]:
-        cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
-        P(f"  {r['piece'].label:14s} {side_tag(r['side']):26s} {r['role']:6s} {cab}")
-    P("")
-    P("ISLAND OVERHANG   (from the edge to the cabinet line inside; islands are not held to the kitchen standards)")
-    if not res["islands"]:
-        P("  none")
-    for isl in res["islands"]:
-        for sd in isl["sides"]:
-            if sd["min"] is None:
-                P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} NO CABINET LINE")
-                continue
-            P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} {sd['min']:7.3f}-{sd['max']:.3f}"
-              + ("   seating side" if sd["seating"] else "") + ("   cabinet line not parallel" if not sd["parallel"] else ""))
-    P("")
+    if not fireplace:                      # R8: nothing about cabinet lines on a fireplace job
+        P("GREEN EDGES - cabinet line")
+        for r in res["rows"]:
+            cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
+            P(f"  {r['piece'].label:14s} {side_tag(r['side']):26s} {r['role']:6s} {cab}")
+        P("")
+        P("ISLAND OVERHANG   (from the edge to the cabinet line inside; islands are not held to the kitchen standards)")
+        if not res["islands"]:
+            P("  none")
+        for isl in res["islands"]:
+            for sd in isl["sides"]:
+                if sd["min"] is None:
+                    P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} NO CABINET LINE")
+                    continue
+                P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} {sd['min']:7.3f}-{sd['max']:.3f}"
+                  + ("   seating side" if sd["seating"] else "") + ("   cabinet line not parallel" if not sd["parallel"] else ""))
+        P("")
     P("RED EDGES - walls                                   length   out of square   straight-cut gap   bump in 6 in   result")
     for w in res["walls"]:
         sq = f"{'angled ' + format(w['angled'], '.0f') + ' deg':>13s}" if w.get("angled") else f"{w['square']:+13.3f}"
@@ -3208,6 +3505,8 @@ def report(res):
               f"right {b['right']:.3f}) to the {b['edge'].name}")
         P("")
     P("RED EDGES - installation gap to the black wall line")
+    if fireplace:
+        P("  not checked: a fireplace job (R8)")
     for g in res["gaps"]:
         gap = (f"step at the wall end (under {inch(WALL_STEP_MAX)}): not judged" if g.get("step")
                else f"{g['gap'][0]:.3f}-{g['gap'][2]:.3f} in (wall line along {g['cover']:.0%})" if g["gap"] else "NO WALL LINE")
@@ -3221,8 +3520,25 @@ def report(res):
               + f"; a {r['width']}\" range" + (", NARROWER than it needs" if r["narrow"] else ""))
         P("")
     P(f"POLISH - job total {res['polish']['total']:.2f} in = {feet(res['polish']['total'])} of edge"
-      + (f", plus {res['polish']['cutouts']:.2f} in of sink cut-out" if res["polish"]["cutouts"] else ""))
+      + (f", plus {res['polish']['cutouts']:.2f} in {'round the opening' if fireplace else 'of sink cut-out'}"
+         if res["polish"]["cutouts"] else ""))
     P("")
+    if fireplace:
+        P("FLAT EDGE AND BEVEL (R8)   yellow = flat edge, green = bevel; along the edge")
+        if not res.get("fireplace"):
+            P("  nothing measured: no closed piece")
+        for fe in res.get("fireplace", []):
+            for f in fe["flats"]:
+                after = ", then bevel " + " / ".join(f"{x['bevel']:.3f}" for x in f["into"]) if f["into"] else ""
+                at = f" from the corner at the {f['corner']}" if f["corner"] and len(f["into"]) == 1 else ""
+                P(f"  {fe['piece']:14s} {f['edge']:14s} flat {f['length']:.3f}{at}{after}"
+                  + ("; marked" if any(x["marked"] for x in f["into"]) else ""))
+            if fe["surround"]:
+                P(f"  {fe['piece']:14s} bevel outside {fe['outside']:.3f}, round the opening {fe['opening']:.3f}")
+            else:
+                P(f"  {fe['piece']:14s} bevel by edge: " + ", ".join(f"{b['edge']} {b['length']:.3f}" for b in fe["bevels"]))
+            P(f"  {fe['piece']:14s} in all: flat {fe['flat']:.3f}, bevel {fe['bevel']:.3f}")
+        P("")
     P("POLISH WHERE THE WALL ENDS   (depth = from the wall end to the edge the polish wraps onto)")
     if not res["returns"]:
         P("  none")
@@ -3269,7 +3585,8 @@ def to_dict(res):
     job = res["job"]
     return dict(
         version=VERSION,
-        job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed"))),
+        job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed")),
+                 type_from=job.get("found")),
         pieces=[dict(label=p.label, kind=p.kind) for p in res["pieces"]],
         findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines],
                        at=[round(f.at[0], 3), round(f.at[1], 3)] if f.at is not None else None)
@@ -3288,6 +3605,7 @@ def to_dict(res):
         range_openings=[range_json(r) for r in res.get("ranges", [])],
         big_overhangs=[big_json(b) for b in res.get("bigs", [])],
         install_gaps=install_gaps_json(res.get("gaps", [])),
+        fireplace_edges=[fireplace_json(fe) for fe in res.get("fireplace", [])],
         report=report(res),
     )
 
@@ -3336,11 +3654,10 @@ def main(argv):
     if not args:
         print(main.__doc__, file=sys.stderr)
         return 2
-    email = None
+    subject = email = None
     if len(args) > 1:
-        with open(args[1], encoding="utf-8", errors="replace") as fh:
-            email = fh.read()
-    res = run(args[0], email)
+        subject, email = read_email(args[1])
+    res = run(args[0], email, subject)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")   # the report is UTF-8 everywhere (-I ignores PYTHONIOENCODING)
     print(json.dumps(to_dict(res), indent=1) if as_json else report(res))

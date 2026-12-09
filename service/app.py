@@ -217,10 +217,11 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
     with tempfile.TemporaryDirectory(prefix="tcheck-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         with _slots:                              # the checks use the CPU; the review below only waits
-            email = None
-            if fields["email_text"] is not None:
+            email, subj = None, " ".join((fields["subject"] or "").split())
+            if fields["email_text"] is not None or subj:
+                # the subject on the first line: the checker reads the job type from it when the file name has none (R8)
                 email = tmp / "email.txt"
-                email.write_text(fields["email_text"], encoding="utf-8", newline="")
+                email.write_text(f"Subject: {subj}\n\n" + (fields["email_text"] or ""), encoding="utf-8", newline="")
             dxfs = []
             for i, (name, src, _) in enumerate(items):
                 if _ext(name) not in ACCEPTED:
@@ -241,7 +242,8 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                 if err:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
                                       polish_returns=[], islands=[], sink_cabinets=[], notes=[], seams=[], setbacks=[],
-                                      splashes=[], range_openings=[], install_gaps=[], big_overhangs=[], report=None))
+                                      splashes=[], range_openings=[], install_gaps=[], big_overhangs=[], fireplace_edges=[],
+                                      report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
@@ -249,7 +251,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                                   notes=res.get("notes", []), seams=res.get("seams", []), setbacks=res.get("setbacks", []),
                                   splashes=res.get("splashes", []), range_openings=res.get("range_openings", []),
                                   install_gaps=res.get("install_gaps", []), big_overhangs=res.get("big_overhangs", []),
-                                  report=res["report"]))
+                                  fireplace_edges=res.get("fireplace_edges", []), report=res["report"]))
                 checked.append((name, path))
             pictures = markup_pictures(checked, email, tmp / "pictures")
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
@@ -287,9 +289,9 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 
 class _Keep(str):
-    """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, island
-    overhang, sink cabinets, the installers' line, seams, setbacks, overhangs over 8", the range opening, the installation
-    gap, the splashes and 'polish where the wall ends'."""
+    """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, the flat
+    edge and bevel of a fireplace piece, island overhang, sink cabinets, the installers' line, seams, setbacks, overhangs
+    over 8", the range opening, the installation gap, the splashes and 'polish where the wall ends'."""
 
 
 INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
@@ -321,6 +323,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
                           + (f" (AI lowered {lowered})" if lowered else "")))
         for n in f.get("notes") or []:                      # word for word, whatever the numbers say
             body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
+        for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece
+            body.append(_Keep(f"<b>Flat edge and bevel:</b> {_e(_short(fe['short'], 300))}"))
         islands = f.get("islands") or []
         for isl in islands:
             label = f" ({_e(isl['piece'])})" if len(islands) > 1 else ""
@@ -344,7 +348,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         if f.get("install_gaps"):
             body.append(_Keep("<b>Installation gap:</b> " + _e(_short("; ".join(g["short"] for g in f["install_gaps"]), 300))))
         splashes = f.get("splashes") or []
-        body.append(_Keep("<b>Splashes:</b> " + (_e(_short(", ".join(x["short"] for x in splashes), 300)) if splashes else "none in the drawing")))
+        if splashes or (f.get("job") or {}).get("type") != "fireplace":     # a fireplace job has no splash (R8)
+            body.append(_Keep("<b>Splashes:</b> " + (_e(_short(", ".join(x["short"] for x in splashes), 300)) if splashes else "none in the drawing")))
         listed = [x for x in f["findings"] if x["severity"] in LISTED]      # already CRITICAL, WARNING, CHECK
         cap = TELEGRAM_FINDINGS if budget is None else max(0, min(TELEGRAM_FINDINGS, budget - shown))
         for x in listed[:cap]:

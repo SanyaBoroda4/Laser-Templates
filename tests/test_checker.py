@@ -1,4 +1,5 @@
 """Tests on made-up drawings. Real templates are customer data and stay out of this repository."""
+import json
 import os
 import sys
 
@@ -688,3 +689,83 @@ def test_range_opening_against_the_standard_range_width(tmp_path, gap, width, na
         assert w.title == f'range opening {tc.inch(gap)}: narrower than a {width}" range needs'
     else:
         assert not warn
+
+
+# R8: fireplace jobs (the shop, 2026-12-09)
+def test_a_hearth_has_no_radius_or_gap_check_and_gets_its_flat_edge_and_bevel(tmp_path):
+    """Each end 1 1/2" flat (yellow) at the back, then 12" bevel (green); square corners."""
+    res = tc.run(synthetic.hearth(str(tmp_path)))
+    assert res["job"]["type"] == "fireplace" and res["job"]["found"] == "file name"
+    assert not [f for f in res["findings"] if f.rule in ("R4", "R6") and f.severity != "INFO"], titles(res["findings"])
+    assert not [f for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")], titles(res["findings"])
+    assert {c["verdict"] for c in res["corners"]} == {"not judged"} and res["gaps"] == []
+    (fe,) = res["fireplace"]
+    assert fe["flat"] == pytest.approx(3.0) and fe["bevel"] == pytest.approx(84.0)
+    assert sorted((f["edge"], f["length"], f["corner"]) for f in fe["flats"]) == [("left end", 1.5, "back"), ("right end", 1.5, "back")]
+    assert all(x["marked"] for f in fe["flats"] for x in f["into"])             # the templater's ticks at the changes
+    assert fe["short"] == 'Hearth 60": flat 1 1/2" at the back of each end; bevel 84" (left end 12", front 60", right end 12")'
+    (r8,) = [f for f in res["findings"] if f.rule == "R8" and f.piece != "job"]
+    assert r8.title == 'flat edge 3", bevel 84"'
+    assert ('Right end: flat 1 1/2" (1.500) from the corner at the back, then bevel 12" (12.000). '
+            'A black line marks the change.') in r8.lines
+    r5 = [ln for f in res["findings"] if f.rule == "R5" for ln in f.lines]
+    assert 'Yellow (flat edge): 1 1/2" = 1.50 in, made of 1 1/2" straight.' in r5
+    assert 'Green (bevel): 84" = 84.00 in, made of 12" straight + 60" straight + 12" straight.' in r5
+
+
+def test_a_surround_has_no_radius_or_gap_check_and_nothing_about_cabinet_lines(tmp_path):
+    res = tc.run(synthetic.surround(str(tmp_path)))
+    assert res["job"]["type"] == "fireplace"
+    assert not [f for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")], titles(res["findings"])
+    assert res["rows"] == [] and res["islands"] == [] and res["gaps"] == []
+    out = tc.report(res) + json.dumps(tc.to_dict(res))
+    assert "cabinet line" not in out.lower()
+    (fe,) = res["fireplace"]
+    assert fe["surround"] and fe["outside"] == pytest.approx(130.0) and fe["opening"] == pytest.approx(94.0)
+    assert fe["short"] == 'Surround 50": no flat edge; bevel 224" (130" outside, 94" round the opening)'
+
+
+def test_a_file_with_no_area_name_is_a_fireplace_job_when_the_email_says_so(tmp_path):
+    path = synthetic.hearth(str(tmp_path), name="demo")
+    assert tc.run(path)["job"]["type"] is None                                  # a plain hearth shape alone says nothing
+    res = tc.run(path, subject="Demo - fireplace")
+    assert res["job"]["type"] == "fireplace" and res["job"]["found"] == "email subject"
+    assert "type: fireplace (from the email subject)" in tc.report(res)
+    assert any(f.rule == "R8" and f.title == "fireplace job, from the email subject" for f in res["findings"])
+    assert not [f for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")], titles(res["findings"])
+    assert tc.run(path, "The hearth is ready to cut.")["job"]["found"] == "email text"
+    assert tc.run(path, "Polish the tub surround all round.")["job"]["type"] is None       # a tub surround is not one
+    assert tc.run(path, "The surrounding tile stays.")["job"]["type"] is None
+
+
+def test_a_kitchen_whose_email_mentions_a_fireplace_stays_a_kitchen(tmp_path):
+    email = "She decided not to do the fireplace surround."
+    res = tc.run(synthetic.kitchen_run(str(tmp_path)), email, "Demo - fireplace")
+    assert res["job"]["type"] == "kitchen" and res["fireplace"] == [] and res["rows"]
+    # no area name, but the drawing shows a cabinet (a sink cabinet box): the email does not make it a fireplace
+    res = tc.run(synthetic.no_area(str(tmp_path)), email, "Demo - fireplace")
+    assert res["job"]["type"] == "kitchen" and res["job"]["guessed"]
+
+
+def test_a_surround_shape_with_no_area_name_and_no_email_is_a_fireplace_job(tmp_path):
+    res = tc.run(synthetic.surround(str(tmp_path), name="demo"))
+    assert res["job"]["type"] == "fireplace" and res["job"]["found"] == "shape"
+    assert "type: fireplace (from the shape: a surround)" in tc.report(res)
+    assert not [f for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")], titles(res["findings"])
+
+
+@pytest.mark.parametrize("make", [synthetic.vanity, synthetic.kitchen_run, synthetic.bar_knee_wall, synthetic.seating_bar,
+                                  synthetic.square_corners, synthetic.wedge_bar, synthetic.hearth])
+def test_no_counter_is_taken_for_a_surround(tmp_path, make):
+    pieces, _ = tc.build_pieces(tc.load(make(str(tmp_path))))
+    assert pieces and not any(tc.surround_shape(p) for p in pieces)
+
+
+def test_the_email_file_may_start_with_the_subject(tmp_path):
+    p = tmp_path / "email.txt"
+    p.write_text("Subject: Demo - fireplace\n\nBevel 3/8 on the hearth.", encoding="utf-8")
+    assert tc.read_email(str(p)) == ("Demo - fireplace", "Bevel 3/8 on the hearth.")
+    p.write_text("Subject: \n\nSink lip 3/4 in", encoding="utf-8")
+    assert tc.read_email(str(p)) == (None, "Sink lip 3/4 in")
+    p.write_text("Sink lip 3/4 in", encoding="utf-8")
+    assert tc.read_email(str(p)) == (None, "Sink lip 3/4 in")
