@@ -422,6 +422,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 - **Where two red edges meet: never a radius** (the shop, 2026-12-07: "there should be never a radius when 2 red lines meet. It is unfinished, maybe wall or panel to which counter adhere to.").
   - Outside or inside, at any angle: the agent lists the corner with its angle ("wall") and does not warn.
   - Before this, a red inside corner was flagged: a 1/4" step in the wall on *Job N*, two on *Job O*, and five on the earlier templates.
+  - This is about walls and panels, on the outline. The square corners of a red cut-out (a cooktop) are still flagged until Q2 is answered (the shop, 2026-12-09).
 - **Backsplash strips.** The templater does not template splashes, only draws plain rectangles. The agent does not check or mention their corners.
 - **An appliance edge (shop rule, 2026-11-30).** The yellow line is an appliance edge: a range or other appliance stands against it, so no radius is needed there. An outside corner where green meets yellow, or yellow meets yellow, is listed with its angle ("appliance edge") and not flagged. Inside corners and cut-out corners are not affected.
 
