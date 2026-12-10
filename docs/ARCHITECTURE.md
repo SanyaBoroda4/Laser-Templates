@@ -10,12 +10,13 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 4. **Judge (Claude, inside the service).** One request per email (`service/review.py`). Claude gets the findings, the text reports, the email text, up to 6 photos, a picture of each drawing (its markup) and the shop's rules (`service/review_rules.md`). It first reads the job as a whole (the room, what each top is), then reads notes (a lip size, "cabinet goes on the stone"), looks at photos (a cabinet in a corner), explains findings, may lower a warning with its reason, and drafts questions for the templater.
 5. **Assemble (code).** Checks Claude's answer before any of it is used (the guards below), then builds the post: measured lines exactly as the checker wrote them, Claude's notes under them. If the review fails or times out, the code-only post goes out with one line saying why.
 6. **Post (n8n → Telegram).** The post, the pictures (sent as files, so the chat does not shrink them) and the full report as a file.
+7. **Email to the templater (n8n → Gmail, 2026-12-10).** Beside the post, not before it: the service builds the whole message (a short checklist per drawing, the pictures for a phone inside it) and n8n hands it to the Gmail API. In test mode it goes to the shop's other address only, marked [TEST]; live, as the shop's reply in the templater's thread. Nobody in copy in either mode. See [The email to the templater](#the-email-to-the-templater).
 
 ## The service contract
 
 ### `GET /health`
 
-No key. Answers `{"ok": true, "version": "0.20", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
+No key. Answers `{"ok": true, "version": "0.21", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
 
 ### `POST /check`
 
@@ -36,11 +37,12 @@ Upload names are cut to the base name and plain characters (`..\..\x.dxf` is sto
 |---|---|
 | `version` | Checker version. |
 | `subject`, `thread_id`, `message_id` | As sent, or `null`. |
-| `files` | One entry per DXF: `name`, `ok`, `error` (`null` when ok), `job` (`name`, `customer`, `area`, `type`, `type_guessed`: true when the file name has no area name and the type was guessed, `type_from`: how the type was found, `file name`, `email subject`, `email text`, `shape` (a fireplace surround, R8), `guess` (a kitchen guessed from the drawing) or `null` when not known), `counts` (findings per level: `CRITICAL`, `WARNING`, `CHECK`, `NOTE`, `INFO`), `findings` (see below), `polish_returns`, `islands`, `sink_cabinets`, `seams`, `setbacks`, `big_overhangs`, `range_openings`, `install_gaps`, `splashes`, `fireplace_edges`, `raised_bars`, `cabinet_line_steps` and `loose_outlines` (see below), `pieces` (`[{label, kind}]`: the checker's name for each piece, which the AI review must use), `notes` (the notes written on the drawing, word for word: every text that is not a dimension label, a piece label or a lip note; stacked lines joined with ` / `), `report` (the full text report). When `ok` is false, `job`, `counts` and `report` are `null` and `findings`, `polish_returns`, `islands`, `sink_cabinets`, `seams`, `setbacks`, `big_overhangs`, `range_openings`, `install_gaps`, `splashes`, `fireplace_edges`, `raised_bars`, `pieces` and `notes` are empty. |
+| `files` | One entry per DXF: `name`, `ok`, `error` (`null` when ok), `job` (`name`, `customer`, `area`, `type`, `type_guessed`: true when the file name has no area name and the type was guessed, `type_from`: how the type was found, `file name`, `email subject`, `email text`, `shape` (a fireplace surround, R8), `guess` (a kitchen guessed from the drawing) or `null` when not known), `counts` (findings per level: `CRITICAL`, `WARNING`, `CHECK`, `NOTE`, `INFO`), `findings` (see below), `polish_returns`, `islands`, `sink_cabinets`, `seams`, `setbacks`, `big_overhangs`, `range_openings`, `install_gaps`, `splashes`, `fireplace_edges`, `raised_bars`, `cabinet_line_steps` and `loose_outlines` (see below), `tall_splashes` (R9: `piece`, `width`, `height`, `size`, `polish`, `polish_short`, `short`), `checklist` (the email's ✓ rows: `[{row, value}]`), `pieces` (`[{label, kind}]`: the checker's name for each piece, which the AI review must use; `kind` is `splash` for a full-height splash), `notes` (the notes written on the drawing, word for word: every text that is not a dimension label, a piece label or a lip note; stacked lines joined with ` / `), `report` (the full text report). When `ok` is false, `job`, `counts` and `report` are `null` and `findings`, `polish_returns`, `islands`, `sink_cabinets`, `seams`, `setbacks`, `big_overhangs`, `range_openings`, `install_gaps`, `splashes`, `fireplace_edges`, `raised_bars`, `pieces` and `notes` are empty. |
 | `ignored` | Names of the files that were not taken. |
 | `pictures` | One markup sheet per checked drawing, then one detail sheet for the email when there is something to see up close: `name`, `for_file` (the DXF; `null` on a detail sheet for several drawings), `kind` (`markup` or `detail`), `caption` (`"{file}: markup, tap to open full size"`), `png_base64` (3900 × 2250). See [The pictures](#the-pictures). |
 | `review` | The AI review, after the code check: see [The AI review](#the-ai-review). Always present, also when the review is off or failed. |
 | `telegram_html` | Short summary for the chat, Telegram HTML (`<b>` and `<i>` only, `& < >` escaped, at most 3,500 characters): a title line, the subject, the AI summary (or one line saying the review is off or failed), then per DXF a line of counts and up to 8 findings, critical first, then warnings, then checks, each with Claude's note under it; then what the AI read in the photos and the note, the questions for the templater, and a closing beta line. |
+| `email` | The email to the templater: `subject` (`Re: …`), `html`, `text`, `counts` (`drawings`, `look`, `questions`); with an `email` block in a `/check-json` request also `raw` (the whole message, base64url, for the Gmail API), `mode` and, live, `thread_id`. `error` says why `raw` is missing when the block was sent but could not be used; it never fails the request. See [The email to the templater](#the-email-to-the-templater). |
 | `report_txt` | All the text reports in one file, one section per DXF, for sending as an attachment, then an "AI REVIEW" section with everything the review said, what the code check rejected and why, and the token use. |
 
 A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top", "title": "...", "lines": ["..."], "at": [x, y]}`. `at` is where on the drawing it is about, in drawing inches: the corner (R6), the middle of the side (R1, R2, R4), the sink cabinet box (R3), the sink (R3 sink fit), where the wall ends (R5), the start of the black stretch (R0), else the middle of the piece; `null` for the job as a whole. IDs run F1, F2 … in report order (by level, then in the order the rules found them). The same list comes from `python checker/template_check.py <dxf> [email.txt] --json`.
@@ -103,9 +105,12 @@ The same check for a caller that cannot build a multipart form with a varying nu
 ```json
 {
   "subject": "…", "email_text": "…", "thread_id": "…", "message_id": "…",
-  "files": [{"name": "jane doe - kitchen_Exploded View.dxf", "content_base64": "…"}]
+  "files": [{"name": "jane doe - kitchen_Exploded View.dxf", "content_base64": "…"}],
+  "email": {"mode": "test", "from": "…", "test_to": "…", "to": "…", "message_id_header": "<…>", "thread_id": "…"}
 }
 ```
+
+- `email` (optional): build the whole message for the templater and return it as `email.raw`. `mode` `test` sends it to `test_to`, subject `[TEST] Re: …`, no thread headers; `live` to `to`, with `In-Reply-To` and `References` set to `message_id_header` (the templater's `Message-ID`), and `email.thread_id` comes back so the workflow can put the reply in the thread. Addresses must be plain addresses and the Message-ID `<…>`; anything else gives `email.error`, not a 400. Without the block no `raw` is built, so older callers work as before.
 
 - `files` is required and holds at least one entry; `name` and `content_base64` are both strings. The text fields are strings or left out (or `null`), as in `/check`.
 - `content_base64` is decoded strictly: standard alphabet, padding required, no spaces or line breaks.
@@ -113,6 +118,18 @@ The same check for a caller that cannot build a multipart form with a varying nu
 - Names are cleaned and types taken or ignored exactly as in `/check`.
 
 **Errors**, on top of those of `/check`: 400 when the body is not a JSON object, a field has the wrong type, there are no files or more than 50, or a file's `content_base64` is not valid base64 (the message names the file).
+
+## The email to the templater
+
+`service/email_note.py`, after the AI review (the shop, 2026-12-10: "We need very short beatiful note that will look like table maybe with minimalistic format and like checklitsts"; "full size picture in the email so it is visible without clicking").
+
+- **The top.** "AI template check" first (so the inbox preview starts with it), the subject, "This is an analysis by AI, not by a person. Reply if something looks off.", and the summary line. The footer: "F1, F2… are the labels on each drawing."
+- **The rows.** One section per drawing, named after its area. Each finding the checker makes at CRITICAL, WARNING or CHECK, and each overhang off its standard, carries a short form written where it is made (`Finding.email`: the row, a note of about 70 characters, the edge, and the note for several tops); the checker's `checklist` gives the ✓ rows with their values. The email uses the final levels after the review (lowered to a note: no row), groups the same finding on several tops into one row with its F numbers (`F3–F6`), and shows a ✓ row only where no problem row has the item, except the two overhang rows. Up to three of the review's questions, from a review that passed the code check, follow the last drawing.
+- **The HTML.** Tables and inline styles only, no `<style>`, `<script>` or outside fonts; the checklist 560 px wide, each picture in its own full-width row below it, `width="1000"`, `max-width:1000px`, `width:100%`; row backgrounds on the cells (Gmail). Every text is escaped. A plain-text version has the same rows and `[Kitchen drawing]` where a picture is.
+- **The pictures** are `checker/markup.py --email-pictures`: one per group of tops, 1800 px wide, text sized for a phone (see [The pictures](#the-pictures)). The service asks for them only when the request has an `email` block.
+- **The message.** `multipart/related`: a `multipart/alternative` (text, then HTML) and one inline PNG per picture (`Content-ID`, `Content-Disposition: inline`), built with Python's `email` package. Headers: `From`, `To` (one address), `Subject`, and live `In-Reply-To` and `References`; never `Cc` or `Bcc`. Over 5 MB as base64url, the pictures go as JPEG (quality 85).
+- **Preview.** `python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] --out email.html`: the checks and the pictures, no AI; writes the page with its pictures beside it, the text, and the `.eml` as Gmail would get it.
+- **n8n.** The "New thread only" node sets `MODE = 'test'`, `FROM` and `TEST_TO`, and puts the `email` block in the request. After "Check templates", beside the post, "Compose email" takes `email.raw` (nothing when it is missing) and "Send email", an HTTP request with the Gmail OAuth2 credential the trigger uses, posts `{raw}` (plus `threadId` live) to `https://gmail.googleapis.com/gmail/v1/users/me/messages/send`, continuing on failure. n8n's Gmail node cannot put a picture inside the body, which is why the service builds the message. Going live is one change: `MODE = 'live'`.
 
 ## The AI review
 

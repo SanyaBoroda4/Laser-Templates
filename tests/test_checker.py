@@ -35,10 +35,49 @@ def test_vanity_without_overhang_is_critical(tmp_path):
     assert any("overhang not added" in f.title for f in crit), titles(crit)
 
 
-def test_vanity_with_kitchen_overhang_is_flagged(tmp_path):
-    path = synthetic.vanity(str(tmp_path), overhang=1.5)
-    warn = findings(path, "R1", "WARNING")
-    assert any("1 1/2\"" in f.title for f in warn), titles(warn)
+def r1(path):
+    return [(f.severity, f.title) for f in findings(path, "R1")]
+
+
+@pytest.mark.parametrize("front,side,want", [
+    (1.5, 0.75, []),                                                                     # the standard (the shop, 2026-12-10)
+    (0.75, 1.0, [("WARNING", 'front overhang is 3/4", standard 1 1/2"')]),                # short: a warning, not critical
+    (2.0, 0.75, [("NOTE", 'front overhang is 2"')]),                                      # customers sometimes ask for more
+    (1.5, 1.5, [("WARNING", 'right end overhang is 1 1/2" on an exposed side, more than 1"')]),
+    (1.5, 0.5, [("NOTE", 'right end overhang is 1/2" on an exposed side, under 3/4"')]),
+])
+def test_vanity_standards_are_the_kitchens(tmp_path, front, side, want):
+    """The shop, 2026-12-10: "lets keep 1.5" as a standard ovehang for both kitchen and vanities (for front). For sides
+    standard is 3/4 to 1"": a vanity front was 3/4", its sides 3/4"."""
+    got = [x for x in r1(synthetic.vanity(str(tmp_path), front=front, side=side)) if x[0] != "INFO"]
+    assert got == want
+
+
+def test_kitchen_sides_under_three_quarters_are_a_note_and_fronts_as_before(tmp_path):
+    assert [x for x in r1(synthetic.kitchen_run(str(tmp_path), side=0.5)) if x[0] != "INFO"] == \
+        [("NOTE", 'right end overhang is 1/2" on an exposed side, under 3/4"')]
+    assert [x[0] for x in r1(synthetic.kitchen_run(str(tmp_path), front=0.75)) if x[0] != "INFO"] == ["CRITICAL"]
+
+
+def test_a_missing_cabinet_line_on_a_vanity_is_corrected_by_its_own_standard(tmp_path):
+    """The front 1 1/2", an exposed side 3/4" (the least of 3/4" to 1"); a kitchen as before, 1 1/2" each."""
+    (crit,) = findings(synthetic.vanity(str(tmp_path), cabinet_lines=False), "R1", "CRITICAL")
+    assert crit.lines[-1].endswith('(vanity overhang added: 1 1/2" at a front and 3/4" at an exposed side)')
+    kitchen = synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - kitchen")
+    (crit,) = findings(kitchen, "R1", "CRITICAL")
+    assert crit.lines[-1].endswith('(1 1/2" kitchen overhang added per missing edge)')
+
+
+def test_a_bar_has_no_set_overhang(tmp_path):
+    """The shop, 2026-12-10: "for bar there is no certain rule as there is not cabinet line so it may different"."""
+    res = tc.run(synthetic.vanity(str(tmp_path), front=0.5, side=2.0, name="demo - bar"))
+    (bar,) = [f for f in res["findings"] if f.rule == "R1"]
+    assert bar.severity == "INFO" and bar.title == "bar overhang (a bar has no set rule)" and len(bar.lines) == 2
+    res = tc.run(synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - wet bar"))
+    assert [(f.severity, f.title) for f in res["findings"] if f.rule == "R1"] == [("INFO", "no cabinet line (a bar has no set rule)")]
+    assert res["fixes"] == []                                                             # no corrected sizes, no splash to grow
+    res = tc.run(synthetic.seating_bar(str(tmp_path), front_line=False, name="demo - kitchen bar"))
+    assert not [f for f in res["findings"] if f.severity == "CRITICAL"], titles(res["findings"])
 
 
 def test_kitchen_run_front_and_end_read_the_right_way_round(tmp_path):
@@ -281,6 +320,10 @@ def test_returns_in_the_json_and_the_text_report(tmp_path):
 @pytest.mark.parametrize("name,kind", [
     ("jane doe - master", "vanity"), ("jane doe - drybar", "bar"), ("jane doe - perimeter", "kitchen"),
     ("jane doe - hearth", "fireplace"), ("jane doe - mud room", None),
+    ("jane doe - kitchen dry bar", "bar"), ("jane doe - kitchen bar top", "bar"), ("jane doe - kitchen bar", "bar"),   # a bar word wins
+    ("jane doe - wet bar", "bar"), ("jane doe - kitchen", "kitchen"), ("jane doe - barn bath", "vanity"),
+    ("jane doe - full height", "splash"), ("jane doe - Kitchen Full-Height", "splash"), ("jane doe - fh", "splash"),
+    ("jane doe - tall splash", "splash"), ("jane doe - backsplash", "splash"), ("jane doe - kitchen splash", "kitchen"),
 ])
 def test_job_type_from_file_name(name, kind):
     assert tc.job_from_filename(f"{name}_Exploded View.dxf")["type"] == kind
@@ -869,3 +912,57 @@ def test_an_l_shaped_bar_on_a_knee_wall(tmp_path):
     assert b["how"] == "knee wall inside" and b["depth"] == pytest.approx(16.0) and b["wall"]["thickness"] == pytest.approx(7.5)
     assert sorted(round(x["mean"], 3) for x in b["past"]) == [1.5, 1.5, 7.0, 7.0]
     assert [f.severity for f in res["findings"] if f.rule == "R1r"] == ["INFO"] and not r1_judged(res)
+
+
+# ---------------------------------------------------------------------------- R9: full-height splashes (2026-12-10)
+def test_a_full_height_splash_has_no_radius_checks_and_stands_on_the_counter(tmp_path):
+    """The shop, 2026-12-10: "sometime we install tall splashes instead of tile. And in that case we dont need radiuses
+    as well between green lines"."""
+    res = tc.run(synthetic.full_height(str(tmp_path)))
+    assert res["job"]["type"] == "splash" and [p.label for p in res["pieces"]] == ['34" × 25" splash']     # width x height
+    judged = [(f.severity, f.rule) for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")]
+    assert judged == [("CHECK", "R4")], titles(res["findings"])                            # no R1, no R6 at the ledges
+    (gap,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "CHECK"]
+    assert "bottom edge" not in gap.lines[0] and gap.lines[0].count("(6\")") == 2          # the band's two sides only
+    assert all(c["verdict"] == "not judged" for c in res["corners"])
+    d = tc.to_dict(res)
+    assert d["pieces"] == [dict(label='34" × 25" splash', kind="splash")]
+    assert d["tall_splashes"][0]["short"] == '34" × 25"; polish 12" down each side, and the 2" ledges'
+    assert "FULL-HEIGHT SPLASHES (R9)" in d["report"] and "GREEN EDGES - cabinet line" not in d["report"]
+
+
+def test_a_full_height_splash_from_the_email_subject(tmp_path):
+    path = synthetic.full_height(str(tmp_path), name="jane doe")                             # no area in the file name
+    res = tc.run(path, None, "Jane Doe full height splash")
+    assert res["job"]["type"] == "splash" and res["job"]["found"] == "email subject"
+    assert tc.run(path, None, "Jane Doe kitchen and splash")["job"]["type"] is None          # another area in the subject
+    cabinet = synthetic.kitchen_run(str(tmp_path), name="jane doe")                          # it shows a cabinet: no splash
+    assert tc.run(cabinet, None, "Jane Doe full height splash")["job"]["type"] != "splash"
+
+
+# ---------------------------------------------------------------------------- R3: the sink lip, EMG's sinks by name (2026-12-10)
+def r3(path, email=None):
+    return [(f.severity, f.title) for f in tc.run(path, email)["findings"] if f.rule == "R3" and "R3s" not in f.title]
+
+
+def test_a_customers_sink_with_no_lip_asks_the_templater_by_name(tmp_path, monkeypatch):
+    path = synthetic.named_sink(str(tmp_path), text=None)
+    assert r3(path) == [("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site")]
+    monkeypatch.setattr(tc, "TEMPLATER", "Pat")
+    assert r3(path) == [("CHECK", "Pat, please advise the sink lip: customer's sink, cut-out drawn on site")]
+    assert r3(path, "1 in lip on sinks")[0][0] == "INFO"                                     # given: nothing to ask
+
+
+@pytest.mark.parametrize("text", ["large rect", "Small Rect", "RECT LARGE", "lg rect", "sm rectangle", "large oval", "oval small"])
+def test_a_cut_out_named_on_the_drawing_is_the_shops_own_sink(tmp_path, text):
+    """The shop, 2026-12-10: "he normally types large rect or small rect": a library sink, no lip needed."""
+    (one,) = r3(synthetic.named_sink(str(tmp_path), text=text))
+    assert one[0] == "INFO" and one[1].startswith("EMG library sink (") and one[1].endswith("), named on the drawing")
+
+
+def test_a_named_sink_in_an_empty_box_on_a_kitchen_and_far_away(tmp_path):
+    assert r3(synthetic.named_sink(str(tmp_path), cut=False)) == \
+        [("INFO", "sink cabinet box is empty: EMG sink (large rect), cut-out to be added by the shop")]
+    assert r3(synthetic.named_sink(str(tmp_path), name="demo - kitchen named"))[0][0] == "CHECK"   # library sinks are for vanities
+    far = r3(synthetic.named_sink(str(tmp_path), at=(24.0, 30.0)))                              # 10 1/2" above the cabinet box
+    assert far == [("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site")]

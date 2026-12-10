@@ -241,7 +241,7 @@ def test_fireplace_pieces_get_radius_notes_and_an_arch_gets_one(tmp_path, monkey
 
 def test_the_overhang_is_an_arrow_to_the_cabinet_line_and_a_boxed_number(tmp_path, monkeypatch):
     """The shop (2026-12-10), on a vanity: "agent did not reflect the overhang"; the number sat on the cabinet line."""
-    res = tc.run(synthetic.vanity(str(tmp_path)))                       # 3/4" on the front and on the right end
+    res = tc.run(synthetic.vanity(str(tmp_path)))                       # 1 1/2" on the front, 3/4" on the right end
     arrows, real = [], markup.FancyArrowPatch
     monkeypatch.setattr(markup, "FancyArrowPatch", lambda a, b, **k: arrows.append((a, b, k.get("color"))) or real(a, b, **k))
     calls, real_label = [], markup.label
@@ -252,9 +252,31 @@ def test_the_overhang_is_an_arrow_to_the_cabinet_line_and_a_boxed_number(tmp_pat
     monkeypatch.setattr(markup, "label", spy)
     markup.markup_sheet(res, str(tmp_path / "v.png"))
     ((a, b),) = [(a, b) for a, b, col in arrows if col == markup.OH and abs(a[1]) < 1e-6]   # from the front edge (y = 0)
-    assert 0 < a[0] < 47.75 and b == pytest.approx((a[0], 0.75))
-    front = [c for c in calls if c[:4] == ('3/4"', markup.OH, 14, markup.OH) and c[4] > 0.75]
+    assert 0 < a[0] < 47.75 and b == pytest.approx((a[0], 1.5))
+    front = [c for c in calls if c[:4] == ('1 1/2"', markup.OH, 14, markup.OH) and c[4] > 1.5]
     assert front                                                         # boxed, past the cabinet line, not on it
+
+
+def test_an_overhang_off_its_standard_is_yellow(tmp_path, monkeypatch):
+    """The shop, 2026-12-10: "It can be just highligted in yellow. Normal ovehang greenish"."""
+    def marks(path):
+        calls, real = {}, markup.label
+
+        def spy(ax, lay, x, y, text, color, fs, **k):
+            calls[text] = (color, k.get("ec"), k.get("fc", "white"))
+            return real(ax, lay, x, y, text, color, fs, **k)
+        with monkeypatch.context() as mp:
+            mp.setattr(markup, "label", spy)
+            markup.markup_sheet(tc.run(path), str(tmp_path / "m.png"))
+        return calls
+    off = marks(synthetic.vanity(str(tmp_path), front=0.75, side=1.0))
+    assert off['3/4"'] == (markup.OFF_TEXT, markup.OFF_LINE, markup.OFF_BOX) and off['1"'] == (markup.OH, markup.OH, "white")
+    texts = [t[0] for t in drawn(monkeypatch, tc.run(synthetic.vanity(str(tmp_path), front=0.75)), tmp_path / "k.png")]
+    assert any(t.startswith("yellow: off the standard") for t in texts)                    # the key says what yellow means
+    bar = marks(synthetic.vanity(str(tmp_path), front=0.75, name="demo - bar"))               # a bar is not judged: green
+    assert bar['3/4"'] == (markup.OH, markup.OH, "white")
+    none = marks(synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - wet bar"))
+    assert "no cabinet line" not in none
 
 
 def test_a_customers_sink_shows_the_reveal_and_the_lip_used(tmp_path, monkeypatch):

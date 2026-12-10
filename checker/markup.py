@@ -88,6 +88,9 @@ TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
 LOOSE = "#8c8c8c"                    # black outlines that are not pieces (R0), drawn light grey
 NOTE = "#444444"                     # radius notes at rounded corners (R6)
+# an overhang off its standard (R1). The shop (2026-12-10): "It can be just highligted in yellow. Normal ovehang greenish"
+OFF_LINE, OFF_TEXT, OFF_BOX = "#e09a00", "#7a4b00", "#fff1b8"        # the arrow amber, the number dark amber on light yellow
+OFF_VERDICTS = ("short", "long", "side over 1 in", "side under 3/4 in", "front or side?")   # bars and islands are not judged
 MAX_PANELS = 6
 SAVE = dict(dpi=DPI, metadata={"Software": None})      # the same drawing gives the same file
 
@@ -494,7 +497,7 @@ def leader(ax, lay, here, box, color, start=0.0, lw=0.8):
     ax.plot([x0, x1], [y0, y1], color=color, lw=lw, zorder=6, solid_capstyle="butt", gid=f"l:{lay.n}")
 
 
-def put(ax, lay, anchor, text, color, fs, near=(), weight="bold", box=False, ec=None, z=7, rot=0.0, lead=True,
+def put(ax, lay, anchor, text, color, fs, near=(), weight="bold", box=False, ec=None, fc="white", z=7, rot=0.0, lead=True,
         optional=False, always_lead=False, lead_start=0.0, lead_lw=0.8, lead_color=None, ok=None, target=None, reach=None):
     """Writes a text where its box covers no line and no other text (Layout), and sits inside no piece or outline but
     its own: the first free spot of `near`, else further out with a thin leader to `anchor` (or to the nearest point of
@@ -516,7 +519,7 @@ def put(ax, lay, anchor, text, color, fs, near=(), weight="bold", box=False, ec=
     shape = lay.rect(x, y, w, h, r)
     lay.add(shape)
     lay.n += 1
-    kw = dict(boxstyle="round,pad=0.25", fc="white", ec=ec or "none", lw=1.2 * lay.k, alpha=0.92) if box else None
+    kw = dict(boxstyle="round,pad=0.25", fc=fc, ec=ec or "none", lw=1.2 * lay.k, alpha=0.92) if box else None
     ax.text(x, y, text, color=color, fontsize=fs, weight=weight, rotation=r, ha="center", va="center", zorder=z, bbox=kw,
             gid=f"t:{lay.n}")
     if anchor is not None and (needs or always_lead):
@@ -716,8 +719,8 @@ def draw_sink_fit(ax, lay, fit, fs, space=False, defer=None):
         fn(*a, **kw)
 
 
-def overhang_mark(ax, lay, sd, n, depth, txt, fs):
-    """R1 on the picture (2026-12-10): an arrow from the edge to the cabinet line, and the number boxed beside it, on
+def overhang_mark(ax, lay, sd, n, depth, txt, fs, off_std=False):
+    """R1 on the picture (2026-12-10), green at the standard, yellow when off it: an arrow from the edge to the cabinet line, and the number boxed beside it, on
     no line: just past the cabinet line, else just outside the edge; a third of the way along the edge, else the other
     third, the middle, a quarter ... (the first place where both are free). Else a third of the way along, the number
     further out with a leader."""
@@ -745,8 +748,9 @@ def overhang_mark(ax, lay, sd, n, depth, txt, fs):
         if pick:
             break
     q, tip, at = pick or (arrows[0][0], arrows[0][1], off(arrows[0][1], n, w, h, gap))
-    dim_arrow(ax, lay, q, tip, 8, OH, 1.6, z=6)
-    return label(ax, lay, at[0], at[1], txt, OH, fs, ec=OH, anchor=((q[0] + tip[0]) / 2, (q[1] + tip[1]) / 2))
+    line, text, fill = (OFF_LINE, OFF_TEXT, OFF_BOX) if off_std else (OH, OH, "white")
+    dim_arrow(ax, lay, q, tip, 8, line, 1.6, z=6)
+    return label(ax, lay, at[0], at[1], txt, text, fs, ec=line, fc=fill, anchor=((q[0] + tip[0]) / 2, (q[1] + tip[1]) / 2))
 
 
 def gap_label(ax, lay, sd, txt, col, fs):
@@ -922,17 +926,21 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
 
     # overhang past the cabinet line on every polished edge; islands in large type with an arrow; over 8" as a dimension
     bigs = {id(b["side"]): b for b in res.get("bigs", [])}
+    offs = 0                                         # how many overhangs are off their standard (yellow)
     for r in sorted(res["rows"], key=lambda r: -r["side"].length):   # the longest edges first: they get the near spots
         p, sd = r["piece"], r["side"]
         if not keep(p):
             continue
         m, n = sd.middle, inward(sd)
+        off_std = r.get("verdict") in OFF_VERDICTS
+        offs += off_std
+        line, text_, fill = (OFF_LINE, OFF_TEXT, OFF_BOX) if off_std else (OH, OH, "white")
         if id(sd) in bigs:
             b = bigs[id(sd)]
-            dim_arrow(ax, lay, m, (m[0] + n[0] * b["mean"], m[1] + n[1] * b["mean"]), 22, OH, 2.6)
+            dim_arrow(ax, lay, m, (m[0] + n[0] * b["mean"], m[1] + n[1] * b["mean"]), 22, line, 2.6)
             txt, fs = f"{b['short']} overhang", sty["big"]
             at = (m[0] + n[0] * b["mean"] / 2, m[1] + n[1] * b["mean"] / 2)
-            later(20, label, ax, lay, *beside(lay, at, sd.direction, txt, fs, 8), txt, OH, fs, ec=OH, z=9, anchor=at,
+            later(20, label, ax, lay, *beside(lay, at, sd.direction, txt, fs, 8), txt, text_, fs, ec=line, fc=fill, z=9, anchor=at,
                   near=[beside(lay, at, neg(sd.direction), txt, fs, 8)])
             continue
         if r.get("verdict") == "overhang end":               # the end of a front's overhang (R1): fine
@@ -943,8 +951,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             txt, fs = f"{'drops' if st['drops'] else 'steps back'} to {tc.inch(st['mean'])}", sty["step"]
             later(20, label, ax, lay, *beside(lay, st["at"], n, txt, fs, 6), txt, OH, fs, anchor=st["at"],
                   near=[beside(lay, st["at"], neg(n), txt, fs, 6)])
-        if r.get("verdict") == "raised bar" and (r["cab"] is None or r["cab_cover"] < 0.5):
-            continue                                         # a raised bar needs no cabinet line (R1r)
+        if r.get("verdict") in ("raised bar", "bar, no cabinet line") and (r["cab"] is None or r["cab_cover"] < 0.5):
+            continue                                         # a raised bar needs no cabinet line (R1r), and a bar has no set rule (R1)
         if r["cab"] is None or r["cab_cover"] < 0.5:
             txt, fs = "no cabinet line", sty["nocab"]
             later(20, label, ax, lay, *beside(lay, m, n, txt, fs, 8), txt, SEV["CRITICAL"], fs, anchor=m,
@@ -965,7 +973,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             later(20, label, ax, lay, *spot, big, OH, fs, ec=OH, anchor=(q[0] + n[0] * mid / 2, q[1] + n[1] * mid / 2),
                   near=[beside(lay, m, neg(n), big, fs, 10)])          # moved away: its leader goes to the arrow
         else:                                       # an arrow from the edge to the cabinet line, the number boxed beside it
-            later(20, overhang_mark, ax, lay, sd, n, mid, txt, sty["oh"])
+            later(20, overhang_mark, ax, lay, sd, n, mid, txt, sty["oh"], off_std)
 
     # the installation gap along each red edge with a wall line (R4), written just outside it
     for g in sorted(res.get("gaps", []), key=lambda g: -g["side"].length):
@@ -1093,7 +1101,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             later(12, f_marker, ax, lay, i, f, sty["F"], pieces, home)
     for _, _, fn, a, kw in sorted(todo, key=lambda t: t[:2]):
         fn(*a, **kw)
-    return dict(radii=len(spots))
+    return dict(radii=len(spots), off=offs > 0)
 
 
 # ----------------------------------------------------------------------------
@@ -1135,16 +1143,18 @@ def markup_sheet(res, out_png):
              + ("yellow = flat edge, green = bevel" if fireplace else "green numbers = overhang past the cabinet line"),
              fontsize=15, va="center", color="#333")
 
-    findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0)
+    findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"])
     fig.savefig(out_png, **SAVE)
     plt.close(fig)
 
 
-def findings_panel(side, marked, fireplace=False, bars=False, radii=False):
+def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
     A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8).
-    With a raised bar on the drawing (R1r) the key says what its green numbers are."""
+    With a raised bar on the drawing (R1r) the key says what its green numbers are, and with an overhang off its standard
+    (R1) what the yellow ones are."""
     key = [(OH, "overhang past the cabinet line (over 8\": large dimension)")] + \
+          ([(OFF_LINE, "yellow: off the standard (front 1 1/2\", side 3/4\"–1\")")] if off else []) + \
           ([(OH, "raised bar: overhang past the knee wall")] if bars else []) + [
            (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
            (SET, "setback: cut-out to the front edge and to the wall"), (RNG, "range opening, at the back, middle and front"),

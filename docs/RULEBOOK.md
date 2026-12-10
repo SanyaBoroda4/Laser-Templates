@@ -1,6 +1,6 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-10 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8); and from the shop's notes of 2026-12-10 (checker 0.18): the cabinet line that drops (R1), raised bars (R1r), black outlines that are not pieces (R0) and the AI review's reading of the whole job; and (checker 0.20) no text on a line, and pictures for the email to the templater). Developed on 15 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-10 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8); and from the shop's notes of 2026-12-10 (checker 0.18): the cabinet line that drops (R1), raised bars (R1r), black outlines that are not pieces (R0) and the AI review's reading of the whole job; and (checker 0.20) no text on a line, and pictures for the email to the templater; and (checker 0.21) the overhang standards (R1, Q5), full-height splashes (R9), the sink lip asked by name and the shop's sinks named on the drawing (R3), and the email to the templater). Developed on 15 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
@@ -12,7 +12,7 @@ What the agent checks when the templater emails template files after a template.
   - It names each top the way the checker does, says what it is, and gives the photo that shows it. The post shows this first, under "AI read the job".
   - Then it uses the reading on the findings: a raised bar the checker only suspects (a CHECK) is lowered to INFO when a photo shows the half wall; when the checker reads a top differently from what the photos show, the review says so plainly. It still never lowers a CRITICAL, and it still writes no measurements: the code drops a top it names wrongly, a photo it was not sent, and any number the checker did not make.
 - **Context items are notes, not warnings.** A splash that does not cover a whole wall, or a wall with no splash, is checked against the email and photos first and raised only as a note when nothing explains it.
-- **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel, firebox = fireplace. Any other area name (mud room, mil suite) is asked about, not guessed, except a fireplace job, which is also told from the email and the shape (R8).
+- **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar, dry bar, wet bar, bar top = bar (a bar word wins over kitchen: "kitchen dry bar" is a bar, 2026-12-10); kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel, firebox = fireplace; full height, fh, tall splash, backsplash, splash = a full-height splash (R9). Any other area name (mud room, mil suite) is asked about, not guessed, except a fireplace job, which is also told from the email and the shape (R8), and a full-height splash, also told from the email subject (R9).
 - **Fireplace jobs** (hearth, surround, mantel) have no cabinets, no sink and no splash. The overhang rule (R1), the sink rule (R3) and, from 2026-12-04, the wall rule (R2) are skipped. The firebox opening is not a sink. From 2026-12-09 (R8) there are also no radius checks, no installation gap and nothing about cabinet lines, and the agent reports the flat edge (yellow) and the bevel (green). The agent also tells a fireplace job from the email and the shape (R8).
 - **When the agent cannot tell, it asks.** A reading the drawing does not settle is raised as a question, not as a warning.
 - **Only the templater's files are checked.** The shop has a second templater who rarely sends templates; his program draws differently (another layout, and colours that mean other things), and the automation does not pass his emails to the agent. One of his jobs, *Job K – kitchen*, is the reference case for the sink fit (R3f), redrawn in the templater's layers as a test copy.
@@ -92,11 +92,15 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
 
 ### R1 — Overhang on exposed edges (critical)
 
-**Standard (shop rule):**
+**Standard (the shop, 2026-12-10).** "lets keep 1.5" as a standard ovehang for both kitchen and vanities (for front). For sides standard is 3/4 to 1"", and "for bar there is no certain rule as there is not cabinet line so it may different".
 
-- Vanities and bars: 3/4" past the cabinet line, on the front and on exposed sides.
-- Kitchens, front: 1 1/2". More is fine; people add overhang for seating.
-- Kitchens, exposed side: less than the front, and that is correct. Anything bigger than 1" is flagged.
+| | Front | Exposed side |
+|---|---|---|
+| Kitchen | 1 1/2" | 3/4"–1" |
+| Vanity | 1 1/2" (was 3/4") | 3/4"–1" (was 3/4") |
+| Bar | no set rule: reported, never judged (was 3/4") | no set rule (was 3/4") |
+
+A file whose area name has a bar word (bar, drybar, dry bar, wet bar, bar top) is a bar, also with "kitchen" in it ("kitchen dry bar", "kitchen bar top"). More on a front is fine: on a kitchen for seating, on a vanity because customers sometimes ask for more ("normally overhang for vanity is 1' but sometime custoemrs asks for more like 1.5").
 
 **The mistake:** the templater draws the cabinet, turns that line green and does not add the overhang. The tell is a green edge with no black cabinet line inside it.
 
@@ -104,9 +108,13 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
 
 1. A black cabinet line must run inside the edge. None found means the green edge is the cabinet line: overhang not added. Critical.
 2. Green edge to black line must match the standard for the job type and for the kind of edge:
-   - Front shorter than the standard: critical.
-   - Front longer: warning on a vanity or bar, only a note on a kitchen.
-   - Kitchen exposed side over 1": warning.
+   - Kitchen front shorter than 1 1/2": critical. Longer: a note ("fine if it is seating space"); over 8": R1b.
+   - Vanity front shorter: a warning, "standard 1 1/2"" (not critical: 1" is wanted on a vanity at times). Longer: a note, "customers sometimes ask for more".
+   - Exposed side, kitchen or vanity: over 1" a warning, under 3/4" a note.
+   - Bar: every overhang is reported (information), none is judged. A green edge with no cabinet line is "no cabinet line (a bar has no set rule)", with no corrected sizes. R1b and R1r still apply.
+   - The tolerance is 1/16", as before. An edge with no cabinet line on a vanity is corrected by 1 1/2" at a front and 3/4" at an exposed side; on a kitchen by 1 1/2" each, as before.
+
+**On the drawing** (the shop: "It can be just highligted in yellow. Normal ovehang greenish"): an overhang at its standard is green; any other gets a yellow mark, the number in dark amber on a light-yellow box and its arrow in amber. Bar, raised-bar and island overhangs are not judged, so they stay green, and a bar's edge with no cabinet line gets no red "no cabinet line".
 
 **Cabinet line or mark:** a black line inside a top counts as a cabinet line when it is at least 3" long, even if both its ends touch the outline. A shorter black line touching the outline is a mark.
 
@@ -303,7 +311,8 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 
 1. **Box is empty:** EMG sink, cutout to be added by the shop. Nothing to check.
 2. **Cutout placed from the EMG library on its own layer:** EMG sink, no lip check. The library has four: oval large, oval small, rectangular large, rectangular small. They are for vanities only, so a library cutout on a kitchen or bar is flagged.
-3. **Cutout drawn on the `External` layer inside the box:** customer's sink templated on site. The lip size must be found in one of three places: the email text, text in the DXF, or the drawing itself. Not found in any is a warning.
+3. **Cutout drawn on the `External` layer inside the box:** customer's sink templated on site. The lip size must be found in one of three places: the email text, text in the DXF, or the drawing itself. Not found in any is a question to the templater, by name (the shop, 2026-12-10: "agent must mention [the templater] and tell hin to advise on sink lips in case in his dxf there cut outs already programmed so it means it is customers sinks he templated"): a CHECK, "[name], please advise the sink lip: customer's sink, cut-out drawn on site" (it was a warning). It is in the post and in the email. Four stored jobs have one.
+   - **The shop's own sinks named on the drawing** (the shop: "Sometime he inputs our vanity sinks so we dont need lips for that as well (it must be visible in his template, he normally types large rect or small rect"). A cut-out with a drawing text such as "large rect", "small rect", "lg rect", "sm rect", "large oval" or "small oval" (either order, any case) inside it, in its cabinet box, or within 3" of it is a library sink: no lip question, and the post and the email name it, "EMG sink (large rect)". So is a sink cabinet box with such a text and no cut-out: the shop adds that cut-out. On a job that is not a vanity it is asked about, as a library cut-out is.
 4. **A red cut-out inside the box: a cooktop or a drop-in sink, by size** (the shop, 2026-12-04 and 2026-12-09; see "Standard sizes").
    - **21" or more on its longer side: a cooktop.** The box is the cooktop's cabinet, not a sink cabinet box: R3 and R3f skip it, it is not in the post's sink cabinet lines, and the report names it "cooktop box". Example: a stored kitchen's 28 15/16" × 19 1/8" red cut-out, a 30" cooktop's, in a 31 5/8" blue box.
    - **Smaller: a drop-in sink**, set in from above with its rim on the stone. The box is a sink cabinet, named "drop-in sink, cut-out W × D" on the post's sink cabinet line. No lip check and no anchors warning; R3f only checks that the cut-out fits between the panels. Example: *Job E*, a 19 3/4" × 18 1/2" cut-out in a 33 1/8" blue box (13 3/8" spare). Checkers 0.14 and 0.15 called it a cooktop box.
@@ -623,10 +632,23 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
   - Checker 0.16 gave the surround four R6 warnings and an R4 CHECK, the hearth two R6 warnings and an R4 CHECK, and both pictures "no cabinet line" on every green edge. All of it went with R8.
 - ***Job G*** (checker 0.17): the hearth has no flat edge, bevel 102 1/2" (left end 23 1/8", front 56 3/8", right end 23"); its two R6 warnings and the R4 gap reading went. The surround (an arched top, the opening drawn inside the piece) has bevel 256 15/16" (127 1/4" outside, 129 5/8" round the opening); its six R6 warnings and the R4 CHECK went.
 
+### R9 — Full-height splashes (2026-12-10)
+
+**The shop, on a templater's email "… full height splash":** "So sometime we install tall splashes instead of tile. And in that case we dont need radiuses as well between green lines."
+
+- **Telling it.** A new job type, splash: the area name is "full height" (or "full-height", "fh", "tall splash", "backsplash", "splash"), or, when the file name gives no known area, the email subject says so, as R8 does for fireplaces. Never when the drawing shows a cabinet.
+- **On a splash job** every piece but a plain splash strip is a full-height splash, labelled width × height as drawn upright: "34 3/8" × 25 3/8" splash".
+  - No corner needs a radius (R6), also where two green edges meet. Radius notes still mark any rounded corner.
+  - No cabinet line (R1), no sink (R3), no range opening (R7).
+  - The bottom edge as drawn stands on the counter: it is not a wall, so no installation gap (R4) and no wall check (R2) there. The other red edges get both as always; R5 as always.
+  - The post: "Full-height splash: 34 3/8" × 25 3/8"; polish 12 3/16" down each side, and the 2" ledges", instead of "Splashes: none in the drawing". The email: a Size row and a Polish row.
+- **Reference case** (*Job N*, full height): 34 3/8" wide along a 6" band at the bottom, 30 1/4" above it, 25 3/8" tall; red at the bottom, the top and the upper 7" of each side, green for 12 3/16" down each side with a 2" ledge where it narrows. Up to checker 0.20 its type was not known and the piece was read as a top: a CRITICAL "overhang not added" (the ledges), two WARNINGs for the square corners where the ledges meet the green sides, a CHECK for no wall line on the bottom and the 6" sides, and an uneven-wall note on the bottom. Now: one CHECK, no wall line on the two 6" sides; the note on the left edge and the polish stay.
+
 ## What the agent posts
 
 - **One markup picture per drawing**, high resolution (3900 × 2250), sent as a file so the chat does not shrink it: the template in its colours, every critical, warning and check numbered F1, F2 … as in the post, the overhang on every polished edge, every island side, the sink cabinet width and depth, polish where the wall ends, and stretches drawn black.
 - **One close-up picture per email, only for a real problem** to see up close: a corner with no radius where one is needed, a stretch drawn black, or a sink that does not fit or barely fits between its cabinet panels. Up to six panels.
+- **The email to the templater:** a short checklist per drawing with the drawings inside it; see [The email to the templater](#the-email-to-the-templater-2026-12-10).
 - **No text on a line** (the shop, 2026-12-10): "figures and text should never overlay with any lines". On every picture, every number, label, note, F marker and radius note covers no line (edges, cabinet and wall lines, sink boxes, cut-outs, arrows, leaders, rings) and no other text, with a small margin round it: next to what it labels, else further out with a thin line to it, and never inside a piece or outline that is not its own. A white box over a line does not count. The templater's own dimension labels (light grey) are drawn only where they are free; the checker's measurements are on the drawing already.
 - **Pictures for the email to the templater** (the shop, 2026-12-10): "pics needs to be bigger sizes with higher quality in the email so i dont need to zoom in". One picture per group of tops, not one per drawing: a top with its splashes and whatever is drawn right beside it (its knee wall, a wall outline); tops that face each other across a range opening stay together. *Job Q* gives three kitchen pictures (the L-shaped top; the raised bar with its knee wall; the two range tops) and one per vanity. Each shows the drawing only, with its own F numbers (the same as on the markup), 1800 px wide, every text at least 12 px tall when the picture is shown 380 px wide (a phone). At that size what is drawn inside a sink (the cabinet's size, the free space, the reveal and lip, the setbacks, the radius at the cut-out's corners) does not fit, so it stays on the markup; a radius note with no room near its corner is left out, and a range opening that measures the same at all three points is written once. The email itself is the next step.
 - **Sink fit (R3f):** on the markup, at the sink, the free space to each panel, and in red any part of the sink past a panel line.
@@ -640,6 +662,39 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 - **Fireplace jobs (R8):** on the picture, "flat 1 1/2"" on each flat (yellow) stretch and a tick where it turns into bevel, with nothing about cabinet lines and no corner rings. In the post, one line per piece, e.g. "Flat edge and bevel: Hearth 65 7/8": flat 1 1/2" at the back of each end; bevel 90 1/16" (left end 12 1/16", front 65 7/8", right end 12 1/8")", and no splash line.
 - **No pictures of corners that are fine**: with a radius, between walls, or at an appliance edge.
 - The text post carries the same F numbers, the notes written on the drawing (word for word), the island overhang, the sink cabinet size with the sink's outer size and the spare (e.g. "sink 29 7/8" (1/8" spare)", or "sink 30" (cut-out + 1/8" reveal + 3/4" lip each side; 1 17/32" spare)"; a drop-in sink as "drop-in sink, cut-out 19 3/4" × 18 1/2""), the line for the installers when the sink barely fits, each seam, the setbacks (one line per cut-out), the polish where the wall ends, any overhang over 8", the range opening, the installation gap and the splashes. Those lines stay when the post is cut to length.
+
+## The email to the templater (2026-12-10)
+
+**The shop:** "We need very short beatiful note that will look like table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it. It is too much text." Then: "I want agent to send email not at attachment picture but full size picture in the email so it is visible without clicking for attached pic", and "we also need agent to mention from very beginning that it is analysys by AI".
+
+The service builds the whole email after the AI review, and n8n hands it to Gmail as the shop's reply to the templater's email. **At first it is a test:** it goes only to the shop's other address, from the shop's address, with "[TEST]" in the subject and nobody in copy (the shop: "As test we can send from actual [the shop's] email without anyone in copy to my other email"). Going live is one setting in n8n.
+
+- **The top:** "AI template check" (small, grey: the first text, so the inbox preview starts with it), the subject (large, bold), "This is an analysis by AI, not by a person. Reply if something looks off.", and one line: "3 drawings · 3 to look at · 1 question for [name]", or "All good". To look at: the CRITICAL and WARNING rows and the yellow overhang rows. Questions: the CHECK rows and the AI's questions.
+- **One section per drawing,** named after the area in the file name ("Kitchen", "Master", "Jack and Jill"), or the file name when it has none. In it the rows that apply, in this order:
+
+| Row | From | ✓ value (one line) | Problem rows (a short note under the item) |
+|---|---|---|---|
+| Size | R9 | `34 3/8" × 25 3/8"` | none |
+| Front overhang, Exposed end, Island overhang | R1, R1b, R1i | `1 1/2"`, each value once | ✕ overhang not added; ! off the standard, yellow, also for the notes: `41 7/16" top, right end: 2" · max 1"` |
+| Raised bar | R1r | `6" knee wall`, `3" and 1" past the knee wall` | ? looks like a raised bar |
+| Corners | R6 | `radius where needed` | ! a square corner, where; ? a radius where none belongs |
+| Wall | R2 | no ✓ row | ! out of square or a bump: where, how much |
+| Sink, Sinks, Cooktop | R3, R3f | `EMG sink · box 35 3/8"`, `EMG sink (large rect)`, `2 · 1" lip (from your email) · both fit` | ! under 3/4" for the anchors; ? `[name], please advise the sink lip: customer's sink` |
+| Range opening | R7 | `30" at 3 points` | ! narrower than the range |
+| Wall gap | R4 | `1/16"` | ? `No wall line on 4 tops. Was the 1/16" gap added?`; ! `1/16", but the right end has a wall line on 43% only` |
+| Polish | R5, R9 | `12 3/16" each side, 2" ledges` (a full-height splash) | ? drawn black: polished? |
+| Splashes | splashes | `3 × 4"` | none |
+| Flat edge, Bevel | R8 | `1 1/2" each end`, `90 1/16"` | none |
+| Drawing | R0 and the rest | no ✓ row | by level |
+
+- **Marks:** ✓ green; ! amber; ✕ red; ? blue. A problem row has a light background in its colour and its F numbers after the item, in grey. The same finding on several tops is one row with all its F numbers ("F3–F6"). Notes and information get no row: they only give the ✓ values. The two overhang rows show the good values beside a problem; any other item has either its ✓ row or its problem rows.
+- **The levels are the final ones,** after the AI review: it may lower a finding (lowered to a note, it leaves the email) but never raise one.
+- **Each note is short,** about 70 characters, written for the email where the finding is made, not cut from the report's title.
+- **The drawings, inside the email,** under their section, each at the full width of the message, up to 1000 px: the pictures for a phone, one per group of tops (see "Pictures for the email to the templater" above). Not attachments.
+- **Questions:** up to three of the AI review's questions for the templater, after the last drawing, and only from a review that passed the code's checks. None when the review is off or failed.
+- **Footer:** "F1, F2… are the labels on each drawing."
+- **The plain-text version** has the same lines, one row per line, with "[Kitchen drawing]" where a picture is.
+- **Reference case** (*Job Q*, three drawings), as the shop was shown it by hand first: "3 drawings · 3 to look at · 1 question for [name]". Kitchen: ✓ front overhang 1 1/2"; two yellow exposed ends (2" and 1 1/2", max 1"); ✓ raised bar, 6" knee wall; ✓ corners; ✓ sink, EMG sink · box 35 3/8"; ✓ range opening, 30" at 3 points; ? wall gap, no wall line on 4 tops (F3–F6); three pictures. Master: ✓ sinks, 2 · 1" lip (from your email) · both fit; ! wall gap, a wall line on 43% of the right end. Jack and Jill: all ✓.
 
 ## Replay of the 10 newest templates (2026-11-29)
 
@@ -679,7 +734,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 2. **Cut-out corners.** Answered 2026-12-09: "cook top cut out is always red lines (unpolished) so there should be never any radiuses" (R6).
 3. **Black pieces in the outline.** What does a black corner or stub on the outline mean: polished or not? Answered 2026-12-07 for black between two green edges: read as green, no question; "We adjust it manually later" (R0).
 4. **Magenta.** What does a magenta edge mean (Job J island)?
-5. **Vanity and bar fronts at 1 1/2".** Four jobs in the replay. Mistake, or a second standard?
+5. **Vanity and bar fronts at 1 1/2".** Answered 2026-12-10: "lets keep 1.5" as a standard ovehang for both kitchen and vanities (for front). For sides standard is 3/4 to 1""; a bar has no set rule (R1).
 6. **1/8" installation gap.** Answered 2026-12-07: "Installation gap can be 1/8 or 1/16 - it is not a warning but agent must just mention it and reflect on the drawing." (R4)
 7. **Raised bar tops and fireplace pieces.** What should the agent check on them? Answered for fireplace pieces 2026-12-09: no radius, no cabinet lines, no installation gap; flat edge and bevel are measured (R8). Answered for raised bars 2026-12-10: a raised bar has no cabinet line ("of course there should not be a cabinet line"); the agent tells it from the drawing and the photos, and reports the overhang past the knee wall without judging it (R1r).
 8. **Area names.** What job type are a mud room and a mil suite?

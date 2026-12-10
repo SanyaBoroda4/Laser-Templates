@@ -2,7 +2,8 @@
 
     GET  /health       {"ok": true, "version": ..., "commit": ...}; no key needed
     POST /check        multipart form: files (one or more), subject, email_text, thread_id, message_id
-    POST /check-json   the same as one JSON body, files as [{"name", "content_base64"}]
+    POST /check-json   the same as one JSON body, files as [{"name", "content_base64"}], and "email" to get the complete
+                       message for the templater back (service/email_note.py)
                        (both: header X-Api-Key must equal the CHECKER_API_KEY setting; same answer)
 
 Run locally, from the repo root:
@@ -41,6 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from service import email_note
 from service import review as ai
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -177,24 +179,46 @@ def check_dxf(dxf: Path, email: Path | None) -> tuple[dict | None, str | None]:
         return None, "checker output could not be read"
 
 
-def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path) -> tuple[list[dict], list[tuple[int, str, Path]]]:
+LISTS = ("polish_returns", "islands", "sink_cabinets", "notes", "seams", "setbacks", "splashes", "range_openings", "install_gaps",
+         "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist")     # from the checker's JSON
+
+
+def file_entry(name: str, res: dict | None, err: str | None) -> dict:
+    """One drawing in the answer: the checker's result, or why it was not checked."""
+    if err:
+        return dict(name=name, ok=False, error=err, job=None, counts=None, findings=[], report=None, **{k: [] for k in LISTS})
+    return dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"], findings=res["findings"],
+                report=res["report"], **{k: res.get(k, []) for k in LISTS})
+
+
+def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path,
+                    phone: bool = False) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]]]:
     """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
     close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit.
-    Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups)."""
-    drawn = []
+    Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); and with
+    phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings}]."""
+    drawn, phones = [], {}
     if not dxfs:
-        return [], drawn
-    cmd = [sys.executable, "-I", str(MARKUP), str(out_dir)] + (["--email", str(email)] if email else []) + [str(p) for _, p in dxfs]
+        return [], drawn, phones
+    cmd = [sys.executable, "-I", str(MARKUP), str(out_dir)] + (["--email", str(email)] if email else []) \
+        + (["--email-pictures"] if phone else []) + [str(p) for _, p in dxfs]
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=MARKUP_TIMEOUT_S + 20 * len(dxfs), env=_child_env(), cwd=out_dir.parent)
+        done = subprocess.run(cmd, capture_output=True, timeout=MARKUP_TIMEOUT_S + (35 if phone else 20) * len(dxfs),
+                              env=_child_env(), cwd=out_dir.parent)
     except subprocess.TimeoutExpired:
         log.warning("markup timed out")
-        return [], drawn
+        return [], drawn, phones
     try:
         result = json.loads(done.stdout)
     except ValueError:
         log.warning("markup failed (exit %s)", done.returncode)
-        return [], drawn
+        return [], drawn, phones
+    index = {str(p): k for k, (_, p) in enumerate(dxfs)}
+    for e in result.get("email", []):
+        if e.get("png") and e.get("dxf") in index:
+            phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"]))
+        elif e.get("error"):
+            log.warning("email picture not drawn: %s", e["error"][:120])
     out = []
     for k, ((name, _), m) in enumerate(zip(dxfs, result.get("markups", []))):
         if not m.get("png"):
@@ -210,7 +234,26 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
                         for_file=dxfs[0][0] if len(dxfs) == 1 else None, kind="detail",
                         caption=_short(f"{which}: close-ups of what needs a look, tap to open full size", 1000),
                         png_base64=base64.b64encode(Path(result["detail"]).read_bytes()).decode("ascii")))
-    return out, drawn
+    return out, drawn, phones
+
+
+def templater_email(subject: str | None, files: list[dict], review: dict, pictures: dict[int, list[dict]], block) -> dict:
+    """The email to the templater (service/email_note.py): subject, html, text and counts; with the request's `email`
+    block also `raw`, the complete message for the Gmail API, its mode and, live, the thread it answers. It never fails
+    the request: a problem is in `error`, and without `raw` the automation sends nothing."""
+    out = dict(subject=None, html=None, text=None, counts=None, mode=None, thread_id=None, raw=None, error=None)
+    try:
+        note = email_note.build(subject, files, review, pictures, ai.settings()["templater"])
+        out.update(subject=note["subject"], html=note["html"], text=note["text"], counts=note["counts"])
+        if block is not None:
+            mail = email_note.settings(block)
+            out.update(mode=mail["mode"], thread_id=mail["thread_id"], raw=email_note.raw(note, pictures, mail))
+    except email_note.EmailSettings as exc:
+        out["error"] = str(exc)
+    except Exception as exc:                           # the check and the chat message go out whatever happens here
+        log.warning("email not built: %s", type(exc).__name__)
+        out["error"] = f"the email could not be built ({type(exc).__name__})"
+    return out
 
 
 def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
@@ -242,30 +285,21 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
             checked = []
             for name, path in dxfs:
                 res, err = check_dxf(path, email)
+                files.append(file_entry(name, res, err))
                 if err:
-                    files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
-                                      polish_returns=[], islands=[], sink_cabinets=[], notes=[], seams=[], setbacks=[],
-                                      splashes=[], range_openings=[], install_gaps=[], big_overhangs=[], fireplace_edges=[],
-                                      raised_bars=[], pieces=[], report=None))
                     continue
-                files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
-                                  findings=res["findings"], polish_returns=res.get("polish_returns", []),
-                                  islands=res.get("islands", []), sink_cabinets=res.get("sink_cabinets", []),
-                                  notes=res.get("notes", []), seams=res.get("seams", []), setbacks=res.get("setbacks", []),
-                                  splashes=res.get("splashes", []), range_openings=res.get("range_openings", []),
-                                  install_gaps=res.get("install_gaps", []), big_overhangs=res.get("big_overhangs", []),
-                                  fireplace_edges=res.get("fireplace_edges", []), raised_bars=res.get("raised_bars", []),
-                                  pieces=res.get("pieces", []), report=res["report"]))
                 checked.append((name, path))
-            pictures, drawn = markup_pictures(checked, email, tmp / "pictures")
+            block = fields.get("email")               # the email to the templater, when the caller sends it on
+            pictures, drawn, phones = markup_pictures(checked, email, tmp / "pictures", phone=block is not None)
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]      # the D number of each checked drawing
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0),
                         drawings=[(f"D{numbers[k]}", name, png) for k, name, png in drawn])
-    subject = fields["subject"]
+        subject = fields["subject"]
+        mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block)
     return dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
                 files=files, ignored=ignored, pictures=pictures, review=review,
-                telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review))
+                telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review), email=mail)
 
 
 # ----------------------------------------------------------------------------
@@ -296,7 +330,7 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 class _Keep(str):
     """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, the flat
-    edge and bevel of a fireplace piece, raised bars, island overhang, sink cabinets, the installers' line, seams,
+    edge and bevel of a fireplace piece, full-height splashes, raised bars, island overhang, sink cabinets, the installers' line, seams,
     setbacks, overhangs over 8", the range opening, the installation gap, the splashes and 'polish where the wall ends'."""
 
 
@@ -338,6 +372,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
             body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
         for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece
             body.append(_Keep(f"<b>Flat edge and bevel:</b> {_e(_short(fe['short'], 300))}"))
+        for t in f.get("tall_splashes") or []:              # R9: one line per full-height splash
+            body.append(_Keep(f"<b>Full-height splash:</b> {_e(_short(t['short'], 300))}"))
         for b in f.get("raised_bars") or []:                # R1r: one line per raised bar (a shape-only one is a CHECK)
             if b.get("how") != "shape only":
                 body.append(_Keep(f"<b>Raised bar:</b> {_e(_short(b['short'], 300))}"))
@@ -364,7 +400,7 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         if f.get("install_gaps"):
             body.append(_Keep("<b>Installation gap:</b> " + _e(_short("; ".join(g["short"] for g in f["install_gaps"]), 300))))
         splashes = f.get("splashes") or []
-        if splashes or (f.get("job") or {}).get("type") != "fireplace":     # a fireplace job has no splash (R8)
+        if splashes or (f.get("job") or {}).get("type") not in ("fireplace", "splash"):     # no splash line on R8 and R9 jobs
             body.append(_Keep("<b>Splashes:</b> " + (_e(_short(", ".join(x["short"] for x in splashes), 300)) if splashes else "none in the drawing")))
         listed = [x for x in f["findings"] if x["severity"] in LISTED]      # already CRITICAL, WARNING, CHECK
         cap = TELEGRAM_FINDINGS if budget is None else max(0, min(TELEGRAM_FINDINGS, budget - shown))
@@ -520,8 +556,10 @@ async def _answer(route: str, items: list[tuple[str, BinaryIO, int]], fields: di
         if _ext(name) in ACCEPTED and size > MAX_FILE_BYTES:
             return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")
     body = await run_in_threadpool(run_all, items, fields)
-    log.info("%s: %d file(s), %d DXF, %d ignored, %d picture(s), AI review %s, %.1f s", route, len(items),
+    raw = (body["email"] or {}).get("raw")
+    log.info("%s: %d file(s), %d DXF, %d ignored, %d picture(s), AI review %s, email %s, %.1f s", route, len(items),
              len(body["files"]), len(body["ignored"]), len(body["pictures"]), body["review"]["status"],
+             f"{body['email']['mode']} {len(raw) // 1024} kB" if raw else "not asked for" if fields.get("email") is None else "not built",
              time.monotonic() - t0)
     return body
 
@@ -546,7 +584,7 @@ async def check(request: Request):
         if not uploads:
             return _error(400, "no files: send one or more files in the 'files' field")
         items = [(safe_name(u.filename), u.file, _size(u)) for u in uploads]
-        fields = {}
+        fields = dict(email=None)
         for k in TEXT_FIELDS:
             v = form.get(k)
             fields[k] = v if isinstance(v, str) else None
@@ -557,7 +595,8 @@ async def check(request: Request):
 
 @app.post("/check-json")
 async def check_json(request: Request):
-    """{"subject", "email_text", "thread_id", "message_id", "files": [{"name", "content_base64"}]}"""
+    """{"subject", "email_text", "thread_id", "message_id", "files": [{"name", "content_base64"}],
+    "email": {"mode", "from", "test_to", "to", "message_id_header", "thread_id"}} (email: optional)"""
     err = _gate(request)
     if err:
         return err
@@ -579,6 +618,7 @@ async def check_json(request: Request):
         if v is not None and not isinstance(v, str):
             return _error(400, f"'{k}' must be a string")
         fields[k] = v
+    fields["email"] = body.get("email")              # checked when the message is built: it never fails the check
     files = body.get("files")
     if not isinstance(files, list) or not files:
         return _error(400, "no files: send one or more files in 'files'")

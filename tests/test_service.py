@@ -511,3 +511,16 @@ def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):
             '(cut-out + 1/8" reveal + 3/4" lip each side; 5 1/4" spare)') in lines
     fits = [c["fit"] for f in body["files"] for c in f["sink_cabinets"]]
     assert [(x["how"], x["reveal"]) for x in fits] == [("drop-in", 0.0), ("lip in the email", 0.125)]
+
+
+def test_a_full_height_splash_has_its_own_line_and_no_splashes_line(tmp_path, client):
+    """R9 (2026-12-10): "Full-height splash: 34" × 25"; polish 12" down each side, and the 2" ledges"."""
+    msg = post(client, upload(synthetic.full_height(str(tmp_path)))).json()["telegram_html"]
+    assert '<b>Full-height splash:</b> 34" × 25"; polish 12" down each side, and the 2" ledges' in msg
+    assert "Splashes:" not in msg
+
+
+def test_a_customers_sink_with_no_lip_is_asked_by_name_in_the_post(tmp_path, client, monkeypatch):
+    monkeypatch.setenv("TEMPLATER_NAME", "Pat")                          # the checker runs in its own process and reads it
+    msg = post(client, upload(synthetic.named_sink(str(tmp_path), text=None))).json()["telegram_html"]
+    assert "[R3 CHECK] 48\" top: Pat, please advise the sink lip: customer's sink, cut-out drawn on site" in msg

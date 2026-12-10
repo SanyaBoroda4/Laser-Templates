@@ -27,8 +27,9 @@ def _save(d, folder, name):
     return path
 
 
-def vanity(folder, overhang=0.75, cabinet_lines=True, black_corner=False, name="demo - vanity"):
-    """48" x 22" vanity: wall at the back and on the left, polished front and right end, 1/4" radius front-right corner."""
+def vanity(folder, front=1.5, side=0.75, cabinet_lines=True, black_corner=False, name="demo - vanity"):
+    """48" x 22" vanity: wall at the back and on the left, polished front and right end, 1/4" radius front-right corner.
+    front, side: the overhang past the cabinet line on each (the standard: 1 1/2" and 3/4" to 1")."""
     d, m = _doc()
     L, D, r = 48.0, 22.0, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)                                        # front
@@ -37,8 +38,8 @@ def vanity(folder, overhang=0.75, cabinet_lines=True, black_corner=False, name="
     m.add_line((L, D), (0, D), dxfattribs=R)                                            # back wall
     m.add_line((0, D), (0, 0), dxfattribs=R)                                            # left wall
     if cabinet_lines:
-        m.add_line((0, overhang), (L - overhang, overhang), dxfattribs=K)
-        m.add_line((L - overhang, overhang), (L - overhang, D), dxfattribs=K)
+        m.add_line((0, front), (L - side, front), dxfattribs=K)
+        m.add_line((L - side, front), (L - side, D), dxfattribs=K)
     return _save(d, folder, name)
 
 
@@ -407,8 +408,8 @@ def cutout(folder, shape="square", dropin=(18.0, 16.0), box=30.0, name="demo - k
     return _save(d, folder, name)
 
 
-def seating_bar(folder, front_line=True, wall_lines=False, name="demo - kitchen bar"):
-    """A 62 1/2" kitchen bar in an alcove: walls on the left, at the back and on the right (red), a green front with a
+def seating_bar(folder, front_line=True, wall_lines=False, name="demo - kitchen seating"):
+    """A 62 1/2" kitchen top in an alcove: walls on the left, at the back and on the right (red), a green front with a
     7" seating overhang (cabinet line 7" in, between the walls), and the overhang carried 1 1/4" past each wall: a green
     6" end, then a red 1 1/4" step back to the wall. front_line=False: no cabinet line behind the front.
     wall_lines: the walls as measured, black, 1/16" outside them, turning onto part of each step."""
@@ -716,5 +717,39 @@ def two_groups(folder, name="demo - kitchen groups"):
     y0, y1 = up + D + 3.0, up + D + 7.0
     for a, b, attrs in (((0, y0), (L, y0), R), ((L, y0), (L, y1), R), ((L, y1), (0, y1), G), ((0, y1), (0, y0), R)):
         m.add_line(a, b, dxfattribs=attrs)
+    d.saveas(path)
+    return path
+
+
+def full_height(folder, width=34.0, height=25.0, band=6.0, notch=2.0, upper=7.0, walls=True, name="demo - full height"):
+    """A full-height splash instead of tile, drawn upright: `width` wide along a `band` high strip at the bottom, narrower
+    by `notch` on each side above it (2" green ledges), `height` in all. Red at the bottom (it stands on the counter), red
+    on the band's sides, at the top and on the upper `upper` inches of each side (under and beside the cabinets), green on
+    the sides between. walls: the walls as measured, black, 1/16" outside the top and the upper sides."""
+    d, m = _doc()
+    W, H, b, n, u = width, height, band, notch, upper
+    pts = [(0, 0), (W, 0), (W, b), (W - n, b), (W - n, H - u), (W - n, H), (n, H), (n, H - u), (n, b), (0, b)]
+    cols = [R, R, G, G, R, R, R, G, G, R]               # bottom, band, ledge, side, upper side, top, upper side, side, ledge, band
+    for (a, e), c in zip(zip(pts, pts[1:] + pts[:1]), cols):
+        m.add_line(a, e, dxfattribs=c)
+    if walls:
+        g = 1 / 16
+        for a, e in (((W - n + g, H - u), (W - n + g, H + g)), ((W - n + g, H + g), (n - g, H + g)), ((n - g, H + g), (n - g, H - u))):
+            m.add_line(a, e, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def named_sink(folder, text="large rect", at=(24.0, 11.0), cut=True, name="demo - vanity named sink"):
+    """vanity's 48" x 22" top with a blue sink cabinet box, 20" x 17", in the middle, and a green cut-out (1" radius
+    corners) in it (cut=False: an empty box), with `text` typed on the drawing at `at` (None: nothing typed)."""
+    path = vanity(folder, name=name)
+    d = ezdxf.readfile(path)
+    m = d.modelspace()
+    _box(m, 14.0, 2.5, 34.0, 19.5, dict(layer="External", color=5))
+    if cut:
+        _rounded(m, 17.0, 5.0, 31.0, 17.0, 1.0, G)
+    if text is not None:
+        d.layers.add("Text", color=7)
+        m.add_text(text, height=1.0, dxfattribs=dict(layer="Text", insert=at))
     d.saveas(path)
     return path

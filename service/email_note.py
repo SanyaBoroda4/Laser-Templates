@@ -1,0 +1,313 @@
+"""The email to the templater: a short checklist per drawing, with the drawing's pictures inside it.
+
+The shop (2026-12-10): "We need very short beatiful note that will look like table maybe with minimalistic format and like
+checklitsts. If need some remark then a note next to to it." And: "Also I want agent to send email not at attachment picture
+but full size picture in the email so it is visible without clicking for attached pic".
+
+build() makes the note from the checker's result at the final levels (after the AI review): one section per drawing, its
+rows in the order of ROWS. A ✓ row comes from the checker's checklist and shows the values; a problem row comes from a
+finding's own short form (Finding.email), grouped when the same thing is on several tops, with its F numbers. The marks:
+✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question). Other notes and
+information get no row. Up to three of the review's questions for the templater follow the last drawing.
+
+message() wraps it into the complete MIME message for the Gmail API (multipart/related: the text and the HTML as
+alternatives, and one inline picture per group of tops), because n8n's Gmail node cannot put a picture inside the body.
+The addresses come with the request; nothing here logs them.
+"""
+from __future__ import annotations
+
+import base64
+import html
+import io
+import os
+import re
+from email import policy
+from email.mime.image import MIMEImage
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+
+ROWS = ("Size", "Front overhang", "Exposed end", "Island overhang", "Raised bar", "Corners", "Wall", "Sink", "Cooktop",
+        "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Bevel", "Drawing")      # the checker's EMAIL_ROWS
+BOTH = ("Front overhang", "Exposed end")          # these show the good values beside a problem; other rows one or the other
+MAX_QUESTIONS = 3
+RAW_MAX = 5 * 1024 * 1024                        # the whole message as the Gmail API takes it (base64url)
+ADDRESS = re.compile(r"[^\s@<>,;:\"()\\]+@[^\s@<>,;:\"()\\]+\.[^\s@<>,;:\"()\\]+")
+MESSAGE_ID = re.compile(r"<[^<>\s]+>")
+AI_LINE = "This is an analysis by AI, not by a person. Reply if something looks off."   # the shop: say so from the first line
+FOOTER = ("F1, F2… are the labels on each drawing.",)
+
+FONT = "-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+MARK = {"ok": ("✓", "#1a7f37", None), "warn": ("!", "#9a6700", "#fff8c5"),
+        "crit": ("✕", "#cf222e", "#ffebe9"), "ask": ("?", "#0969da", "#ddf4ff")}
+LEVEL_MARK = {"CRITICAL": "crit", "WARNING": "warn", "CHECK": "ask"}
+LINE = "border-bottom:1px solid #eaeef2;"
+
+
+# ----------------------------------------------------------------------------
+# the rows
+# ----------------------------------------------------------------------------
+def refs_text(ids: list[str]) -> str:
+    """['F3', 'F4', 'F5', 'F6'] -> 'F3–F6'; ['F1', 'F4'] -> 'F1, F4'."""
+    nums = sorted(int(x[1:]) for x in ids)
+    runs, out = [], []
+    for n in nums:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    for a, b in runs:
+        out.append(f"F{a}" if a == b else f"F{a}–F{b}" if b > a + 1 else f"F{a}, F{b}")
+    return ", ".join(out)
+
+
+def final_level(x: dict, notes: dict, i: int) -> str:
+    """The finding's level after the AI review (it may lower one, never raise it)."""
+    note = notes.get(f"D{i}-{x.get('id')}") or {}
+    return note["new_severity"] if note.get("verdict") == "lower" and note.get("new_severity") else x["severity"]
+
+
+def _say(x: dict, tops: int) -> str:
+    """One finding's note, with its piece when the drawing has several tops: '41 7/16" top, right end: **2"** · max 1"'."""
+    e = x["email"]
+    text = (f"{e['edge']}: " if e.get("edge") else "") + e["note"]
+    if e.get("label", True) and tops > 1 and x["piece"] not in ("job", "drawing"):
+        text = f"{x['piece']}{', ' if e.get('edge') else ': '}{text}"
+    return text[:1].upper() + text[1:]
+
+
+def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
+    """The rows of drawing i, in the order of ROWS: {row, mark, refs, value (a ✓ row) or note (a problem row)}."""
+    tops = sum(1 for p in f.get("pieces") or [] if p["kind"] == "top") + len(f.get("tall_splashes") or [])
+    groups: dict = {}
+    for x in f["findings"]:
+        if not x.get("email"):
+            continue
+        if x["severity"] in LEVEL_MARK:
+            mark = LEVEL_MARK.get(final_level(x, notes, i))
+            if mark is None:                     # lowered to a note by the review: no row
+                continue
+        else:
+            mark = "warn"                        # an overhang off its standard (a NOTE or INFO): a yellow row
+        e = x["email"]
+        key = (e["row"], mark, "many", e["many"]) if e.get("many") else (e["row"], mark, "one", _say(x, tops))
+        groups.setdefault(key, []).append(x)
+    bad = []
+    for (row, mark, how, text), xs in groups.items():
+        if how == "many" and len(xs) > 1:
+            text = text.format(n=len(xs), tops=len({x["piece"] for x in xs}))
+            text = text[:1].upper() + text[1:]
+        elif how == "many":
+            text = _say(xs[0], tops)
+        bad.append(dict(row=row, mark=mark, refs=refs_text([x["id"] for x in xs]), note=text,
+                        first=min(int(x["id"][1:]) for x in xs)))
+    has = {r["row"] for r in bad}
+    out = []
+    for row in ROWS:
+        good = next((c for c in f.get("checklist") or [] if c["row"] == row), None)
+        if good and (row not in has or row in BOTH):
+            name = "Sinks" if row == "Sink" and re.match(r"\d+ · ", good["value"]) else row
+            out.append(dict(row=name, mark="ok", refs="", value=good["value"]))
+        out += sorted((r for r in bad if r["row"] == row), key=lambda r: r["first"])
+    return out
+
+
+def heading(f: dict) -> str:
+    """The section's name: the area from the file name ('jack and jill' -> 'Jack and Jill'), else the file's name."""
+    job = f.get("job") or {}
+    name = job.get("area") or job.get("name") or os.path.splitext(f["name"])[0]
+    words = re.split(r"(\s+)", name.strip())
+    return "".join(w if k and w.lower() in ("and", "of", "the", "for", "with") else w[:1].upper() + w[1:] for k, w in enumerate(words))
+
+
+# ----------------------------------------------------------------------------
+# HTML and text
+# ----------------------------------------------------------------------------
+def _html(text: str) -> str:
+    """Escaped, with **x** bold in the dark text colour (a note is grey)."""
+    return re.sub(r"\*\*(.+?)\*\*", r'<b style="color:#1f2328;">\1</b>', html.escape(text, quote=False))
+
+
+def _plain(text: str) -> str:
+    return text.replace("**", "")
+
+
+def _row_html(r: dict) -> str:
+    sym, col, bg = MARK[r["mark"]]
+    back = f"background:{bg};" if bg else ""
+    pad = "padding:8px 0 8px 6px;" if bg else "padding:8px 0;"
+    icon = f'<td width="22" valign="top" style="{pad}{LINE}{back}color:{col};font-weight:700;">{sym}</td>'
+    refs = f' <span style="color:#6e7781;font-weight:400;">{html.escape(r["refs"])}</span>' if r["refs"] else ""
+    if r["mark"] == "ok":                        # one line: the item on the left, its value on the right
+        return (f'<tr>{icon}<td valign="top" style="padding:8px 8px 8px 0;{LINE}">{html.escape(r["row"])}</td>'
+                f'<td valign="top" align="right" style="padding:8px 0;{LINE}color:#57606a;{"white-space:nowrap;" if len(r["value"]) <= 32 else ""}">'
+                f'{_html(r["value"])}</td></tr>')
+    return (f'<tr>{icon}<td colspan="2" valign="top" style="padding:8px 6px 8px 0;{LINE}{back}">'
+            f'<span style="font-weight:600;">{html.escape(r["row"])}</span>{refs}'
+            f'<div style="color:#57606a;padding-top:2px;">{_html(r["note"])}</div></td></tr>')
+
+
+def _section_html(name: str) -> str:
+    return (f'<tr><td colspan="3" style="padding:18px 0 6px;font-size:11px;font-weight:700;letter-spacing:.08em;'
+            f'text-transform:uppercase;color:#57606a;border-bottom:1px solid #d0d7de;">{html.escape(name)}</td></tr>')
+
+
+def _table(rows: str, width: int) -> str:
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:{width}px;'
+            f'font-family:{FONT};font-size:14px;line-height:1.4;color:#1f2328;">{rows}</table>')
+
+
+def _picture_html(cid: str, alt: str) -> str:
+    """A picture at the full width of the message, up to 1000 px, below its section's checklist."""
+    return (f'<tr><td style="padding:10px 0 2px;"><img src="cid:{html.escape(cid)}" alt="{html.escape(alt)}" width="1000" '
+            'style="display:block;width:100%;max-width:1000px;height:auto;border:1px solid #d0d7de;border-radius:4px;"></td></tr>')
+
+
+def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tuple[str, str]:
+    """The line under the title, as text and as HTML."""
+    parts = [(f"{drawings} drawing{'s' if drawings != 1 else ''}", None)]
+    if look:
+        parts.append((f"{look} to look at", MARK["warn"][1]))
+    if asks:
+        parts.append((f"{asks} question{'s' if asks != 1 else ''}" + (f" for {templater}" if templater else ""), MARK["ask"][1]))
+    if not look and not asks:
+        parts.append(("All good", MARK["ok"][1]))
+    text = "  ·  ".join(t for t, _ in parts)
+    marked = " &nbsp;·&nbsp; ".join(html.escape(t) if c is None else f'<span style="color:{c};font-weight:600;">{html.escape(t)}</span>'
+                                    for t, c in parts)
+    return text, marked
+
+
+def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
+          templater: str | None = None) -> dict:
+    """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}.
+    files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
+    ({png, pieces, findings}); templater: the name for the questions ('for <name>'), or None."""
+    title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
+    ok = bool(review and review.get("ok"))
+    notes = {n["ref"]: n for n in review["findings"]} if ok else {}
+    templater = templater if templater and templater != "the templater" else None
+    sections, cids = [], []
+    look = asks = 0
+    for i, f in enumerate(files, 1):
+        if f.get("ok"):
+            rows = drawing_rows(f, i, notes)
+        else:
+            rows = [dict(row="Drawing", mark="crit", refs="", note="not checked: the file could not be read")]
+        look += sum(1 for r in rows if r["mark"] in ("crit", "warn"))
+        asks += sum(1 for r in rows if r["mark"] == "ask")
+        pics = []
+        for k, _ in enumerate((pictures or {}).get(i, []), 1):
+            cid = f"d{i}-{k}@template-check"
+            pics.append(cid)
+            cids.append((i, k, cid))
+        sections.append((heading(f), rows, pics))
+    questions = [" ".join(str(q).split()) for q in (review["questions"] if ok else [])][:MAX_QUESTIONS]
+    if questions:
+        asks += len(questions)
+        sections.append(("Questions", [dict(row="", mark="ask", refs="", note=q) for q in questions], []))
+    text_sum, html_sum = _summary(len(files), look, asks, templater)
+
+    head = "".join((
+        '<tr><td colspan="3" style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#6e7781;">AI template check</td></tr>',
+        f'<tr><td colspan="3" style="font-size:20px;font-weight:700;padding:2px 0 4px;">{html.escape(title)}</td></tr>',
+        f'<tr><td colspan="3" style="font-size:13px;color:#6e7781;padding-bottom:6px;">{html.escape(AI_LINE)}</td></tr>',
+        f'<tr><td colspan="3" style="color:#57606a;padding-bottom:4px;">{html_sum}</td></tr>'))
+    body = [f"<tr><td>{_table(head, 560)}</td></tr>"]
+    text = [f"AI template check — {title}", AI_LINE, text_sum, ""]
+    for name, rows, pics in sections:
+        inner = _section_html(name)
+        text.append(name.upper())
+        for r in rows:
+            if name == "Questions":
+                sym, col, bg = MARK["ask"]
+                inner += (f'<tr><td width="22" valign="top" style="padding:8px 0 8px 6px;{LINE}background:{bg};color:{col};font-weight:700;">{sym}</td>'
+                          f'<td colspan="2" valign="top" style="padding:8px 6px 8px 0;{LINE}background:{bg};">{_html(r["note"])}</td></tr>')
+                text.append(f"{sym} {_plain(r['note'])}")
+                continue
+            inner += _row_html(r)
+            text.append(f"{MARK[r['mark']][0]} {r['row']}" + (f" ({r['refs']})" if r["refs"] else "") + f": {_plain(r.get('value') or r['note'])}")
+        body.append(f"<tr><td>{_table(inner, 560)}</td></tr>")
+        for k, cid in enumerate(pics, 1):
+            body.append(_picture_html(cid, f"{name} drawing" + (f" {k} of {len(pics)}" if len(pics) > 1 else "")))
+        if pics:
+            text.append(f"[{name} drawing{f's: {len(pics)} pictures' if len(pics) > 1 else ''}]")
+        text.append("")
+    foot = "<br>".join(html.escape(x) for x in FOOTER)
+    body.append(f'<tr><td style="padding-top:16px;font-size:12px;color:#6e7781;line-height:1.5;">{foot}</td></tr>')
+    page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+            '</head><body style="margin:0;padding:16px 12px;background:#ffffff;">' + _table("".join(body), 1000) + "</body></html>")
+    text += list(FOOTER)
+    return dict(subject=f"Re: {title}", title=title, html=page, text="\n".join(text) + "\n",
+                counts=dict(drawings=len(files), look=look, questions=asks), cids=cids)
+
+
+# ----------------------------------------------------------------------------
+# the whole message, as the Gmail API takes it
+# ----------------------------------------------------------------------------
+class EmailSettings(ValueError):
+    """The request's email settings cannot be used; the note is still returned, without `raw`."""
+
+
+def settings(block: dict) -> dict:
+    """The request's `email` block, checked: mode test (to test_to, '[TEST]' in the subject, no thread) or live (to the
+    templater, as a reply in their thread). Nothing from it goes into a header without passing these checks."""
+    if not isinstance(block, dict):
+        raise EmailSettings("'email' must be an object")
+    mode = str(block.get("mode") or "").strip().lower()
+    if mode not in ("test", "live"):
+        raise EmailSettings("email.mode must be 'test' or 'live'")
+    sender = str(block.get("from") or "").strip()
+    to = str(block.get("test_to" if mode == "test" else "to") or "").strip()
+    for name, v in (("from", sender), ("test_to" if mode == "test" else "to", to)):
+        if not ADDRESS.fullmatch(v):
+            raise EmailSettings(f"email.{name} is not an email address")
+    out = dict(mode=mode, sender=sender, to=to, message_id=None, thread_id=None)
+    if mode == "live":
+        mid = str(block.get("message_id_header") or "").strip()
+        if not MESSAGE_ID.fullmatch(mid):
+            raise EmailSettings("email.message_id_header is not a Message-ID: the reply would not join the thread")
+        out.update(message_id=mid, thread_id=str(block.get("thread_id") or "").strip() or None)
+    return out
+
+
+def _jpeg(png: bytes) -> bytes:
+    from PIL import Image
+    with Image.open(io.BytesIO(png)) as img:
+        out = io.BytesIO()
+        img.convert("RGB").save(out, "JPEG", quality=85, optimize=True)
+    return out.getvalue()
+
+
+def message(note: dict, pictures: dict[int, list[dict]], mail: dict, jpeg: bool = False) -> MIMEMultipart:
+    """multipart/related: the text and the HTML as multipart/alternative, then one inline picture per cid."""
+    msg = MIMEMultipart("related", policy=policy.SMTP)
+    msg["From"] = mail["sender"]
+    msg["To"] = mail["to"]
+    msg["Subject"] = ("[TEST] " if mail["mode"] == "test" else "") + note["subject"]
+    if mail["mode"] == "live":
+        msg["In-Reply-To"] = mail["message_id"]
+        msg["References"] = mail["message_id"]
+    alt = MIMEMultipart("alternative", policy=policy.SMTP)
+    alt.attach(MIMEText(note["text"], "plain", "utf-8", policy=policy.SMTP))
+    alt.attach(MIMEText(note["html"], "html", "utf-8", policy=policy.SMTP))
+    msg.attach(alt)
+    for i, k, cid in note["cids"]:
+        data = pictures[i][k - 1]["png"]
+        data = data if isinstance(data, (bytes, bytearray)) else open(data, "rb").read()
+        sub = "png"
+        if jpeg:
+            data, sub = _jpeg(bytes(data)), "jpeg"
+        part = MIMEImage(bytes(data), sub, policy=policy.SMTP)
+        part.add_header("Content-ID", f"<{cid}>")
+        part.add_header("Content-Disposition", "inline", filename=f"drawing-{i}-{k}.{'jpg' if jpeg else 'png'}")
+        msg.attach(part)
+    return msg
+
+
+def raw(note: dict, pictures: dict[int, list[dict]], mail: dict) -> str:
+    """The message in base64url, as the Gmail API's `raw` wants it; over RAW_MAX the pictures go as JPEG (quality 85)."""
+    for jpeg in (False, True):
+        out = base64.urlsafe_b64encode(message(note, pictures, mail, jpeg).as_bytes()).decode("ascii")
+        if len(out) <= RAW_MAX:
+            break
+    return out
