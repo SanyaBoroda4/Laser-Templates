@@ -50,6 +50,7 @@ The full rulebook, with the reasoning behind each rule and the open questions, i
 pip install -r requirements.txt
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png (+ out/detail.png)
+python checker/markup.py out --email-pictures "jane doe - kitchen_Exploded View.dxf"   # + out/email-0-1.png …: one per group of tops, sized for a phone
 python -m pytest tests
 ```
 
@@ -78,7 +79,7 @@ The answer holds the findings per drawing, a short Telegram message, the full te
 
 ```
 checker/template_check.py     the checker: reads the DXF, runs R0–R8, prints the report
-checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems
+checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems, pictures for the email
 checker/evidence_corners.py   the older corner-check picture (the image above; the service no longer sends it)
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
 service/review.py             AI review: Claude reads the note and photos; code checks its answer

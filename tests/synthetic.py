@@ -653,3 +653,68 @@ def narrow_bar(folder, name="demo - kitchen"):
     for a, b in (((20, 1), (26, 1)), ((26, 1), (26, 59)), ((26, 59), (20, 59)), ((20, 59), (20, 1))):
         m.add_line(a, b, dxfattribs=K)
     return _save(d, folder, name)
+
+
+def crowded_vanity(folder, name="demo - vanity small sink"):
+    """A small 36" x 22" vanity with everything close together: walls at the back and on the left (red, each with its
+    wall line 1/16" outside), a 1/4" radius at the front right corner, cabinet lines 1 1/2" and 1" in, a blue sink
+    cabinet box 20" wide, a green cut-out with 1 3/4" radius corners, and a 4" splash drawn above it."""
+    d, m = _doc()
+    L, D, r, g = 36.0, 22.0, 0.25, 1 / 16
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, D + g), (L, D + g), dxfattribs=K)                  # the walls as measured
+    m.add_line((-g, 0), (-g, D), dxfattribs=K)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)                # cabinet lines
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    _box(m, 8.0, 2.0, 28.0, 20.0, dict(layer="External", color=5))     # the sink cabinet
+    _rounded(m, 11.0, 5.0, 25.0, 17.0, 1.75, G)                       # the sink cut-out
+    y0, y1 = D + 3.0, D + 7.0                                         # the splash, drawn above the top
+    m.add_line((0, y0), (L, y0), dxfattribs=R)
+    m.add_line((L, y0), (L, y1), dxfattribs=R)
+    m.add_line((L, y1), (0, y1), dxfattribs=G)
+    m.add_line((0, y1), (0, y0), dxfattribs=R)
+    return _save(d, folder, name)
+
+
+def crowded_l(folder, name="demo - kitchen l sink"):
+    """rounded_l's L with a sink cabinet right at the inside corner: a blue box 28" wide on the back leg with a green
+    cut-out (1/2" radius corners) in it, cabinet lines 1 1/2" inside both fronts and 1" inside the open end, and wall
+    lines 1/16" outside the back and left walls."""
+    path = rounded_l(folder, name=name)
+    d = ezdxf.readfile(path)
+    m = d.modelspace()
+    g = 1 / 16
+    m.add_line((0, 60.0 + g), (60.0, 60.0 + g), dxfattribs=K)
+    m.add_line((-g, 0), (-g, 60.0), dxfattribs=K)
+    m.add_line((0, 1.0), (24.0, 1.0), dxfattribs=K)
+    m.add_line((24.0, 1.0), (24.0, 36.0), dxfattribs=K)
+    m.add_line((24.0, 36.0), (60.0, 36.0), dxfattribs=K)
+    _box(m, 28.0, 37.5, 56.0, 58.5, dict(layer="External", color=5))
+    _rounded(m, 31.0, 40.0, 53.0, 56.0, 0.5, G)
+    d.saveas(path)
+    return path
+
+
+def two_groups(folder, name="demo - kitchen groups"):
+    """One drawing with two groups of tops: range_pair's two 40" runs with a 30" range opening between them, and 34"
+    above them kitchen_splash's 60" run with its backsplash."""
+    path = range_pair(folder, name=name)
+    d = ezdxf.readfile(path)
+    m = d.modelspace()
+    L, D, r, up = 60.0, 25.5, 0.25, 60.0
+    m.add_line((0, up), (L - r, up), dxfattribs=G)
+    m.add_arc((L - r, up + r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, up + r), (L, up + D), dxfattribs=G)
+    m.add_line((L, up + D), (0, up + D), dxfattribs=R)
+    m.add_line((0, up + D), (0, up), dxfattribs=R)
+    m.add_line((0, up + 1.5), (L - 1.0, up + 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, up + 1.5), (L - 1.0, up + D), dxfattribs=K)
+    y0, y1 = up + D + 3.0, up + D + 7.0
+    for a, b, attrs in (((0, y0), (L, y0), R), ((L, y0), (L, y1), R), ((L, y1), (0, y1), G), ((0, y1), (0, y0), R)):
+        m.add_line(a, b, dxfattribs=attrs)
+    d.saveas(path)
+    return path

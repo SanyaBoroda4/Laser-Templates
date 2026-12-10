@@ -6,7 +6,10 @@ import subprocess
 import sys
 
 import matplotlib.axes
+import matplotlib.figure
+import matplotlib.pyplot as plt
 import pytest
+import shapely
 from PIL import Image
 from shapely.geometry import Point
 
@@ -114,7 +117,12 @@ def test_the_command_line(tmp_path):
                           str(tmp_path / "missing_Exploded View.dxf"), dxfs[1]], capture_output=True, text=True, check=True)
     result = json.loads(bad.stdout)
     assert result["markups"][0]["png"] is None and result["markups"][0]["error"]
-    assert result["markups"][1]["png"] and result["detail"] is None
+    assert result["markups"][1]["png"] and result["detail"] is None and "email" not in result
+    pics = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py"), str(tmp_path / "out3"),
+                           "--email-pictures", synthetic.two_groups(str(tmp_path))], capture_output=True, text=True, check=True)
+    email = json.loads(pics.stdout)["email"]                 # the pictures for the email, one per group of tops
+    assert [os.path.basename(e["png"]) for e in email] == ["email-0-1.png", "email-0-2.png"]
+    assert all(os.path.exists(e["png"]) and e["error"] is None for e in email)
 
 
 def test_a_sink_that_does_not_fit_gets_a_close_up_with_the_free_space(tmp_path):
@@ -262,3 +270,148 @@ def test_a_narrow_pieces_label_stays_over_it(tmp_path, monkeypatch):
     (lbl,) = [t for t in drawn(monkeypatch, res, tmp_path / "m.png") if t[0].startswith('60" top') and t[4] == 15]
     b = res["pieces"][0].bbox
     assert lbl[0] == '60" top\nraised bar' and b[0] <= lbl[1] <= b[2] and lbl[2] > b[3]
+
+
+# ---------------------------------------------------------------------------- no text on a line, the email pictures (2026-12-10)
+CROWDED = [synthetic.crowded_vanity, synthetic.crowded_l]
+
+
+def clashes(monkeypatch, draw):
+    """What text_clashes finds on every picture `draw` saves: per picture, [(text, 'line' or 'text')]."""
+    found, real = [], matplotlib.figure.Figure.savefig
+
+    def spy(self, *a, **k):
+        found.append([(t.get_text(), kind) for t, kind, _ in markup.text_clashes(self.axes[0])])
+        return real(self, *a, **k)
+    with monkeypatch.context() as mp:
+        mp.setattr(matplotlib.figure.Figure, "savefig", spy)
+        draw()
+    return found
+
+
+def pictures(monkeypatch, res, folder):
+    """email_pictures, and what each picture holds: its texts with their sizes (points), its titles, how many axes."""
+    seen, now = [], dict(texts=[], titles=[])
+    text, title, save = matplotlib.axes.Axes.text, matplotlib.figure.Figure.text, matplotlib.figure.Figure.savefig
+
+    def spy_text(self, x, y, s, *a, **k):
+        now["texts"].append((s, k.get("fontsize")))
+        return text(self, x, y, s, *a, **k)
+
+    def spy_title(self, x, y, s, *a, **k):
+        now["titles"].append(s)
+        return title(self, x, y, s, *a, **k)
+
+    def spy_save(self, *a, **k):
+        seen.append(dict(now, axes=len(self.axes)))
+        now.update(texts=[], titles=[])
+        return save(self, *a, **k)
+    with monkeypatch.context() as mp:
+        mp.setattr(matplotlib.axes.Axes, "text", spy_text)
+        mp.setattr(matplotlib.figure.Figure, "text", spy_title)
+        mp.setattr(matplotlib.figure.Figure, "savefig", spy_save)
+        out = markup.email_pictures(res, str(folder))
+    return out, seen
+
+
+def test_the_check_finds_a_text_on_a_line_or_on_a_text_but_not_its_own_leader():
+    fig = plt.figure(figsize=(6, 4), dpi=100)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 60)
+    ax.set_ylim(0, 40)
+    ax.plot([0, 60], [20, 20], color="k", lw=1)
+
+    def found():
+        return [(t.get_text(), kind) for t, kind, _ in markup.text_clashes(ax)]
+    t = ax.text(30, 20, "label", ha="center", va="center", fontsize=12)
+    assert found() == [("label", "line")]
+    t.set_position((30, 30))
+    assert found() == []
+    u = ax.text(31, 30, "other", ha="center", va="center", fontsize=12)
+    assert found() == [("label", "text")]
+    u.remove()
+    t.set_gid("t:1")                                          # its leader, tagged with its number, ends in its box
+    ax.plot([30, 30], [20, 30], lw=1, gid="l:1")
+    assert found() == []
+    ax.add_patch(markup.Circle((30, 30), 2, fc="none", ec="k"))     # a ring through it is a line too
+    assert found() == [("label", "line")]
+    plt.close(fig)
+
+
+@pytest.mark.parametrize("make", CROWDED + DRAWINGS, ids=lambda f: f.__name__)
+def test_no_text_sits_on_a_line_or_on_another_text(tmp_path, monkeypatch, make):
+    """The shop (2026-12-10): "figures and text should never overlay with any lines"."""
+    res = tc.run(make(str(tmp_path)))
+    assert clashes(monkeypatch, lambda: markup.markup_sheet(res, str(tmp_path / "m.png"))) == [[]]
+    emails = clashes(monkeypatch, lambda: markup.email_pictures(res, str(tmp_path / "e")))
+    assert emails and all(c == [] for c in emails)
+
+
+def test_a_crowded_sheet_still_shows_every_label(tmp_path, monkeypatch):
+    """Nothing is dropped to keep the lines clear: the small vanity with its sink, setbacks, both gaps, every radius."""
+    res = tc.run(synthetic.crowded_vanity(str(tmp_path)))
+    on_it = drawn(monkeypatch, res, tmp_path / "m.png")
+    texts = [t[0] for t in on_it]
+    assert texts.count('1/16" gap') == 2 and len(notes(on_it)) == 5
+    for v in (res["setbacks"][0]["front"], res["setbacks"][0]["back"]):
+        assert tc.setback_short(v) in texts
+    assert any(t.startswith("sink cabinet") for t in texts) and '36" top' in texts and '36" x 4" splash' in texts
+
+
+def test_a_text_sits_inside_no_piece_but_its_own():
+    """A piece's label is not written inside another piece, nor inside an outline that is not a piece."""
+    fig = plt.figure(figsize=(6, 4), dpi=100)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 60)
+    ax.set_ylim(0, 40)
+    lay = markup.Layout(7.2, bounds=(0, 60, 0, 40), ax=ax)                 # 10 px per drawing inch
+    mine, other = shapely.box(2, 2, 20, 20), shapely.box(30, 2, 58, 38)
+    lay.shapes += [(mine, "mine"), (other, "other")]
+    assert markup.put(ax, lay, (20, 10), "label", "k", 12, near=[(45, 20), (11, 10)]) == (11, 10)
+    plt.close(fig)
+
+
+def test_one_email_picture_per_group_of_tops(tmp_path, monkeypatch):
+    """A top with its splashes and what is drawn beside it; tops that face each other across a range stay together."""
+    out, seen = pictures(monkeypatch, tc.run(synthetic.two_groups(str(tmp_path))), tmp_path / "e")
+    assert [e["pieces"] for e in out] == [['60" top'], ['40" top', '40" top']]         # in reading order
+    top, pair = ({s for s, _ in p["texts"]} for p in seen)
+    assert '60" x 4" splash' in top and '60" x 4" splash' not in pair                    # a splash goes with its top
+    assert any("range opening" in s for s in pair) and not any("range" in s for s in top)
+    out, (bar,) = pictures(monkeypatch, tc.run(synthetic.raised_bar(str(tmp_path))), tmp_path / "b")
+    assert len(out) == 1 and 'knee wall 6"' in {s for s, _ in bar["texts"]}               # the knee wall with its bar
+    out, _ = pictures(monkeypatch, tc.run(synthetic.open_outline(str(tmp_path))), tmp_path / "o")
+    assert len(out) == 1 and out[0]["findings"]                                          # no closed piece: all of it, once
+
+
+def test_an_email_picture_is_drawn_for_a_phone(tmp_path, monkeypatch):
+    """The drawing only; a PNG 1600-2000 px wide; every text at least 12 px tall when it is shown 380 px wide."""
+    for make in (synthetic.crowded_vanity, synthetic.crowded_l, synthetic.two_groups, synthetic.sink_fit, synthetic.hearth):
+        out, seen = pictures(monkeypatch, tc.run(make(str(tmp_path))), tmp_path / make.__name__)
+        for e, p in zip(out, seen):
+            with Image.open(e["png"]) as img:
+                assert img.size == tuple(e["size"]) and 1600 <= img.size[0] <= 2000
+                width = img.size[0]
+            small = [(s, fs) for s, fs in p["texts"] if fs * markup.EMAIL_DPI / 72 * 380 / width < 12]
+            assert p["texts"] and not small, small
+            assert p["axes"] == 1 and p["titles"] == []                                    # no title, findings or key
+            assert not {"Findings", "On the drawing"} & {s for s, _ in p["texts"]}
+
+
+def test_each_email_picture_carries_only_its_own_groups_markers(tmp_path, monkeypatch):
+    res = tc.run(synthetic.two_groups(str(tmp_path)))
+    out, seen = pictures(monkeypatch, res, tmp_path / "e")
+    marked = [i for i, f in markup.numbered(res) if f.severity in MARKED and f.at is not None]
+    assert marked and sorted(i for e in out for i in e["findings"]) == marked             # each marker in one picture, once
+    for e, p in zip(out, seen):
+        assert sorted(s for s, _ in p["texts"] if s[:1] == "F" and s[1:].isdigit()) == sorted(f"F{i}" for i in e["findings"])
+    assert {f.piece for i, f in markup.numbered(res) if i in out[0]["findings"]} == {'60" top'}
+
+
+def test_an_email_picture_leaves_the_sinks_details_to_the_sheet(tmp_path, monkeypatch):
+    """At a phone's text size the cabinet's size, free space, reveal and lip and setbacks do not fit in a sink."""
+    res = tc.run(synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None), "Customer's sink, lip 1 inch.")
+    sheet = [t[0] for t in drawn(monkeypatch, res, tmp_path / "m.png")]
+    _, (pic,) = pictures(monkeypatch, res, tmp_path / "e")
+    for word in ("sink cabinet", "free", "reveal"):
+        assert any(word in s for s in sheet) and not any(word in s for s, _ in pic["texts"])
