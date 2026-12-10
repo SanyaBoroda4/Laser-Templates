@@ -487,6 +487,20 @@ def test_a_fireplace_post_has_the_flat_edge_and_bevel_and_no_splash_line(client,
     assert "<b>Splashes:</b> none in the drawing" in kitchen["telegram_html"]
 
 
+def test_a_raised_bar_gets_one_post_line_and_a_suspected_one_only_its_check(client, tmp_path):
+    bar = synthetic.raised_bar(str(tmp_path), name="demo - kitchen")
+    body = post(client, upload(bar)).json()
+    (f,) = body["files"]
+    assert [b["how"] for b in f["raised_bars"]] == ["knee wall beside"] and f["pieces"] == [{"label": '60" top', "kind": "top"}]
+    lines = body["telegram_html"].splitlines()
+    assert '<b>Raised bar:</b> 60" top, on a 6" knee wall drawn beside it; no cabinet line needed' in lines
+    assert f["counts"]["CRITICAL"] == 0 and [x["severity"] for x in f["findings"] if x["rule"] == "R1r"] == ["INFO"]
+    plain = synthetic.raised_bar(str(tmp_path), beside=False, name="demo - kitchen plain")
+    body = post(client, upload(plain)).json()
+    assert not [ln for ln in body["telegram_html"].splitlines() if ln.startswith("<b>Raised bar:</b>")]
+    assert any("[R1r CHECK]" in ln and "looks like a raised bar" in ln for ln in body["telegram_html"].splitlines())
+
+
 def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):
     a = synthetic.cutout(str(tmp_path), "dropin", name="demo - bar drop-in")
     b = synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None, name="demo - kitchen reveal")

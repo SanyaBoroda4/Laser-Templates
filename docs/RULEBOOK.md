@@ -1,12 +1,16 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-09 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8)). Developed on 14 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-10 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8); and from the shop's notes of 2026-12-10 (checker 0.18): the cabinet line that drops (R1), raised bars (R1r), black outlines that are not pieces (R0) and the AI review's reading of the whole job). Developed on 15 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
 - **DXF is the source of truth.** It is drawn 1:1 in inches. The file does not declare units, so the agent confirms inches on every job by matching the dimension labels to the geometry.
 - **PDF** is used only for the title block (project, date, thickness, overhang, remarks) and to confirm it is the same drawing as the DXF.
 - **The whole email counts, not just the DXF.** The agent reads the templater's full email, including any photos of the cabinets, and uses common sense before judging the drawing. Example: on *Job A – master* the backsplash stops short because a cabinet stands on the counter in the corner; a photo in the email shows it. On *Job B – bar* the templater's text says a cabinet will be added on the stone, which explains the short backsplash there.
+- **The AI review reads the whole job first** (the shop, 2026-12-10: "I need agent to analyze very thoroughly pictures max attached so he can understands the whole idea and not only details").
+  - Before it looks at the findings, the review works out the job as a whole from the photos, a picture of each drawing (the markup) and the checker's report: the room and the shape of the counters; which wall each top runs along; what stands where (sink, range or cooktop, dishwasher, fridge, tall cabinets, windows); anything not on base cabinets (a raised bar on a half wall, a ledge, an open end); walls opened up for a full-height backsplash.
+  - It names each top the way the checker does, says what it is, and gives the photo that shows it. The post shows this first, under "AI read the job".
+  - Then it uses the reading on the findings: a raised bar the checker only suspects (a CHECK) is lowered to INFO when a photo shows the half wall; when the checker reads a top differently from what the photos show, the review says so plainly. It still never lowers a CRITICAL, and it still writes no measurements: the code drops a top it names wrongly, a photo it was not sent, and any number the checker did not make.
 - **Context items are notes, not warnings.** A splash that does not cover a whole wall, or a wall with no splash, is checked against the email and photos first and raised only as a note when nothing explains it.
 - **Job type sets the standards.** Read from the area name in the attachment file name. Working list: master, bath, vanity, powder, guest = vanity; bar, drybar = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel, firebox = fireplace. Any other area name (mud room, mil suite) is asked about, not guessed, except a fireplace job, which is also told from the email and the shape (R8).
 - **Fireplace jobs** (hearth, surround, mantel) have no cabinets, no sink and no splash. The overhang rule (R1), the sink rule (R3) and, from 2026-12-04, the wall rule (R2) are skipped. The firebox opening is not a sink. From 2026-12-09 (R8) there are also no radius checks, no installation gap and nothing about cabinet lines, and the agent reports the flat edge (yellow) and the bevel (green). The agent also tells a fireplace job from the email and the shape (R8).
@@ -57,6 +61,7 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
 | Range (freestanding or slide-in) | 30" most; 36", 48"; compact 20"–24"; pro double-oven 48"–60" | The opening is the nominal width: a 30" range is about 29 7/8" wide and needs a 30" opening. Measure front and back and go by the smaller. |
 | Kitchen sink | single about 30" × 22"; double 33" and up | — |
 | Bar or prep sink | 15"–25" long, about 15" wide; round 9"–18" | drop-in examples: 15" × 15" with 1" corners; 16 3/8" × 18 3/8" with 1 1/2" corners |
+| Raised bar (a bar ledge on a knee wall) | about 42" high; the ledge about 12"–16" deep, with about 10"–12" of knee space on the seating side | the agent's limit of 18" leaves room for deeper ledges; a kitchen counter on base cabinets is 25" or more |
 
 **How the agent uses them:**
 - **Cooktop or drop-in sink (R3).** A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink. One stored kitchen's 28 15/16" × 19 1/8" is a 30" cooktop's cut-out; *Job E*'s 19 3/4" × 18 1/2" is a bar sink. Limits, none seen yet: a 15" cooktop module would read as a sink, and a red drop-in kitchen sink (30" and up) as a cooktop.
@@ -79,6 +84,10 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
   - A seam that stops more than 1/16" short of the edge is asked about (CHECK): a seam runs right through the stone.
   - A real red edge is never taken for a seam: the outline must still close without the line, and the line must not run along the outline.
   - Before this, the *Job M* kitchen's L-top could not be read at all, and its red cooktop cut-out came out as a separate "top".
+- **Black outlines that are not stone pieces** (2026-12-10). A closed black outline outside every piece is listed with its size (R0 INFO), and what it is when that is known, so the review and the shop see everything on the drawing. Nothing is judged.
+  - The dimension labels that measure such an outline are its own: a label goes to it when its extension lines start on it (within 1"; the software leaves about 1/2"). Before this, the agent put them on the nearest top and "corrected" them with that top's size.
+  - *Job Q – kitchen* has three: the knee wall, 65 3/8" × 6", beside the raised bar (R1r); and two the size of the walls between the counters and the upper cabinets, 110 5/16" overall (not a plain rectangle: a taller part over the sink) and 110 3/4" × 19". The photos show those walls opened to the studs: probably the backsplash areas, drawn black for later.
+  - *Job J – kitchen* has one, 72" × 27 1/4", inside the island drawn in magenta (Q4); the island's own labels stay as they were. None of the other stored templates has one.
 - **A loose stub on the outline** (2026-12-04). A short outline line (under 1/2") with one free end is left out and noted (NOTE). The *Job M* kitchen bar has a 3/16" green stub at its right end; before this, the whole bar top "could not be checked".
 
 ### R1 — Overhang on exposed edges (critical)
@@ -102,6 +111,17 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
 **Cabinet line or mark:** a black line inside a top counts as a cabinet line when it is at least 3" long, even if both its ends touch the outline. A shorter black line touching the outline is a mark.
 
 **One cabinet line behind several edges** (2026-12-04). When the front steps out, as at the *Job M* cooktop, one long cabinet line runs behind several shorter front edges. It counts for each edge it runs behind along at least half of that edge. Before this, the two front stretches beside the step got a false CRITICAL, "overhang not added": the agent wanted at least half of the line to run alongside the edge, instead of half of the edge. None of the 31 earlier templates changed.
+
+**A cabinet line that drops is still the cabinet line** (the shop, 2026-12-10, on the *Job Q* kitchen: "there is clearly a cabinet line come one. You can see black line starts from the right, sometime it drops but still it is there").
+- **What the templater drew.** On the 110 5/16" top, a black line runs the whole 84 1/8" front, 1 1/2" (1.500) in from the edge. A second, shorter black line runs closer to the edge, 3/8"–15/32" (0.366–0.466) in, along the last 23 1/16" at the right end, where a photo shows the dishwasher: it stands further forward than the cabinets, so the line drops.
+- **What went wrong.** Checkers 0.16 and 0.17 used only the black line nearest the edge. It covers 27% of the front, so the agent said there was no cabinet line: a CRITICAL, "overhang not added", with corrected sizes, two of them (19" and 22 3/4") the labels of a black outline drawn above the top (R0).
+- **The rule.**
+  - Black lines within 1/4" of each other's distance from the edge count as one line.
+  - The cabinet line of a green edge is the nearest line that runs along at least half of the edge.
+  - A line nearer the edge than that is a step in the cabinet line, where it drops: reported with its distance and where it runs (INFO; on the picture "drops to 7/16""), never a missing cabinet line. Where the line drops, the stone overhangs only that much past whatever stands there. There is no standard for it.
+  - When no line runs along half of the edge but the lines together do, the one that runs along the most of it is the cabinet line, and every other one is a step (closer to the edge it drops, further in it steps back).
+  - The cabinet line is missing only when all the lines together run along less than half of the edge.
+- **The agent's reading.** A second full line further in than the cabinet line (another cabinet's line, the far side of a box, a knee wall's other face) is not listed as a step: six stored templates have one, and none of them is a step.
 
 **The end of an overhang is not a missing cabinet line** (the shop, 2026-12-09, on the *Job M* kitchen bar: "Sometime overhangs are 6" which is fine. Only if the overhang is greater than 8" i need agent to draw and reflect it as it may requite support brackets for the installation.")
 - A green edge with no cabinet line inside it that turns off a front at a corner, lies wholly between that front and the front's cabinet line carried on, and is no longer than that front's overhang plus 1/8", is the end of the overhang: no cabinet stands behind it.
@@ -185,6 +205,34 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 - To the nearest 1/16", with the decimals. In the report it takes the place of R1's note for that edge; R1's warnings stay as they are.
 
 **Reference case:** *Job O – kitchen*, the 147 1/4" top's angled sink run, 38 1/4" deep. Its right edge (79 13/16") is 12 1/4" (12.250) past the cabinet line. Before this it was an R1 note, not in the post, and on the picture a small green number. On the earlier templates one more edge has one: the *Job D* 38" vanity's left end, 18 7/8" (its R1 warning stays).
+
+### R1r — Raised bars (2026-12-10)
+
+**The shop (2026-12-10), on *Job Q*:** "the piece on far left is the bar. It is a raised bar. I need agent to analyze very thoroughly pictures max attached so he can understands the whole idea and not only details. So it is raised bar and of course there should not be a cabinet line"
+
+**What a raised bar is.** A narrow top on a half wall (a knee wall or pony wall), higher than the counter beside it, usually between the kitchen and the next room, with stools on the far side. It is polished on both long sides. No cabinet stands under it, so it has no cabinet line. Sizes are under "Standard sizes". The templater draws the knee wall either inside the top, as two black lines (the wall's faces: *Job F* bar top, *Job D* kitchen bar top, *Job M* kitchen bar), or as a black outline beside the top (*Job Q*).
+
+**How the agent knows.**
+1. **The drawing (checker).** The top is no more than 18" deep (on an L, each leg), green on every side at least twice the depth long, with no sink, cut-out or loop inside and nothing else drawn inside but the knee wall.
+2. **What confirms it.** Any one of: the knee wall drawn inside (going in from each long side, a black line, then a second black line 3"–10" further in, then the far edge); a black outline beside the top, 3"–10" wide, from 0.8 of the top's length to 1" longer, parallel to it, within 36"; one of the words raised, bar top, knee wall, pony wall, half wall or ledge in the file name, the email or the drawing.
+3. **The photos (the AI review).** A photo shows the top on a half wall.
+
+**What it reports.**
+- **Confirmed:** an INFO, "raised bar: no cabinet line needed", saying how it was told, and one line in the post.
+  - With the knee wall drawn inside: the overhang past the wall on each long side, reported, not judged: no bar or kitchen standard. An overhang over 8" is still shown (R1b).
+  - With the wall drawn beside the top: the wall's size, and how much wider the top is than the wall. The overhang on each side cannot be measured, because the drawing shows the two apart.
+- **Shape only:** a CHECK, "looks like a raised bar: no cabinet line expected", with the reason: if it sits on cabinets, the overhang was not added. The AI review lowers it to INFO when a photo shows the half wall.
+- **Never "overhang not added"** on a raised bar, and no corrected sizes.
+- **On the picture:** "raised bar" after the piece's label, no "no cabinet line" on it, and "knee wall 6"" on the wall's outline.
+
+**Cases.**
+
+| Job | The top | Knee wall | Past the wall | Before (0.17) |
+|---|---|---|---|---|
+| *Job Q* – kitchen | 67 1/2" × 12" | beside it, 6" × 65 3/8" | not drawn | CRITICAL, "overhang not added", corrected size 12" → 15" (and the knee wall's own labels) |
+| Job F – bar top | 64 7/16", about 11" deep | inside, about 6 15/16" | 3" (3.000) and 1" (1.000) | 2 warnings against the bar standard of 3/4" |
+| Job D – kitchen bar top | 92 1/4", L-shaped, about 16" deep | inside, about 7 1/2" | 7" and 7 1/8" on the seating sides, 1 1/2" on the kitchen sides | 2 notes, "fine if it is seating space" |
+| *Job M* – kitchen bar | 87 11/16", 15" deep | inside, about 6 1/2" | 7" on the seating side, 1 1/2" on the kitchen side | a note on the 7", and the INFO "end of the 7" overhang" |
 
 ### R2 — Uneven wall on red edges (limits set 2026-12-04)
 
@@ -579,6 +627,8 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 - **Installation gap (R4):** on the picture, the gap written along each red edge that has a wall line. In the post, one line, e.g. "Installation gap: 1/8" on the 55 3/16" top (left and bottom edges)".
 - **Splash heights (the shop, 2026-12-07):** "I want agent to reflect splash heigh always in the drawings he sends." Every splash shows its height written on the splash itself, not only in its label ("45" x 6" splash"). The post has one line, e.g. "Splashes: 55 3/16" × 6", 45" × 6", 22 1/4" × 6"", or "Splashes: none in the drawing".
 - **Overhang over 8" (R1b):** a dimension on the picture from the cabinet line to the edge, and one line in the post.
+- **Raised bars (R1r):** one line per raised bar, e.g. "Raised bar: 67 1/2" top, on a 6" knee wall drawn beside it; no cabinet line needed" or "Raised bar: 64 7/16" top, 3" and 1" past the knee wall". A bar the agent only suspects is a CHECK in the findings instead. On the picture: "raised bar" after its label, "knee wall 6"" on the wall's outline, and every black outline that is not a piece in light grey with its size.
+- **The AI's reading of the job** (2026-12-10) comes first: "AI read the job:" with the layout, then one line per top, e.g. "• 67 1/2" top: raised bar on the half wall between the kitchen and the living room (P2)". When the post is too long, the top lines go first (with the photo notes), the layout one step later (with the points from the note). Everything is in the full report.
 - **Fireplace jobs (R8):** on the picture, "flat 1 1/2"" on each flat (yellow) stretch and a tick where it turns into bevel, with nothing about cabinet lines and no corner rings. In the post, one line per piece, e.g. "Flat edge and bevel: Hearth 65 7/8": flat 1 1/2" at the back of each end; bevel 90 1/16" (left end 12 1/16", front 65 7/8", right end 12 1/8")", and no splash line.
 - **No pictures of corners that are fine**: with a radius, between walls, or at an appliance edge.
 - The text post carries the same F numbers, the notes written on the drawing (word for word), the island overhang, the sink cabinet size with the sink's outer size and the spare (e.g. "sink 29 7/8" (1/8" spare)", or "sink 30" (cut-out + 1/8" reveal + 3/4" lip each side; 1 17/32" spare)"; a drop-in sink as "drop-in sink, cut-out 19 3/4" × 18 1/2""), the line for the installers when the sink barely fits, each seam, the setbacks (one line per cut-out), the polish where the wall ends, any overhang over 8", the range opening, the installation gap and the splashes. Those lines stay when the post is cut to length.
@@ -609,7 +659,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 **Where the agent is wrong or does not know yet:**
 - **Square corner where a polished front meets a yellow end** (beside a range): 9 such corners in 4 jobs. Probably normal.
 - **Square corners on cut-outs:** cooktop cut-outs, red cut-outs inside a sink box (drop-in sinks?), and one 30" × 17" undermount sink. 6 cut-outs in 5 jobs. (2026-12-04, the shop: a red cut-out is a cooktop "always most of the time".) Answered 2026-12-09: a red cut-out needs no radius (R6).
-- **Raised bar tops** (Job F, Job D): a ledge with seating overhang on one side. The bar standard of 3/4" does not fit.
+- **Raised bar tops** (Job F, Job D): a ledge with seating overhang on one side. The bar standard of 3/4" does not fit. Answered 2026-12-10 (R1r): the overhang past the knee wall is reported, not judged.
 - **Curved bar ends** (Job G bar): the photo shows round end shelves, so no cabinet line at the ends is probably right.
 - **Wall limits:** at the draft limits more than half the tops get a wall warning. Too noisy until the shop sets the limits. Set 2026-12-04 (R2): 6 of 31 tops.
 - **Area names it does not know:** mud room, mil suite.
@@ -623,7 +673,7 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 4. **Magenta.** What does a magenta edge mean (Job J island)?
 5. **Vanity and bar fronts at 1 1/2".** Four jobs in the replay. Mistake, or a second standard?
 6. **1/8" installation gap.** Answered 2026-12-07: "Installation gap can be 1/8 or 1/16 - it is not a warning but agent must just mention it and reflect on the drawing." (R4)
-7. **Raised bar tops and fireplace pieces.** What should the agent check on them? Answered for fireplace pieces 2026-12-09: no radius, no cabinet lines, no installation gap; flat edge and bevel are measured (R8). Raised bar tops are still open.
+7. **Raised bar tops and fireplace pieces.** What should the agent check on them? Answered for fireplace pieces 2026-12-09: no radius, no cabinet lines, no installation gap; flat edge and bevel are measured (R8). Answered for raised bars 2026-12-10: a raised bar has no cabinet line ("of course there should not be a cabinet line"); the agent tells it from the drawing and the photos, and reports the overhang past the knee wall without judging it (R1r).
 8. **Area names.** What job type are a mud room and a mil suite?
 9. **Polished edge running into a wall with no radius.** The agent does not flag it. Is that right?
 10. **Notch round a wall jog or column.** Answered 2026-12-07: "there should be never a radius when 2 red lines meet." No warning where two red edges meet (R6). *Job N* has such a step.

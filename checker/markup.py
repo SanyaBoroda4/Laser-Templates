@@ -8,7 +8,10 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - a numbered marker (F1, F2 ...) for every CRITICAL, WARNING and CHECK, at the place it is about, coloured by level,
     with the same numbers as the chat post and the report
   - the overhang past the cabinet line on every polished edge (green), a range when the line is not parallel; a green
-    end inside a front's overhang (R1) is labelled as the end of the overhang
+    end inside a front's overhang (R1) is labelled as the end of the overhang; where the cabinet line drops or steps
+    back along part of an edge, a small green "drops to 7/16"" at that stretch
+  - a raised bar (R1r): "· raised bar" after its label, no "no cabinet line" on it, its knee wall outline labelled
+    "knee wall 6""; black outlines that are not pieces (R0) drawn whole in light grey with their size
   - islands: every side in large type, an arrow from the edge to the cabinet line, the seating side marked
   - every sink cabinet: width and depth, with arrows; where the sink's outer size is known, the free space from the
     sink to each side panel, and in red any part of the sink past a panel line (R3f)
@@ -62,6 +65,7 @@ FLAT = "#8a6d00"                     # flat edge on a fireplace piece (R8); neve
 GAP = "#555555"                      # installation gap (R4), written along the red edge
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
+LOOSE = "#8c8c8c"                    # black outlines that are not pieces (R0), drawn light grey
 MAX_PANELS = 6
 SAVE = dict(dpi=DPI, metadata={"Software": None})      # the same drawing gives the same file
 
@@ -93,8 +97,7 @@ def inward(sd):
 
 def extent(res):
     xs, ys = [], []
-    for p in res["pieces"]:
-        b = p.bbox
+    for b in [p.bbox for p in res["pieces"]] + [o["poly"].bounds for o in res["data"].get("loose", [])]:
         xs += [b[0], b[2]]
         ys += [b[1], b[3]]
     if not xs:                                       # nothing closed: frame whatever is drawn
@@ -153,11 +156,15 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None):
         x0, x1, y0, y1 = window
         return not (max(s.p0[0], s.p1[0]) < x0 or min(s.p0[0], s.p1[0]) > x1 or max(s.p0[1], s.p1[1]) < y0 or min(s.p0[1], s.p1[1]) > y1) \
             or s.kind in ("ARC", "CIRCLE")
+    loose = {s.handle for o in data.get("loose", []) for s in o["segs"]}
     for s in data["segs"]:
         if s.layer in tc.ANNOTATION_LAYERS or not near(s):
             continue
         x, y = seg_xy(s)
         heavy = s.color in tc.OUTLINE_COLORS or s.color.startswith("colour#")
+        if s.handle in loose:                        # a black outline that is not a piece (R0): light grey
+            ax.plot(x, y, color=LOOSE, lw=thin * 1.4, zorder=2, solid_capstyle="round")
+            continue
         ax.plot(x, y, color=colour(s.color), lw=lw if heavy else thin, zorder=3 if heavy else 2, solid_capstyle="round")
     out = []
     if texts:
@@ -259,12 +266,17 @@ def markup_sheet(res, out_png):
         if f.at is not None:
             lay.add(f.at[0], f.at[1], 12 * unit, 12 * unit)
 
-    # piece labels
+    # piece labels, and the black outlines that are not pieces (R0): their size, or "knee wall 6"" (R1r)
+    barred = {id(b["_piece"]) for b in res.get("bars", [])}
     for p in res["pieces"]:
         b = p.bbox
-        txt = p.label + ("  ·  island" if tc.is_island(p) else "")
+        txt = p.label + ("  ·  raised bar" if id(p) in barred else "  ·  island" if tc.is_island(p) else "")
         w, h = lay.size(txt, 15)
         label(ax, lay, b[0] + w / 2, b[3] + h, txt, TEXT, 15, box=False)
+    for o in data.get("loose", []):
+        c = o["poly"].representative_point()
+        txt = f"knee wall {tc.inch(o['short'])}" if o["what"] and "knee wall" in o["what"] else tc.outline_text(o).replace(", not a plain rectangle", "")
+        label(ax, lay, c.x, c.y, txt, LOOSE, 12, box=False)
 
     # sink cabinets: width and depth, with arrows
     for cab in tc.sink_cabinets(res["survey"]):
@@ -329,6 +341,11 @@ def markup_sheet(res, out_png):
             txt = "end of overhang"
             label(ax, lay, *beside(lay, m, n, txt, 12, 8), txt, OH, 12)
             continue
+        for st in r.get("steps", []):                        # the cabinet line drops (or steps back) along part of it
+            txt = f"{'drops' if st['drops'] else 'steps back'} to {tc.inch(st['mean'])}"
+            label(ax, lay, *beside(lay, st["at"], n, txt, 11, 6), txt, OH, 11)
+        if r.get("verdict") == "raised bar" and (r["cab"] is None or r["cab_cover"] < 0.5):
+            continue                                         # a raised bar needs no cabinet line (R1r)
         if r["cab"] is None or r["cab_cover"] < 0.5:
             label(ax, lay, *beside(lay, m, n, "no cabinet line", 13, 8), "no cabinet line", SEV["CRITICAL"], 13)
             continue
@@ -464,15 +481,17 @@ def markup_sheet(res, out_png):
              + ("yellow = flat edge, green = bevel" if fireplace else "green numbers = overhang past the cabinet line"),
              fontsize=15, va="center", color="#333")
 
-    findings_panel(side, marked, fireplace)
+    findings_panel(side, marked, fireplace, bool(res.get("bars")))
     fig.savefig(out_png, **SAVE)
     plt.close(fig)
 
 
-def findings_panel(side, marked, fireplace=False):
+def findings_panel(side, marked, fireplace=False, bars=False):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
-    A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8)."""
-    key = [(OH, "overhang past the cabinet line (over 8\": large dimension)"),
+    A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8).
+    With a raised bar on the drawing (R1r) the key says what its green numbers are."""
+    key = [(OH, "overhang past the cabinet line (over 8\": large dimension)")] + \
+          ([(OH, "raised bar: overhang past the knee wall")] if bars else []) + [
            (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
            (SET, "setback: cut-out to the front edge and to the wall"), (RNG, "range opening, at the back, middle and front"),
            (GAP, "installation gap, along the red edge"),

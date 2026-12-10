@@ -177,27 +177,30 @@ def check_dxf(dxf: Path, email: Path | None) -> tuple[dict | None, str | None]:
         return None, "checker output could not be read"
 
 
-def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path) -> list[dict]:
+def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path) -> tuple[list[dict], list[tuple[int, str, Path]]]:
     """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
-    close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit."""
+    close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit.
+    Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups)."""
+    drawn = []
     if not dxfs:
-        return []
+        return [], drawn
     cmd = [sys.executable, "-I", str(MARKUP), str(out_dir)] + (["--email", str(email)] if email else []) + [str(p) for _, p in dxfs]
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=MARKUP_TIMEOUT_S + 20 * len(dxfs), env=_child_env(), cwd=out_dir.parent)
     except subprocess.TimeoutExpired:
         log.warning("markup timed out")
-        return []
+        return [], drawn
     try:
         result = json.loads(done.stdout)
     except ValueError:
         log.warning("markup failed (exit %s)", done.returncode)
-        return []
+        return [], drawn
     out = []
-    for (name, _), m in zip(dxfs, result.get("markups", [])):
+    for k, ((name, _), m) in enumerate(zip(dxfs, result.get("markups", []))):
         if not m.get("png"):
             log.warning("markup not drawn: %s", (m.get("error") or "")[:120])
             continue
+        drawn.append((k, name, Path(m["png"])))
         out.append(dict(name=safe_name(f"{os.path.splitext(name)[0]} markup") + ".png", for_file=name, kind="markup",
                         caption=_short(f"{name}: markup, tap to open full size", 1000),
                         png_base64=base64.b64encode(Path(m["png"]).read_bytes()).decode("ascii")))
@@ -207,7 +210,7 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
                         for_file=dxfs[0][0] if len(dxfs) == 1 else None, kind="detail",
                         caption=_short(f"{which}: close-ups of what needs a look, tap to open full size", 1000),
                         png_base64=base64.b64encode(Path(result["detail"]).read_bytes()).decode("ascii")))
-    return out
+    return out, drawn
 
 
 def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
@@ -243,7 +246,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                     files.append(dict(name=name, ok=False, error=err, job=None, counts=None, findings=[],
                                       polish_returns=[], islands=[], sink_cabinets=[], notes=[], seams=[], setbacks=[],
                                       splashes=[], range_openings=[], install_gaps=[], big_overhangs=[], fireplace_edges=[],
-                                      report=None))
+                                      raised_bars=[], pieces=[], report=None))
                     continue
                 files.append(dict(name=name, ok=True, error=None, job=res["job"], counts=res["counts"],
                                   findings=res["findings"], polish_returns=res.get("polish_returns", []),
@@ -251,11 +254,14 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                                   notes=res.get("notes", []), seams=res.get("seams", []), setbacks=res.get("setbacks", []),
                                   splashes=res.get("splashes", []), range_openings=res.get("range_openings", []),
                                   install_gaps=res.get("install_gaps", []), big_overhangs=res.get("big_overhangs", []),
-                                  fireplace_edges=res.get("fireplace_edges", []), report=res["report"]))
+                                  fireplace_edges=res.get("fireplace_edges", []), raised_bars=res.get("raised_bars", []),
+                                  pieces=res.get("pieces", []), report=res["report"]))
                 checked.append((name, path))
-            pictures = markup_pictures(checked, email, tmp / "pictures")
+            pictures, drawn = markup_pictures(checked, email, tmp / "pictures")
+        numbers = [i for i, f in enumerate(files, 1) if f["ok"]]      # the D number of each checked drawing
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
-                        time_left=REQUEST_BUDGET_S - (time.monotonic() - t0))
+                        time_left=REQUEST_BUDGET_S - (time.monotonic() - t0),
+                        drawings=[(f"D{numbers[k]}", name, png) for k, name, png in drawn])
     subject = fields["subject"]
     return dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
                 files=files, ignored=ignored, pictures=pictures, review=review,
@@ -290,8 +296,8 @@ def _note(notes: dict, i: int, x: dict) -> dict | None:
 
 class _Keep(str):
     """A line of the post that stays when the post is cut to length: drawing names, notes written on the drawing, the flat
-    edge and bevel of a fireplace piece, island overhang, sink cabinets, the installers' line, seams, setbacks, overhangs
-    over 8", the range opening, the installation gap, the splashes and 'polish where the wall ends'."""
+    edge and bevel of a fireplace piece, raised bars, island overhang, sink cabinets, the installers' line, seams,
+    setbacks, overhangs over 8", the range opening, the installation gap, the splashes and 'polish where the wall ends'."""
 
 
 INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
@@ -308,6 +314,13 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
     overhang over 8", range opening, installation gap, splash and polish-where-the-wall-ends lines are always shown
     and do not count as findings."""
     body = []
+    jr = (review or {}).get("job_reading") if review and review.get("ok") else None
+    if jr and jr.get("layout") and level < 2:                # the AI's reading of the whole job first (2026-12-10)
+        body.append("<b>AI read the job:</b> " + _e(jr["layout"]))
+    if jr and jr.get("pieces") and level < 1:
+        many = len(files) > 1
+        body += [_e(_short(f"• {(p['drawing'] + ' ') if many else ''}{p['piece']}: {p['is']}"
+                           + (f" ({p['photo']})" if p.get("photo") else ""), 250)) for p in jr["pieces"]]
     if not files:
         body.append("No DXF drawing in this email, so nothing was checked.")
     budget = TELEGRAM_FINDINGS if level >= 3 else None
@@ -325,6 +338,9 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
             body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
         for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece
             body.append(_Keep(f"<b>Flat edge and bevel:</b> {_e(_short(fe['short'], 300))}"))
+        for b in f.get("raised_bars") or []:                # R1r: one line per raised bar (a shape-only one is a CHECK)
+            if b.get("how") != "shape only":
+                body.append(_Keep(f"<b>Raised bar:</b> {_e(_short(b['short'], 300))}"))
         islands = f.get("islands") or []
         for isl in islands:
             label = f" ({_e(isl['piece'])})" if len(islands) > 1 else ""
@@ -369,7 +385,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         if review["email_points"] and level < 2:
             body.append("<b>AI read the note:</b>")
             body += [_e(f"• {t}") for t in review["email_points"]]
-        if (review["photo_notes"] and level >= 1) or (review["email_points"] and level >= 2):
+        if ((review["photo_notes"] or (jr and jr.get("pieces"))) and level >= 1) or \
+                ((review["email_points"] or (jr and jr.get("layout"))) and level >= 2):
             body.append(MORE_AI_LINE)
     return body
 
@@ -429,6 +446,13 @@ def _review_txt(review: dict, files: list[dict]) -> str:
                "the note is its own reading.")
     out.append("Drawings: " + "; ".join(f"D{i} = {f['name']}" for i, f in enumerate(files, 1)))
     out.append("Summary: " + (review["summary"] or "(none)"))
+    jr = review.get("job_reading")
+    if jr:
+        out.append("The job (the AI's own reading): " + (jr.get("layout") or "(no layout)"))
+        out += [f"  {p['drawing']} {p['piece']}: {p['is']}" + (f" ({p['photo']}, {p['photo_name']})" if p.get("photo") else "")
+                for p in jr.get("pieces") or []]
+    if review.get("drawings"):
+        out.append("Drawing pictures sent: " + ", ".join(review["drawings"]) + ".")
     if review["findings"]:
         out.append("Findings:")
         for n in review["findings"]:

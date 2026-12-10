@@ -131,6 +131,9 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # D1: F1 R1 CRITICAL, F2 R4 CHECK
     square = synthetic.square_corners(str(tmp_path))                     # D2: F1 R6 WARNING, F2 R4 CHECK
     fake = use(monkeypatch, FakeClient(answer(
+        job_reading=dict(layout="A vanity on two walls, and a kitchen run with a tall pantry cabinet at its left end.",
+                         pieces=[dict(drawing="D1", piece='48" top', **{"is": "vanity top on two walls"}, photo=None),
+                                 dict(drawing="D2", piece='60" top', **{"is": "kitchen run on base cabinets"}, photo="P1")]),
         summary="The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen.",
         findings=[
             dict(id="D1-F1", verdict="explain", new_severity=None,
@@ -160,10 +163,17 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert rev["usage"]["input_tokens"] == 1234 and rev["usage"]["output_tokens"] == 321
     assert body["files"][1]["findings"][0]["severity"] == "WARNING"           # the checker's result is untouched
 
+    assert rev["job_reading"]["layout"].startswith("A vanity on two walls")
+    assert [(p["drawing"], p["piece"], p["photo"], p["photo_name"]) for p in rev["job_reading"]["pieces"]] == [
+        ("D1", '48" top', None, None), ("D2", '60" top', "P1", "kitchen.jpg")]
+    assert rev["drawings"] == ["D1", "D2"]
+
     msg = body["telegram_html"]
     lines = msg.splitlines()
-    assert lines[:3] == ["<b>Template check</b>", "Demo &lt;job&gt;",
-                         "<b>AI:</b> The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen."]
+    assert lines[:6] == ["<b>Template check</b>", "Demo &lt;job&gt;",
+                         "<b>AI:</b> The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen.",
+                         "<b>AI read the job:</b> A vanity on two walls, and a kitchen run with a tall pantry cabinet at its left end.",
+                         '• D1 48" top: vanity top on two walls', '• D2 60" top: kitchen run on base cabinets (P1)']
     assert "   ↳ AI: The front was drawn on the cabinet line, so the overhang must be added before cutting." in lines
     assert any(ln.startswith("• F1 [R6 WARNING→CHECK] 60\" top:") for ln in lines)
     assert any(ln.endswith("(AI lowered 1)") for ln in lines)
@@ -178,6 +188,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert f"D2 = {os.path.basename(square)}" in txt
     assert "D2-F1 [R6 WARNING -> CHECK]" in txt and "lower: The photo shows a tall cabinet against that corner" in txt
     assert "Questions for Robin:" in txt and "kitchen.jpg: A tall pantry cabinet" in txt
+    assert "The job (the AI's own reading): A vanity on two walls" in txt and '  D2 60" top: kitchen run on base cabinets (P1, kitchen.jpg)' in txt
 
     # what went to the API
     (call,) = fake.calls
@@ -192,10 +203,17 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     text = content[0]["text"]
     assert '<drawing id="D1"' in text and '<drawing id="D2"' in text and "D2-F1 | R6 | WARNING" in text
     assert "<templater_note>\nsplash all round\n</templater_note>" in text
+    assert 'Pieces (name each top exactly so in job_reading): "48" top"' in text
+    assert 'D1 picture = "' + os.path.basename(vanity) + '"' in text
+    # the photo first, then the picture of each drawing (its markup), each after its label; no close-up
+    labels = [b["text"] for b in content[1:] if b["type"] == "text"][:-1]
+    assert labels == ['P1: "kitchen.jpg"', f'D1 picture: "{os.path.basename(vanity)}"', f'D2 picture: "{os.path.basename(square)}"']
     images = [b for b in content if b["type"] == "image"]
-    assert len(images) == 1 and images[0]["source"]["media_type"] == "image/jpeg"
+    assert len(images) == 3 and all(b["source"]["media_type"] == "image/jpeg" for b in images)
     img = Image.open(io.BytesIO(base64.b64decode(images[0]["source"]["data"])))
     assert img.format == "JPEG" and max(img.size) == 1568
+    pic = Image.open(io.BytesIO(base64.b64decode(images[1]["source"]["data"])))
+    assert pic.format == "JPEG" and pic.size == (1568, 905)                  # the 3900 x 2250 markup, shrunk
 
 
 def test_with_no_key_the_post_says_ai_review_off(monkeypatch, tmp_path):
@@ -402,7 +420,7 @@ def test_measurements_elsewhere_are_dropped_and_lengths_are_limited():
 def test_answer_fields_of_the_wrong_type_are_ignored():
     out = review.check({"summary": 5, "findings": "x", "photo_notes": None, "email_points": [1, None], "questions_for_templater": {}},
                        [one_file()], PHOTOS)
-    assert out == dict(summary=None, findings=[], photo_notes=[], email_points=[], questions=[], rejected=[])
+    assert out == dict(job_reading=None, summary=None, findings=[], photo_notes=[], email_points=[], questions=[], rejected=[])
 
 
 # ---------------------------------------------------------------------------- the post stays short
@@ -521,7 +539,8 @@ def test_the_prompt_holds_no_customer_name(tmp_path, monkeypatch):
     system, content = built_prompt(tmp_path, synthetic.vanity, "Sink lip 1 inch. Cabinet goes on the stone.")
     other, _ = built_prompt(tmp_path, synthetic.kitchen_run, "")
     assert system == other                                   # nothing from a job gets into the system prompt
-    assert "{" not in system.split("<shop_rules>")[0].replace("[{id", "").replace("[{photo", "")
+    assert "{" not in (system.split("<shop_rules>")[0].replace("[{id", "").replace("[{photo", "")
+                       .replace("{layout", "").replace("[{drawing", ""))
     assert "the templater" in system and "@" not in system and "sk-ant" not in system
     dump = tmp_path / "scan" / "prompt.txt"
     dump.parent.mkdir()
@@ -550,3 +569,79 @@ def test_notes_on_the_drawing_go_to_the_review_as_data_and_may_be_repeated():
     assert "repeat in the summary, in words, every note written on a drawing and the installers' line" in system
     out = review.check(answer(summary="The drawing says 3/8 in bevel on the hearth."), [f], [])
     assert out["summary"] == "The drawing says 3/8 in bevel on the hearth." and out["rejected"] == []
+
+
+# ---------------------------------------------------------------------------- the job as a whole (2026-12-10)
+def with_pieces(f, *labels):
+    f["pieces"] = [dict(label=x, kind="top") for x in labels]
+    return f
+
+
+def piece(drawing, name, what, photo=None):
+    return {"drawing": drawing, "piece": name, "is": what, "photo": photo}
+
+
+def test_the_job_reading_keeps_only_the_checkers_tops_the_photos_sent_and_no_new_measurements():
+    files = [with_pieces(one_file(), '48" top', '60" top')]
+    out = review.check(answer(job_reading=dict(layout="A vanity between two walls, with a raised bar beside it.", pieces=[
+        piece("D1", "48″ top", "vanity top between two walls", "P1"),         # a typographic inch mark is fine
+        piece("D1", '48" top', "said again"),                                    # duplicate
+        piece("D1", '50" top', "a top the checker does not have"),
+        piece("D2", '48" top', "a drawing that was not sent"),
+        piece("D1", '60" top', 'a 16" deep ledge on the half wall', "P1"),       # a measurement the checker did not make
+    ])), files, PHOTOS)
+    jr = out["job_reading"]
+    assert jr["layout"] == "A vanity between two walls, with a raised bar beside it."
+    assert jr["pieces"] == [{"drawing": "D1", "file": files[0]["name"], "piece": '48" top', "is": "vanity top between two walls",
+                             "photo": "P1", "photo_name": "corner.jpg"}]
+    reasons = [r["reason"] for r in out["rejected"]]
+    assert reasons[0].startswith("duplicate") and reasons[1:3] == ["not a top the checker names in that drawing"] * 2
+    assert reasons[3].startswith("contained a measurement the checker did not make")
+    out = review.check(answer(job_reading=dict(layout='An L of counters, the bar 12" deep.', pieces=[
+        piece("D1", '60" top', "raised bar on the half wall", "P7")])), files, PHOTOS)
+    assert out["job_reading"]["layout"] == review.REMOVED_LAYOUT
+    assert out["job_reading"]["pieces"][0]["photo"] is None                       # P7 was not sent: left out
+    assert [r["reason"] for r in out["rejected"]][1] == "photo P7 was not sent: left out"
+
+
+def test_a_suspected_raised_bar_can_be_lowered_to_info_but_a_critical_still_cannot():
+    f = one_file()
+    f["findings"].append(dict(id="F6", rule="R1r", severity="CHECK", piece='60" top', title="looks like a raised bar: no cabinet line expected",
+                              lines=["If it sits on cabinets, the overhang was not added."]))
+    out = review.check(answer(findings=[
+        dict(id="D1-F6", verdict="lower", new_severity="INFO", note="Photo P1 shows this top on the half wall to the living room."),
+        dict(id="D1-F1", verdict="lower", new_severity="INFO", note="Photo P1 shows a half wall."),
+    ]), [f], PHOTOS)
+    (low,) = out["findings"]
+    assert (low["ref"], low["severity"], low["new_severity"]) == ("D1-F6", "CHECK", "INFO")
+    assert out["rejected"][0]["item"] == "D1-F1" and out["rejected"][0]["reason"] == "a CRITICAL finding may not be lowered"
+
+
+def test_the_job_reading_comes_first_in_the_post_and_is_cut_with_the_photo_notes():
+    files = [with_pieces(one_file(), '48" top')]
+    rev = full_review(files, n_notes=1)
+    rev.update(questions=[], photo_notes=[], email_points=[], job_reading=dict(layout="A vanity on two walls <&>.", pieces=[
+        {"drawing": "D1", "file": files[0]["name"], "piece": '48" top', "is": "vanity top", "photo": "P1", "photo_name": "x.jpg"}]))
+    lines = svc.telegram_html("s", files, rev).splitlines()
+    assert lines[3:6] == ["<b>AI read the job:</b> A vanity on two walls &lt;&amp;&gt;.", '• 48" top: vanity top (P1)',
+                          f"<b>{files[0]['name']}</b>: 1 critical, 1 warning, 1 check"]
+    rev["photo_notes"] = [dict(photo=f"photo {k}.jpg", id=f"P{k}", note="p" * 300) for k in range(1, 13)]
+    rev["email_points"] = ["e" * 300] * 3
+    trimmed = svc.telegram_html("s", files, rev)                  # too long: the tops go with the photo notes,
+    assert "<b>AI read the job:</b> A vanity on two walls" in trimmed and '• 48" top: vanity top' not in trimmed
+    assert "<b>AI read the photos:</b>" not in trimmed and svc.MORE_AI_LINE in trimmed and len(trimmed) <= 3500
+    rev["email_points"] = ["e" * 300] * 8
+    rev["findings"] = full_review([one_file(n_findings=12)], n_notes=12)["findings"]
+    fewer = svc.telegram_html("s", [with_pieces(one_file(n_findings=12), '48" top')], rev)   # ... the layout with the note
+    assert "<b>AI read the job:</b>" not in fewer and len(fewer) <= 3500
+
+
+def test_drawing_pictures_are_shrunk_like_the_photos_and_a_bad_one_is_left_out(tmp_path):
+    good, bad = tmp_path / "markup-0.png", tmp_path / "markup-1.png"
+    good.write_bytes(jpeg(3900, 2250, fmt="PNG"))
+    bad.write_bytes(b"not a picture")
+    out = review.prepare_drawings([("D1", "a_Exploded View.dxf", good), ("D2", "b_Exploded View.dxf", bad)], tmp_path / "drawings")
+    assert [(d["id"], d["name"]) for d in out] == [("D1", "a_Exploded View.dxf")]
+    with Image.open(out[0]["path"]) as img:
+        assert img.format == "JPEG" and img.size == (1568, 905)
+    assert review.prepare_drawings([], tmp_path / "none") == []

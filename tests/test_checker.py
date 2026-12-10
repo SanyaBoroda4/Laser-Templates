@@ -769,3 +769,103 @@ def test_the_email_file_may_start_with_the_subject(tmp_path):
     assert tc.read_email(str(p)) == (None, "Sink lip 3/4 in")
     p.write_text("Sink lip 3/4 in", encoding="utf-8")
     assert tc.read_email(str(p)) == (None, "Sink lip 3/4 in")
+
+
+# R1 (the shop, 2026-12-10): a cabinet line that drops is still the cabinet line
+def test_a_cabinet_line_that_drops_at_one_end_is_still_the_cabinet_line(tmp_path):
+    """The cabinet line along the whole front at 1 1/2", and a 23" line at 7/16" at the right end (a dishwasher)."""
+    res = tc.run(synthetic.dropped_line(str(tmp_path)))
+    assert not [f for f in res["findings"] if f.severity == "CRITICAL"], titles(res["findings"])
+    (row,) = res["rows"]
+    assert row["cab"][0] == pytest.approx(1.5) and row["cab_cover"] > 0.95
+    (step,) = row["steps"]
+    assert step["drops"] and step["text"] == 'the cabinet line drops to 7/16" for 23" at the right end of the front'
+    (info,) = [f for f in res["findings"] if f.rule == "R1" and f.title.startswith("the cabinet line")]
+    assert info.severity == "INFO" and info.title == step["text"]
+    assert info.lines[0].startswith('Front (72"): the cabinet line is 1 1/2" (1.500) in from the edge; it drops to 7/16" (0.438) '
+                                    'for 23" (23.000) at the right end.')
+    assert 'Front (72"), front: 1 1/2" overhang, standard.' in [ln for f in res["findings"] for ln in f.lines]
+    (js,) = tc.to_dict(res)["cabinet_line_steps"]
+    assert js["short"] == step["text"] and js["drops"] and js["min"] == js["max"] == 0.438 and js["length"] == 23.0
+    assert "step: 0.438-0.438 in for 23.000" in tc.report(res)
+
+
+def test_when_no_line_runs_along_half_the_edge_the_lines_together_decide(tmp_path):
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 28.8), (0.4375, 50.4, 72.0))))   # 40% and 30%
+    assert not [f for f in res["findings"] if f.severity == "CRITICAL"], titles(res["findings"])
+    (row,) = res["rows"]
+    assert row["cab"][0] == pytest.approx(1.5) and len(row["steps"]) == 1 and row["steps"][0]["drops"]
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 20.0), (0.4375, 50.0, 64.0))))   # 47% in all
+    (crit,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
+    assert crit.title == "overhang not added" and res["rows"][0]["steps"] == []
+
+
+# R1r (the shop, 2026-12-10): raised bars
+def r1_judged(res):
+    return [f for f in res["findings"] if f.rule == "R1" and f.severity in ("CRITICAL", "WARNING", "NOTE")]
+
+
+def test_a_raised_bar_with_its_knee_wall_drawn_beside_it(tmp_path):
+    res = tc.run(synthetic.raised_bar(str(tmp_path)))
+    assert not r1_judged(res) and res["fixes"] == [], titles(res["findings"])
+    (b,) = res["bars"]
+    assert b["how"] == "knee wall beside" and b["wall"]["thickness"] == pytest.approx(6.0) and b["wall"]["length"] == pytest.approx(58.0)
+    (info,) = [f for f in res["findings"] if f.rule == "R1r"]
+    assert info.severity == "INFO" and info.title == "raised bar: no cabinet line needed"
+    assert 'Told from the knee wall drawn beside it. 12" deep (12.000).' in info.lines[0]
+    assert 'Knee wall drawn beside it, 10" away: 6" × 58". The top is 6" wider than the wall.' in info.lines[1]
+    assert b["short"] == '60" top, on a 6" knee wall drawn beside it; no cabinet line needed'
+    (o,) = res["data"]["loose"]                               # the outline is the knee wall, and keeps its own labels
+    assert o["what"] == 'the knee wall beside the 60" top' and sorted(x.text for x in o["dims"]) == ["58", "6"]
+    assert res["pieces"][0].dims == []
+    (r0,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "INFO"]
+    assert r0.title == "1 black outline not part of any piece"
+    assert r0.lines[0] == '58" × 6": the knee wall beside the 60" top (R1r). Its labels: 58", 6".'
+    data = tc.to_dict(res)
+    assert data["raised_bars"][0]["how"] == "knee wall beside" and data["loose_outlines"][0]["what"] == o["what"]
+
+
+def test_a_bar_shaped_top_with_nothing_to_confirm_it_is_asked_and_a_word_confirms_it(tmp_path):
+    path = synthetic.raised_bar(str(tmp_path), beside=False)
+    res = tc.run(path)
+    (chk,) = [f for f in res["findings"] if f.rule == "R1r"]
+    assert chk.severity == "CHECK" and chk.title == "looks like a raised bar: no cabinet line expected"
+    assert chk.lines[0].endswith("If it sits on cabinets, the overhang was not added.")
+    assert not r1_judged(res) and res["fixes"] == []
+    res = tc.run(path, "Raised bar on the half wall.\n\n1 in lip on sinks")
+    (b,) = res["bars"]
+    assert (b["how"], b["word"], b["word_at"]) == ("words", "raised", "email text")
+    (info,) = [f for f in res["findings"] if f.rule == "R1r"]
+    assert info.severity == "INFO" and info.lines[0].startswith('Told from the word "raised" in the email text.')
+
+
+def test_a_bar_on_a_knee_wall_drawn_inside_gets_the_overhang_past_it_not_judged(tmp_path):
+    """A 15" top in a bar file, two black lines inside 6 1/2" apart: 7" and 1 1/2" from the edges."""
+    res = tc.run(synthetic.bar_on_knee_wall(str(tmp_path)))
+    assert not r1_judged(res), titles(res["findings"])
+    (b,) = res["bars"]
+    assert b["how"] == "knee wall inside" and b["wall"]["thickness"] == pytest.approx(6.5) and b["depth"] == pytest.approx(15.0)
+    assert [round(x["mean"], 3) for x in b["past"]] == [7.0, 1.5]
+    assert b["short"] == '60" top, 7" and 1 1/2" past the knee wall'
+    (info,) = [f for f in res["findings"] if f.rule == "R1r"]
+    assert info.lines[1].startswith('Knee wall about 6 1/2" thick (6.500). Past it: front 7" (7.000), back 1 1/2" (1.500).')
+    assert res["bigs"] == []
+    res = tc.run(synthetic.bar_on_knee_wall(str(tmp_path), past=(9.0, 1.5)))      # 9" past the wall: R1b still shows it
+    (big,) = res["bigs"]
+    assert big["short"] == '9"' and [f.title for f in res["findings"] if f.rule == "R1b"] == ['overhang over 8": 9" on the front']
+    assert not r1_judged(res)
+
+
+@pytest.mark.parametrize("kw", [dict(depth=25.0, beside=False), dict(red_back=True, beside=False)])
+def test_a_deep_top_or_one_against_a_wall_is_not_a_raised_bar(tmp_path, kw):
+    res = tc.run(synthetic.raised_bar(str(tmp_path), **kw))
+    assert res["bars"] == []
+    assert "overhang not added" in [f.title for f in res["findings"] if f.severity == "CRITICAL"]
+
+
+def test_an_l_shaped_bar_on_a_knee_wall(tmp_path):
+    res = tc.run(synthetic.l_bar(str(tmp_path)))
+    (b,) = res["bars"]
+    assert b["how"] == "knee wall inside" and b["depth"] == pytest.approx(16.0) and b["wall"]["thickness"] == pytest.approx(7.5)
+    assert sorted(round(x["mean"], 3) for x in b["past"]) == [1.5, 1.5, 7.0, 7.0]
+    assert [f.severity for f in res["findings"] if f.rule == "R1r"] == ["INFO"] and not r1_judged(res)

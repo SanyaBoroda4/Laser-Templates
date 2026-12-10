@@ -524,6 +524,88 @@ def hearth(folder, flat=1.5, depth=13.5, length=60.0, ticks=True, name="demo - h
     return _save(d, folder, name)
 
 
+def _dim(m, text, a, b, at, edge, vertical=False):
+    """A dimension label as the templating software draws it: a line on "Dimensions" from a to b, `at` away (a y for a
+    horizontal label, an x for a vertical one), the text on it, and an extension line from each end back towards the
+    edge it measures (at `edge`), stopping 1/2" short of it."""
+    stop = edge - 0.5 if at < edge else edge + 0.5
+    dim, conn = dict(layer="Dimensions"), dict(layer="Connector_lines")
+    if vertical:
+        m.add_line((at, a), (at, b), dxfattribs=dim)
+        for y in (a, b):
+            m.add_line((at, y), (stop, y), dxfattribs=conn)
+        m.add_text(text, dxfattribs=dict(layer="Dimensions", height=1.0, rotation=90, insert=(at, (a + b) / 2)))
+    else:
+        m.add_line((a, at), (b, at), dxfattribs=dim)
+        for x in (a, b):
+            m.add_line((x, at), (x, stop), dxfattribs=conn)
+        m.add_text(text, dxfattribs=dict(layer="Dimensions", height=1.0, insert=((a + b) / 2, at)))
+
+
+def dropped_line(folder, lines=((1.5, 0.0, 72.0), (0.4375, 49.0, 72.0)), name="demo - kitchen dishwasher"):
+    """A 72" x 25 1/2" kitchen run between two walls (red at the back and at both ends) with a green front, and black
+    lines along the front, each (distance from the front, from x, to x). By default the cabinet line along the whole
+    front at 1 1/2", and a 23" line at 7/16" at the right end, where a dishwasher stands further forward."""
+    d, m = _doc()
+    L, D = 72.0, 25.5
+    m.add_line((0, 0), (L, 0), dxfattribs=G)
+    m.add_line((L, 0), (L, D), dxfattribs=R)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    for off, x0, x1 in lines:
+        m.add_line((x0, off), (x1, off), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def raised_bar(folder, depth=12.0, beside=True, red_back=False, name="demo - kitchen"):
+    """A 60" bar top `depth` deep: green on both long sides and at the right (open) end, red at the left end (the wall),
+    nothing drawn inside. beside: its knee wall drawn as a closed black 58" x 6" outline 10" below it, with its own two
+    labels drawn as the templating software draws them. red_back: the back long side red (against a wall)."""
+    d, m = _doc()
+    d.layers.add("Dimensions", color=1)
+    d.layers.add("Connector_lines", color=8)
+    L, D = 60.0, depth
+    m.add_line((0, 0), (L, 0), dxfattribs=G)                          # front, the seating side
+    m.add_line((L, 0), (L, D), dxfattribs=G)                          # the open end
+    m.add_line((L, D), (0, D), dxfattribs=R if red_back else G)       # back, the kitchen side
+    m.add_line((0, D), (0, 0), dxfattribs=R)                          # the end against the wall
+    if beside:
+        x0, x1, y0, y1 = 1.0, 59.0, -16.0, -10.0
+        for a, b in (((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))):
+            m.add_line(a, b, dxfattribs=K)
+        _dim(m, "58", x0, x1, -22.0, y0)                               # below it: the wall's length
+        _dim(m, "6", y0, y1, 65.0, x1, vertical=True)                  # right of it: its width
+    return _save(d, folder, name)
+
+
+def bar_on_knee_wall(folder, past=(7.0, 1.5), wall=6.5, name="demo - bar"):
+    """A 60" bar top between two walls (red ends), green front and back, on a knee wall drawn inside it: two black
+    lines, the wall's faces, past[0] in from the front and past[1] in from the back. The top is past[0] + wall + past[1]
+    deep (15" by default)."""
+    d, m = _doc()
+    L, D = 60.0, past[0] + wall + past[1]
+    m.add_line((0, 0), (L, 0), dxfattribs=G)
+    m.add_line((L, 0), (L, D), dxfattribs=R)
+    m.add_line((L, D), (0, D), dxfattribs=G)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, past[0]), (L, past[0]), dxfattribs=K)
+    m.add_line((0, D - past[1]), (L, D - past[1]), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def l_bar(folder, name="demo - kitchen bar"):
+    """An L-shaped bar, both legs 16" deep: one 60" along the bottom, one 56" up the right; red where each leg ends at
+    a wall, green elsewhere; the knee wall drawn inside as two L-shaped black lines, its faces 7" in from the outer
+    edges and 1 1/2" in from the inner edges (a 7 1/2" wall)."""
+    d, m = _doc()
+    pts = [(0, 0), (60, 0), (60, 56), (44, 56), (44, 16), (0, 16)]
+    for a, b, c in zip(pts, pts[1:] + pts[:1], (G, G, R, G, G, R)):
+        m.add_line(a, b, dxfattribs=c)
+    for a, b in (((0, 7), (53, 7)), ((53, 7), (53, 56)), ((0, 14.5), (45.5, 14.5)), ((45.5, 14.5), (45.5, 56))):
+        m.add_line(a, b, dxfattribs=K)
+    return _save(d, folder, name)
+
+
 def surround(folder, name="demo - surround"):
     """A 50" x 40" fireplace surround, square corners: one piece shaped like an upside-down U round a 34" x 30" opening,
     legs 8" wide. All bevel (green) but the feet of the two legs, which stand on the floor (red)."""

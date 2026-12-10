@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.17, beta).
+Laser-Templates: countertop template checker (v0.18, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -12,6 +12,12 @@ Rules
       R1b: an overhang over 8" (not an island) is shown on the picture and in the post.
       A green edge with no cabinet line that turns off a front and lies inside that front's overhang is the end of the
       overhang (information), not a missing cabinet line.
+      The cabinet line is the nearest band of black lines (lines within 1/4" of each other's distance) that runs along at
+      least half of the edge; a nearer band is a step where the line drops (information). With no such band but all
+      together along half the edge, the band along the most of it; less than half in all: no cabinet line.
+  R1r Raised bars: a top no more than 18" deep, green on every long side, nothing inside but the knee wall, is a raised
+      bar: no cabinet line needed, not judged. Confirmed by the knee wall drawn inside (overhang past it reported), a
+      knee wall outline drawn beside it, or a word (raised, bar top, knee wall ...); otherwise asked (CHECK).
   R2  Uneven wall on unfinished (red) edges: out of square / not straight / bump. Warning at 1/2" out of square,
       a 3/8" straight-cut gap or a 7/32" bump inside 6"; note from 1/8". Not checked on fireplace jobs.
       A back wall more than 10 deg off its front (a top that narrows on purpose) is measured against its own line only.
@@ -43,6 +49,7 @@ Rules
       stretch, the flat length where it turns into bevel along one edge, and the totals per piece.
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about, unless between
       two green edges (read as green). A red line across a top is a seam; a loose stub under 1/2" is left out.
+      A closed black outline outside every piece is listed with its size (information), and keeps its own labels.
   Splashes: every splash's height is listed (picture and post).
   Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
 
@@ -70,7 +77,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.17"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.18"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -126,6 +133,13 @@ OVERHANG_END_TOL = 0.125   # in, the end of an overhang may be this much longer 
 WALL_STEP_MAX = 2.0        # in, a red edge shorter than this at the end of a wall is a step: R4 does not judge it
 RANGE_WIDTHS = (24, 30, 36, 48, 60)   # in, standard range widths; the opening is the nominal width (makers' guides)
 RANGE_NARROW = 1 / 16      # in, the narrowest of the three this much or more under the range width: a warning
+CAB_BAND = 0.25            # in, black lines this close in distance from an edge are one cabinet line drawn in pieces (a band)
+STEP_END = 3.0             # in, a step in the cabinet line that comes this close to an end of the edge is "at" that end
+BAR_MAX_DEPTH = 18.0       # in, a raised bar (a ledge on a knee wall) is no deeper than this (R1r, 2026-12-10; ledges 12"-16")
+KNEE_WALL = (3.0, 10.0)    # in, a knee wall is this thick: two black lines this far apart inside a bar, or an outline this wide
+KNEE_WALL_NEAR = 36.0      # in, a knee wall drawn as an outline beside its bar lies within this of it
+BAR_WORDS = ("raised", "bar top", "knee wall", "pony wall", "half wall", "ledge")   # words that say a top is a raised bar
+EXT_LINE_GAP = 1.0         # in, an extension line starts this close to the outline it measures (the software leaves about 1/2")
 
 # ----------------------------------------------------------------------------
 # settings still to be confirmed by the shop
@@ -886,6 +900,17 @@ CUTOUT_LABEL = {"cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out",
 RED_CUTOUTS = ("cooktop", "drop-in")     # unpolished cut-outs: never a radius (the shop, 2026-12-09)
 
 
+def loose_outline(chain, poly):
+    """A closed black outline outside every piece (R0, 2026-12-10): not stone, listed with its size. long / short are
+    the sides of the smallest rectangle round it, dir the direction of the long side; rect: a plain rectangle."""
+    mrr = poly.minimum_rotated_rectangle
+    q = list(mrr.exterior.coords)[:4]
+    e1, e2 = dist(q[0], q[1]), dist(q[1], q[2])
+    return dict(segs=chain, poly=poly, long=max(e1, e2), short=min(e1, e2),
+                dir=unit(sub(q[1], q[0])) if e1 >= e2 else unit(sub(q[2], q[1])),
+                rect=poly.area >= 0.97 * mrr.area, what=None, dims=[])
+
+
 def build_pieces(data):
     ext = [s for s in data["segs"] if s.layer == OUTLINE_LAYER]
     outline = [s for s in ext if s.color in OUTLINE_COLORS and s.kind != "CIRCLE"]
@@ -935,6 +960,7 @@ def build_pieces(data):
     bridged = {s.handle for path in data["bridged"] for s in path}
     blacks = [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC") and s.handle not in bridged]
     box_handles = set()
+    data["loose"] = []
     for chain, ok in build_loops([s for s in blacks if s.kind == "LINE"]):
         if ok and len(chain) >= 3:
             box = chain_polygon(chain)
@@ -944,6 +970,8 @@ def build_pieces(data):
             box_handles |= {s.handle for s in chain}
             if p:
                 p.black_boxes.append(chain)
+            elif all(q.poly.intersection(box).area < 0.05 * box.area for q in pieces):
+                data["loose"].append(loose_outline(chain, box))     # R0: a black outline that is not a piece (2026-12-10)
     crosses = [pt["p"] for pt in data["points"]] + [s.center for s in data["segs"] if s.kind == "CIRCLE"]
     for s in blacks:
         if s.handle in box_handles:
@@ -1020,6 +1048,14 @@ def build_pieces(data):
 def read_dims(data, pieces):
     dlines = [s for s in data["segs"] if s.layer == "Dimensions" and s.kind == "LINE" and s.length > 1.0]
     conns = [s for s in data["segs"] if s.layer == "Connector_lines" and s.kind == "LINE"]
+    loose = data.get("loose", [])
+
+    def owner_of(pts):
+        """The piece nearest these points; a black outline that is not a piece only when they lie on it (R0, 2026-12-10:
+        the labels that measure such an outline are its own, not the nearest top's)."""
+        cs = [(p, p.poly.exterior) for p in pieces]
+        cs += [(o, o["poly"].exterior) for o in loose if all(o["poly"].exterior.distance(Point(q)) <= EXT_LINE_GAP for q in pts)]
+        return min(cs, key=lambda k: sum(k[1].distance(Point(q)) for q in pts))[0] if cs else None
     dims = []
     for t in data["texts"]:
         if t["layer"] != "Dimensions":
@@ -1043,15 +1079,17 @@ def read_dims(data, pieces):
         for tip in tips:
             for c in conns:
                 far = c.p0 if dist(c.p1, tip) < 0.05 else (c.p1 if dist(c.p0, tip) < 0.05 else None)
-                if far is None or not pieces:
-                    continue
-                best = min(pieces, key=lambda p: p.poly.exterior.distance(Point(far)))
-                votes[id(best)] = votes.get(id(best), 0) + 1
+                best = owner_of([far]) if far is not None else None
+                if best is not None:
+                    votes[id(best)] = (votes.get(id(best), (0, best))[0] + 1, best)
         if votes:
-            d.piece = next(p for p in pieces if id(p) == max(votes, key=votes.get))
+            win = max(votes.values(), key=lambda v: v[0])[1]
         else:                                   # dimension drawn straight off the piece (no extension lines)
-            d.piece = None if not pieces else min(pieces, key=lambda p: p.poly.exterior.distance(Point(tips[0])) + p.poly.exterior.distance(Point(tips[1])))
-        if d.piece is not None:
+            win = owner_of(tips)
+        if isinstance(win, dict):
+            win["dims"].append(d)               # a loose outline's label
+        elif win is not None:
+            d.piece = win
             d.piece.dims.append(d)
         dims.append(d)
     return dims
@@ -1131,8 +1169,64 @@ def coverage(found, L):
 # ----------------------------------------------------------------------------
 # R1 - overhang / cabinet line on green edges
 # ----------------------------------------------------------------------------
+def cabinet_bands(found, L):
+    """The lines parallel_inside found, in bands: lines within CAB_BAND of a band's nearest line are one line drawn in
+    pieces. Nearest first. Each band: its lines (nearest first), cover (the share of the edge they run along together),
+    lo / hi (distance from the edge), mean, and a0 / a1 (where along the edge, from the side's start)."""
+    bands = []
+    for f in found:
+        if bands and abs(f[0] - bands[-1]["lines"][0][0]) < CAB_BAND:
+            bands[-1]["lines"].append(f)
+        else:
+            bands.append(dict(lines=[f]))
+    for b in bands:
+        b.update(cover=coverage(b["lines"], L), lo=min(f[1] for f in b["lines"]), hi=max(f[2] for f in b["lines"]),
+                 mean=b["lines"][0][0], a0=min(f[3][0] for f in b["lines"]), a1=max(f[3][1] for f in b["lines"]))
+    return bands
+
+
+def cabinet_step(sd, band, line):
+    """A band of lines at another distance from the edge than the cabinet line: a step in it (2026-12-10). Where it runs,
+    as drawn: at one end of the edge, along the whole of it, or from ... to ... from one end."""
+    L, names = sd.chord, end_names(sd)
+    a0, a1 = max(0.0, band["a0"]), min(L, band["a1"])
+    if a0 <= STEP_END and a1 >= L - STEP_END:
+        where = f"along the whole {sd.name}"
+    elif a1 >= L - STEP_END:
+        where = f"at the {names[1]} of the {sd.name}"
+    elif a0 <= STEP_END:
+        where = f"at the {names[0]} of the {sd.name}"
+    else:
+        where = f"{inch(a0)} to {inch(a1)} from the {names[0]} of the {sd.name}"
+    mean = (band["lo"] + band["hi"]) / 2
+    drops = mean < line["mean"]
+    length = band["cover"] * L
+    return dict(side=sd, lo=band["lo"], hi=band["hi"], mean=mean, a0=a0, a1=a1, length=length, where=where, drops=drops,
+                cab=line["lines"][0][0], at=(sd.p0[0] + sd.direction[0] * (a0 + a1) / 2, sd.p0[1] + sd.direction[1] * (a0 + a1) / 2),
+                text=f"the cabinet line {'drops' if drops else 'steps back'} to {inch(mean)} for {inch(length)} {where}")
+
+
+def span_text(lo, hi, den=32):
+    """'3/8"–15/32" (0.366–0.466)', or one value when both round the same."""
+    a, b = inch(lo, den), inch(hi, den)
+    return f"{a} ({lo:.3f})" if a == b else f"{a}–{b} ({lo:.3f}–{hi:.3f})"
+
+
+def step_line(s):
+    """One line of the R1 INFO on a step in the cabinet line."""
+    where = s["where"].replace(f" of the {s['side'].name}", "").replace(f"the whole {s['side'].name}", "the whole edge")
+    return (f"{side_tag(s['side']).capitalize()}: the cabinet line is {inch(s['cab'])} ({s['cab']:.3f}) in from the edge; it "
+            f"{'drops' if s['drops'] else 'steps back'} to {span_text(s['lo'], s['hi'])} for {inch(s['length'])} ({s['length']:.3f}) "
+            f"{where}." + (" Where the line drops, the stone overhangs only that much past whatever stands there." if s["drops"] else "")
+            + " For information: there is no standard.")
+
+
 def measure_overhangs(pieces):
-    """For every green edge of every top (polish returns excluded): where is the cabinet line."""
+    """For every green edge of every top (polish returns excluded): where is the cabinet line. The shop (2026-12-10):
+    "there is clearly a cabinet line come one. You can see black line starts from the right, sometime it drops but still
+    it is there". The cabinet line is the nearest band that runs along at least half of the edge; a band nearer the edge
+    is a step, where the line drops. When no band does but all together do, the cabinet line is the band that runs along
+    the most of it, and every other band is a step. With less than half in all there is no cabinet line."""
     rows = []
     for p in pieces:
         if p.kind != "top":
@@ -1141,9 +1235,18 @@ def measure_overhangs(pieces):
             if sd.color != "green" or sd.role == "return":
                 continue
             L = sd.chord
-            cab = parallel_inside(sd, p.cabinet_lines, max_off=30.0)
-            near = [c for c in cab if abs(c[0] - cab[0][0]) < 0.25] if cab else []     # the line nearest the edge
-            rows.append(dict(piece=p, side=sd, length=L, role=sd.role, cab=cab[0] if cab else None, cab_cover=coverage(near, L)))
+            bands = cabinet_bands(parallel_inside(sd, p.cabinet_lines, max_off=30.0), L)
+            line = next((b for b in bands if b["cover"] >= 0.5), None)
+            steps, cover = (bands[:bands.index(line)], line["cover"]) if line else ([], 0.0)
+            if line is None and bands:
+                together = coverage([f for b in bands for f in b["lines"]], L)
+                if together >= 0.5:
+                    line = max(bands, key=lambda b: b["cover"])
+                    steps, cover = [b for b in bands if b is not line], together
+                else:                                # no cabinet line: the nearest band, as before
+                    line, cover = bands[0], bands[0]["cover"]
+            rows.append(dict(piece=p, side=sd, length=L, role=sd.role, cab=line["lines"][0] if line else None, cab_cover=cover,
+                             steps=[cabinet_step(sd, b, line) for b in steps] if cover >= 0.5 else []))
     return rows
 
 
@@ -1343,6 +1446,10 @@ def rule_overhang(pieces, rows, job):
                 ok_lines.append(f"{where}: {inch(oh)} overhang, standard.")
         if ok_lines:
             findings.append(Finding("R1", "INFO", p.label, "overhang as it should be", ok_lines, at=centre(p)))
+        steps = [s for r in rs if r in good for s in r.get("steps", [])]
+        if steps:                                  # the cabinet line drops or steps back along part of an edge (2026-12-10)
+            findings.append(Finding("R1", "INFO", p.label, steps[0]["text"] if len(steps) == 1 else
+                                    f"the cabinet line steps in {len(steps)} places", [step_line(s) for s in steps], at=steps[0]["at"]))
         if not missing:
             continue
         add = std if std is not None else (seen[len(seen) // 2] if seen else None)
@@ -1492,6 +1599,175 @@ def rule_big_overhangs(bigs, findings):
 def big_json(b):
     return dict(piece=b["piece"].label, edge=b["side"].name, min=round(b["min"], 3), max=round(b["max"], 3),
                 ends=[round(b["ends"][0], 3), round(b["ends"][1], 3)], text=b["text"], short=b["post"])
+
+
+# ----------------------------------------------------------------------------
+# R1r - raised bars (the shop, 2026-12-10: "the piece on far left is the bar. It is a raised bar ... of course there should
+# not be a cabinet line"). A ledge on a knee wall: no cabinet stands under it, so R1 does not judge it.
+# ----------------------------------------------------------------------------
+def inward_depth(piece, sd):
+    """From the middle of a side, square into the piece, to the outline on the far side (None when nothing is hit)."""
+    m, n_in = sd.middle, (-sd.normal[0], -sd.normal[1])
+    ray = LineString([(m[0] + 0.05 * n_in[0], m[1] + 0.05 * n_in[1]), (m[0] + 600 * n_in[0], m[1] + 600 * n_in[1])])
+    hit = ray.intersection(piece.poly.exterior)
+    pts = [g.coords[0] for g in getattr(hit, "geoms", [hit]) if not g.is_empty]
+    return min(dist(q, m) for q in pts) if pts else None
+
+
+def bar_word(job, texts, subject=None, email_text=None):
+    """The first raised-bar word (BAR_WORDS, as a whole word or its plural) in the file name, the email subject, the
+    email text or the drawing's text: (word, where), or (None, None)."""
+    for where, text in (("file name", job["name"]), ("email subject", subject), ("email text", email_text),
+                        ("drawing", " / ".join(texts))):
+        low = (text or "").lower()
+        for w in BAR_WORDS:
+            if re.search(r"\b" + r"\s*".join(w.split()) + r"s?\b", low):
+                return w, where
+    return None, None
+
+
+def raised_bars(data, pieces, rows, job, subject=None, email_text=None):
+    """R1r: every top shaped like a raised bar, and what confirms it.
+    The shape: no more than BAR_MAX_DEPTH deep (on an L, each leg); green on every side at least twice the depth long;
+    nothing inside (sink box or cabinet, cut-out, loop, hole, centre line) but the knee wall.
+    Confirmed by, in this order: the knee wall drawn inside (from each long side a black line, a second one KNEE_WALL
+    further in, then the far edge); a loose black outline beside it (KNEE_WALL wide, from 0.8 of the top's length to 1"
+    longer, parallel, within KNEE_WALL_NEAR: the nearest); a word (BAR_WORDS). Otherwise "shape only".
+    The rows of every raised bar get the verdict "raised bar": R1 does not judge them."""
+    word, word_at = bar_word(job, [t["plain"] for t in data.get("texts", [])], subject, email_text)
+    out = []
+    for p in pieces:
+        if (p.kind != "top" or p.sink_cabinets or p.sink_boxes or p.cutouts or p.inner_loops or p.holes or p.centerlines
+                or len(p.sides) < 3):
+            continue
+        deep = {id(sd): inward_depth(p, sd) for sd in p.sides}
+        legs = [deep[id(sd)] for sd in p.sides if deep[id(sd)] and sd.chord >= 2 * deep[id(sd)]]
+        if not legs or max(legs) > BAR_MAX_DEPTH:
+            continue
+        depth = max(legs)
+        long_sides = [sd for sd in p.sides if sd.chord >= 2 * depth]
+        if not long_sides or any(sd.color != "green" for sd in long_sides):
+            continue
+        past, faces, used = [], [], set()
+        for sd in long_sides:                     # the knee wall drawn inside: a line, a second one 3"-10" further in
+            bands = [b for b in cabinet_bands(parallel_inside(sd, p.cabinet_lines, max_off=deep[id(sd)] or 0.0), sd.chord)
+                     if b["cover"] >= 0.5]
+            if (len(bands) < 2 or not KNEE_WALL[0] <= bands[1]["mean"] - bands[0]["mean"] <= KNEE_WALL[1]
+                    or bands[1]["hi"] >= (deep[id(sd)] or 0.0)):
+                break
+            past.append(dict(side=sd, edge=sd.name, min=bands[0]["lo"], max=bands[0]["hi"], mean=bands[0]["mean"]))
+            faces.append(bands[1]["mean"] - bands[0]["mean"])
+            used |= {id(f[4]) for b in bands[:2] for f in b["lines"]}
+        inside = len(past) == len(long_sides) and used >= {id(s) for s in p.cabinet_lines}
+        if p.cabinet_lines and not inside:
+            continue                               # something else is drawn inside: a top on cabinets
+        outline, gap = None, None
+        if inside:
+            how = "knee wall inside"
+        else:
+            mrr = p.poly.minimum_rotated_rectangle
+            q = list(mrr.exterior.coords)[:4]
+            e1, e2 = dist(q[0], q[1]), dist(q[1], q[2])
+            length, ldir = (e1, unit(sub(q[1], q[0]))) if e1 >= e2 else (e2, unit(sub(q[2], q[1])))
+            near = [(o["poly"].distance(p.poly), o) for o in data.get("loose", [])
+                    if KNEE_WALL[0] <= o["short"] <= KNEE_WALL[1] and 0.8 * length <= o["long"] <= length + 1.0
+                    and abs(dot(o["dir"], ldir)) >= math.cos(math.radians(5))]
+            near = [t for t in near if t[0] <= KNEE_WALL_NEAR]
+            if near:
+                gap, outline = min(near, key=lambda t: t[0])
+                outline["what"] = f"the knee wall beside the {p.label}"
+                how = "knee wall beside"
+            else:
+                how = "words" if word else "shape only"
+        for r in rows:
+            if r["piece"] is p:
+                r["verdict"] = "raised bar"
+        thick = sum(faces) / len(faces) if inside else outline["short"] if outline else None
+        b = dict(_piece=p, piece=p.label, depth=depth, how=how, word=word if how == "words" else None,
+                 word_at=word_at if how == "words" else None, past=past if inside else [], gap=gap, _outline=outline,
+                 wall=dict(thickness=thick, length=outline["long"] if outline else None) if thick else None)
+        if how == "knee wall inside":
+            b["short"] = f"{p.label}, {_and([inch(x['mean']) for x in past])} past the knee wall"
+        elif how == "knee wall beside":
+            b["short"] = f"{p.label}, on a {inch(thick)} knee wall drawn beside it; no cabinet line needed"
+        elif how == "words":
+            b["short"] = f'{p.label} ("{word}" in the {word_at}); no cabinet line needed'
+        else:
+            b["short"] = f"{p.label}: looks like a raised bar (no cabinet line, nothing drawn inside); asked"
+        out.append(b)
+    return out
+
+
+def bar_how(b):
+    return {"knee wall inside": "the knee wall drawn inside it", "knee wall beside": "the knee wall drawn beside it",
+            "words": f"the word \"{b['word']}\" in the {b['word_at']}"}.get(b["how"], "its shape only")
+
+
+def rule_raised_bars(bars, findings):
+    """R1r findings: an INFO for a confirmed raised bar, a CHECK when only its shape says so. Never "overhang not added"."""
+    for b in bars:
+        p, d = b["_piece"], b["depth"]
+        if b["how"] == "shape only":
+            findings.append(Finding("R1r", "CHECK", b["piece"], "looks like a raised bar: no cabinet line expected", [
+                f"{inch(d)} deep ({d:.3f}), green on every long side, with nothing drawn inside: the shape of a bar ledge on a "
+                "knee wall. Nothing on the drawing or in the email confirms it (no knee wall drawn, no word such as \"raised bar\"). "
+                "If it sits on cabinets, the overhang was not added."], at=centre(p)))
+            continue
+        lines = [f"Told from {bar_how(b)}. {inch(d)} deep ({d:.3f}). A raised bar stands on a knee wall, not on cabinets: it needs "
+                 "no cabinet line, and no overhang standard applies."]
+        w = b["wall"]
+        if b["how"] == "knee wall inside":
+            lines.append(f"Knee wall about {inch(w['thickness'])} thick ({w['thickness']:.3f}). Past it: "
+                         + ", ".join(f"{x['edge']} {span_text(x['min'], x['max'], 16)}" for x in b["past"])
+                         + ". Reported, not judged (an overhang over 8\" is still shown, R1b).")
+        elif b["how"] == "knee wall beside":
+            lines.append(f"Knee wall drawn beside it, {inch(b['gap'])} away: {inch(w['thickness'])} × {inch(w['length'])}. The top is "
+                         f"{inch(d - w['thickness'])} wider than the wall. The overhang on each side is not drawn: the drawing "
+                         "shows the two apart.")
+        findings.append(Finding("R1r", "INFO", b["piece"], "raised bar: no cabinet line needed", lines, at=centre(p)))
+
+
+def bar_json(b):
+    def num(v):
+        return None if v is None else round(v, 3)
+    w = b["wall"]
+    return dict(piece=b["piece"], depth=num(b["depth"]), how=b["how"], word=b["word"], word_at=b["word_at"],
+                wall=dict(thickness=num(w["thickness"]), length=num(w["length"])) if w else None,
+                past=[dict(edge=x["edge"], min=num(x["min"]), max=num(x["max"])) for x in b["past"]], short=b["short"])
+
+
+def outline_text(o):
+    """'65 3/8" × 6"', with ', not a plain rectangle' when it is not one."""
+    return f"{inch(o['long'])} × {inch(o['short'])}" + ("" if o["rect"] else ", not a plain rectangle")
+
+
+def rule_loose_outlines(data, findings):
+    """R0 (2026-12-10): closed black outlines outside every piece, one INFO per drawing. Not stone; nothing is judged."""
+    loose = data.get("loose", [])
+    if not loose:
+        return
+    lines = [f"{outline_text(o)}" + (f": {o['what']} (R1r)" if o["what"] else "")
+             + (f". Its labels: {', '.join(d.text.strip() + chr(34) for d in o['dims'])}" if o["dims"] else "") + "."
+             for o in loose]
+    lines.append("Drawn black, outside every piece: not stone, and nothing is judged. Listed so nothing on the drawing is "
+                 "missed; their dimension labels are kept apart from the tops.")
+    c = loose[0]["poly"].representative_point()
+    findings.append(Finding("R0", "INFO", "drawing", f"{len(loose)} black outline{'s' if len(loose) != 1 else ''} not part of any piece",
+                            lines, at=(c.x, c.y)))
+
+
+def loose_json(o):
+    c = o["poly"].centroid
+    return dict(length=round(o["long"], 3), width=round(o["short"], 3), rect=o["rect"], what=o["what"],
+                labels=[d.text.strip() for d in o["dims"]], at=[round(c.x, 3), round(c.y, 3)], short=outline_text(o))
+
+
+def steps_json(rows):
+    """The steps in the cabinet lines (R1, 2026-12-10), one entry per step."""
+    return [dict(piece=r["piece"].label, edge=r["side"].name, cabinet_line=round(s["cab"], 3), min=round(s["lo"], 3),
+                 max=round(s["hi"], 3), along=[round(s["a0"], 3), round(s["a1"], 3)], length=round(s["length"], 3),
+                 where=s["where"], drops=s["drops"], short=s["text"])
+            for r in rows for s in r.get("steps", []) if r.get("verdict") != "raised bar"]
 
 
 # ----------------------------------------------------------------------------
@@ -3333,12 +3609,16 @@ def run(path, email_text=None, subject=None):
     rule_seams(seams, data, pieces, pre)
     guess_job_type(job, pieces)
     rows = [] if fireplace else measure_overhangs(pieces)       # R8: nothing about cabinet lines on a fireplace job
-    islands = island_overhangs(pieces, rows)
+    bars = [] if no_cab else raised_bars(data, pieces, rows, job, subject, email_text)   # R1r, before R1 judges a top
+    barred = {id(b["_piece"]) for b in bars}
+    islands = [i for i in island_overhangs(pieces, rows) if id(i["_piece"]) not in barred]
+    rule_loose_outlines(data, pre)                               # R0: black outlines that are not pieces
     if no_cab:
         findings, fixes = [Finding("R1", "INFO", "job", f"overhang not checked: a {job['type']} job has no cabinets", [])], []
         bigs = []
     else:
-        findings, fixes = rule_overhang(pieces, rows, job)
+        findings, fixes = rule_overhang(pieces, [r for r in rows if id(r["piece"]) not in barred], job)
+        rule_raised_bars(bars, findings)
         bigs = big_overhangs(rows)
         rule_big_overhangs(bigs, findings)
     findings = pre + findings
@@ -3376,7 +3656,7 @@ def run(path, email_text=None, subject=None):
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
-                bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges)
+                bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges, bars=bars)
 
 
 def outline_findings(data, pieces, open_chains, returns=()):
@@ -3448,11 +3728,23 @@ def report(res):
             s = st["seg"]
             P(f"  {'':22s} loose stub: {s.color} line {s.length:.3f} long at ({s.mid[0]:.2f}, {s.mid[1]:.2f}), one free end")
         P("")
+    if d.get("loose"):
+        P("BLACK OUTLINES NOT PART OF ANY PIECE (R0)   not stone; their labels are kept apart from the tops")
+        for o in d["loose"]:
+            c = o["poly"].centroid
+            P(f"  {o['long']:.3f} x {o['short']:.3f}{'' if o['rect'] else ' (not a plain rectangle)'} at ({c.x:.1f}, {c.y:.1f})"
+              + (f"  {o['what']}" if o["what"] else "") + (f"  labels: {', '.join(x.text.strip() for x in o['dims'])}" if o["dims"] else ""))
+        P("")
     if not fireplace:                      # R8: nothing about cabinet lines on a fireplace job
         P("GREEN EDGES - cabinet line")
         for r in res["rows"]:
             cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
+            if r.get("verdict") == "raised bar":
+                cab += "   (raised bar: past the knee wall)" if r["cab"] and r["cab_cover"] >= 0.5 else "   (raised bar: none needed)"
             P(f"  {r['piece'].label:14s} {side_tag(r['side']):26s} {r['role']:6s} {cab}")
+            for s in r.get("steps", []):
+                P(f"  {'':14s}   step: {s['lo']:.3f}-{s['hi']:.3f} in for {s['length']:.3f} ({s['a0']:.1f} to {s['a1']:.1f} along the edge), "
+                  f"{s['where']}: the cabinet line {'drops' if s['drops'] else 'steps back'}")
         P("")
         P("ISLAND OVERHANG   (from the edge to the cabinet line inside; islands are not held to the kitchen standards)")
         if not res["islands"]:
@@ -3465,6 +3757,15 @@ def report(res):
                 P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} {sd['min']:7.3f}-{sd['max']:.3f}"
                   + ("   seating side" if sd["seating"] else "") + ("   cabinet line not parallel" if not sd["parallel"] else ""))
         P("")
+        if res.get("bars"):
+            P("RAISED BARS (R1r)   a ledge on a knee wall: no cabinet line, not judged")
+            for b in res["bars"]:
+                w = b["wall"]
+                wall = (f"; knee wall {w['thickness']:.3f}" + (f" x {w['length']:.3f}, {b['gap']:.3f} away" if w["length"] else "")) if w else ""
+                past = ("; past the wall: " + ", ".join(f"{x['edge']} {x['min']:.3f}-{x['max']:.3f}" for x in b["past"])) if b["past"] else ""
+                P(f"  {b['piece']:14s} {b['depth']:.3f} deep; {b['how']}" + (f" (\"{b['word']}\", {b['word_at']})" if b["word"] else "")
+                  + wall + past)
+            P("")
     P("RED EDGES - walls                                   length   out of square   straight-cut gap   bump in 6 in   result")
     for w in res["walls"]:
         sq = f"{'angled ' + format(w['angled'], '.0f') + ' deg':>13s}" if w.get("angled") else f"{w['square']:+13.3f}"
@@ -3604,6 +3905,9 @@ def to_dict(res):
                   for x in res.get("splashes", [])],
         range_openings=[range_json(r) for r in res.get("ranges", [])],
         big_overhangs=[big_json(b) for b in res.get("bigs", [])],
+        cabinet_line_steps=steps_json(res.get("rows", [])),
+        raised_bars=[bar_json(b) for b in res.get("bars", [])],
+        loose_outlines=[loose_json(o) for o in res["data"].get("loose", [])],
         install_gaps=install_gaps_json(res.get("gaps", [])),
         fireplace_edges=[fireplace_json(fe) for fe in res.get("fireplace", [])],
         report=report(res),

@@ -20,7 +20,8 @@ DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic
             synthetic.vanity_return, synthetic.bar_knee_wall, synthetic.island_offset, synthetic.island_skewed,
             synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit, synthetic.seam_top,
             synthetic.stepped_front, synthetic.cutout, synthetic.island_sink, synthetic.kitchen_splash, synthetic.range_pair,
-            synthetic.wall_gap, synthetic.wedge_bar, synthetic.hearth, synthetic.surround]
+            synthetic.wall_gap, synthetic.wedge_bar, synthetic.hearth, synthetic.surround, synthetic.dropped_line,
+            synthetic.raised_bar, synthetic.bar_on_knee_wall, synthetic.l_bar]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -143,3 +144,28 @@ def test_a_fireplace_markup_shows_the_flat_edge_and_nothing_about_cabinet_lines(
     seen.clear()
     markup.markup_sheet(tc.run(synthetic.vanity(str(tmp_path), cabinet_lines=False)), str(tmp_path / "v.png"))
     assert "no cabinet line" in seen                         # a counter still gets it
+
+
+# ---------------------------------------------------------------------------- R1 steps, R1r raised bars, R0 outlines
+def labels_drawn(monkeypatch, res, path):
+    seen, real = [], markup.label
+
+    def spy(ax, lay, x, y, text, *a, **k):
+        seen.append(text)
+        return real(ax, lay, x, y, text, *a, **k)
+    monkeypatch.setattr(markup, "label", spy)
+    markup.markup_sheet(res, str(path))
+    return seen
+
+
+def test_a_raised_bar_and_its_knee_wall_on_the_markup(tmp_path, monkeypatch):
+    res = tc.run(synthetic.raised_bar(str(tmp_path)))
+    seen = labels_drawn(monkeypatch, res, tmp_path / "m.png")
+    assert '60" top  ·  raised bar' in seen and 'knee wall 6"' in seen and "no cabinet line" not in seen
+    minx, maxx, miny, maxy = markup.extent(res)              # the sheet frames the outline too, not only the pieces
+    assert miny == pytest.approx(-16.0)
+
+
+def test_a_cabinet_line_that_drops_is_labelled_where_it_drops(tmp_path, monkeypatch):
+    seen = labels_drawn(monkeypatch, tc.run(synthetic.dropped_line(str(tmp_path))), tmp_path / "m.png")
+    assert 'drops to 7/16"' in seen and '1 1/2"' in seen and "no cabinet line" not in seen
