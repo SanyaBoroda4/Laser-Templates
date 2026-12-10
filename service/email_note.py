@@ -1,4 +1,4 @@
-"""The email to the templater: a short checklist per drawing, with the drawing's pictures inside it.
+"""The email to the templater: a short checklist per drawing, then the drawings themselves, inside it.
 
 The shop (2026-12-10): "We need very short beatiful note that will look like table maybe with minimalistic format and like
 checklitsts. If need some remark then a note next to to it." And: "Also I want agent to send email not at attachment picture
@@ -8,7 +8,9 @@ build() makes the note from the checker's result at the final levels (after the 
 rows in the order of ROWS. A ✓ row comes from the checker's checklist and shows the values; a problem row comes from a
 finding's own short form (Finding.email), grouped when the same thing is on several tops, with its F numbers. The marks:
 ✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question). Other notes and
-information get no row. Up to three of the review's questions for the templater follow the last drawing.
+information get no row. Up to three of the review's questions for the templater follow the last drawing's rows. Then
+"Drawings": every picture, in drawing order, each under a small grey caption ('Kitchen 1/3 · 110 5/16" top · F2, F5'); the
+shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo".
 
 message() wraps it into the complete MIME message for the Gmail API (multipart/related: the text and the HTML as
 alternatives, and one inline picture per group of tops), because n8n's Gmail node cannot put a picture inside the body.
@@ -156,9 +158,26 @@ def _table(rows: str, width: int) -> str:
             f'font-family:{FONT};font-size:14px;line-height:1.4;color:#1f2328;">{rows}</table>')
 
 
+def caption(name: str, k: int, n: int, pic: dict) -> str:
+    """The small grey line over a picture: 'Kitchen 1/3 · 110 5/16" top · F2, F5'. A picture turned to lie across says
+    so: the notes' left, right, top and bottom are the drawing's."""
+    parts = [name + (f" {k}/{n}" if n > 1 else "")]
+    if pic.get("pieces"):
+        parts.append(", ".join(pic["pieces"]))
+    if pic.get("findings"):
+        parts.append(refs_text([f"F{x}" for x in pic["findings"]]))
+    if pic.get("turned"):
+        parts.append("turned sideways")
+    return " · ".join(parts)
+
+
+def _caption_html(text: str) -> str:
+    return f'<tr><td style="padding:14px 0 4px;font-size:12px;color:#6e7781;">{html.escape(text)}</td></tr>'
+
+
 def _picture_html(cid: str, alt: str) -> str:
-    """A picture at the full width of the message, up to 1000 px, below its section's checklist."""
-    return (f'<tr><td style="padding:10px 0 2px;"><img src="cid:{html.escape(cid)}" alt="{html.escape(alt)}" width="1000" '
+    """A picture at the full width of the message, up to 1000 px, under its caption."""
+    return (f'<tr><td style="padding:0 0 2px;"><img src="cid:{html.escape(cid)}" alt="{html.escape(alt)}" width="1000" '
             'style="display:block;width:100%;max-width:1000px;height:auto;border:1px solid #d0d7de;border-radius:4px;"></td></tr>')
 
 
@@ -179,14 +198,15 @@ def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tupl
 
 def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
           templater: str | None = None) -> dict:
-    """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}.
+    """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the top,
+    the checklist (every drawing's rows, then the questions), the drawings, the footer.
     files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
-    ({png, pieces, findings}); templater: the name for the questions ('for <name>'), or None."""
+    ({png, pieces, findings, turned}); templater: the name for the questions ('for <name>'), or None."""
     title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
     ok = bool(review and review.get("ok"))
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
     templater = templater if templater and templater != "the templater" else None
-    sections, cids = [], []
+    sections, cids, shots = [], [], []
     look = asks = 0
     for i, f in enumerate(files, 1):
         if f.get("ok"):
@@ -195,16 +215,16 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
             rows = [dict(row="Drawing", mark="crit", refs="", note="not checked: the file could not be read")]
         look += sum(1 for r in rows if r["mark"] in ("crit", "warn"))
         asks += sum(1 for r in rows if r["mark"] == "ask")
-        pics = []
-        for k, _ in enumerate((pictures or {}).get(i, []), 1):
+        name, pics = heading(f), (pictures or {}).get(i, [])
+        for k, pic in enumerate(pics, 1):
             cid = f"d{i}-{k}@template-check"
-            pics.append(cid)
             cids.append((i, k, cid))
-        sections.append((heading(f), rows, pics))
+            shots.append((cid, caption(name, k, len(pics), pic)))
+        sections.append((name, rows))
     questions = [" ".join(str(q).split()) for q in (review["questions"] if ok else [])][:MAX_QUESTIONS]
     if questions:
         asks += len(questions)
-        sections.append(("Questions", [dict(row="", mark="ask", refs="", note=q) for q in questions], []))
+        sections.append(("Questions", [dict(row="", mark="ask", refs="", note=q) for q in questions]))
     text_sum, html_sum = _summary(len(files), look, asks, templater)
 
     head = "".join((
@@ -214,7 +234,7 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         f'<tr><td colspan="3" style="color:#57606a;padding-bottom:4px;">{html_sum}</td></tr>'))
     body = [f"<tr><td>{_table(head, 560)}</td></tr>"]
     text = [f"AI template check — {title}", AI_LINE, text_sum, ""]
-    for name, rows, pics in sections:
+    for name, rows in sections:                      # the checklist: every drawing's rows, then the questions
         inner = _section_html(name)
         text.append(name.upper())
         for r in rows:
@@ -227,10 +247,13 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
             inner += _row_html(r)
             text.append(f"{MARK[r['mark']][0]} {r['row']}" + (f" ({r['refs']})" if r["refs"] else "") + f": {_plain(r.get('value') or r['note'])}")
         body.append(f"<tr><td>{_table(inner, 560)}</td></tr>")
-        for k, cid in enumerate(pics, 1):
-            body.append(_picture_html(cid, f"{name} drawing" + (f" {k} of {len(pics)}" if len(pics) > 1 else "")))
-        if pics:
-            text.append(f"[{name} drawing{f's: {len(pics)} pictures' if len(pics) > 1 else ''}]")
+        text.append("")
+    if shots:                                        # then the drawings, each under its caption
+        body.append(f"<tr><td>{_table(_section_html('Drawings'), 560)}</td></tr>")
+        text.append("DRAWINGS")
+        for cid, cap in shots:
+            body += [_caption_html(cap), _picture_html(cid, cap)]
+            text.append(f"[{cap}]")
         text.append("")
     foot = "<br>".join(html.escape(x) for x in FOOTER)
     body.append(f'<tr><td style="padding-top:16px;font-size:12px;color:#6e7781;line-height:1.5;">{foot}</td></tr>')

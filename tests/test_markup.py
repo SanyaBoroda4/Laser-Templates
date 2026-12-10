@@ -437,3 +437,67 @@ def test_an_email_picture_leaves_the_sinks_details_to_the_sheet(tmp_path, monkey
     _, (pic,) = pictures(monkeypatch, res, tmp_path / "e")
     for word in ("sink cabinet", "free", "reveal"):
         assert any(word in s for s in sheet) and not any(word in s for s, _ in pic["texts"])
+
+
+# ---------------------------------------------------------------------------- landscape (2026-12-10)
+def turns(monkeypatch, draw):
+    """Every text `draw` writes on the axes: (text, its rotation in degrees)."""
+    seen, real = [], matplotlib.axes.Axes.text
+
+    def spy(self, x, y, s, *a, **k):
+        seen.append((s, k.get("rotation", 0) or 0))
+        return real(self, x, y, s, *a, **k)
+    with monkeypatch.context() as mp:
+        mp.setattr(matplotlib.axes.Axes, "text", spy)
+        draw()
+    return seen
+
+
+@pytest.mark.parametrize("make", CROWDED + DRAWINGS + [synthetic.narrow_bar, synthetic.standing_bar, synthetic.full_height],
+                         ids=lambda f: f.__name__)
+def test_every_email_picture_is_wider_than_it_is_tall(tmp_path, make):
+    """The shop (2026-12-10): "do in landscape mode so it does seem so long down below"."""
+    for e in markup.email_pictures(tc.run(make(str(tmp_path))), str(tmp_path / "e")):
+        with Image.open(e["png"]) as img:
+            assert img.size == tuple(e["size"]) and img.size[1] < img.size[0], (e["pieces"], img.size)
+
+
+@pytest.mark.parametrize("wall,deg", [("right", 90), ("left", -90)])
+def test_a_tall_group_is_turned_with_its_wall_at_the_top(tmp_path, monkeypatch, wall, deg):
+    """A 12" x 60" top drawn standing up is turned a quarter turn before it is drawn (the drawing, not the picture): the
+    way that puts its wall at the top. Every text stays upright and none sits on a line or on another text."""
+    res = tc.run(synthetic.standing_bar(str(tmp_path), wall=wall))
+    before = [p.poly.wkt for p in res["pieces"]] + [f.at for f in res["findings"]]
+    out = []
+    texts = turns(monkeypatch, lambda: out.extend(markup.email_pictures(res, str(tmp_path / "e"))))
+    (e,) = out
+    assert e["turned"] == deg and e["size"][0] > 1.8 * e["size"][1]
+    assert texts and all(r % 360 == 0 for _, r in texts), texts                        # upright
+    assert clashes(monkeypatch, lambda: markup.email_pictures(res, str(tmp_path / "f"))) == [[]]
+    assert [p.poly.wkt for p in res["pieces"]] + [f.at for f in res["findings"]] == before    # the check's result is not touched
+    wall_side = next(sd for sd in res["pieces"][0].sides if sd.color == "red")
+    assert markup.turn(wall_side.normal, deg)[1] > 0.99                                 # turned that way, the wall faces up
+
+
+def test_a_turned_picture_keeps_its_labels_and_numbers(tmp_path, monkeypatch):
+    """The 12" x 60" bar standing up with its knee wall beside it: turned, the same labels and F markers as drawn as it
+    stands (its label fits on one line now). An island's side names would no longer be its sides: a turned picture leaves
+    them out."""
+    res = tc.run(synthetic.narrow_bar(str(tmp_path)))
+    turned = [t for t, _ in turns(monkeypatch, lambda: markup.email_pictures(res, str(tmp_path / "t")))]
+    monkeypatch.setattr(markup, "TURN_MIN", 1e9)
+    upright = [t for t, _ in turns(monkeypatch, lambda: markup.email_pictures(res, str(tmp_path / "u")))]
+
+    def same(texts):
+        return sorted(" ".join(t.replace("·", " ").split()) for t in texts if not t.startswith("R "))
+    assert same(turned) == same(upright) and '60" top  ·  raised bar' in turned and 'knee wall 6"' in turned
+    sty = dict(markup.EMAIL, turned=True)
+    res = tc.run(synthetic.island(str(tmp_path)))
+    shown = turns(monkeypatch, lambda: markup.email_picture(res, markup.groups(res)[0], [], str(tmp_path / "i.png"), sty))
+    assert not any(t.split()[0] in ("left", "right", "top", "bottom") for t, _ in shown if '"' in t)
+
+
+def test_a_nearly_square_group_stays_as_drawn(tmp_path):
+    """An L-shaped kitchen a little taller than wide is not turned: on its side it would be no shorter."""
+    g = dict(extent=(0.0, 100.0, 0.0, 120.0), pieces=[])
+    assert markup.quarter_turn(g) == 0 and markup.quarter_turn(dict(g, extent=(0.0, 100.0, 0.0, 126.0))) == 90

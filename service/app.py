@@ -216,7 +216,8 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
     index = {str(p): k for k, (_, p) in enumerate(dxfs)}
     for e in result.get("email", []):
         if e.get("png") and e.get("dxf") in index:
-            phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"]))
+            phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"],
+                                                                turned=e.get("turned", 0)))
         elif e.get("error"):
             log.warning("email picture not drawn: %s", e["error"][:120])
     out = []

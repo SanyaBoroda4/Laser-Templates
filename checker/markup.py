@@ -43,14 +43,17 @@ Email pictures (--email-pictures, email_pictures(); email-<n>-<g>.png), for the 
 of tops, a top with its splashes and whatever is drawn right beside it (its knee wall, a wall outline), tops that face
 each other across a range opening together. Drawn for a phone, not cut from the sheet: the drawing only (no title,
 findings or key), the group's own labels and F markers, every text at least 12 px tall when the picture is shown
-380 px wide, the same layout as the sheet; PNG, 1800 px wide.
+380 px wide, the same layout as the sheet; PNG, 1800 px wide, landscape: a group at least TURN_MIN times as tall as
+wide is turned a quarter turn first (its geometry, its wall to the top; texts upright, the same labels and numbers).
 
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}, and with
---email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "error"}].
+--email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "turned", "error"}].
 A drawing that fails is reported in its entry; the others are still drawn.
 """
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import math
 import os
@@ -67,7 +70,9 @@ import shapely
 from matplotlib.patches import Circle, FancyArrowPatch
 from matplotlib.text import Text
 from matplotlib.transforms import Bbox
+from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 
 import template_check as tc
@@ -100,6 +105,17 @@ EMAIL_DPI, EMAIL_W_PX = 150, 1800    # the email pictures: 12 in at 150 dpi, cri
 PHONE_PX, PHONE_TEXT_PX = 380, 12    # every text at least 12 px tall when the picture is shown 380 px wide (a phone)
 EMAIL_MIN_PT = PHONE_TEXT_PX * EMAIL_W_PX / PHONE_PX * 72 / EMAIL_DPI     # so no text under 27.3 pt there
 LOOSE_NEAR = 36.0                    # in, an outline that is not a piece goes in the picture of a group this near
+# landscape (the shop, 2026-12-10: "do in landscape mode so it does seem so long down below"): a group drawn taller than
+# wide is turned a quarter turn before it is drawn, and no email picture is more than LANDSCAPE times as tall as wide
+LANDSCAPE = 0.9
+TURN_MIN = 1.25                      # a group this much taller than wide is turned; a nearly square one (an L-shaped
+                                     # kitchen) stays as drawn, a little smaller: turned, it is no shorter, only on its side
+ROOM_MIN = 1.5                       # in of paper left above and below a group for its labels, at least
+EMAIL_FILL = 0.72                    # at most this much of an email picture's width is the drawing: the rest is for markers
+EMAIL_FILL_TURNED = 0.8              # a turned group is long: its labels have room above and below it
+TURN_POINTS = ("at", "point", "p")   # what the check stores as a point (a key or a field), a direction, or two points
+TURN_VECTORS = ("normal", "dir", "rt", "n_in")
+TURN_PAIRS, TURN_PAIR_LISTS = ("arrow",), ("arrows",)
 
 # text sizes in points; k: how much bigger everything else is drawn (line widths, arrow heads, rings, gaps, margins).
 # The email pictures leave out what does not fit at a phone's text size: what is drawn inside the sink and the cut-outs
@@ -963,7 +979,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if tc.is_island(p):
             q = sd.line.interpolate(0.3 * sd.line.length).coords[0]
             dim_arrow(ax, lay, q, (q[0] + n[0] * mid, q[1] + n[1] * mid), 20, OH, 2.4, z=6)
-            big = f"{tc.sheet_side(sd)}  {txt}" + ("\nseating side" if mid >= tc.SEATING_MIN else "") \
+            side_word = "" if sty.get("turned") else f"{tc.sheet_side(sd)}  "     # turned: "left" would no longer be left
+            big = f"{side_word}{txt}" + ("\nseating side" if mid >= tc.SEATING_MIN else "") \
                 + ("" if hi - lo <= tc.NOT_PARALLEL else "\nline not parallel")
             fs = sty["island"]
             if mid >= tc.SEATING_MIN:               # in the seating overhang itself
@@ -1284,12 +1301,88 @@ def group_of(gs, f):
     return min(cands, key=lambda j: gs[j]["shape"].distance(pt)) if cands else None
 
 
+def quarter_turn(g):
+    """0 for a group drawn less than TURN_MIN times as tall as it is wide; else the quarter turn that lays it across
+    (degrees, counter-clockwise): the one that puts the most wall (red edge) at the top (the shop's drawings have the
+    wall at the back), else counter-clockwise, so that what was its top end is read first, at the left. The bottom edge
+    of a full-height splash stands on the counter: no wall."""
+    x0, x1, y0, y1 = g["extent"]
+    if y1 - y0 < TURN_MIN * (x1 - x0):
+        return 0
+
+    def up(deg):
+        return sum(sd.length * max(0.0, turn(sd.normal, deg)[1])
+                   for p in g["pieces"] for sd in p.sides if sd.color == "red" and not sd.sits)
+    return -90 if up(-90) > up(90) + 1e-6 else 90
+
+
+def _is_xy(v):
+    return isinstance(v, tuple) and len(v) == 2 and all(isinstance(c, (int, float)) for c in v)
+
+
+def _turned(obj, deg, memo, name=None):
+    """A copy of obj, whatever the check stores, with every shape, point and direction in it turned `deg` about the
+    origin. Turning about the origin keeps what is stored as a distance along a direction right (a sink's frame).
+    memo maps id(original) -> its copy, as copy.deepcopy's does."""
+    if name in TURN_POINTS and _is_xy(obj):
+        return turn(obj, deg)
+    if name in TURN_VECTORS and _is_xy(obj):
+        return turn(obj, deg)
+    if name in TURN_PAIRS and isinstance(obj, tuple) and len(obj) == 2 and all(_is_xy(q) for q in obj):
+        return tuple(turn(q, deg) for q in obj)
+    if name in TURN_PAIR_LISTS and isinstance(obj, list):
+        return [tuple(turn(q, deg) for q in pair) for pair in obj]
+    if obj is None or isinstance(obj, (str, bytes, int, float, bool)):
+        return obj
+    if id(obj) in memo:
+        return memo[id(obj)]
+    if isinstance(obj, BaseGeometry):
+        out = memo[id(obj)] = affinity.rotate(obj, deg, origin=(0, 0))
+    elif isinstance(obj, tc.Seg):
+        out = memo[id(obj)] = copy.copy(obj)
+        out.p0, out.p1, out.center = (turn(q, deg) if q is not None else None for q in (obj.p0, obj.p1, obj.center))
+        if obj.a0 is not None:
+            out.a0, out.a1 = (obj.a0 + deg) % 360, (obj.a1 + deg) % 360
+    elif dataclasses.is_dataclass(obj) and not isinstance(obj, type):          # a side, a piece, a finding ...
+        out = memo[id(obj)] = copy.copy(obj)
+        for f in dataclasses.fields(obj):
+            setattr(out, f.name, _turned(getattr(obj, f.name), deg, memo, f.name))
+    elif isinstance(obj, dict):
+        out = memo[id(obj)] = {}
+        for k, v in obj.items():
+            out[k] = _turned(v, deg, memo, k)
+    elif isinstance(obj, list):
+        out = memo[id(obj)] = []
+        out.extend(_turned(v, deg, memo) for v in obj)
+    elif isinstance(obj, tuple):
+        out = tuple(_turned(v, deg, memo) for v in obj)
+    else:                                            # sets of handles and the like: nothing to turn
+        out = obj
+    return out
+
+
+def turned(res, g, marked, deg):
+    """The check's result with the drawing turned `deg` (a copy: res is not touched), with the group and its markers in
+    that copy. Only where things are changes: every label, measurement and F number stays the same, and every text is
+    still written upright."""
+    memo = {}
+    r2 = _turned(res, deg, memo)
+    g2 = dict(pieces=[memo[id(p)] for p in g["pieces"]], loose=[memo[id(o)] for o in g["loose"]],
+              segs={id(memo[i]) for i in g["segs"] if i in memo}, texts={id(memo[i]) for i in g["texts"] if i in memo})
+    g2["shape"] = unary_union([q.poly for q in g2["pieces"]] + [o["poly"] for o in g2["loose"]])
+    b = g2["shape"].bounds
+    g2["extent"] = (b[0], b[2], b[1], b[3])
+    return r2, g2, [(i, memo[id(f)]) for i, f in marked]
+
+
 def email_pictures(res, out_dir, stem="email"):
-    """The drawing for the email to the templater (2026-12-10; the email itself comes next): one picture per group
-    of tops (groups()), drawn for a phone rather than cut from the sheet. The drawing only (no title, findings or key),
-    the group's own labels and F markers (the same numbers as the sheet and the report), every text at least
-    PHONE_TEXT_PX tall when the picture is shown PHONE_PX wide, no text on a line. PNG, EMAIL_W_PX wide.
-    Returns [dict(png, pieces (the tops), findings (F numbers), size (w, h in px))], in reading order."""
+    """The drawing for the email to the templater (2026-12-10): one picture per group of tops (groups()), drawn for a
+    phone rather than cut from the sheet. The drawing only (no title, findings or key), the group's own labels and F
+    markers (the same numbers as the sheet and the report), every text at least PHONE_TEXT_PX tall when the picture is
+    shown PHONE_PX wide, no text on a line. Landscape: a group drawn taller than wide is turned a quarter turn first
+    (quarter_turn()), its texts upright; no picture is more than LANDSCAPE times as tall as it is wide. PNG, EMAIL_W_PX
+    wide. Returns [dict(png, pieces (the tops), findings (F numbers), size (w, h in px), turned (degrees, 0 when not))],
+    in reading order, as drawn."""
     os.makedirs(out_dir, exist_ok=True)
     gs = groups(res)
     mine = {j: [] for j in range(len(gs))}
@@ -1301,9 +1394,14 @@ def email_pictures(res, out_dir, stem="email"):
     out = []
     for j, g in enumerate(gs):
         png = os.path.join(out_dir, f"{stem}-{j + 1}.png")
-        size = email_picture(res, g, mine[j], png)
+        deg = quarter_turn(g)
+        if deg:
+            r2, g2, marked = turned(res, g, mine[j], deg)
+            size = email_picture(r2, g2, marked, png, sty=dict(EMAIL, turned=True))
+        else:
+            size = email_picture(res, g, mine[j], png)
         out.append(dict(png=png, pieces=[p.label for p in g["pieces"] if p.kind == "top"], findings=[i for i, _ in mine[j]],
-                        size=size))
+                        size=size, turned=deg))
     return out
 
 
@@ -1322,16 +1420,17 @@ def _ybounds(ax, art):
     return (float(xy[:, 1].min()), float(xy[:, 1].max())) if len(xy) else None
 
 
-def email_picture(res, g, marked, png):
+def email_picture(res, g, marked, png, sty=EMAIL):
     """One group of tops, drawn for the email (see email_pictures). Returns (width, height) in pixels."""
-    sty = EMAIL
     k = sty["k"]
     x0, x1, y0, y1 = g["extent"]
     gw, gh = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
     W = EMAIL_W_PX / EMAIL_DPI                       # 12 in
-    scale = min(W * 0.72 / gw, W * 1.1 / gh)        # paper inches per drawing inch: room at the sides for markers
+    top = W * LANDSCAPE                              # the tallest a picture may be: landscape
+    fill = EMAIL_FILL_TURNED if sty.get("turned") else EMAIL_FILL
+    scale = min(W * fill / gw, (top - 2 * ROOM_MIN) / gh)          # paper inches per drawing inch
     room = 4.0                                       # in of paper above and below, for the labels; cut off after
-    H = gh * scale + 2 * room
+    H = min(gh * scale + 2 * room, top)
     fig = plt.figure(figsize=(W, H), dpi=EMAIL_DPI, facecolor="white")
     ax = fig.add_axes([0, 0, 1, 1])
     ax.axis("off")

@@ -132,7 +132,35 @@ def test_the_html_is_plain_tables_with_the_pictures_up_to_1000_px():
     assert page.index("This is an analysis by AI, not by a person.") < page.index("1 drawing") and "beta" not in page
     assert "<img src=x>" not in page and "&lt;b&gt;added&lt;/b&gt;" in page and "Jane &amp; Co" in page   # everything is escaped
     assert "✕" in page and "#ffebe9" in page                                                          # a critical row, red
-    assert re.sub(r"\s+", " ", note["text"]).find("[Kitchen drawings: 2 pictures]") > 0
+    assert "[Kitchen 1/2]" in note["text"] and "[Kitchen 2/2]" in note["text"]
+
+
+def test_the_whole_checklist_comes_first_then_the_drawings_each_with_its_caption():
+    """The shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo"."""
+    kitchen = drawing([finding(1, "WARNING", "Exposed end", '**2"** · max 1"', edge="right end"),
+                       finding(3, "CHECK", "Wall gap", "no wall line on the back. Was it added?")], [("Front overhang", '1 1/2"')])
+    master = dict(drawing([finding(1, "CRITICAL", "Front overhang", "no overhang added at the front")], [("Corners", "radius where needed")]),
+                  name="jane doe - master_Exploded View.dxf", job=dict(name="jane doe - master", area="master", type="vanity"))
+    pics = {1: [dict(png=b"a", pieces=['60" top'], findings=[1]), dict(png=b"b", pieces=['40" top', '26" top'], findings=[3], turned=90)],
+            2: [dict(png=b"c", pieces=['72" top'], findings=[1])]}
+    review = dict(ok=True, findings=[], questions=["Is the bar raised?"])
+    note = email_note.build("Jane Doe", [kitchen, master], review, pictures=pics, templater="Pat")
+    caps = ['Kitchen 1/2 · 60" top · F1', 'Kitchen 2/2 · 40" top, 26" top · F3 · turned sideways', 'Master · 72" top · F1']
+    page, text = note["html"], note["text"]
+    first = page.index("<img")
+    for words in ("Front overhang", "Exposed end", "Wall gap", "Corners", "radius where needed", "no overhang added",
+                  "Is the bar raised?", "MASTER" if "MASTER" in page else "Master"):
+        assert page.index(words) < first, words                                          # every row before the first picture
+    assert page.index(">Drawings<") < first
+    shown = re.findall(r'padding:14px 0 4px;font-size:12px;color:#6e7781;">([^<]+)<', page)
+    assert shown == [c.replace('"', "&quot;") for c in caps]                       # one caption over each picture, in order
+    assert re.findall(r'alt="([^"]*)"', page) == [c.replace('"', "&quot;") for c in caps]
+    assert [c for _, _, c in note["cids"]] == re.findall(r'src="cid:([^"]+)"', page)
+    lines = text.splitlines()
+    pics_at = lines.index("DRAWINGS")
+    assert lines[pics_at + 1:pics_at + 4] == [f"[{c}]" for c in caps]                    # one line per picture
+    assert all(i < pics_at for i, ln in enumerate(lines) if ln[:2] in ("✓ ", "! ", "✕ ", "? "))
+    assert "DRAWINGS" not in email_note.build("Jane Doe", [kitchen])["text"]            # no pictures: no drawings part
 
 
 def test_section_names_come_from_the_area_in_the_file_name():

@@ -753,3 +753,21 @@ def named_sink(folder, text="large rect", at=(24.0, 11.0), cut=True, name="demo 
         m.add_text(text, height=1.0, dxfattribs=dict(layer="Text", insert=at))
     d.saveas(path)
     return path
+
+
+def standing_bar(folder, wall="right", name="demo - kitchen"):
+    """A 12" x 60" kitchen top drawn standing up (taller than wide): a wall (red) along one long side (`wall`, "right" or
+    "left"), the other long side the front (green, a cabinet line 1 1/2" in), the two short ends green with a cabinet line
+    3/4" in. For the email picture, which lays it across with the wall at the top."""
+    d, m = _doc()
+
+    def X(x):                                        # the wall on the left: the same drawing, mirrored
+        return x if wall == "right" else 12.0 - x
+    m.add_line((X(0), 0), (X(0), 60), dxfattribs=G)                    # the front
+    m.add_line((X(12), 0), (X(12), 60), dxfattribs=R)                  # the wall
+    m.add_line((X(0), 0), (X(12), 0), dxfattribs=G)                    # the ends
+    m.add_line((X(0), 60), (X(12), 60), dxfattribs=G)
+    m.add_line((X(1.5), 0.75), (X(1.5), 59.25), dxfattribs=K)          # the cabinet
+    m.add_line((X(1.5), 0.75), (X(12), 0.75), dxfattribs=K)
+    m.add_line((X(1.5), 59.25), (X(12), 59.25), dxfattribs=K)
+    return _save(d, folder, name)
