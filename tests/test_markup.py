@@ -1,11 +1,14 @@
 """Tests for the pictures (checker/markup.py), the finding anchors and the appliance-edge rule. Made-up drawings only."""
 import json
+import math
 import os
 import subprocess
 import sys
 
+import matplotlib.axes
 import pytest
 from PIL import Image
+from shapely.geometry import Point
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -161,7 +164,8 @@ def labels_drawn(monkeypatch, res, path):
 def test_a_raised_bar_and_its_knee_wall_on_the_markup(tmp_path, monkeypatch):
     res = tc.run(synthetic.raised_bar(str(tmp_path)))
     seen = labels_drawn(monkeypatch, res, tmp_path / "m.png")
-    assert '60" top  ·  raised bar' in seen and 'knee wall 6"' in seen and "no cabinet line" not in seen
+    assert 'knee wall 6"' in seen and "no cabinet line" not in seen
+    assert '60" top  ·  raised bar' in [t[0] for t in drawn(monkeypatch, res, tmp_path / "n.png")]   # the piece label
     minx, maxx, miny, maxy = markup.extent(res)              # the sheet frames the outline too, not only the pieces
     assert miny == pytest.approx(-16.0)
 
@@ -169,3 +173,92 @@ def test_a_raised_bar_and_its_knee_wall_on_the_markup(tmp_path, monkeypatch):
 def test_a_cabinet_line_that_drops_is_labelled_where_it_drops(tmp_path, monkeypatch):
     seen = labels_drawn(monkeypatch, tc.run(synthetic.dropped_line(str(tmp_path))), tmp_path / "m.png")
     assert 'drops to 7/16"' in seen and '1 1/2"' in seen and "no cabinet line" not in seen
+
+
+# ---------------------------------------------------------------------------- radius notes, overhang marks, the sink, labels
+def drawn(monkeypatch, res, path):
+    """Every text the markup writes: (text, x, y, colour, size)."""
+    texts, real = [], matplotlib.axes.Axes.text
+
+    def spy(self, x, y, s, *a, **k):
+        texts.append((s, x, y, k.get("color"), k.get("fontsize")))
+        return real(self, x, y, s, *a, **k)
+    monkeypatch.setattr(matplotlib.axes.Axes, "text", spy)
+    markup.markup_sheet(res, str(path))
+    return texts
+
+
+def notes(texts):
+    return [t for t in texts if t[3] == markup.NOTE and t[0].startswith("R ")]      # not the key's swatch
+
+
+def test_a_radius_note_at_every_rounded_corner_and_none_at_a_square_one(tmp_path, monkeypatch):
+    """The shop (2026-12-10): "mark all radiues in every conrner where the it is not squared. SMall notes next to each
+    corner". An L with a 1/4" outside corner, a 1/2" inside corner, and square corners at the walls."""
+    res = tc.run(synthetic.rounded_l(str(tmp_path)))
+    ns = notes(drawn(monkeypatch, res, tmp_path / "m.png"))
+    assert sorted(t[0] for t in ns) == ['R 1/2"', 'R 1/4"'] and all(t[4] == 9 for t in ns)
+    p = res["pieces"][0]
+    for txt, x, y, *_ in ns:                                  # each just off its corner, on the side away from the stone
+        c = next(c for c in res["corners"] if not c["square"] and markup.radius_text(c["r"]) == txt)
+        assert math.dist((x, y), c["at"]) < 6 and not p.poly.contains(Point(x, y))
+    square = [c["at"] for c in res["corners"] if c["square"]]
+    assert len(square) == 4 and all(min(math.dist((x, y), q) for _, x, y, *_ in ns) > 6 for q in square)
+
+
+def test_a_cut_out_gets_a_note_inside_its_opening_at_each_corner(tmp_path, monkeypatch):
+    res = tc.run(synthetic.sink_fit(str(tmp_path), corner=1.75))
+    ns = [t for t in notes(drawn(monkeypatch, res, tmp_path / "m.png")) if t[0] == 'R 1 3/4"']
+    hole = res["pieces"][0].inner_loops[0]["poly"]
+    assert len(ns) == 4 and all(hole.contains(Point(x, y)) for _, x, y, *_ in ns)
+
+
+def test_a_square_corner_that_needs_a_radius_keeps_its_ring_and_gets_no_note(tmp_path, monkeypatch):
+    res = tc.run(synthetic.square_corners(str(tmp_path)))
+    flagged = [c["at"] for c in res["corners"] if c["verdict"] == "flag"]
+    rings, real = [], markup.Circle
+    monkeypatch.setattr(markup, "Circle", lambda xy, r, **k: rings.append(xy) or real(xy, r, **k))
+    ns = notes(drawn(monkeypatch, res, tmp_path / "m.png"))
+    assert flagged and all(any(math.dist(f, q) < 1e-6 for q in rings) for f in flagged)
+    assert not [t for t in ns if min(math.dist((t[1], t[2]), f) for f in flagged) < 3]
+
+
+def test_fireplace_pieces_get_radius_notes_and_an_arch_gets_one(tmp_path, monkeypatch):
+    res = tc.run(synthetic.hearth(str(tmp_path), corner=2.0))
+    assert [t[0] for t in notes(drawn(monkeypatch, res, tmp_path / "h.png"))] == ['R 2"']
+    res = tc.run(synthetic.surround(str(tmp_path), arch=30.0))          # a curve bigger than a corner: one note
+    (n,) = notes(drawn(monkeypatch, res, tmp_path / "s.png"))
+    assert n[0] == 'R 30"' and n[2] > 53.4 and abs(n[1] - 25.0) < 3      # just above the arch's peak, off the stone
+
+
+def test_the_overhang_is_an_arrow_to_the_cabinet_line_and_a_boxed_number(tmp_path, monkeypatch):
+    """The shop (2026-12-10), on a vanity: "agent did not reflect the overhang"; the number sat on the cabinet line."""
+    res = tc.run(synthetic.vanity(str(tmp_path)))                       # 3/4" on the front and on the right end
+    arrows, real = [], markup.FancyArrowPatch
+    monkeypatch.setattr(markup, "FancyArrowPatch", lambda a, b, **k: arrows.append((a, b, k.get("color"))) or real(a, b, **k))
+    calls, real_label = [], markup.label
+
+    def spy(ax, lay, x, y, text, color, fs, **k):
+        calls.append((text, color, fs, k.get("ec"), y))
+        return real_label(ax, lay, x, y, text, color, fs, **k)
+    monkeypatch.setattr(markup, "label", spy)
+    markup.markup_sheet(res, str(tmp_path / "v.png"))
+    ((a, b),) = [(a, b) for a, b, col in arrows if col == markup.OH and abs(a[1]) < 1e-6]   # from the front edge (y = 0)
+    assert 0 < a[0] < 47.75 and b == pytest.approx((a[0], 0.75))
+    front = [c for c in calls if c[:4] == ('3/4"', markup.OH, 14, markup.OH) and c[4] > 0.75]
+    assert front                                                         # boxed, past the cabinet line, not on it
+
+
+def test_a_customers_sink_shows_the_reveal_and_the_lip_used(tmp_path, monkeypatch):
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None)
+    assert '1/8" reveal · 1" lip' in labels_drawn(monkeypatch, tc.run(path, "Customer's sink, lip 1 inch."), tmp_path / "a.png")
+    assert '1/8" reveal · lip not given' in labels_drawn(monkeypatch, tc.run(path), tmp_path / "b.png")
+    shop = labels_drawn(monkeypatch, tc.run(synthetic.no_area(str(tmp_path))), tmp_path / "c.png")   # an EMG sink: nothing
+    assert not [t for t in shop if "reveal" in t]
+
+
+def test_a_narrow_pieces_label_stays_over_it(tmp_path, monkeypatch):
+    res = tc.run(synthetic.narrow_bar(str(tmp_path)))
+    (lbl,) = [t for t in drawn(monkeypatch, res, tmp_path / "m.png") if t[0].startswith('60" top') and t[4] == 15]
+    b = res["pieces"][0].bbox
+    assert lbl[0] == '60" top\nraised bar' and b[0] <= lbl[1] <= b[2] and lbl[2] > b[3]

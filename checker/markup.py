@@ -7,7 +7,8 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - every piece in its finish colours, black linework thin, the templater's dimension labels in light grey, piece labels
   - a numbered marker (F1, F2 ...) for every CRITICAL, WARNING and CHECK, at the place it is about, coloured by level,
     with the same numbers as the chat post and the report
-  - the overhang past the cabinet line on every polished edge (green), a range when the line is not parallel; a green
+  - the overhang past the cabinet line on every polished edge: a green arrow from the edge to the cabinet line, a third
+    of the way along, and the number boxed just past the line (a range when the line is not parallel); a green
     end inside a front's overhang (R1) is labelled as the end of the overhang; where the cabinet line drops or steps
     back along part of an edge, a small green "drops to 7/16"" at that stretch
   - a raised bar (R1r): "· raised bar" after its label, no "no cabinet line" on it, its knee wall outline labelled
@@ -20,7 +21,10 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - an overhang over 8" as a large dimension from the cabinet line to the edge (R1b); the range opening as three
     arrows across it, with the standard range width it is for (R7); the installation gap written along each red edge with a wall line (R4); every splash's
     height written across it
-  - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring)
+  - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring), and a
+    small `R 1/4"` just off every corner drawn with a radius, outline and cut-outs alike (R6, 2026-12-10)
+  - at a customer's sink, what the fit used: "1/8" reveal · 1" lip", or "lip not given" (R3f)
+  - every piece label over its own piece: left-aligned, on two lines when the piece is narrower than it
   - on a fireplace job (R8): "flat 1 1/2"" on each flat (yellow) stretch and a tick where it turns into bevel (green);
     nothing about cabinet lines, no red rings
   - a title line, and on the right the findings list and a key
@@ -66,6 +70,7 @@ GAP = "#555555"                      # installation gap (R4), written along the 
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
 LOOSE = "#8c8c8c"                    # black outlines that are not pieces (R0), drawn light grey
+NOTE = "#444444"                     # radius notes at rounded corners (R6)
 MAX_PANELS = 6
 SAVE = dict(dpi=DPI, metadata={"Software": None})      # the same drawing gives the same file
 
@@ -193,6 +198,100 @@ def label(ax, lay, x, y, text, color, fs, weight="bold", box=True, ec=None, z=7)
     return px, py
 
 
+def piece_label(ax, lay, p, txt, fs):
+    """The piece's label just above it, left-aligned to it, so it stays over its own piece (2026-12-10: a raised bar's
+    long label had drifted over the knee wall beside it). Wider than the piece: on two lines, and centred over the piece
+    when still too wide. When its spot is taken it moves up, then below the piece, never sideways."""
+    b = p.bbox
+    w, h = lay.size(txt, fs)
+    if w > b[2] - b[0] and "  ·  " in txt:
+        txt = txt.replace("  ·  ", "\n")
+        w, h = lay.size(txt, fs)
+    x = b[0] + w / 2 if w <= b[2] - b[0] else (b[0] + b[2]) / 2
+    spots = [(x, b[3] + h / 2 + h * k / 2) for k in range(1, 9)] + [(x, b[1] - h / 2 - h * k / 2) for k in range(1, 9)]
+    px, py = next((q for q in spots if lay.free(q[0], q[1], w, h)), spots[0])
+    lay.add(px, py, w, h)
+    ax.text(px, py, txt, color=TEXT, fontsize=fs, weight="bold", ha="center", va="center", zorder=7)
+    return px, py
+
+
+def radius_text(r):
+    """'R 1/4"', to the nearest 1/16" (a radius under 1/32" is a square corner and gets none)."""
+    return f"R {tc.inch(r) if round(r * 16) else tc.inch(r, 32)}"
+
+
+def radius_notes(ax, lay, res):
+    """R6 on the picture (the shop, 2026-12-10: "mark all radiues in every conrner where the it is not squared. SMall
+    notes next to each corner"). `R 1/4"` just off every corner drawn with a radius, on the side away from the stone:
+    outside the piece for an outline corner, inside the opening for a cut-out; fireplace pieces and big arcs too.
+    Square corners get none: the rules accept them, or a red ring shows the radius is missing. Returns how many."""
+    n = 0
+    for c in res["corners"]:
+        if c["square"] or c.get("arc") is None:
+            continue
+        s = c["arc"]
+        out = tc.unit((s.mid[0] - s.center[0], s.mid[1] - s.center[1]))     # from the arc's centre through the arc
+        away = out if c["stone"] == "outside" else (-out[0], -out[1])     # a concave corner's centre is off the stone
+        txt = radius_text(c["r"])
+        want = beside(lay, s.mid, away, txt, 9, 3)
+        w, h = lay.size(txt, 9, pad=0.2)
+        x, y = lay.place(*want, w, h)
+        ax.text(x, y, txt, color=NOTE, fontsize=9, ha="center", va="center", zorder=7)
+        if math.dist((x, y), want) > 1.0:                                 # moved more than about 1": a hairline to it
+            ax.plot([x, s.mid[0]], [y, s.mid[1]], color=NOTE, lw=0.5, zorder=6)
+        n += 1
+    for p, segs, opening in curved_edges(res):                            # big arcs too: an arched top, a curved front
+        groups = []
+        for s in segs:                                                    # one note per circle, however it is split
+            g = next((g for g in groups if math.dist(g[0].center, s.center) < 0.05 and abs(g[0].r - s.r) < 0.05), None)
+            g.append(s) if g else groups.append([s])
+        for g in groups:
+            if sum(s.sweep for s in g) < CURVE_MIN_SWEEP:
+                continue
+            ctr, r = g[0].center, g[0].r                                  # the middle of the whole curve
+            out = tc.unit((sum(s.sweep * (s.mid[0] - ctr[0]) for s in g), sum(s.sweep * (s.mid[1] - ctr[1]) for s in g)))
+            mid = (ctr[0] + r * out[0], ctr[1] + r * out[1])
+            probe = Point(mid[0] + 0.5 * out[0], mid[1] + 0.5 * out[1])
+            stone = opening is None and p.poly.contains(probe) or opening is not None and not opening.contains(probe)
+            away = (-out[0], -out[1]) if stone else out
+            txt = radius_text(r)
+            want = beside(lay, mid, away, txt, 9, 3)
+            w, h = lay.size(txt, 9, pad=0.2)
+            x, y = lay.place(*want, w, h)
+            ax.text(x, y, txt, color=NOTE, fontsize=9, ha="center", va="center", zorder=7)
+            if math.dist((x, y), want) > 1.0:
+                ax.plot([x, mid[0]], [y, mid[1]], color=NOTE, lw=0.5, zorder=6)
+            n += 1
+    return n
+
+
+CURVE_MIN_SWEEP = 15.0               # deg, a curve bigger than a corner radius gets a note when it turns this much
+
+
+def curved_edges(res):
+    """Arcs bigger than a corner radius (over CORNER_MAX_RADIUS: an arched top, a curved front) on the outline and in
+    the loops drawn inside every top: (piece, arcs, None for the outline or the opening's polygon for a loop)."""
+    out = []
+    for p in res["pieces"]:
+        if p.kind != "top":
+            continue
+        loops = [(p.segs, None)] + [(lp["segs"], lp["poly"]) for lp in p.inner_loops]
+        for segs, opening in loops:
+            big = [s for s in segs if s.kind == "ARC" and s.r > tc.CORNER_MAX_RADIUS]
+            if big:
+                out.append((p, big, opening))
+    return out
+
+
+def sink_used(fit):
+    """What R3f used for a customer's sink, written on the picture (2026-12-10): '1/8" reveal · 1" lip', with "lip not
+    given" when the agent asks for it, or "sink outline as drawn"."""
+    if fit["how"] == "outline":
+        return "sink outline as drawn"
+    rev = fit.get("reveal") or fit.get("over") or tc.REVEAL          # the usual 1/8" when no sink line is drawn
+    return f"{tc.inch(rev)} reveal · " + (f"{tc.inch(fit['lip'])} lip" if fit.get("lip") else "lip not given")
+
+
 def draw_sink_fit(ax, lay, fit, fs, space=False):
     """R3f at the sink, in the cabinet box's own frame: an arrow from each side panel to the sink's outer edge with the
     free space, or a red band where the sink runs past the panel line. A rim worked out from the lip (not drawn) is
@@ -269,10 +368,9 @@ def markup_sheet(res, out_png):
     # piece labels, and the black outlines that are not pieces (R0): their size, or "knee wall 6"" (R1r)
     barred = {id(b["_piece"]) for b in res.get("bars", [])}
     for p in res["pieces"]:
-        b = p.bbox
         txt = p.label + ("  ·  raised bar" if id(p) in barred else "  ·  island" if tc.is_island(p) else "")
-        w, h = lay.size(txt, 15)
-        label(ax, lay, b[0] + w / 2, b[3] + h, txt, TEXT, 15, box=False)
+        piece_label(ax, lay, p, txt, 15)
+    radii = radius_notes(ax, lay, res)               # early, so each stays next to its corner
     for o in data.get("loose", []):
         c = o["poly"].representative_point()
         txt = f"knee wall {tc.inch(o['short'])}" if o["what"] and "knee wall" in o["what"] else tc.outline_text(o).replace(", not a plain rectangle", "")
@@ -303,6 +401,11 @@ def markup_sheet(res, out_png):
     for r in res["survey"]:
         if r.get("fit") and r["fit"]["sink"] is not None and (r["fit"]["how"] != "drop-in" or r["fit"]["level"]):
             draw_sink_fit(ax, lay, r["fit"], 13)
+        if r.get("fit") and r.get("sink") and r["sink"]["source"] == "drawn":     # a customer's sink: what was used (R3f)
+            fr = r["fit"]["_frame"]
+            c = (fr["rt"][0] * (fr["c0"] + fr["c1"]) / 2 + fr["n_in"][0] * fr["tm"],
+                 fr["rt"][1] * (fr["c0"] + fr["c1"]) / 2 + fr["n_in"][1] * fr["tm"])
+            label(ax, lay, c[0], c[1], sink_used(r["fit"]), SINK, 12, box=False)
 
     # setbacks (R3s): an arrow from each cut-out to the front edge and to the wall, with the distance
     for r in res.get("setbacks", []):
@@ -364,8 +467,19 @@ def markup_sheet(res, out_png):
             else:                                   # just inside the cabinet line
                 spot = beside(lay, (m[0] + n[0] * mid, m[1] + n[1] * mid), n, big, 18, 10)
             label(ax, lay, *spot, big, OH, 18, ec=OH)
-        else:
-            label(ax, lay, *beside(lay, m, n, txt, 13, 6), txt, OH, 13)
+        else:                                       # an arrow from the edge to the cabinet line, the number boxed beside it
+            mid = (lo + hi) / 2
+            ln = sd.line
+            w, h = lay.size(txt, 14)
+            spots = []                              # a third of the way along; the other third or the middle if taken
+            for k in (1 / 3, 2 / 3, 1 / 2):
+                q = ln.interpolate(k * ln.length).coords[0]
+                tip = (q[0] + n[0] * mid, q[1] + n[1] * mid)
+                spots.append((q, tip, beside(lay, tip, n, txt, 14, 4)))     # just past the cabinet line, off it
+            q, tip, at = next((x for x in spots if lay.free(*x[2], w, h)), spots[0])
+            ax.add_patch(FancyArrowPatch(q, tip, arrowstyle="<|-|>", mutation_scale=8, color=OH, lw=1.6, zorder=6,
+                                         shrinkA=0, shrinkB=0))
+            label(ax, lay, *at, txt, OH, 14, ec=OH)
 
     # the installation gap along each red edge with a wall line (R4), written just outside it
     for g in res.get("gaps", []):
@@ -481,12 +595,12 @@ def markup_sheet(res, out_png):
              + ("yellow = flat edge, green = bevel" if fireplace else "green numbers = overhang past the cabinet line"),
              fontsize=15, va="center", color="#333")
 
-    findings_panel(side, marked, fireplace, bool(res.get("bars")))
+    findings_panel(side, marked, fireplace, bool(res.get("bars")), radii > 0)
     fig.savefig(out_png, **SAVE)
     plt.close(fig)
 
 
-def findings_panel(side, marked, fireplace=False, bars=False):
+def findings_panel(side, marked, fireplace=False, bars=False, radii=False):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
     A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8).
     With a raised bar on the drawing (R1r) the key says what its green numbers are."""
@@ -500,6 +614,8 @@ def findings_panel(side, marked, fireplace=False, bars=False):
     if fireplace:
         key = [(FLAT, "flat edge (yellow): its length; tick: where the bevel (green) starts"),
                (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?")]
+    if radii:
+        key.append((NOTE, 'R 1/4" = corner radius'))
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
         rows = [textwrap.fill(f.title if f.piece in ("job", "drawing") else f"{f.piece}: {f.title}", wrap) for _, f in marked]
         need = sum(r.count("\n") + 1 for r in rows) * fs * 1.32 + len(rows) * fs * 0.5

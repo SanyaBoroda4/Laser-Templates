@@ -165,6 +165,8 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
 - Job C with the cabinet line behind the exposed end moved to 1 1/2": warning.
 - A 30" run with an exposed end, 1 1/2" front and 1" end: passes, front and end read the right way round.
 
+**Overhang marks** (2026-12-10). The shop, on the *Job Q* master markup: "Also I see on latest analysus agent did not reflect the overhang on the vanity". The checker had measured it (1 1/2", F1), but the number was drawn small in the middle of the 91" front, right on the cabinet line, and read like part of the line. Now every green edge with a cabinet line gets a green double arrow from the edge to the cabinet line, about a third of the way along (the other third or the middle when that spot is taken), and the number in bold green on a white box just past the cabinet line, off it. A cabinet line that is not parallel still shows the range. Islands and overhangs over 8" are drawn as before.
+
 ### R1i — Island overhang (information, every island)
 
 **Shop rule (2026-11-30):** the agent must say what the overhang is on every island.
@@ -388,6 +390,8 @@ A sink that fits with 3/4" or more on each side gets no finding; the post still 
   - From 0.16 it also adds the usual 1/8" reveal on each side: 30", spare 1 17/32".
   - Free: 3/4" (0.743) on the left, 25/32" (0.784) on the right; before, 7/8" (0.868) and 29/32" (0.909). Not under 3/4" as shown (to 1/32"), so no warning. It is the only stored sink with a stated lip and no sink line.
 
+**The reveal and lip are written on the drawing** (2026-12-10). At a customer's sink (a cut-out drawn on site) the markup writes what the sink fit used: `1/8" reveal · 1" lip`. The reveal is the stone's overhang over the sink as drawn, or the usual 1/8" when no sink line is drawn; the lip comes from the email, the drawing, or reads "lip not given" when the agent asks for it. Where a sink outline is drawn, it says "sink outline as drawn". Nothing new for a shop sink (an empty box) or a library cut-out.
+
 ### R3s — Setbacks of every cut-out (information, 2026-12-04)
 
 **The shop (2026-12-04), on *Job M – kitchen*:** measure the setback at the front and at the back, between the counter edge and where the cut-out starts, for the cooktop and the sink: from the wall to the cut-out, and from the finished (green) edge to the cut-out.
@@ -549,6 +553,8 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 - Job C with the corner at the exposed end squared: warning.
 - Job B with one corner of the sink cutout squared: warning.
 - A wall jog: neither of its corners gets a warning (before 2026-12-07 its inside corner did).
+
+**Radius notes on the drawing** (2026-12-10). The shop: "I need agent to mark all radiues in every conrner where the it is not squared. SMall notes next to each corner. In case it is squared and it complies with rules then no need to state radius at tall". On the markup every corner drawn with a radius gets a small note next to it, `R 1/4"` (to the nearest 1/16"), just off the arc on the side away from the stone: outside the piece for an outline corner, inside the opening for a cut-out (a sink cut-out gets four). Fireplace pieces get them too, and so does a curve bigger than a corner (an arched top: `R 31 1/16"` on the Job G surround). A square corner the rules accept gets no note; one that needs a radius keeps its red ring. The key says `R 1/4" = corner radius`. Nothing changes in the report.
 
 ### R7 — Range opening (information, 2026-12-07)
 

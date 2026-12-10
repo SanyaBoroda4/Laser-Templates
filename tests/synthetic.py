@@ -216,13 +216,14 @@ def open_outline(folder, name="demo - vanity open"):
     return _save(d, folder, name)
 
 
-def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=False, sink_line=None, name="demo - kitchen sink"):
+def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=False, sink_line=None, corner=0.5,
+             name="demo - kitchen sink"):
     """A 72" x 25 1/2" kitchen run with a blue sink cabinet box `box` wide (between the side panels), 2 1/4" to 24" from
     the front, and a green cut-out `cut` wide x 16" deep with 1/2" radius corners, its centre `shift` to the right of
     the box's centre. lip: a closed black outline that far outside the cut-out (the sink's outer edge), or None.
     angle: the whole drawing turned this many degrees (a corner sink is set at 45). note: a two-line note on the drawing
     and a dimension label. sink_line: the sink edge drawn as black lines that far outside the cut-out's sides (the
-    stone's overhang over the sink), or None."""
+    stone's overhang over the sink), or None. corner: the cut-out's corner radius."""
     d, m = _doc()
     d.layers.add("Dimensions", color=1)
     c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
@@ -249,7 +250,7 @@ def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=Fal
     for a, b in zip(box_pts, box_pts[1:] + box_pts[:1]):
         line(a, b, B)
     cx = x0 + box / 2 + shift
-    cl, cr, cb, ct, k = cx - cut / 2, cx + cut / 2, 5.0, 21.0, 0.5
+    cl, cr, cb, ct, k = cx - cut / 2, cx + cut / 2, 5.0, 21.0, corner
     line((cl + k, cb), (cr - k, cb), G); arc((cr - k, cb + k), k, 270, 0, G)
     line((cr, cb + k), (cr, ct - k), G); arc((cr - k, ct - k), k, 0, 90, G)
     line((cr - k, ct), (cl + k, ct), G); arc((cl + k, ct - k), k, 90, 180, G)
@@ -506,14 +507,17 @@ def wedge_bar(folder, name="demo - bar wedge"):
     return _save(d, folder, name)
 
 
-def hearth(folder, flat=1.5, depth=13.5, length=60.0, ticks=True, name="demo - hearth"):
+def hearth(folder, flat=1.5, depth=13.5, length=60.0, ticks=True, corner=0.0, name="demo - hearth"):
     """A 60" x 13 1/2" hearth, square corners: red at the back (against the wall), each end flat (yellow) for `flat`
     from the back, then bevel (green) to the front, and a bevelled (green) front. ticks: a short black line outside
     each end where the flat turns into bevel, the way the templater marks it."""
     d, m = _doc()
     L, D, y = length, depth, depth - flat
-    m.add_line((0, 0), (L, 0), dxfattribs=G)                    # front: bevel
-    m.add_line((L, 0), (L, y), dxfattribs=G)                    # right end: bevel ...
+    k = corner                                                  # the front-right corner's radius, if any
+    m.add_line((0, 0), (L - k, 0), dxfattribs=G)                # front: bevel
+    if k:
+        m.add_arc((L - k, k), k, 270, 0, dxfattribs=G)
+    m.add_line((L, k), (L, y), dxfattribs=G)                    # right end: bevel ...
     m.add_line((L, y), (L, D), dxfattribs=Y)                    # ... then flat at the back
     m.add_line((L, D), (0, D), dxfattribs=R)                    # back
     m.add_line((0, D), (0, y), dxfattribs=Y)                    # left end: flat at the back ...
@@ -606,12 +610,46 @@ def l_bar(folder, name="demo - kitchen bar"):
     return _save(d, folder, name)
 
 
-def surround(folder, name="demo - surround"):
+def surround(folder, arch=0.0, name="demo - surround"):
     """A 50" x 40" fireplace surround, square corners: one piece shaped like an upside-down U round a 34" x 30" opening,
     legs 8" wide. All bevel (green) but the feet of the two legs, which stand on the floor (red)."""
     d, m = _doc()
     W, H, leg, top = 50.0, 40.0, 8.0, 30.0
     pts = [(0, 0), (leg, 0), (leg, top), (W - leg, top), (W - leg, 0), (W, 0), (W, H), (0, H)]
-    for a, b, c in zip(pts, pts[1:] + pts[:1], (R, G, G, G, R, G, G, G)):
+    for k, (a, b, c) in enumerate(zip(pts, pts[1:] + pts[:1], (R, G, G, G, R, G, G, G))):
+        if arch and k == 6:                                      # the top drawn as an arch of radius `arch`
+            sag = arch - math.sqrt(arch ** 2 - (W / 2) ** 2)
+            half = math.degrees(math.asin(W / 2 / arch))
+            m.add_arc((W / 2, H - arch + sag), arch, 90 - half, 90 + half, dxfattribs=G)
+            continue
         m.add_line(a, b, dxfattribs=c)
+    return _save(d, folder, name)
+
+
+def rounded_l(folder, name="demo - kitchen l"):
+    """An L-shaped kitchen top, legs 25 1/2" deep, along a back wall and a left wall (red), the right end against a
+    panel (red): a 1/4" radius outside corner at the bottom end of the left leg, a 1/2" radius inside corner where the
+    two fronts meet, and square corners between the walls and where a front meets a wall."""
+    d, m = _doc()
+    m.add_line((0, 0), (25.25, 0), dxfattribs=G)                      # the left leg's exposed end
+    m.add_arc((25.25, 0.25), 0.25, 270, 0, dxfattribs=G)              # R 1/4"
+    m.add_line((25.5, 0.25), (25.5, 34.0), dxfattribs=G)              # the left leg's front
+    m.add_arc((26.0, 34.0), 0.5, 90, 180, dxfattribs=G)               # R 1/2", inside corner
+    m.add_line((26.0, 34.5), (60.0, 34.5), dxfattribs=G)              # the back leg's front
+    m.add_line((60.0, 34.5), (60.0, 60.0), dxfattribs=R)              # against a panel
+    m.add_line((60.0, 60.0), (0, 60.0), dxfattribs=R)                 # back wall
+    m.add_line((0, 60.0), (0, 0), dxfattribs=R)                       # left wall
+    return _save(d, folder, name)
+
+
+def narrow_bar(folder, name="demo - kitchen"):
+    """A 12" x 60" bar top drawn upright (its long sides left and right, green), red at the bottom (the wall), green at
+    the top, with its 6" knee wall drawn as an outline beside it: a piece narrower than its label."""
+    d, m = _doc()
+    m.add_line((0, 0), (12, 0), dxfattribs=R)
+    m.add_line((12, 0), (12, 60), dxfattribs=G)
+    m.add_line((12, 60), (0, 60), dxfattribs=G)
+    m.add_line((0, 60), (0, 0), dxfattribs=G)
+    for a, b in (((20, 1), (26, 1)), ((26, 1), (26, 59)), ((26, 59), (20, 59)), ((20, 59), (20, 1))):
+        m.add_line(a, b, dxfattribs=K)
     return _save(d, folder, name)
