@@ -207,12 +207,13 @@ def bar_knee_wall(folder, name="demo - bar"):
     return _save(d, folder, name)
 
 
-def open_outline(folder, name="demo - vanity open"):
-    """A vanity whose outline has a 1" gap in the back wall: nothing closes, so nothing can be checked."""
+def open_outline(folder, gap=3.0, name="demo - vanity open"):
+    """A vanity whose outline has a `gap` in the back wall. Over 2" (3" by default): nothing closes, so nothing can be
+    checked; 2" or less: closed with a straight line for the check (R0, 2026-12-11)."""
     d, m = _doc()
     m.add_line((0, 0), (48, 0), dxfattribs=G)
     m.add_line((48, 0), (48, 22), dxfattribs=G)
-    m.add_line((48, 22), (25, 22), dxfattribs=R)
+    m.add_line((48, 22), (24 + gap, 22), dxfattribs=R)
     m.add_line((24, 22), (0, 22), dxfattribs=R)
     m.add_line((0, 22), (0, 0), dxfattribs=R)
     return _save(d, folder, name)
@@ -832,4 +833,101 @@ def fireplace_set(folder, label=None, name="demo - fireplace"):
         m.add_line(a, b, dxfattribs=c)
     if label:
         m.add_text(label, dxfattribs=dict(layer="0", height=1.0, insert=(25.0, y0 + 8)))
+    return _save(d, folder, name)
+
+
+def _open_run(m, x0=0.0, gap=1.5):
+    """A 72" x 25 1/2" kitchen run at x0 (_run's), its left wall stopping `gap` short of the front: the outline is open
+    there, at the left end of the front, as on a real kitchen (2026-12-11)."""
+    L, D, r = 72.0, 25.5, 0.25
+    m.add_line((x0, 0), (x0 + L - r, 0), dxfattribs=G)
+    m.add_arc((x0 + L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((x0 + L, r), (x0 + L, D), dxfattribs=G)
+    m.add_line((x0 + L, D), (x0, D), dxfattribs=R)
+    m.add_line((x0, D), (x0, gap), dxfattribs=R)
+    m.add_line((x0, 1.5), (x0 + L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((x0 + L - 1.0, 1.5), (x0 + L - 1.0, D), dxfattribs=K)
+
+
+def gappy_kitchen(folder, name="demo - kitchen gaps"):
+    """Two tops, each outline open: a 72" run open for 1 1/2" at the left end of its front (_open_run), and, beside it,
+    a 30" x 25 1/2" top open for 5/32" at its back right corner, where its green right end stops short of the wall."""
+    d, m = _doc()
+    _open_run(m, gap=1.5)
+    x0, L, D, r = 100.0, 30.0, 25.5, 0.25
+    m.add_line((x0, 0), (x0 + L - r, 0), dxfattribs=G)
+    m.add_arc((x0 + L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((x0 + L, r), (x0 + L, D - 5 / 32), dxfattribs=G)
+    m.add_line((x0 + L, D), (x0, D), dxfattribs=R)
+    m.add_line((x0, D), (x0, 0), dxfattribs=R)
+    m.add_line((x0, 1.5), (x0 + L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((x0 + L - 1.0, 1.5), (x0 + L - 1.0, D), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def open_sink(folder, gap=1.5, cut=(31.5, 20.5), name="demo - kitchen open sink"):
+    """_open_run open by `gap`, with a blue sink cabinet box 34" wide (20" to 54", 2 1/4" to 24" from the front) and in
+    it a red cut-out `cut` with 3/8" radius corners, 3" from the front, centred in the box: a drop-in sink's cut-out
+    (the shop, 2026-12-11: "If the sink cut out is red then it is a drop sink")."""
+    d, m = _doc()
+    _open_run(m, gap=gap)
+    _box(m, 20.0, 2.25, 54.0, 24.0, B)
+    w, dd = cut
+    _rounded(m, 37.0 - w / 2, 3.0, 37.0 + w / 2, 3.0 + dd, 0.375, R)
+    return _save(d, folder, name)
+
+
+def outlet_splash(folder, name="demo - kitchen outlets"):
+    """A 72" x 25 1/2" kitchen run (_run) and above it a 72" x 8" backsplash strip, red but its green right end, with three
+    red 2 1/2" x 4" cut-outs in it: outlets (the shop, 2026-12-11: "If it is really small like here this is outlet cut out
+    in the backsplash")."""
+    d, m = _doc()
+    _run(m, 72.0, 25.5)
+    y0, y1 = 28.0, 36.0
+    for a, b, c in (((0, y0), (72, y0), R), ((72, y0), (72, y1), G), ((72, y1), (0, y1), R), ((0, y1), (0, y0), R)):
+        m.add_line(a, b, dxfattribs=c)
+    for x in (10.0, 30.0, 60.0):
+        _box(m, x, 30.0, x + 2.5, 34.0, R)
+    return _save(d, folder, name)
+
+
+def sink_and_cooktop(folder, name="demo - kitchen sink and cooktop"):
+    """A 120" x 25 1/2" kitchen run (_run) with two blue boxes 33" wide: a green 30" x 16" sink cut-out in the first, a red
+    30" x 21" cut-out in the second: that one is the cooktop, the kitchen's sink being the green one."""
+    d, m = _doc()
+    _run(m, 120.0, 25.5)
+    _box(m, 10.0, 2.25, 43.0, 24.0, B)
+    _box(m, 11.5, 4.0, 41.5, 20.0, G)
+    _box(m, 70.0, 2.25, 103.0, 24.0, B)
+    _box(m, 71.5, 2.5, 101.5, 23.5, R)
+    return _save(d, folder, name)
+
+
+def far_note(folder, below=40.0, name="demo - kitchen note"):
+    """kitchen_run's 60" x 25 1/2" top with the templater's word written `below` inches under it, far from the top."""
+    d, m = _doc()
+    _run(m, 60.0, 25.5)
+    m.add_text("bevel 3/8 - green area only", dxfattribs=dict(layer="0", height=1.2, insert=(20.0, -below)))
+    return _save(d, folder, name)
+
+
+def long_line(folder, name="demo - kitchen long line"):
+    """kitchen_run's 60" x 25 1/2" top and a black line 40" long that starts beside its right end and runs off past it:
+    a picture must show it whole (Task 22: "It should never be cropped")."""
+    d, m = _doc()
+    _run(m, 60.0, 25.5)
+    m.add_line((61.0, 30.0), (101.0, 30.0), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def lines_join(folder, name="demo - kitchen joined"):
+    """Two 60" x 25 1/2" runs (_run), 40" apart, and a black line from inside the first that runs into the second: their
+    email pictures are one, so that the line is not drawn running into an empty space."""
+    d, m = _doc()
+    _run(m, 60.0, 25.5)
+    for a, b, c in (((100, 0), (160, 0), G), ((160, 0), (160, 25.5), G), ((160, 25.5), (100, 25.5), R), ((100, 25.5), (100, 0), R)):
+        m.add_line(a, b, dxfattribs=c)
+    m.add_line((100, 1.5), (159, 1.5), dxfattribs=K)
+    m.add_line((159, 1.5), (159, 25.5), dxfattribs=K)
+    m.add_line((20.0, 12.0), (110.0, 12.0), dxfattribs=K)
     return _save(d, folder, name)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.25, beta).
+Laser-Templates: countertop template checker (v0.26, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -33,7 +33,11 @@ Rules
       within 1 1/2" of a panel: asked.
       R3s setbacks: every cut-out's distance from the finished front edge and from the wall (information).
       A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink (no lip check; R3f only
-      checks that the cut-out fits between the panels). A customer's sink with no sink line: the usual 1/8" reveal.
+      checks that the cut-out fits between the panels). A red sink cut-out is a drop-in sink whatever its size: a red
+      cut-out in a blue sink box when the drawing has no other sink. Its setbacks, front and wall, are in the email's
+      sink row. A customer's sink with no sink line: the usual 1/8" reveal.
+      A red cut-out no bigger than 7" either way is an outlet (or switch) box, never a sink: listed, no setbacks; a piece
+      with outlets and nothing of a top's is a splash.
   R4  Installation gap: red (CNC) edge sits 1/16" or 1/8" inside the black wall line (both fine, reported).
       A red step under 2" at the end of a wall is not judged: the wall line turns away there. Not on fireplace jobs.
   R5  Polish map: where polish runs, where it stops, exact lengths.
@@ -41,8 +45,8 @@ Rules
       to 1/16". A black stretch in that place is asked about. A return needs no cabinet line (R1), whatever its length.
   R6  Corners: no square corner, outside or inside. Every corner is listed with its radius.
       Where two red edges meet there is never a radius: listed as a wall corner, a radius drawn there is asked.
-      A red cut-out (cooktop or drop-in sink) has no radius either: its corners are listed; a rounded cooktop is asked.
-      Splash strips are plain rectangles and are not checked.
+      A red cut-out (cooktop, drop-in sink or outlet) has no radius either: its corners are listed; a rounded cooktop is
+      asked. Splash strips are plain rectangles and are not checked. Nothing is judged where a gap was closed (R0).
   R7  Range opening: two yellow edges facing each other 20-60" apart, measured at the back, middle and front, with the
       nearest standard range width; narrower than that width by 1/16" or more: warning.
   R8  Fireplace jobs (hearth, surround, mantel): told from the area name in the file name; with no known area name,
@@ -56,6 +60,9 @@ Rules
       stands on the counter: no wall (R2) or gap (R4) there.
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about, unless between
       two green edges (read as green). A red line across a top is a seam; a loose stub under 1/2" is left out.
+      An outline open by 2" or less is closed with a straight line for the check (no colour: nothing judged on it, drawn
+      dashed) and the gap listed with its place and size; a wider gap is listed too, and the outline drawn as it is. A
+      closed red loop in a sink box or inside an outline that does not close is a cut-out, never a piece.
       A closed black outline outside every piece is listed with its size (information), and keeps its own labels.
   Splashes: every splash's height is listed (picture and post).
   Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
@@ -84,7 +91,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.25"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.26"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -175,6 +182,11 @@ RETURN_MAX = 2.0           # in, a green stretch shorter than this is a polish r
 CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped corner, return) only connects two edges
 CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
 JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
+GAP_CLOSE_MAX = 2.0        # in, R0: an outline whose free ends are this close is closed with a straight line for the check
+OPEN_GAP_MAX = 60.0        # in, R0: free ends further apart than this are not one gap: each is listed as a loose end
+OPEN = "open"              # the "colour" of that straight line: no finish, nothing judged on it (the shop, 2026-12-11)
+OUTLET_MAX = 7.0           # in, a red cut-out no bigger than this either way is an outlet or switch box (1 to 3 gangs: a
+                           # single box about 2" x 4", a triple about 6.3" wide), never a sink (the shop, 2026-12-11)
 FLUSH_TOL = 0.15           # in, a splash end this close to a top end is "flush" with it
 SINK_ANCHORS = 0.75        # in, less free than this beside the sink, as shown (1/32"): a warning, the room for the anchors (2026-12-07)
 SINK_TIGHT = 0.5           # in, less than this between the sink's outer edge and a side panel: the sink goes in first (R3f, draft)
@@ -524,6 +536,12 @@ class Piece:
     peninsula: bool = False        # R1: an end of it turns an outside corner at both ends (classify_sides)
     fp: str = ""                   # R8, a fireplace job: what the piece is (hearth, surround, mantel ...), fireplace_kinds()
     fp_how: str = ""               # ... and how that was told
+    thin: bool = False             # under 10" one way and over 3 times as long: a strip
+
+    @property
+    def outlets(self):
+        """The outlet cut-outs drawn inside it (R3, 2026-12-11)."""
+        return [lp for lp in self.inner_loops if lp["kind"] == "outlet"]
 
     @property
     def bbox(self):
@@ -559,7 +577,7 @@ class Finding:
 # the rows of the email's checklist, in order (the shop, 2026-12-10: "We need very short beatiful note that will look like
 # table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it")
 EMAIL_ROWS = ("Size", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
-              "Cooktop", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Bevel", "Drawing")
+              "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Bevel", "Drawing")
 
 
 def mail(row, note, edge=None, many=None, label=True):
@@ -771,6 +789,9 @@ def classify_sides(piece):
         if sd.color == "red":
             sd.role = "wall"
             continue
+        if sd.color == OPEN:
+            sd.role = "gap"               # R0: the straight line that closes a gap, for the check only
+            continue
         if sd.color not in POLISHED:
             sd.role = "unmarked"          # an outline piece with no finish colour (black)
             continue
@@ -824,6 +845,69 @@ def close_outline(outline, blacks):
     if bridged:
         loops = build_loops(outline + [s for path in bridged for s in path])
     return loops, bridged
+
+
+def free_ends(loops):
+    """The ends of the open chains that nothing else meets: [(point, chain index)]. An end at a T (on another line, or
+    where two other lines end) is not free: the outline carries on there."""
+    chains = [c for c, ok in loops if not ok]
+    segs = [s for c, _ in loops for s in c]
+    out = []
+    for k, c in enumerate(chains):
+        for pt, s in ((c[0].p0, c[0]), (c[-1].p1, c[-1])):
+            if end_kind(pt, s, segs) == "free":
+                out.append((pt, k))
+    return out
+
+
+def close_gaps(loops):
+    """R0 (the shop, 2026-12-11: a kitchen open for 1 1/2" was read as one small "top", its sink cut-out): the free
+    ends of the open chains, paired nearest first, each pair at most GAP_CLOSE_MAX apart, and kept only where every chain
+    of a loop is joined at both ends. Returns the straight lines that close them, colour OPEN: no finish, nothing is
+    judged on them (no polish, no radius, no wall gap)."""
+    chains = [c for c, ok in loops if not ok]
+    ends = free_ends(loops)
+    pairs = sorted((dist(a[0], b[0]), i, j) for i, a in enumerate(ends) for j, b in enumerate(ends) if i < j
+                   and dist(a[0], b[0]) <= GAP_CLOSE_MAX)
+    used, links = set(), []
+    for d, i, j in pairs:
+        if i in used or j in used:
+            continue
+        k = ends[i][1]
+        if k == ends[j][1]:                            # a chain closed on itself: a real shape, not a line and back
+            gap = Seg("LINE", OUTLINE_LAYER, OPEN, "", ends[j][0], ends[i][0])
+            if len(chains[k]) < 2 or chain_polygon(chains[k] + [gap]).area < 1.0:
+                continue
+        used |= {i, j}
+        links.append((i, j))
+    joined = {}                                        # chain -> how many of its ends are joined
+    root = list(range(len(chains)))
+
+    def find(x):
+        while root[x] != x:
+            x = root[x]
+        return x
+    for i, j in links:
+        for e in (i, j):
+            joined[ends[e][1]] = joined.get(ends[e][1], 0) + 1
+        root[find(ends[i][1])] = find(ends[j][1])
+    whole = {find(k) for k in range(len(chains))} - {find(k) for k in range(len(chains)) if joined.get(k, 0) < 2}
+    keep = [(i, j) for i, j in links if find(ends[i][1]) in whole]
+    return [Seg("LINE", OUTLINE_LAYER, OPEN, f"gap-{n}", ends[i][0], ends[j][0]) for n, (i, j) in enumerate(keep, 1)]
+
+
+def open_ends(loops):
+    """R0: what is still open once the small gaps are closed: the free ends paired nearest first, at most OPEN_GAP_MAX
+    apart ([dict(ends=(a, b), length)]), and the free ends left over ([dict(p)])."""
+    ends = free_ends(loops)
+    pairs = sorted((dist(a[0], b[0]), i, j) for i, a in enumerate(ends) for j, b in enumerate(ends) if i < j
+                   and dist(a[0], b[0]) <= OPEN_GAP_MAX)
+    used, out = set(), []
+    for d, i, j in pairs:
+        if i not in used and j not in used:
+            used |= {i, j}
+            out.append(dict(ends=(ends[i][0], ends[j][0]), length=d))
+    return out, [dict(p=e[0]) for k, e in enumerate(ends) if k not in used]
 
 
 # ----------------------------------------------------------------------------
@@ -954,14 +1038,17 @@ def cutout_kind(colors, size=None):
     cook top") when it is COOKTOP_MIN or more on its longer side, else a drop-in sink (2026-12-09: "It is a bar sink.
     Cook top are always bigger"); a green one is an undermount sink."""
     if colors == ["red"]:
+        if size is not None and max(size) <= OUTLET_MAX:
+            return "outlet"                    # an outlet or switch box (the shop, 2026-12-11): never a sink
         return "cooktop" if size is None or max(size) >= COOKTOP_MIN else "drop-in"
     return "sink" if "green" in colors else "cut-out"
 
 
 CUTOUT_NAME = {"cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out", "sink": "cut-out drawn on site",
-               "cut-out": "cut-out drawn on site"}                                                                  # R6
-CUTOUT_LABEL = {"cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out", "sink": "sink cut-out", "cut-out": "cut-out"}  # R3s, seams
-RED_CUTOUTS = ("cooktop", "drop-in")     # unpolished cut-outs: never a radius (the shop, 2026-12-09)
+               "cut-out": "cut-out drawn on site", "outlet": "outlet cut-out"}                                     # R6
+CUTOUT_LABEL = {"cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out", "sink": "sink cut-out", "cut-out": "cut-out",
+                "outlet": "outlet cut-out"}                                                                         # R3s, seams
+RED_CUTOUTS = ("cooktop", "drop-in", "outlet")     # unpolished cut-outs: never a radius (the shop, 2026-12-09)
 
 
 def loose_outline(chain, poly):
@@ -979,10 +1066,21 @@ def build_pieces(data):
     ext = [s for s in data["segs"] if s.layer == OUTLINE_LAYER]
     outline = [s for s in ext if s.color in OUTLINE_COLORS and s.kind != "CIRCLE"]
     circles = [s for s in ext if s.color in OUTLINE_COLORS and s.kind == "CIRCLE"]
-    outline, loops, data["bridged"], data["seams"], data["stubs"] = find_seams(
-        outline, [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")])
+    blacks0 = [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")]
+    outline0 = outline
+    outline, loops, data["bridged"], data["seams"], data["stubs"] = find_seams(outline0, blacks0)
+    gaps = close_gaps(loops) if not all(ok for _, ok in loops) else []
+    if gaps:                                     # R0: an outline open by 2" or less, closed for the check (2026-12-11)
+        found = find_seams(outline0 + gaps, blacks0)
+        kept = [g for g in gaps if any(g.handle == s.handle for c, ok in found[1] if ok for s in c)]
+        if len(kept) < len(gaps):                # a line that closed nothing: left out
+            found = find_seams(outline0 + kept, blacks0) if kept else find_seams(outline0, blacks0)
+        outline, loops, data["bridged"], data["seams"], data["stubs"] = found
+        gaps = kept
+    data["gaps"] = sorted((dict(seg=g, length=g.length, piece=None, place="") for g in gaps), key=lambda g: -g["length"])
     data["greened"] = green_between(loops, data["bridged"])
     open_chains = [c for c, ok in loops if not ok]
+    data["opens"], data["loose_ends"] = open_ends(loops)
     closed = [(c, chain_polygon(c)) for c, ok in loops if ok]
 
     # a closed loop drawn inside another one is a cut-out of that piece, not a piece
@@ -991,17 +1089,36 @@ def build_pieces(data):
         inside = [j for j, (_, pb) in enumerate(closed) if j != i and pb.area > pa.area and pb.contains(pa.representative_point())]
         if inside:
             parent[i] = min(inside, key=lambda j: closed[j][1].area)
+    # a red loop in a sink box, or inside an outline that does not close, is a cut-out of that outline, never a piece
+    # (the shop, 2026-12-11): the cut-out of a kitchen left open by 1 1/2" had been read as a top
+    boxes = [chain_polygon(c) for c, ok in build_loops([s for s in ext if s.color == "blue" and s.kind == "LINE"]) if ok and len(c) >= 3]
+    hulls = [chain_polygon(c) for c in open_chains if len(c) >= 3]
+    data["orphans"] = []
+    for i, (chain, poly) in enumerate(closed):
+        if i in parent or {s.color for s in chain} != {"red"}:
+            continue
+        pt = poly.representative_point()
+        boxed = any(b.area > poly.area and b.buffer(0.5).contains(poly) for b in boxes)
+        if boxed or any(h.area > poly.area and h.contains(pt) for h in hulls):
+            size = loop_size(poly, chain, (1.0, 0.0))
+            kind = cutout_kind(["red"], size)
+            data["orphans"].append(dict(segs=chain, poly=poly, colors=["red"], size=size,
+                                        kind="drop-in" if boxed and kind == "cooktop" else kind))
+    orphans = {id(o["segs"]) for o in data["orphans"]}
     pieces, index = [], {}
     for i, (chain, poly) in enumerate(closed):
-        if i not in parent:
+        if i not in parent and id(chain) not in orphans:
             index[i] = Piece(chain, poly, make_sides(chain, chain_ccw(chain)))
             pieces.append(index[i])
     for i, j in parent.items():
         while j in parent:
             j = parent[j]
+        if j not in index:                       # inside a cut-out of an open outline: left with it
+            continue
         colors = sorted({s.color for s in closed[i][0]})
         size = loop_size(closed[i][1], closed[i][0], (1.0, 0.0))
-        index[j].inner_loops.append(dict(segs=closed[i][0], poly=closed[i][1], colors=colors, kind=cutout_kind(colors, size)))
+        index[j].inner_loops.append(dict(segs=closed[i][0], poly=closed[i][1], colors=colors, kind=cutout_kind(colors, size),
+                                         how="size"))
 
     def owner(pt):
         for p in pieces:
@@ -1088,6 +1205,8 @@ def build_pieces(data):
         p.black_boxes = keep
         for chain in p.black_boxes:
             p.sink_cabinets.append(dict(color="black", poly=chain_polygon(chain)))
+    drop_in_sinks(pieces)
+    for p in pieces:
         # a box with a red cut-out (a cooktop) inside, and no sink, is the cooktop's cabinet, not a sink cabinet (2026-12-04);
         # a box with a drop-in sink (a small red cut-out) is a sink cabinet (2026-12-09)
         for cab in p.sink_cabinets:
@@ -1097,13 +1216,60 @@ def build_pieces(data):
     for p in pieces:
         minx, miny, maxx, maxy = p.bbox
         w, h = maxx - minx, maxy - miny
-        thin = min(w, h) < 10 and max(w, h) / min(w, h) > 3
-        plain = not (p.cabinet_lines or p.sink_boxes or p.cutouts or p.inner_loops or p.black_boxes)
-        p.kind = "splash" if thin and plain else "top"
+        p.thin = min(w, h) < 10 and max(w, h) / min(w, h) > 3
+        others = [lp for lp in p.inner_loops if lp["kind"] != "outlet"]
+        plain = not (p.cabinet_lines or p.sink_boxes or p.cutouts or others or p.black_boxes or p.sink_cabinets)
+        # a piece with outlets is a splash (the shop, 2026-12-11: "If it is really small like here this is outlet cut out
+        # in the backsplash"): outlets are only ever in a splash or a wall
+        p.kind = "splash" if (p.thin or p.outlets) and plain else "top"
         p.horizontal = w >= h
         name_sides(p)
         classify_sides(p)
+    for g in data["gaps"]:
+        g["piece"], g["side"], g["place"] = gap_place(pieces, g["seg"])
     return pieces, open_chains
+
+
+def drop_in_sinks(pieces):
+    """R3 (the shop, 2026-12-11: "If the sink cut out is red then it is a drop sink"): a red cut-out the size of a cooktop
+    is the drop-in sink when it lies in a blue sink box and the drawing has no other sink (no other cut-out, no empty
+    box). Elsewhere a red cut-out 21" or more is still the cooktop: one in a black box (the cooktop's cabinet, 2026-12-04);
+    a kitchen's cooktop drawn in a blue box, its sink green in another box; an island's cooktop with a centre line
+    through it, as a sink has (a centre line does not tell them apart)."""
+    def sink_places(skip):
+        n = sum(1 for p in pieces for lp in p.inner_loops if lp is not skip and lp["kind"] in ("sink", "drop-in"))
+        n += sum(1 for p in pieces if p.cutouts)
+        n += sum(1 for p in pieces for c in p.sink_cabinets if not any(              # an empty box: an EMG sink
+            c["poly"].buffer(0.5).contains(lp["poly"].representative_point()) for lp in p.inner_loops))
+        return n
+    for p in pieces:
+        for lp in p.inner_loops:
+            if lp["kind"] != "cooktop":
+                continue
+            blue = [c for c in p.sink_cabinets if c["color"] == "blue"]
+            if any(c["poly"].buffer(0.5).contains(lp["poly"].representative_point()) for c in blue) and not sink_places(lp):
+                lp.update(kind="drop-in", how="sink box")
+
+
+def gap_place(pieces, gap):
+    """Where a gap closed for the check is (R0): (piece, the edge beside it, 'at the left end of the bottom edge (green,
+    63 1/8")'). The edge is the one the gap ends square to, else the longer one beside it."""
+    for p in pieces:
+        for k, g in enumerate(p.sides):
+            if not any(s.handle == gap.handle for s in g.segs):
+                continue
+            n = len(p.sides)
+            nbs = [sd for sd in (p.sides[k - 1], p.sides[(k + 1) % n]) if sd is not g]
+            if not nbs:
+                return p, None, "on its outline"
+            sd = min(nbs, key=lambda x: (abs(dot(x.direction, g.direction)) > math.cos(math.radians(20)), -x.length))
+            a, b = end_names(sd)
+            end = a if dist(sd.p0, g.middle) <= dist(sd.p1, g.middle) else b
+            return p, sd, f"at the {end} of the {sd.name} ({sd.color}, {inch(sd.length)})"
+        for lp in p.inner_loops:
+            if any(s.handle == gap.handle for s in lp["segs"]):
+                return p, None, f"on the {CUTOUT_LABEL[lp['kind']]} drawn inside it"
+    return None, None, ""
 
 
 # ----------------------------------------------------------------------------
@@ -2462,7 +2628,7 @@ def sink_cabinets(survey):
         seen.add(id(cab))
         wf, wb = bx["width_front"], bx["width_back"]
         depth = (bx["depth_a"] + bx["depth_b"]) / 2
-        width = inch((wf + wb) / 2) if inch(wf) == inch(wb) else f"{inch(wf)}–{inch(wb)}"
+        width = inch((wf + wb) / 2) if inch(wf) == inch(wb) else f"{inch(min(wf, wb))}–{inch(max(wf, wb))}"      # low to high
         sk = r["sink"]
         kind = ((f"EMG sink ({r['typed']})" if r.get("typed") else "EMG sink") + ", cut-out added by the shop" if sk is None
                 else f"EMG sink ({sk['name']})" if sk.get("typed") else "EMG library sink" if sk["source"] == "library"
@@ -2796,7 +2962,8 @@ def rule_cooktops(rows, findings):
     for r in rows:
         bx, cab = r["box"], r["cabinet"]
         if bx:
-            width = inch(bx["width_front"]) if inch(bx["width_front"]) == inch(bx["width_back"]) else f"{inch(bx['width_front'])}–{inch(bx['width_back'])}"
+            lo_, hi_ = sorted((bx["width_front"], bx["width_back"]))
+            width = inch(lo_) if inch(lo_) == inch(hi_) else f"{inch(lo_)}–{inch(hi_)}"
             box = f"{width} side to side, {inch((bx['depth_a'] + bx['depth_b']) / 2)} front to back"
         else:
             box = "size not measured"
@@ -2804,6 +2971,35 @@ def rule_cooktops(rows, findings):
         findings.append(Finding("R3", "INFO", r["piece"].label, "cooktop box: the red cut-out inside it is the cooktop", [
             f"Box ({cab['color']}) {box}, with the cooktop cut-out ({size_text(*r['size'])}) inside: the cooktop's cabinet, "
             "not a sink cabinet. No sink checks."], at=(c.x, c.y)))
+
+
+def outlet_size(p, lp):
+    """An outlet cut-out's size, the smaller first, as a box is named: '2 1/2" × 4"'."""
+    return size_text(*sorted(loop_size(lp["poly"], lp["segs"], (1.0, 0.0))))
+
+
+def outlets_text(p):
+    """'3 × 2 1/2" × 4"', one entry per size."""
+    sizes = [outlet_size(p, lp) for lp in p.outlets]
+    return ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes))
+
+
+def rule_outlets(pieces, findings):
+    """R3 (the shop, 2026-12-11: "Agent must not confuse red cut outs because sometime it is just outlests. If it is really
+    small like here this is outlet cut out in the backsplash"): a red cut-out no bigger than OUTLET_MAX either way is an
+    outlet or switch box, listed: no sink, no setbacks. A piece with outlets and nothing of a top's is a splash."""
+    for p in pieces:
+        if not p.outlets:
+            continue
+        n = len(p.outlets)
+        sizes = [outlet_size(p, lp) for lp in p.outlets]
+        what = sizes[0] if len(set(sizes)) == 1 else outlets_text(p)
+        c = p.outlets[0]["poly"].centroid
+        findings.append(Finding("R3", "INFO", p.label, f"{n} outlet cut-out{'s' if n != 1 else ''}, {what}", [
+            f"Red (unpolished) cut-out{'s' if n != 1 else ''} no bigger than {inch(OUTLET_MAX)} either way: "
+            f"{'outlet or switch boxes' if n != 1 else 'an outlet or switch box'} (1 to 3 gangs), not a sink. No setbacks, no sink checks."]
+            + (["A piece with outlets is a splash: no overhang, sink or corner checks, as for a 4\" splash."] if p.kind == "splash" else []),
+            at=(c.x, c.y)))
 
 
 # ----------------------------------------------------------------------------
@@ -2891,7 +3087,7 @@ def measure_setbacks(data, pieces, survey):
     for p in pieces:
         if p.kind != "top":
             continue
-        items = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["poly"], lp["segs"], None) for lp in p.inner_loops]
+        items = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["poly"], lp["segs"], lp) for lp in p.inner_loops if lp["kind"] != "outlet"]
         near = p.poly.buffer(0.1)
         for layer in sorted(p.cutouts):
             segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
@@ -2920,13 +3116,17 @@ def measure_setbacks(data, pieces, survey):
                              (lambda sd: sd.color == "red") if not island else along_front)
             if f is None or b is None:
                 continue
-            if r is not None and r.get("box"):
+            if r is not None and r.get("box") and kind == "sink box":
                 bx = r["box"]
                 size = f"{inch((bx['width_front'] + bx['width_back']) / 2)} × {inch((bx['depth_a'] + bx['depth_b']) / 2)}"
             else:
                 size = size_text(*loop_size(poly, segs, rt))
             c = poly.centroid
             rows.append(dict(piece=p, kind=kind, name=name, size=size, front=f, back=b, island=island, at=(c.x, c.y)))
+            if kind == "drop-in":                # the email's sink row says them (the shop, 2026-12-11)
+                for s in survey:
+                    if s["piece"] is p and s.get("sink") and s["sink"].get("loop") is r:
+                        s["setback"] = rows[-1]
     return rows
 
 
@@ -3146,10 +3346,13 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
         size = f"{inch(r['size'][0])} x {inch(r['size'][1])}"
         if sk["source"] == "drop-in":
             # a small red cut-out: a drop-in sink, set in from above with its rim on the stone (2026-12-09). No lip check.
+            # A red sink cut-out of any size is a drop-in sink (2026-12-11): never ask for its model; its setbacks matter
+            why = {"sink box": "in the sink box, and the drawing has no other sink: the drop-in sink (a red sink cut-out is a drop-in "
+                               "sink)"}.get(sk["loop"].get("how"), f"under {inch(COOKTOP_MIN)} on its longer side: a drop-in sink (a bar sink)")
             r["verdict"] = f"drop-in sink, cut-out {size_text(*r['size'])}"
             findings.append(Finding("R3", "INFO", p.label, f"drop-in sink: red cut-out {size_text(*r['size'])}", [
-                box, f"Red (unpolished) cut-out {size_text(*r['size'])}, under {inch(COOKTOP_MIN)} on its longer side: a drop-in sink "
-                "(a bar sink), set in from above with its rim on the stone, not a cooktop. No lip check."], at=at))
+                box, f"Red (unpolished) cut-out {size_text(*r['size'])}, {why}, set in from above with its rim on the stone, not a "
+                "cooktop. No lip check."], at=at))
             continue
         if sk["source"] == "library":
             if sk.get("typed"):
@@ -3224,9 +3427,9 @@ def mark_tall(pieces):
     no cabinet, sink, range or radius rules. Its bottom edge as drawn (splashes are drawn upright) stands on the counter:
     no wall there, so no R2 and no R4."""
     for p in pieces:
-        if p.kind == "splash":                           # a plain strip: as on any job, not checked
+        if p.kind == "splash" and (p.thin or not p.outlets):     # a plain strip: as on any job, not checked
             continue
-        p.tall = True
+        p.kind, p.tall = "top", True
         low = p.bbox[1]
         for sd in p.sides:
             if -sd.normal[1] >= math.cos(math.radians(45)) and sd.middle[1] <= low + 1.0:
@@ -3545,13 +3748,13 @@ def polish_returns(piece, data):
                 prev, k = k, ahead(k)
             nxt = segs[k]
             corner, corner_r, oi, used = None, None, None, list(stretch)
-            if corner_arc(nxt) and nxt.color != "red":
+            if corner_arc(nxt) and nxt.color not in ("red", OPEN):
                 corner_r = nxt.r
                 corner = "black" if nxt.color == "black" else {"radius": nxt.r}
                 used.append(nxt)
-                if straightish(segs[ahead(k)]) and segs[ahead(k)].color != "red":
+                if straightish(segs[ahead(k)]) and segs[ahead(k)].color not in ("red", OPEN):
                     oi = ahead(k)
-            elif straightish(nxt) and nxt.color != "red" and turn(prev, k) >= 10:
+            elif straightish(nxt) and nxt.color not in ("red", OPEN) and turn(prev, k) >= 10:
                 corner, corner_r, oi = "square", 0.0, k
             onto = segs[oi] if oi is not None else None
             if black and (onto is None or onto.color not in POLISHED):
@@ -3882,6 +4085,8 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
             continue                 # shop rule: splashes are not templated, only drawn as plain rectangles. Their corners are not checked.
         side_of = {s.handle: sd for sd in p.sides for s in sd.segs}
         for c in loop_corners(p.segs, chain_ccw(p.segs)):
+            if OPEN in (c["before"].color, c["after"].color):
+                continue             # R0: at a gap closed for the check, nothing is judged
             c.update(piece=p, where="outline", cutout=None, stone="outside" if c["convex"] else "inside",
                      side_a=side_of.get(c["before"].handle), side_b=side_of.get(c["after"].handle))
             rows.append(c)
@@ -3893,6 +4098,8 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
             loops += [(f"library cut-out '{layer.replace('_', ' ')}'", ch, None) for ch, ok in build_loops(segs) if ok and len(ch) >= 2]
         for name, chain, lp in loops:
             for c in loop_corners(chain, chain_ccw(chain)):
+                if OPEN in (c["before"].color, c["after"].color):
+                    continue
                 # the stone is OUTSIDE a cut-out loop, so a corner that is convex for the loop is an inside corner of the stone
                 c.update(piece=p, where="cut-out", cutout=name, stone="inside" if c["convex"] else "outside", side_a=None, side_b=None,
                          kind=lp["kind"] if lp else "library", loop=lp)
@@ -4083,9 +4290,12 @@ def run(path, email_text=None, subject=None):
         survey, setbacks = [], []
         findings.append(Finding("R3", "INFO", "job", "sinks not checked: a full-height splash has no sink" if tall
                                 else f"sinks not checked: a {job['type']} job has no sink (an opening is the firebox)", []))
+        if tall:
+            rule_outlets(pieces, findings)       # the outlets in a full-height splash, listed
     else:
         survey = rule_sinks(data, pieces, findings, job, email_text)
         rule_cooktops(cooktops, findings)
+        rule_outlets(pieces, findings)
         setbacks = measure_setbacks(data, pieces, survey)
         rule_setbacks(setbacks, findings)
     if fireplace:
@@ -4113,12 +4323,52 @@ def run(path, email_text=None, subject=None):
                 talls=talls)
 
 
+def gap_line(g):
+    """R0: a gap closed for the check, in words, with its place and size."""
+    what = f"The outline of the {g['piece'].label}" if g["piece"] else "An outline"
+    return (f"{what} is open for {inch(g['length'], 32)} {g['place']}: closed with a straight line for the check (drawn "
+            "dashed), nothing judged on it. Close it in the drawing before the stone is cut.")
+
+
+def open_line(o):
+    """R0: a gap too wide to close for the check."""
+    a, b = o["ends"]
+    return (f"An outline is open for {inch(o['length'], 32)} between ({a[0]:.1f}, {a[1]:.1f}) and ({b[0]:.1f}, {b[1]:.1f}): "
+            "drawn as it is, not checked there. Close it in the drawing before the stone is cut.")
+
+
+def outline_gap_lines(data):
+    """Every gap in the outline (closed for the check or not), every loose end, every cut-out left outside a piece."""
+    return ([gap_line(g) for g in data.get("gaps", [])] + [open_line(o) for o in data.get("opens", [])]
+            + [f"An outline line ends at ({q['p'][0]:.1f}, {q['p'][1]:.1f}) with nothing joined to it." for q in data.get("loose_ends", [])]
+            + [f"Inside an outline that does not close: a {CUTOUT_LABEL[o['kind']]} {size_text(*o['size'])} (red), a cut-out of that "
+               "outline, not a piece. It is checked once the outline closes." for o in data.get("orphans", [])])
+
+
+def outline_gap_email(data, open_chains):
+    """The R0 finding's row in the email."""
+    gaps, opens = data.get("gaps", []), data.get("opens", [])
+    if len(gaps) + len(opens) == 1 and gaps and gaps[0]["piece"] is not None and gaps[0]["side"] is not None:
+        g = gaps[0]
+        a, b = end_names(g["side"])
+        end = a if dist(g["side"].p0, g["seg"].mid) <= dist(g["side"].p1, g["seg"].mid) else b
+        return mail("Drawing", f"{g['piece'].label} open **{inch(g['length'], 32)}** at the {end} of the {g['side'].name}: "
+                    "close it", label=False)
+    if len(gaps) + len(opens) == 1:
+        return mail("Drawing", f"outline open **{inch((gaps + opens)[0]['length'], 32)}**: close it", label=False)
+    if gaps or opens:
+        sizes = ", ".join(inch(x["length"], 32) for x in gaps + opens)
+        return mail("Drawing", f"outline open in {len(gaps) + len(opens)} places ({sizes}): close them", label=False)
+    return mail("Drawing", f"{len(open_chains)} outline{'s do' if len(open_chains) != 1 else ' does'} not close", label=False)
+
+
 def outline_findings(data, pieces, open_chains, returns=()):
     out = []
     if not pieces:
         out.append(Finding("R0", "CRITICAL", "drawing", "no closed piece outline: the drawing cannot be checked", [
             f"The green/red/yellow lines form {len(open_chains)} open chain{'s' if len(open_chains) != 1 else ''} and no closed shape. "
-            "Either pieces are drawn touching each other (T-joints), or the outline has gaps."], at=open_chains[0][0].p0 if open_chains else None,
+            "Either pieces are drawn touching each other (T-joints), or the outline has gaps."] + outline_gap_lines(data),
+            at=open_chains[0][0].p0 if open_chains else None,
             email=mail("Drawing", "no closed outline: the drawing cannot be checked", label=False)))
     asked = set().union(*(r["_handles"] for r in returns if r["black"])) if returns else set()
     greened = {s.handle for path in data.get("greened", []) for s in path}
@@ -4141,11 +4391,20 @@ def outline_findings(data, pieces, open_chains, returns=()):
         out.append(Finding("R0", "INFO", "drawing", "drawn black between two green edges: read as green", [
             f"{g}: black between two green edges, read as polished (a black arc there is the corner's radius)." for g in green_lines],
             at=data["greened"][0][0].p0))
-    if pieces and open_chains:
+    gaps, opens = data.get("gaps", []), data.get("opens", [])
+    if pieces and (open_chains or gaps or data.get("orphans")):
+        # the shop (2026-12-11), on a kitchen left open by 1 1/2": the gap, with its place and size, for the templater to
+        # close before the stone is cut; the outline is checked as if closed
+        n = len(gaps) + len(opens)
         left = sum(len(c) for c in open_chains)
-        out.append(Finding("R0", "WARNING", "drawing", f"{len(open_chains)} outline chain{'s' if len(open_chains) != 1 else ''} do not close", [
-            f"{left} green/red/yellow segments are not part of any closed piece."], at=open_chains[0][0].p0,
-            email=mail("Drawing", f"{len(open_chains)} outline{'s do' if len(open_chains) != 1 else ' does'} not close", label=False)))
+        title = (f"outline open in {n} place{'s' if n != 1 else ''}: close {'it' if n == 1 else 'them'} before the stone is cut" if n
+                 else f"{len(open_chains)} outline chain{'s' if len(open_chains) != 1 else ''} do not close" if open_chains
+                 else "a red cut-out outside every piece")
+        at = (gaps[0]["seg"].mid if gaps else ((opens[0]["ends"][0][0] + opens[0]["ends"][1][0]) / 2, (opens[0]["ends"][0][1] + opens[0]["ends"][1][1]) / 2)
+              if opens else open_chains[0][0].p0 if open_chains else centre(pieces[0]))
+        out.append(Finding("R0", "WARNING", "drawing", title, outline_gap_lines(data)
+                           + ([f"{left} green/red/yellow segments are not part of any closed piece."] if open_chains else []),
+                           at=at, email=outline_gap_email(data, open_chains)))
     return out
 
 
@@ -4159,7 +4418,8 @@ def report(res):
     P(f"  units: {'declared' if d['insunits'] else 'not declared in file'}; {len(ok)}/{len(res['dims'])} labels match the geometry in inches")
     unknown = sorted({s.color for s in d["segs"] if s.layer not in ANNOTATION_LAYERS and s.color.startswith('colour#')})
     P(f"  colours outside the legend: {unknown or 'none'}   | entity types not read: {d['skipped'] or 'none'}")
-    P(f"  outline chains that do not close: {len(res['open_chains'])}")
+    P(f"  outline chains that do not close: {len(res['open_chains'])}"
+      + (f"; gaps closed for the check: {', '.join(inch(g['length'], 32) for g in d.get('gaps', []))}" if d.get("gaps") else ""))
     P("")
     if res.get("notes"):
         P("NOTES ON THE DRAWING   (word for word)")
@@ -4168,8 +4428,11 @@ def report(res):
         P("")
     P("PIECES")
     for p in res["pieces"]:
-        sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color != 'red' else ''} {inch(s.length)}" for s in p.sides)
+        sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color not in ('red', OPEN) else ''} "
+                          f"{inch(s.length, 32 if s.color == OPEN else 16)}" for s in p.sides)
         P(f"  [{p.shown:6s}] {p.label:22s} {'' if p.rect else '(not a plain rectangle) '}{sides}")
+        if p.kind == "splash" and p.outlets:
+            P(f"           outlet cut-outs {len(p.outlets)}: {outlets_text(p)}")
         if p.kind == "top" and (fireplace or tall):     # R8, R9: nothing about cabinet lines
             P(f"           wall lines {len(p.wall_lines)}, marks {len(p.marks)}, centre lines {len(p.centerlines)}, "
               f"loops drawn inside {[lp['colors'] for lp in p.inner_loops] or 'none'}, holes {[(h.color, round(2 * h.r, 3)) for h in p.holes] or 'none'}")
@@ -4364,7 +4627,13 @@ def sink_ok(r):
     if sk["source"] == "library":
         return f"EMG sink ({sk['name'].lower()})"
     if sk["source"] == "drop-in":
-        return f"drop-in sink, cut-out {size_text(*r['size'])}"
+        sb = r.get("setback")
+        if sb is None:
+            return f"drop-in sink, cut-out {size_text(*r['size'])}"
+        if sb["island"]:
+            return (f"drop-in · {setback_short(sb['front'])} to the {sheet_side(sb['front']['edge'])} edge · "
+                    f"{setback_short(sb['back'])} to the {sheet_side(sb['back']['edge'])} edge")
+        return f"drop-in · {setback_short(sb['front'])} to the front · {setback_short(sb['back'])} to the wall"
     how = (fit or {}).get("how") or ""
     lip = (f"{inch(fit['lip'])} lip" + (" (from your email)" if how == "lip in the email" else "") if fit and fit.get("lip")
            else "sink outline drawn" if how == "outline" else None)
@@ -4401,6 +4670,9 @@ def checklist(res):
         row("Sink", (f"{n} · " if n > 1 else "") + text)
     row("Cooktop", once(f"cut-out {size_text(*loop_size(lp['poly'], lp['segs'], right_for(p, lp['poly'])))}"
                         for p in res["pieces"] for lp in p.inner_loops if lp["kind"] == "cooktop"))
+    if job["type"] != "fireplace":
+        sizes = [outlet_size(p, lp) for p in res["pieces"] for lp in p.outlets]
+        row("Outlets", ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes)))
     row("Range opening", once(f"{span(min(r['values']), max(r['values']))} at 3 points" for r in res.get("ranges", []) if not r["narrow"]))
     row("Wall gap", once(inch(g["fine"]) for g in res.get("gaps", []) if g.get("fine")).replace(", ", " and "))
     row("Polish", "; ".join([t["polish_short"] for t in res.get("talls", []) if t["polish_short"]]

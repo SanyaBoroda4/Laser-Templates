@@ -27,7 +27,8 @@ DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic
             synthetic.island_open_side, synthetic.no_area, synthetic.range_end, synthetic.sink_fit, synthetic.seam_top,
             synthetic.stepped_front, synthetic.cutout, synthetic.island_sink, synthetic.kitchen_splash, synthetic.range_pair,
             synthetic.wall_gap, synthetic.wedge_bar, synthetic.hearth, synthetic.surround, synthetic.dropped_line,
-            synthetic.raised_bar, synthetic.bar_on_knee_wall, synthetic.l_bar]
+            synthetic.raised_bar, synthetic.bar_on_knee_wall, synthetic.l_bar, synthetic.gappy_kitchen, synthetic.open_sink,
+            synthetic.outlet_splash, synthetic.sink_and_cooktop, synthetic.far_note, synthetic.long_line, synthetic.lines_join]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -374,11 +375,16 @@ def test_the_check_finds_a_text_on_a_line_or_on_a_text_but_not_its_own_leader():
 
 @pytest.mark.parametrize("make", CROWDED + DRAWINGS, ids=lambda f: f.__name__)
 def test_no_text_sits_on_a_line_or_on_another_text(tmp_path, monkeypatch, make):
-    """The shop (2026-12-10): "figures and text should never overlay with any lines"."""
+    """The shop (2026-12-10): "figures and text should never overlay with any lines"; and (2026-12-11) "It should never
+    be cropped": no line drawn on the sheet or on an email picture runs past its edge (a close-up shows part of a top on
+    purpose)."""
     res = tc.run(make(str(tmp_path)))
-    assert clashes(monkeypatch, lambda: markup.markup_sheet(res, str(tmp_path / "m.png"))) == [[]]
-    emails = clashes(monkeypatch, lambda: markup.email_pictures(res, str(tmp_path / "e")))
+    sheet, out = {}, []
+    assert clashes(monkeypatch, lambda: sheet.update(markup.markup_sheet(res, str(tmp_path / "m.png")))) == [[]]
+    assert sheet["cut"] == 0
+    emails = clashes(monkeypatch, lambda: out.extend(markup.email_pictures(res, str(tmp_path / "e"))))
     assert emails and all(c == [] for c in emails)
+    assert [e["cut"] for e in out if not e["closeup"]] == [0] * sum(1 for e in out if not e["closeup"])
 
 
 def test_a_crowded_sheet_still_shows_every_label(tmp_path, monkeypatch):
@@ -597,7 +603,8 @@ def test_the_key_lists_only_what_is_drawn_on_the_picture(tmp_path, monkeypatch):
     _, (top, pair) = pictures(monkeypatch, tc.run(synthetic.two_groups(str(tmp_path))), tmp_path / "g")
     assert "range opening" in panel_words(pair) and "range opening" not in panel_words(top)   # in the second only
     assert all("polish where the wall ends" not in panel_words(p) and "red ring" not in panel_words(p) for p in (top, pair))
-    _, (vanity,) = pictures(monkeypatch, tc.run(synthetic.crowded_vanity(str(tmp_path))), tmp_path / "v")
+    out, (vanity, *close) = pictures(monkeypatch, tc.run(synthetic.crowded_vanity(str(tmp_path))), tmp_path / "v")
+    assert [e["closeup"] for e in out] == [False] + ["sink close-up"] * len(close)   # its setbacks only by their arrows
     drawn = [s for s, _ in vanity["texts"]]
     assert drawn.count('1/16"') == 2 and "installation gap, along the red edge" in panel_words(vanity)   # "1/16"", not "1/16" gap"
     assert any(s.startswith("R ") for s in drawn) and 'R 1/4" = corner radius' in panel_words(vanity)
@@ -684,3 +691,44 @@ def test_a_text_keeps_a_third_of_its_size_clear_on_an_email_picture():
     b.set_position((100, top + 9))
     assert markup.text_clashes(ax, rel=1 / 3) == []
     plt.close(fig)
+
+
+# ---------------------------------------------------------------------------- never cropped; gaps; outlets (Task 22)
+def test_a_line_past_the_tops_is_drawn_whole_and_a_line_into_another_group_joins_them(tmp_path):
+    """The shop (2026-12-11): "Photo is cropped and unreadable. It should never be cropped"."""
+    res = tc.run(synthetic.long_line(str(tmp_path)))
+    x0, x1, y0, y1 = markup.extent(res)
+    assert x1 == pytest.approx(101.0) and y1 == pytest.approx(30.0)            # the sheet frames the line, not only the top
+    (e,) = markup.email_pictures(res, str(tmp_path / "a"))
+    assert e["cut"] == 0
+    res = tc.run(synthetic.lines_join(str(tmp_path)))
+    assert len(markup.groups(res, pairs=False)) == 1                            # the line runs into the second top: one picture
+    (e,) = markup.email_pictures(res, str(tmp_path / "b"))
+    assert e["pieces"] == ['60" top', '60" top'] and e["cut"] == 0
+
+
+def test_a_gap_in_the_outline_is_drawn_dashed_with_its_size(tmp_path, monkeypatch):
+    res = tc.run(synthetic.gappy_kitchen(str(tmp_path)))
+    texts = [t[0] for t in drawn(monkeypatch, res, tmp_path / "m.png")]
+    assert 'open 1 1/2"' in texts and 'open 5/32"' in texts
+    _, seen = pictures(monkeypatch, res, tmp_path / "e")
+    assert {'open 1 1/2"', 'open 5/32"'} <= {s for p in seen for s, _ in p["texts"]}
+    assert any("dashed: the outline is open there" in panel_words(p) for p in seen)
+
+
+def test_outlets_are_labelled_small_and_get_no_close_up(tmp_path, monkeypatch):
+    res = tc.run(synthetic.outlet_splash(str(tmp_path)))
+    on_sheet = [t for t in drawn(monkeypatch, res, tmp_path / "m.png") if t[0] == "outlet"]
+    assert len(on_sheet) == 3 and all(t[4] == markup.SHEET["outlet"] for t in on_sheet)
+    out, seen = pictures(monkeypatch, res, tmp_path / "e")
+    assert not [e for e in out if e["closeup"]]
+    assert [fs for p in seen for s, fs in p["texts"] if s == "outlet"] == [markup.EMAIL["outlet"]] * 3
+    assert not any("drop-in" in s for p in seen for s, _ in p["texts"])
+
+
+def test_the_templaters_far_off_words_do_not_make_an_email_picture_taller(tmp_path, monkeypatch):
+    """Task 22, on a hearth: the templater's labels far below it left half the picture empty. One that would make the
+    picture taller is left out (his note is in the report anyway)."""
+    far = markup.email_pictures(tc.run(synthetic.far_note(str(tmp_path))), str(tmp_path / "f"))
+    plain = markup.email_pictures(tc.run(synthetic.kitchen_run(str(tmp_path))), str(tmp_path / "p"))
+    assert far[0]["size"] == plain[0]["size"]

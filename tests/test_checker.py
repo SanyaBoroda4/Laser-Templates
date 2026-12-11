@@ -1069,3 +1069,108 @@ def test_in_a_fireplace_file_the_u_is_the_surround_and_the_other_piece_the_heart
     res = tc.run(synthetic.fireplace_set(str(tmp_path), label="SURROUND", name="demo - fireplace 2"))
     assert [(p.fp, p.fp_how) for p in res["pieces"]][1] == ("surround", "the drawing calls it the surround")
     assert all(fe["bevel"] == 0 for fe in res["fireplace"])
+
+
+# ---------------------------------------------------------------------------- R0: an outline that does not close (Task 22)
+def test_an_outline_open_by_2_inches_or_less_is_closed_checked_and_listed(tmp_path):
+    """The shop, 2026-12-11: a kitchen open for 1 1/2" at the left end of its front was read as one small "top", its sink
+    cut-out. Each gap is closed with a straight line for the check, nothing is judged on that line, and the gap is listed
+    with its place and size for the templater to close."""
+    res = tc.run(synthetic.gappy_kitchen(str(tmp_path)))
+    assert [p.label for p in res["pieces"]] == ['72" top', '30" top'] and not res["open_chains"]
+    assert [round(g["length"], 4) for g in res["data"]["gaps"]] == [1.5, 0.1562]
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert (f.severity, f.title) == ("WARNING", "outline open in 2 places: close them before the stone is cut")
+    assert f.lines[0].startswith('The outline of the 72" top is open for 1 1/2" at the left end of the front (green, 71 3/4"): '
+                                 "closed with a straight line for the check")
+    assert f.lines[1].startswith('The outline of the 30" top is open for 5/32" at the right end of the back (red, 30")')
+    assert f.email["note"] == 'outline open in 2 places (1 1/2", 5/32"): close them'
+    assert f.at == pytest.approx((0.0, 0.75))                                   # the bigger gap first
+    # nothing judged on the closing line: no corner, wall, wall gap or overhang there
+    assert not [c for c in res["corners"] if tc.OPEN in c["colors"]]
+    assert not [r for k in ("walls", "gaps", "rows") for r in res[k] if r["side"].color == tc.OPEN]
+    assert not [x for x in res["findings"] if x.severity in ("CRITICAL", "WARNING") and x.rule != "R0"], titles(res["findings"])
+    assert all(c["verdict"] != "flag" for c in res["corners"])
+    assert 'gaps closed for the check: 1 1/2", 5/32"' in tc.report(res)
+    assert 'left end open 1 1/2"' in tc.report(res) and 'right end open 5/32"' in tc.report(res)
+
+
+def test_one_gap_says_where_it_is_in_the_email(tmp_path):
+    res = tc.run(synthetic.open_outline(str(tmp_path), gap=1.0, name="demo - vanity gap"))
+    assert [p.label for p in res["pieces"]] == ['48" top'] and res["data"]["gaps"][0]["length"] == pytest.approx(1.0)
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert f.title == "outline open in 1 place: close it before the stone is cut"
+    assert f.email["note"].startswith('48" top open **1"** at the ') and f.email["note"].endswith(": close it")
+
+
+def test_an_outline_open_by_more_than_2_inches_is_listed_with_its_place_and_size(tmp_path):
+    res = tc.run(synthetic.open_outline(str(tmp_path)))                         # open for 3"
+    assert res["pieces"] == [] and [round(o["length"], 3) for o in res["data"]["opens"]] == [3.0]
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert f.severity == "CRITICAL" and 'An outline is open for 3" between (' in f.lines[1] and "(24.0, 22.0)" in f.lines[1]
+
+
+def test_a_red_cut_out_in_the_sink_box_of_an_open_outline_is_the_drop_in_sink_never_a_top(tmp_path):
+    """The shop, 2026-12-11: "If the sink cut out is red then it is a drop sink. No need to have a sink spec but what is
+    very important to measure setback from the front and back"."""
+    res = tc.run(synthetic.open_sink(str(tmp_path)))
+    (p,) = res["pieces"]
+    assert p.label == '72" top' and [(lp["kind"], lp["how"]) for lp in p.inner_loops] == [("drop-in", "sink box")]
+    (sb,) = res["setbacks"]
+    assert (sb["kind"], tc.setback_short(sb["front"]), tc.setback_short(sb["back"])) == ("drop-in", '3"', '2"')
+    assert {"row": "Sink", "value": 'drop-in · 3" to the front · 2" to the wall'} in tc.checklist(res)
+    (r3,) = [f for f in res["findings"] if f.title.startswith("drop-in sink")]
+    assert "in the sink box, and the drawing has no other sink: the drop-in sink" in r3.lines[1]
+    assert not [f for f in res["findings"] if f.rule in ("R4", "R6") and f.severity != "INFO" and "cut-out" in " ".join(f.lines)]
+    res = tc.run(synthetic.open_sink(str(tmp_path), gap=4.0, name="demo - kitchen open sink 2"))    # too wide to close
+    assert res["pieces"] == [] and [o["kind"] for o in res["data"]["orphans"]] == ["drop-in"]
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert 'a drop-in sink cut-out 31 1/2" × 20 1/2" (red), a cut-out of that outline, not a piece' in " ".join(f.lines)
+
+
+# ---------------------------------------------------------------------------- R3: drop-in sinks and outlets (Task 22)
+@pytest.mark.parametrize("cut,box,how", [((15.0, 20.0), 30.0, "size"), ((31.5, 20.0), 34.0, "sink box")])
+def test_a_red_cut_out_in_a_sink_box_is_a_drop_in_sink_with_its_setbacks_in_the_email(tmp_path, cut, box, how):
+    res = tc.run(synthetic.cutout(str(tmp_path), "dropin", dropin=cut, box=box))
+    (lp,) = res["pieces"][0].inner_loops
+    assert (lp["kind"], lp["how"]) == ("drop-in", how) and res["cooktops"] == []
+    assert {"row": "Sink", "value": 'drop-in · 4" to the front · 1 1/2" to the wall'} in tc.checklist(res)
+
+
+def test_a_red_cut_out_in_a_blue_box_is_still_the_cooktop_when_the_sink_is_elsewhere(tmp_path):
+    """As on a stored kitchen (its cooktop in a blue box, its sink green in another), and a cooktop in a black box."""
+    res = tc.run(synthetic.sink_and_cooktop(str(tmp_path)))
+    assert sorted(lp["kind"] for lp in res["pieces"][0].inner_loops) == ["cooktop", "sink"] and len(res["cooktops"]) == 1
+    res = tc.run(synthetic.cutout(str(tmp_path), "cooktop"))
+    assert [lp["kind"] for lp in res["pieces"][0].inner_loops] == ["cooktop"]
+
+
+def test_an_outlet_sized_red_cut_out_is_an_outlet_even_in_a_sink_box(tmp_path):
+    res = tc.run(synthetic.cutout(str(tmp_path), "dropin", dropin=(4.0, 4.0)))
+    (p,) = res["pieces"]
+    assert p.kind == "top" and [lp["kind"] for lp in p.inner_loops] == ["outlet"]
+    assert not [s for s in res["setbacks"] if s["kind"] == "outlet"] and not [r for r in res["survey"] if r["sink"]]
+
+
+def test_a_strip_with_outlets_is_a_splash_with_outlets_not_a_top_with_sinks(tmp_path):
+    """The shop, 2026-12-11: "Agent must not confuse red cut outs because sometime it is just outlests. If it is really small
+    like here this is outlet cut out in the backsplash"."""
+    res = tc.run(synthetic.outlet_splash(str(tmp_path)))
+    top, sp = res["pieces"]
+    assert (sp.kind, sp.label, [lp["kind"] for lp in sp.outlets]) == ("splash", '72" x 8" splash', ["outlet"] * 3)
+    for k in ("survey", "setbacks", "rows", "corners", "walls", "gaps"):
+        assert not [r for r in res[k] if r["piece"] is sp], k
+    (f,) = [f for f in res["findings"] if f.piece == sp.label and f.rule == "R3"]
+    assert (f.severity, f.title) == ("INFO", '3 outlet cut-outs, 2 1/2" × 4"')
+    assert not [f for f in res["findings"] if f.piece == sp.label and f.rule in ("R1", "R2", "R4", "R6")]
+    ck = {c["row"]: c["value"] for c in tc.checklist(res)}
+    assert ck["Outlets"] == '3 × 2 1/2" × 4"' and ck["Splashes"] == '1 × 8"' and "Sink" not in ck
+    assert 'outlet cut-outs 3: 3 × 2 1/2" × 4"' in tc.report(res)
+
+
+def test_a_box_width_range_runs_low_to_high():
+    """Task 22: a close-up read "32 3/16"–32 1/16" wide"."""
+    r = dict(box=dict(width_front=32.1875, width_back=32.0625, depth_a=21.0, depth_b=21.0), cabinet={}, sink=None,
+             piece=type("P", (), {"label": "x"})(), typed=None, fit=None)
+    (c,) = tc.sink_cabinets([r])
+    assert c["short"].startswith('32 1/16"–32 3/16" wide')

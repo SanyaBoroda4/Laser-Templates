@@ -18,7 +18,8 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - every sink cabinet: width and depth, with arrows; where the sink's outer size is known, the free space from the
     sink to each side panel, and in red any part of the sink past a panel line (R3f)
   - every cut-out and empty sink box: two small arrows, to the front edge and to the wall, with the setback (R3s);
-    a red cut-out is labelled as the cooktop or, under 21", the drop-in sink cut-out, and a seam drawn across a top as a seam
+    a red cut-out is labelled as the cooktop, the drop-in sink cut-out or, small, an outlet, and a seam drawn across a
+    top as a seam
   - an overhang over 8" as a large dimension from the cabinet line to the edge (R1b); the range opening as three
     arrows across it, with the standard range width it is for (R7); the installation gap written along each red edge with a wall line (R4); every splash's
     height written across it
@@ -32,6 +33,8 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
     arrow, ring and band goes down first; then every text goes where its box, with MARGIN_PT round it, covers no line
     and no other text: near what it labels (either side of its own line, then along it), else further out with a thin
     leader. The templater's dimension labels go last, each only where it is free. text_clashes() checks a drawn sheet.
+  - the whole drawing, never cropped (Task 22): the sheet frames every line drawn, every outline closed or not; a gap
+    in an outline closed for the check (R0) dashed, with its size ("open 1 1/2"")
   - a title line, and on the right the findings list and a key
 
 Detail sheet, one per email (detail.png), made only when there is something to see up close: a corner with no radius
@@ -50,10 +53,13 @@ turn first (its geometry, its wall to the top; texts upright, the same labels an
 Since 2026-12-11 (Task 21): what the sheet draws inside the sinks and cut-outs is drawn there too, at 16 pt, else a
 close-up of each sink follows its group's picture; every text keeps a third of its size clear of every line and every
 other text; a crowded picture is drawn again smaller, and a group of tops still crowded is split, one picture per top.
+Since Task 22: never cropped (a group's frame takes every line it draws whole, and a line running into another group's
+tops joins the two groups); a setback or the sink cabinet's size only by its arrows, else in the close-up; the
+templater's own labels only where they make the picture no taller.
 
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}, and with
 --email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "turned", "group", "closeup", "inner",
-"crowd", "error"}].
+"crowd", "cut", "error"}] (cut: lines past the picture's edge, 0; null on a close-up).
 A drawing that fails is reported in its entry; the others are still drawn.
 """
 from __future__ import annotations
@@ -99,6 +105,7 @@ GAP = "#555555"                      # installation gap (R4), written along the 
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
 LOOSE = "#8c8c8c"                    # black outlines that are not pieces (R0), drawn light grey
+OPEN_C = "#d6006e"                   # a gap in the outline (R0, Task 22): dashed where closed for the check, with its size
 NOTE = "#444444"                     # radius notes at rounded corners (R6)
 # an overhang off its standard (R1). The shop (2026-12-10): "It can be just highligted in yellow. Normal ovehang greenish"
 OFF_LINE, OFF_TEXT, OFF_BOX = "#e09a00", "#7a4b00", "#fff1b8"        # the arrow amber, the number dark amber on light yellow
@@ -143,6 +150,7 @@ EMAIL_KEY = (("overhang", OH, "overhang past the cabinet line"), ("off", OFF_LIN
              ("sinkcab", SINK, "sink cabinet: width × depth"), ("free", SINK, "free space from the sink to each panel"),
              ("reveal", SINK, "sink: the reveal and lip used"), ("setback", SET, "setback: cut-out to the front edge and to the wall"),
              ("tall", LOOSE, "tall splash to come: approximate, templated later"), ("loose", LOOSE, "grey outline: not a piece"),
+             ("open", OPEN_C, "dashed: the outline is open there (closed for the check)"),
              ("dims", DIM, "light grey: the templater's own labels"))
 TURN_POINTS = ("at", "point", "p")   # what the check stores as a point (a key or a field), a direction, or two points
 TURN_VECTORS = ("normal", "dir", "rt", "n_in")
@@ -156,10 +164,10 @@ TURN_PAIRS, TURN_PAIR_LISTS = ("arrow",), ("arrows",)
 # rel: on an email picture every text keeps a third of its size clear of every line and every other text (Task 21).
 SHEET = dict(k=1.0, phone=False, piece=15, oh=14, end=12, step=11, nocab=13, big=17, island=18, setback=11, gap=11,
              range=14, range_text=13, splash=12, flat=13, sinkcab=14, fit=13, used=12, cutout=13, seam=12, radius=9,
-             inner_radius=9, loose=12, ret=14, F=16, dim=9, inside=True, rel=None)
+             inner_radius=9, loose=12, ret=14, F=16, dim=9, outlet=10, open=12, inside=True, rel=None)
 EMAIL = dict(k=1.6, phone=True, short=True, piece=22, oh=22, end=22, step=22, nocab=22, big=22, island=22, setback=16,
              gap=22, range=22, range_text=22, splash=22, flat=22, sinkcab=16, fit=16, used=16, cutout=22, seam=22,
-             radius=22, inner_radius=16, loose=22, ret=22, F=22, dim=16, inside=True, rel=1 / 3)
+             radius=22, inner_radius=16, loose=22, ret=22, F=22, dim=16, outlet=16, open=22, inside=True, rel=1 / 3)
 
 
 # ----------------------------------------------------------------------------
@@ -275,19 +283,52 @@ def turn(v, deg):
     return (v[0] * math.cos(a) - v[1] * math.sin(a), v[0] * math.sin(a) + v[1] * math.cos(a))
 
 
+def seg_bounds(segs):
+    """The x and y of every point of these lines, arcs and circles whole: ([x], [y])."""
+    xs, ys = [], []
+    for s in segs:
+        if s.kind == "CIRCLE":
+            xs += [s.center[0] - s.r, s.center[0] + s.r]
+            ys += [s.center[1] - s.r, s.center[1] + s.r]
+        else:
+            pts = s.points(0.25) if s.kind == "ARC" else [s.p0, s.p1]
+            xs += [q[0] for q in pts]
+            ys += [q[1] for q in pts]
+    return xs, ys
+
+
 def extent(res):
+    """What the sheet frames: every piece, every outline that is not a piece and every line drawn, whole (Task 22, the
+    shop, 2026-12-11: "Photo is cropped and unreadable. It should never be cropped")."""
     xs, ys = [], []
     for b in [p.bbox for p in res["pieces"]] + [o["poly"].bounds for o in res["data"].get("loose", [])]:
         xs += [b[0], b[2]]
         ys += [b[1], b[3]]
-    if not xs:                                       # nothing closed: frame whatever is drawn
-        for s in res["data"]["segs"]:
-            if s.layer not in tc.ANNOTATION_LAYERS:
-                xs += [s.p0[0], s.p1[0]]
-                ys += [s.p0[1], s.p1[1]]
+    sx, sy = seg_bounds([s for s in res["data"]["segs"] if s.layer not in tc.ANNOTATION_LAYERS])
+    xs, ys = xs + sx, ys + sy
     if not xs:
         return 0.0, 1.0, 0.0, 1.0
     return min(xs), max(xs), min(ys), max(ys)
+
+
+def group_extent(res, g):
+    """A group's frame: its tops and outlines, and every line it draws, whole (Task 22: never cropped)."""
+    b = g["shape"].bounds
+    sx, sy = seg_bounds([s for s in res["data"]["segs"] if id(s) in g["segs"]])
+    xs, ys = [b[0], b[2]] + sx, [b[1], b[3]] + sy
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def cut_count(ax, tol=1e-6):
+    """How many lines drawn on the axes run past its edges (Task 22: a picture never cuts through anything drawn)."""
+    x0, x1 = ax.get_xlim()
+    y0, y1 = ax.get_ylim()
+    n = 0
+    for ln in ax.lines:
+        xy = np.asarray(ln.get_xydata(), float)
+        if len(xy) and (xy[:, 0].min() < x0 - tol or xy[:, 0].max() > x1 + tol or xy[:, 1].min() < y0 - tol or xy[:, 1].max() > y1 + tol):
+            n += 1
+    return n
 
 
 class Layout:
@@ -518,9 +559,10 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None, on
     return out
 
 
-def draw_dims(ax, lay, res, fs, window=None, keep=None):
+def draw_dims(ax, lay, res, fs, window=None, keep=None, ys=None):
     """The templater's own dimension labels, light grey, drawn last, each only where it covers no line and no other text;
-    otherwise it is left out (the checker's own measurements are on the drawing already). Returns how many."""
+    otherwise it is left out (the checker's own measurements are on the drawing already). ys: (lo, hi), an email picture
+    leaves out a label that would make it taller (Task 22: the templater's labels stay near the drawing). Returns how many."""
     n = 0
     for t in res["data"].get("texts", []):
         x, y = t["p"]
@@ -530,6 +572,10 @@ def draw_dims(ax, lay, res, fs, window=None, keep=None):
             continue
         rot = t.get("rot", 0) or 0
         w, h = lay.measure(t["text"], fs, "normal")
+        if ys is not None:
+            b = lay.rect(x, y, w, h, rot).bounds
+            if b[1] < ys[0] or b[3] > ys[1]:
+                continue
         if not lay.free(x, y, w, h, rot, gap=lay.gap_for(fs)):
             continue
         lay.add(x, y, w, h, rot, gap=lay.gap_for(fs))
@@ -1043,7 +1089,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         cn, cu, fs = tc.dot((c.x, c.y), n), (u0 + u1) / 2, sty["sinkcab"]
         spots = [beside(lay, P(u1, cn), u, txt, fs, 10), beside(lay, P(u0, cn), neg(u), txt, fs, 10),
                  beside(lay, P(cu, n0), neg(n), txt, fs, 10), beside(lay, P(cu, n1), n, txt, fs, 10)]
-        within(56, "sinkcab", txt, label, ax, lay, *spots[0], txt, SINK, fs, ec=SINK, z=9, anchor=P(u1, cn), near=spots[1:])
+        within(56, "sinkcab", txt, label, ax, lay, *spots[0], txt, SINK, fs, ec=SINK, z=9, anchor=P(u1, cn), near=spots[1:],
+               reach=lay.reach)
     for r in res["survey"] if inside else []:
         if not keep(r["piece"]) or not here(survey_at(r)):
             continue
@@ -1072,15 +1119,17 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
                 spots += [beside(lay, at, side_, txt, fs, 5), beside(lay, at, neg(side_), txt, fs, 5)]
             spots += [beside(lay, q, d, txt, fs, 5), beside(lay, h, neg(d), txt, fs, 5)]
             within(30, "setback", txt, label, ax, lay, *spots[0], txt, SET, fs, anchor=((q[0] + h[0]) / 2, (q[1] + h[1]) / 2),
-                   near=spots[1:])
+                   near=spots[1:], reach=lay.reach)        # an email picture: by its arrow, else in the close-up (Task 22)
     for p in res["pieces"]:
         if not keep(p):
             continue
         for lp in p.inner_loops:
             if lp["kind"] in tc.RED_CUTOUTS and here(lp["poly"].centroid.coords[0]):
                 c = lp["poly"].centroid
-                txt = "cooktop" if lp["kind"] == "cooktop" else "drop-in sink cut-out"
-                later(60, label, ax, lay, c.x, c.y, txt, EDGE["red"], sty["cutout"], box=False, target=lp["poly"])
+                txt = {"cooktop": "cooktop", "outlet": "outlet"}.get(lp["kind"], "drop-in sink cut-out")
+                fs = sty["outlet"] if lp["kind"] == "outlet" else sty["cutout"]     # an outlet: small (Task 22)
+                later(60, label, ax, lay, c.x, c.y, txt, EDGE["red"], fs, box=False, target=lp["poly"],
+                      optional=phone)            # an email picture: left out where it finds no room (the checklist says it)
     for sm in res.get("seams", []):
         if not outer(sm["piece"]):
             continue
@@ -1240,6 +1289,26 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         for s in path:
             x, y = seg_xy(s)
             ax.plot(x, y, color=BLK, lw=10 * k, alpha=0.35, zorder=4, solid_capstyle="round")
+    for g in data.get("gaps", []):                  # a gap closed for the check (R0, Task 22): dashed, with its size
+        if g["piece"] is None or not outer(g["piece"]):
+            continue
+        s = g["seg"]
+        ax.plot([s.p0[0], s.p1[0]], [s.p0[1], s.p1[1]], color=OPEN_C, lw=2.4 * k, ls=(0, (2, 1.5)), zorder=4)
+        kinds.add("open")
+        txt = f"open {tc.inch(g['length'], 32)}"
+        c = g["piece"].poly.centroid
+        v = tc.unit((s.mid[0] - c.x, s.mid[1] - c.y))      # away from the piece
+        later(13, label, ax, lay, *beside(lay, s.mid, v, txt, sty["open"], 14), txt, OPEN_C, sty["open"], ec=OPEN_C, anchor=s.mid,
+              always_lead=True)
+    for o in data.get("opens", []):                 # a gap too wide to close: its size, between its two ends
+        a, b = o["ends"]
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        if sty.get("closeup") or not any(seg_ok(s) for s in data["segs"] if s.layer == tc.OUTLINE_LAYER and min(
+                math.dist(s.p0, a), math.dist(s.p1, a)) <= tc.JOIN_TOL):
+            continue
+        kinds.add("open")
+        txt = f"open {tc.inch(o['length'], 32)}"
+        later(13, label, ax, lay, mid[0], mid[1], txt, OPEN_C, sty["open"], ec=OPEN_C, anchor=mid)
     for r in res["returns"]:
         p = r.get("_piece")
         if (p is not None and not outer(p)) or sty.get("closeup"):
@@ -1349,7 +1418,9 @@ def markup_sheet(res, out_png):
 
     findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"], flats=not others or bool(hearths))
     fig.savefig(out_png, **SAVE)
+    cut = cut_count(ax)
     plt.close(fig)
+    return dict(cut=cut)
 
 
 def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False, flats=True):
@@ -1379,7 +1450,7 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
     y = 1.0
     side.text(0, y, "Findings", fontsize=18, weight="bold", va="top", color=TEXT)
     y -= 0.045
-    room = 0.33                                                # keep the key
+    room = max(0.33, 0.042 + 0.032 * (len(key) - 1))           # keep the key, all of it on the sheet (Task 22)
     for k, ((i, f), body) in enumerate(zip(marked, rows)):
         h = (body.count("\n") + 1) * line + 0.5 * fs / (0.86 * H_IN * 72)
         if y - h < room:
@@ -1475,6 +1546,28 @@ def groups(res, pairs=True):
             gs[own[id(s)] if id(s) in own else home(Point(s.mid))]["segs"].add(id(s))
     for t in data.get("texts", []):
         gs[home(Point(t["p"]))]["texts"].add(id(t))
+    # never cropped (Task 22): a group's frame takes every line it draws whole; a line that runs into another group's
+    # tops brings the two groups together, so that it is not drawn half over an empty space
+    segs = {id(s): s for s in data["segs"]}
+
+    def runs_into(g, h):                             # a line of g's that crosses into one of h's pieces
+        inner = unary_union([q.poly for q in h["pieces"]]).buffer(-0.05)
+        return not inner.is_empty and any(LineString(segs[k].points(0.25)).intersects(inner) for k in g["segs"]
+                                          if segs[k].kind != "CIRCLE")
+    while len(gs) > 1:
+        hit = next(((i, j) for i, g in enumerate(gs) for j, h in enumerate(gs) if i != j and h["pieces"] and runs_into(g, h)), None)
+        if hit is None:
+            break
+        a, b = gs[hit[0]], gs[hit[1]]
+        a["pieces"] += b["pieces"]
+        a["loose"] += b["loose"]
+        a["segs"] |= b["segs"]
+        a["texts"] |= b["texts"]
+        a["shape"] = unary_union([q.poly for q in a["pieces"]] + [o["poly"] for o in a["loose"]])
+        del gs[hit[1]]
+    for g in gs:
+        g["extent"] = group_extent(res, g)
+    gs.sort(key=lambda g: (-round(g["extent"][3], 1), g["extent"][0]))
     return gs
 
 
@@ -1560,8 +1653,7 @@ def turned(res, g, marked, deg):
     g2 = dict(pieces=[memo[id(p)] for p in g["pieces"]], loose=[memo[id(o)] for o in g["loose"]],
               segs={id(memo[i]) for i in g["segs"] if i in memo}, texts={id(memo[i]) for i in g["texts"] if i in memo})
     g2["shape"] = unary_union([q.poly for q in g2["pieces"]] + [o["poly"] for o in g2["loose"]])
-    b = g2["shape"].bounds
-    g2["extent"] = (b[0], b[2], b[1], b[3])
+    g2["extent"] = group_extent(r2, g2)
     return r2, g2, [(i, memo[id(f)]) for i, f in marked]
 
 
@@ -1628,9 +1720,10 @@ def _group_pictures(res, g, mine, rows, out_dir, stem):
             same = sum(1 for kd, _ in wins if kd == kind)
             closes.append(dict(png=cpng, pieces=tops, findings=[i for i, _ in inwin], size=close["size"], turned=deg,
                                closeup=f"{kind} close-up" + (f" {sum(1 for kd, _ in wins[:c] if kd == kind)}/{same}"
-                                                             if same > 1 else ""), inner=close["inner"], crowd=close["crowd"]))
+                                                             if same > 1 else ""), inner=close["inner"], crowd=close["crowd"],
+                               cut=None))          # a close-up shows part of a top on purpose
     return [dict(png=png, pieces=tops, findings=[i for i, _ in mine], size=pic["size"], turned=deg, closeup=False,
-                 inner=pic["inner"], crowd=pic["crowd"])] + closes
+                 inner=pic["inner"], crowd=pic["crowd"], cut=pic["cut"])] + closes
 
 
 CLOSEUP = dict(closeup=True, setback=22, sinkcab=22, fit=22, used=22, inner_radius=22)     # a close-up of the sinks
@@ -1644,7 +1737,7 @@ def sink_windows(res, g):
     ids = {id(p) for p in g["pieces"]}
     backs = [(Point(r["at"]), [LineString(v["arrow"]) for v in (r["front"], r["back"])])
              for r in res.get("setbacks", []) if id(r["piece"]) in ids]
-    loops = [lp for p in g["pieces"] for lp in p.inner_loops]
+    loops = [lp for p in g["pieces"] for lp in p.inner_loops if lp["kind"] != "outlet"]
     items, used = [], set()
     for c in tc.sink_cabinets(res["survey"]):
         if id(c["_row"]["piece"]) not in ids:
@@ -1848,8 +1941,9 @@ def email_picture(res, g, marked, png, sty=EMAIL, notes=None):
     draw_panel(fig, blocks)
     fig.savefig(png, dpi=EMAIL_DPI, metadata={"Software": None}, facecolor="white")
     size = fig.canvas.get_width_height()
+    cut = cut_count(ax)
     plt.close(fig)
-    return dict(size=size, inner=drawn["inner"], missed=drawn["missed"], kinds=drawn["kinds"], crowd=best["crowd"])
+    return dict(size=size, inner=drawn["inner"], missed=drawn["missed"], kinds=drawn["kinds"], crowd=best["crowd"], cut=cut)
 
 
 EMAIL_SHRINK = (1.0, 0.85, 0.72)    # an email picture drawn again this much smaller while crowded (Task 21: "Never crowd it")
@@ -1881,8 +1975,6 @@ def _email_drawing(res, g, marked, sty, scale, W, Wd, top):
     n0 = len(ax.lines)
     drawn = draw_marks(ax, lay, res, sty, marked=marked, keep=lambda p: id(p) in ids, seg_ok=lambda s: id(s) in g["segs"],
                        loose_ok=lambda o: id(o) in loose, pieces=g["pieces"])
-    if sty.get("inside") and not sty.get("closeup") and draw_dims(ax, lay, res, sty["dim"], keep=lambda t: id(t) in g["texts"]):
-        drawn["kinds"].add("dims")                   # the templater's own labels, light grey, only where they fit
     lo, hi = y0, y1                                  # cut the height to what is drawn: the group, its texts and marks
     for b in lay.boxes:
         lo, hi = min(lo, b.bounds[1]), max(hi, b.bounds[3])
@@ -1890,6 +1982,9 @@ def _email_drawing(res, g, marked, sty, scale, W, Wd, top):
         yb = _ybounds(ax, art)
         if yb:
             lo, hi = min(lo, yb[0]), max(hi, yb[1])
+    if sty.get("inside") and not sty.get("closeup") and draw_dims(ax, lay, res, sty["dim"], keep=lambda t: id(t) in g["texts"],
+                                                                  ys=(lo, hi)):
+        drawn["kinds"].add("dims")                   # the templater's own labels, light grey, only where they fit
     lo, hi = max(lo - edge, cy - hh), min(hi + edge, cy + hh)
     crowd = dict(lay.crowd)
     score = 100 * len(drawn["missed"]) + 10 * crowd["forced"] + crowd["far"] + crowd["crossed"]
