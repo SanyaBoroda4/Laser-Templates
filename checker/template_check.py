@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.22, beta).
+Laser-Templates: countertop template checker (v0.23, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -84,7 +84,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.22"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.23"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -1556,8 +1556,9 @@ def rule_overhang(pieces, rows, job):
             r["verdict"] = "no cabinet line"
         fx = dict(piece=p, sides=[r["side"] for r in missing], add=add, dims=[], splashes=[])
         if add is not None:
-            # each edge by its own standard: on a vanity an exposed side by the least of its 3/4" to 1" (2026-12-10)
-            side_add = lo_side if job["type"] == "vanity" else add
+            # each edge by its own standard: an exposed side by the least of its 3/4" to 1", on a vanity and on a kitchen
+            # (the shop, 2026-12-10: "sides for kitchen is normal withing 3/4 to 1" for kitchen as well")
+            side_add = lo_side if job["type"] in ("vanity", "kitchen") else add
             fx["adds"] = {id(r["side"]): side_add if r["role"] == "side" else add for r in missing}
             for d in p.dims:
                 if d.measured is None:

@@ -60,12 +60,13 @@ def test_kitchen_sides_under_three_quarters_are_a_note_and_fronts_as_before(tmp_
 
 
 def test_a_missing_cabinet_line_on_a_vanity_is_corrected_by_its_own_standard(tmp_path):
-    """The front 1 1/2", an exposed side 3/4" (the least of 3/4" to 1"); a kitchen as before, 1 1/2" each."""
+    """The front 1 1/2", an exposed side 3/4" (the least of 3/4" to 1"); a kitchen the same (the shop, 2026-12-10: "sides for
+    kitchen is normal withing 3/4 to 1" for kitchen as well"). A job of no known type: the one size, as before."""
     (crit,) = findings(synthetic.vanity(str(tmp_path), cabinet_lines=False), "R1", "CRITICAL")
     assert crit.lines[-1].endswith('(vanity overhang added: 1 1/2" at a front and 3/4" at an exposed side)')
     kitchen = synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - kitchen")
     (crit,) = findings(kitchen, "R1", "CRITICAL")
-    assert crit.lines[-1].endswith('(1 1/2" kitchen overhang added per missing edge)')
+    assert crit.lines[-1].endswith('(kitchen overhang added: 1 1/2" at a front and 3/4" at an exposed side)')
 
 
 def test_a_bar_has_no_set_overhang(tmp_path):

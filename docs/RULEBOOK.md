@@ -112,7 +112,7 @@ A file whose area name has a bar word (bar, drybar, dry bar, wet bar, bar top) i
    - Vanity front shorter: a warning, "standard 1 1/2"" (not critical: 1" is wanted on a vanity at times). Longer: a note, "customers sometimes ask for more".
    - Exposed side, kitchen or vanity: over 1" a warning, under 3/4" a note.
    - Bar: every overhang is reported (information), none is judged. A green edge with no cabinet line is "no cabinet line (a bar has no set rule)", with no corrected sizes. R1b and R1r still apply.
-   - The tolerance is 1/16", as before. An edge with no cabinet line on a vanity is corrected by 1 1/2" at a front and 3/4" at an exposed side; on a kitchen by 1 1/2" each, as before.
+   - The tolerance is 1/16", as before. An edge with no cabinet line is corrected by 1 1/2" at a front and 3/4" at an exposed side (the least of its 3/4" to 1"), on a vanity and on a kitchen: the shop, 2026-12-10, "sides for kitchen is normal withing 3/4 to 1" for kitchen as well". Up to checker 0.22 a kitchen side was corrected by 1 1/2"; no stored template had one, so no report changed.
 
 **On the drawing** (the shop: "It can be just highligted in yellow. Normal ovehang greenish"): an overhang at its standard is green; any other gets a yellow mark, the number in dark amber on a light-yellow box and its arrow in amber. Bar, raised-bar and island overhangs are not judged, so they stay green, and a bar's edge with no cabinet line gets no red "no cabinet line".
 
