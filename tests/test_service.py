@@ -477,8 +477,11 @@ def test_a_fireplace_post_has_the_flat_edge_and_bevel_and_no_splash_line(client,
     assert f["counts"]["CRITICAL"] == f["counts"]["WARNING"] == f["counts"]["CHECK"] == 0, f["findings"]
     assert f["fireplace_edges"][0]["flat"] == 3.0 and f["fireplace_edges"][0]["bevel"] == 84.0
     lines = body["telegram_html"].splitlines()
-    assert ('<b>Flat edge and bevel:</b> Fireplace piece 60": flat 1 1/2" at the back of each end; '
+    assert ('<b>Flat edge and bevel:</b> Hearth 60": flat 1 1/2" at the back of each end; '
             'bevel 84" (left end 12", front 60", right end 12")') in lines
+    surround = post(client, upload(synthetic.surround(str(tmp_path))), subject="Demo - surround").json()
+    assert ('<b>Polish:</b> Surround 50": polish 224" (130" outside, 94" round the opening)'
+            in surround["telegram_html"].splitlines())
     assert not [ln for ln in lines if ln.startswith("<b>Splashes:</b>")]
     assert "cabinet line" not in body["telegram_html"] and "cabinet line" not in body["report_txt"]
     kitchen = post(client, upload(synthetic.kitchen_run(str(tmp_path))), subject="Demo - fireplace",

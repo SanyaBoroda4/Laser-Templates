@@ -217,7 +217,8 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
     for e in result.get("email", []):
         if e.get("png") and e.get("dxf") in index:
             phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"],
-                                                                turned=e.get("turned", 0)))
+                                                                turned=e.get("turned", 0), group=e.get("group"),
+                                                                closeup=e.get("closeup", False)))
         elif e.get("error"):
             log.warning("email picture not drawn: %s", e["error"][:120])
     out = []
@@ -371,8 +372,9 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
                           + (f" (AI lowered {lowered})" if lowered else "")))
         for n in f.get("notes") or []:                      # word for word, whatever the numbers say
             body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
-        for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece
-            body.append(_Keep(f"<b>Flat edge and bevel:</b> {_e(_short(fe['short'], 300))}"))
+        for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; the bevel on a hearth only
+            what = "Flat edge and bevel" if fe.get("kind", "hearth") == "hearth" else "Polish"
+            body.append(_Keep(f"<b>{what}:</b> {_e(_short(fe['short'], 300))}"))
         for t in f.get("tall_splashes") or []:              # R9: one line per full-height splash
             body.append(_Keep(f"<b>Full-height splash:</b> {_e(_short(t['short'], 300))}"))
         for b in f.get("raised_bars") or []:                # R1r: one line per raised bar (a shape-only one is a CHECK)

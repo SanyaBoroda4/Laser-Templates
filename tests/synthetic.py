@@ -13,6 +13,7 @@ G = dict(layer="External", color=3)    # green: polished
 R = dict(layer="External", color=1)    # red: unfinished, against a wall
 Y = dict(layer="External", color=2)    # yellow: flat polish
 K = dict(layer="External", color=7)    # black: cabinet line
+B = dict(layer="External", color=5)    # blue: a sink cabinet box
 
 
 def _doc():
@@ -547,18 +548,22 @@ def _dim(m, text, a, b, at, edge, vertical=False):
         m.add_text(text, dxfattribs=dict(layer="Dimensions", height=1.0, insert=((a + b) / 2, at)))
 
 
-def dropped_line(folder, lines=((1.5, 0.0, 72.0), (0.4375, 49.0, 72.0)), name="demo - kitchen dishwasher"):
-    """A 72" x 25 1/2" kitchen run between two walls (red at the back and at both ends) with a green front, and black
+def dropped_line(folder, lines=((1.5, 0.0, 72.0), (0.4375, 49.0, 72.0)), sink=None, length=72.0,
+                 name="demo - kitchen dishwasher"):
+    """A `length` (72") x 25 1/2" kitchen run between two walls (red at the back and at both ends) with a green front, and black
     lines along the front, each (distance from the front, from x, to x). By default the cabinet line along the whole
-    front at 1 1/2", and a 23" line at 7/16" at the right end, where a dishwasher stands further forward."""
+    front at 1 1/2", and a 23" line at 7/16" at the right end, where the cabinet line drops. sink: (from x, to x) of a
+    sink cabinet box (blue) behind the cabinet line; a line beside it, dishwasher long, is the dishwasher (R1)."""
     d, m = _doc()
-    L, D = 72.0, 25.5
+    L, D = length, 25.5
     m.add_line((0, 0), (L, 0), dxfattribs=G)
     m.add_line((L, 0), (L, D), dxfattribs=R)
     m.add_line((L, D), (0, D), dxfattribs=R)
     m.add_line((0, D), (0, 0), dxfattribs=R)
     for off, x0, x1 in lines:
         m.add_line((x0, off), (x1, off), dxfattribs=K)
+    if sink:
+        _box(m, sink[0], 3.0, sink[1], 23.0, B)
     return _save(d, folder, name)
 
 
@@ -770,4 +775,61 @@ def standing_bar(folder, wall="right", name="demo - kitchen"):
     m.add_line((X(1.5), 0.75), (X(1.5), 59.25), dxfattribs=K)          # the cabinet
     m.add_line((X(1.5), 0.75), (X(12), 0.75), dxfattribs=K)
     m.add_line((X(1.5), 59.25), (X(12), 59.25), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def _run(m, L, D, r=0.25):
+    """A kitchen run L x D: walls (red) at the back and on the left, the front and the right end green, a radius r at the
+    front-right corner, the cabinet line 1 1/2" in from the front and 1" in from the right end."""
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+
+
+def peninsula(folder, seat=12.0, name="demo - kitchen peninsula"):
+    """A 72" x 36" peninsula: a wall (red) at its left end only; the front (bottom), the right end and the back (top)
+    green, 1/4" radius corners at the right end. The cabinets 1 1/2" in from the front, 1" from the right end and `seat`
+    from the back: a seating overhang on that side."""
+    d, m = _doc()
+    L, D, r = 72.0, 36.0, 0.25
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D - r), dxfattribs=G)
+    m.add_arc((L - r, D - r), r, 0, 90, dxfattribs=G)
+    m.add_line((L - r, D), (0, D), dxfattribs=G)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D - seat), dxfattribs=K)
+    m.add_line((L - 1.0, D - seat), (0, D - seat), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def kitchen_tall(folder, shift=0.0, length=None, name="demo - kitchen behind"):
+    """A 60" x 25 1/2" kitchen run (_run) and, 8" behind its back wall, a black outline `length` x 20" (as long as the
+    run by default): where a tall splash will be templated later. shift: moves the outline sideways."""
+    d, m = _doc()
+    L, D = 60.0, 25.5
+    _run(m, L, D)
+    _box(m, shift, D + 8.0, shift + (L if length is None else length), D + 28.0, K)
+    return _save(d, folder, name)
+
+
+def fireplace_set(folder, label=None, name="demo - fireplace"):
+    """A fireplace in one file: the surround (the upside-down U of surround(): 50" x 40", 8" legs, bevel-green but the
+    red feet) and, drawn below it, a 60" x 16" piece, green but its red back. label: a word written inside that piece."""
+    d, m = _doc()
+    W, H, leg, top = 50.0, 40.0, 8.0, 30.0
+    pts = [(0, 0), (leg, 0), (leg, top), (W - leg, top), (W - leg, 0), (W, 0), (W, H), (0, H)]
+    for a, b, c in zip(pts, pts[1:] + pts[:1], (R, G, G, G, R, G, G, G)):
+        m.add_line(a, b, dxfattribs=c)
+    y0 = -30.0
+    for a, b, c in (((-5, y0), (55, y0), G), ((55, y0), (55, y0 + 16), G), ((55, y0 + 16), (-5, y0 + 16), R),
+                    ((-5, y0 + 16), (-5, y0), G)):
+        m.add_line(a, b, dxfattribs=c)
+    if label:
+        m.add_text(label, dxfattribs=dict(layer="0", height=1.0, insert=(25.0, y0 + 8)))
     return _save(d, folder, name)

@@ -47,9 +47,13 @@ Gmail on a computer shows the picture 1000 px wide), the same layout as the shee
 "Notes", the checklist's words for each row with an F number on the picture, and "On the drawing", the key, only
 what is drawn on it. PNG, 1800 px wide, landscape: a group at least TURN_MIN times as tall as wide is turned a quarter
 turn first (its geometry, its wall to the top; texts upright, the same labels and numbers); the panel never turns.
+Since 2026-12-11 (Task 21): what the sheet draws inside the sinks and cut-outs is drawn there too, at 16 pt, else a
+close-up of each sink follows its group's picture; every text keeps a third of its size clear of every line and every
+other text; a crowded picture is drawn again smaller, and a group of tops still crowded is split, one picture per top.
 
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}, and with
---email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "turned", "error"}].
+--email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "turned", "group", "closeup", "inner",
+"crowd", "error"}].
 A drawing that fails is reported in its entry; the others are still drawn.
 """
 from __future__ import annotations
@@ -135,22 +139,27 @@ EMAIL_KEY = (("overhang", OH, "overhang past the cabinet line"), ("off", OFF_LIN
              ("gap", GAP, "installation gap, along the red edge"), ("polish", POL, "polish where the wall ends"),
              ("black", BLK, "drawn black: polished or not?"), ("ring", SEV["CRITICAL"], "red ring: corner with no radius"),
              ("radius", NOTE, 'R 1/4" = corner radius'), ("flat", FLAT, "flat edge; tick: where the bevel starts"),
-             ("splash", TEXT, "number across a splash: its height"), ("loose", LOOSE, "grey outline: not a piece"))
+             ("splash", TEXT, "number across a splash: its height"), ("dw", TEXT, "DW = dishwasher"),
+             ("sinkcab", SINK, "sink cabinet: width × depth"), ("free", SINK, "free space from the sink to each panel"),
+             ("reveal", SINK, "sink: the reveal and lip used"), ("setback", SET, "setback: cut-out to the front edge and to the wall"),
+             ("tall", LOOSE, "tall splash to come: approximate, templated later"), ("loose", LOOSE, "grey outline: not a piece"),
+             ("dims", DIM, "light grey: the templater's own labels"))
 TURN_POINTS = ("at", "point", "p")   # what the check stores as a point (a key or a field), a direction, or two points
 TURN_VECTORS = ("normal", "dir", "rt", "n_in")
 TURN_PAIRS, TURN_PAIR_LISTS = ("arrow",), ("arrows",)
 
 # text sizes in points; k: how much bigger everything else is drawn (line widths, arrow heads, rings, gaps, margins).
 # short: an email picture, whose panel has a key: a gap is written "1/16"" and a range opening "30" range" (the sheet: "1/16"
-# gap", "range opening 30""). The email pictures leave out what does not fit at their text size: what is drawn inside the sink and the cut-outs
-# (the sink cabinet's size, the free space, the reveal and lip, the setbacks, the radius notes at cut-out corners) and
-# the templater's own labels. Those values are on the sheet and in the email's own lines.
+# gap", "range opening 30""). inside: what is drawn inside the sinks and the cut-outs (the sink cabinet's size, the free
+# space, the reveal and lip, the setbacks, the radius notes at cut-out corners); an email picture draws them smaller
+# (Task 21: "down to 16 pt"), and when one does not fit its group gets a close-up of the sinks instead (email_pictures).
+# rel: on an email picture every text keeps a third of its size clear of every line and every other text (Task 21).
 SHEET = dict(k=1.0, phone=False, piece=15, oh=14, end=12, step=11, nocab=13, big=17, island=18, setback=11, gap=11,
              range=14, range_text=13, splash=12, flat=13, sinkcab=14, fit=13, used=12, cutout=13, seam=12, radius=9,
-             loose=12, ret=14, F=16, dim=9, inside=True)
-EMAIL = dict(k=1.6, phone=True, short=True, piece=22, oh=22, end=22, step=22, nocab=22, big=22, island=22, setback=22,
-             gap=22, range=22, range_text=22, splash=22, flat=22, sinkcab=22, fit=22, used=22, cutout=22, seam=22,
-             radius=22, loose=22, ret=22, F=22, dim=22, inside=False)
+             inner_radius=9, loose=12, ret=14, F=16, dim=9, inside=True, rel=None)
+EMAIL = dict(k=1.6, phone=True, short=True, piece=22, oh=22, end=22, step=22, nocab=22, big=22, island=22, setback=16,
+             gap=22, range=22, range_text=22, splash=22, flat=22, sinkcab=16, fit=16, used=16, cutout=22, seam=22,
+             radius=22, inner_radius=16, loose=22, ret=22, F=22, dim=16, inside=True, rel=1 / 3)
 
 
 # ----------------------------------------------------------------------------
@@ -164,12 +173,13 @@ def _shape(pts, filled):
     return LineString(pts) if len(pts) >= 2 else None
 
 
-def text_clashes(ax, tol=0.5):
+def text_clashes(ax, tol=0.5, rel=None):
     """The check, on a drawn sheet: every text whose box, as the renderer lays it out (its frame included),
     crosses a drawn line (an edge, a cabinet or wall line, a box, a cut-out, an arrow, a leader, a ring, a band; each
     with its own width) or another text's box, in pixels. A text's own leader does not count against it: put() tags
     both (gid t:n and l:n); on an untagged sheet, a line that starts or ends in the text's box is taken for its leader.
-    Returns [(text, 'line' or 'text', the other artist)]."""
+    rel (an email picture's drawing, Task 21): a text must also keep that share of its size clear of every line and of
+    every other text (two texts: the larger of their two margins). Returns [(text, 'line' or 'text', the other artist)]."""
     fig = ax.figure
     fig.canvas.draw()                                        # lays the text frames and the arrows out
     r = fig.canvas.get_renderer()
@@ -212,6 +222,7 @@ def text_clashes(ax, tol=0.5):
             if g is not None:
                 lines.append((pa, g, pa.get_linewidth() * px / 2))
     out = []
+    margin = [t.get_fontsize() * rel * px if rel else 0.0 for t, _ in texts]
     for k, (t, poly) in enumerate(texts):
         own = poly.buffer(2.0)
         gid = t.get_gid() or ""
@@ -221,11 +232,11 @@ def text_clashes(ax, tol=0.5):
                     continue
             elif isinstance(g, LineString) and any(own.contains(Point(q)) for q in (g.coords[0], g.coords[-1])):
                 continue                                     # untagged (an older sheet): a line starting at it is its leader
-            if shapely.dwithin(poly, g, hw):
+            if shapely.dwithin(poly, g, hw + margin[k]):
                 out.append((t, "line", art))
                 break
-        for u, other in texts[k + 1:]:
-            if poly.intersects(other):
+        for j, (u, other) in enumerate(texts[k + 1:], k + 1):
+            if poly.intersects(other) or (rel and shapely.dwithin(poly, other, max(margin[k], margin[j]))):
                 out.append((t, "text", u))
     return out
 
@@ -285,17 +296,21 @@ class Layout:
     wall lines, sink boxes, cut-outs, arrows, leaders, rings, bands; each with its own width), and every text placed.
     A spot is free when the text's box stays on the sheet and keeps MARGIN_PT (times k) clear of all of them."""
 
-    def __init__(self, ppu, bounds=None, ax=None, k=1.0):
+    def __init__(self, ppu, bounds=None, ax=None, k=1.0, rel=None):
         self.ppu = ppu                               # points per drawing inch
         self.bounds = bounds                         # (x0, x1, y0, y1): a box must stay on the sheet
         self.ax = ax                                 # the lines drawn on it are obstacles
         self.k = k                                   # how much bigger than on the sheet things are drawn
         self.gap = MARGIN_PT * k / ppu               # the margin round a text, in drawing inches
+        self.rel = rel                               # or this share of the text's size, when bigger (an email picture)
         self.far = LEADER_PT * k / ppu               # a text further than this from what it labels gets a leader
         self.boxes = []                              # every text placed: its box, as a polygon
+        self.box_gaps = []                           # ... and the margin it keeps (gap_for its size)
         self.keepout = []                            # no text there (inside a ring, the spot a marker points at)
         self.shapes = []                             # (shape, key): the pieces and outlines; a text sits in its own only
         self.n = 0                                   # numbers each text and its leader (gid t:n and l:n)
+        self.reach = None                            # an email picture: a leader longer than this (drawing inches) ...
+        self.crowd = dict(forced=0, far=0, crossed=0)  # ... counts as far; texts with no free spot; arrows across a piece
         self._geoms, self._hw, self._read, self._tree, self._sizes = [], [], (0, 0), None, {}
 
     def measure(self, text, fs, weight="bold", frame=None):
@@ -368,43 +383,52 @@ class Layout:
         self._read = (len(ax.lines), len(ax.patches))
         self._tree = None
 
-    def free_shape(self, g, extra=()):
-        """True when a box keeps the margin clear of every line, every text, every place kept clear, and of `extra`
-        ((shape, half its width): an arrow not drawn yet), and stays on the sheet."""
+    def gap_for(self, fs):
+        """The margin a text fs points big keeps round it, in drawing inches: MARGIN_PT (times k), or with `rel` (an
+        email picture, Task 21: "Keep a clear gap of at least a third of the text's height") that share of fs if more."""
+        return max(self.gap, fs * self.rel / self.ppu) if self.rel else self.gap
+
+    def free_shape(self, g, extra=(), gap=None):
+        """True when a box keeps its margin (gap: gap_for its size; the least margin by default) clear of every line,
+        every text (and that text's own margin), every place kept clear, and of `extra` ((shape, half its width): an arrow
+        not drawn yet), and stays on the sheet."""
+        gap = self.gap if gap is None else gap
         if self.bounds is not None:
             x0, x1, y0, y1 = self.bounds
             b = g.bounds
             if b[0] < x0 or b[2] > x1 or b[1] < y0 or b[3] > y1:
                 return False
-        if self.boxes and shapely.dwithin(g, self.boxes, self.gap).any():
+        if self.boxes and shapely.dwithin(g, self.boxes, np.maximum(gap, self.box_gaps)).any():
             return False
         if self.keepout and shapely.intersects(g, self.keepout).any():
             return False
-        if any(shapely.dwithin(g, e, self.gap + hw) for e, hw in extra):
+        if any(shapely.dwithin(g, e, gap + hw) for e, hw in extra):
             return False
         self._sync()
         if self._geoms:
             if self._tree is None:
                 self._tree, self._hwa = shapely.STRtree(self._geoms), np.array(self._hw)
-                self._reach = self.gap + float(self._hwa.max())
-            idx = self._tree.query(g, predicate="dwithin", distance=self._reach)
-            if len(idx) and shapely.dwithin(g, self._tree.geometries.take(idx), self.gap + self._hwa[idx]).any():
+            idx = self._tree.query(g, predicate="dwithin", distance=gap + float(self._hwa.max()))
+            if len(idx) and shapely.dwithin(g, self._tree.geometries.take(idx), gap + self._hwa[idx]).any():
                 return False
         return True
 
-    def free(self, x, y, w, h, rot=0.0, extra=()):
-        return self.free_shape(self.rect(x, y, w, h, rot), extra)
+    def free(self, x, y, w, h, rot=0.0, extra=(), gap=None):
+        return self.free_shape(self.rect(x, y, w, h, rot), extra, gap)
 
-    def add(self, x, y=None, w=None, h=None, rot=0.0):
-        """Takes a text's box (or a shape) as placed: later texts and leaders keep clear of it."""
+    def add(self, x, y=None, w=None, h=None, rot=0.0, gap=None):
+        """Takes a text's box (or a shape) as placed, with the margin it keeps: later texts and leaders keep clear of it."""
         self.boxes.append(x if y is None else self.rect(x, y, w, h, rot))
+        self.box_gaps.append(self.gap if gap is None else gap)
 
-    def clear(self, line):
-        """A leader, or what an arrow not drawn yet will cover (arrow_area): True when it keeps the margin clear of every
-        text placed."""
-        return not self.boxes or not shapely.dwithin(line, self.boxes, self.gap).any()
+    def clear(self, line, width=None):
+        """A leader, or what an arrow not drawn yet will cover (arrow_area, its width included: width=0): True when it
+        keeps every text placed its margin clear (an email picture: plus a leader's half width)."""
+        if width is None:
+            width = 1.0 * self.k / self.ppu if self.rel else 0.0
+        return not self.boxes or not shapely.dwithin(line, self.boxes, np.add(self.box_gaps, width)).any()
 
-    def find(self, anchor, w, h, near=(), rot=0.0, lead=True, rings=40, ok=None, target=None, always=False, reach=None):
+    def find(self, anchor, w, h, near=(), rot=0.0, lead=True, rings=40, ok=None, target=None, always=False, reach=None, gap=None):
         """The first free spot for a w x h text: each of `near` in turn ((x, y) or (x, y, rot)), then rings round the
         anchor, nearest first, starting on the side of the first near spot. A spot further than `far` from the anchor
         needs a leader, and the leader must keep clear of every text. ok(box): a further test every spot must pass (a
@@ -416,7 +440,7 @@ class Layout:
         for c in near:
             x, y, r = c if len(c) == 3 else (c[0], c[1], rot)
             box = self.rect(x, y, w, h, r)
-            if (ok is None or ok(box)) and self.free_shape(box) and (not always or self.clear(self.lead_line(here, box))):
+            if (ok is None or ok(box)) and self.free_shape(box, gap=gap) and (not always or self.clear(self.lead_line(here, box))):
                 return x, y, r, False
         if anchor is None:
             return None
@@ -427,7 +451,7 @@ class Layout:
                 ang = a0 + (j + 1) // 2 * (1 if j % 2 else -1) * math.pi / 12
                 x, y = anchor[0] + math.cos(ang) * i * step, anchor[1] + math.sin(ang) * i * step
                 box = self.rect(x, y, w, h, rot)
-                if (ok is not None and not ok(box)) or not self.free_shape(box):
+                if (ok is not None and not ok(box)) or not self.free_shape(box, gap=gap):
                     continue
                 d = box.distance(here)
                 if reach is not None and d > reach:
@@ -438,7 +462,7 @@ class Layout:
                     return x, y, rot, True
         return None
 
-    def anywhere(self, anchor, w, h, rot=0.0, lead=True, tries=4000, ok=None, target=None):
+    def anywhere(self, anchor, w, h, rot=0.0, lead=True, tries=4000, ok=None, target=None, gap=None):
         """The last resort: the free spot nearest the anchor anywhere on the sheet, on a grid a text high."""
         if self.bounds is None or anchor is None:
             return None
@@ -452,7 +476,7 @@ class Layout:
         for i in np.argsort((X - anchor[0]) ** 2 + (Y - anchor[1]) ** 2, axis=None)[:tries]:
             x, y = float(X.flat[i]), float(Y.flat[i])
             box = self.rect(x, y, w, h, rot)
-            if (ok is not None and not ok(box)) or not self.free_shape(box):
+            if (ok is not None and not ok(box)) or not self.free_shape(box, gap=gap):
                 continue
             if box.distance(here) <= self.far:
                 return x, y, rot, False
@@ -506,9 +530,9 @@ def draw_dims(ax, lay, res, fs, window=None, keep=None):
             continue
         rot = t.get("rot", 0) or 0
         w, h = lay.measure(t["text"], fs, "normal")
-        if not lay.free(x, y, w, h, rot):
+        if not lay.free(x, y, w, h, rot, gap=lay.gap_for(fs)):
             continue
-        lay.add(x, y, w, h, rot)
+        lay.add(x, y, w, h, rot, gap=lay.gap_for(fs))
         ax.text(x, y, t["text"], color=DIM, fontsize=fs, rotation=rot, ha="center", va="center", zorder=2, clip_on=True)
         n += 1
     return n
@@ -524,7 +548,7 @@ def beside(lay, at, direction, text, fs, gap_pt, box=True, weight="bold"):
     """Where a text goes so that its near side sits gap_pt points from `at` (at least the margin and a line's width),
     in `direction` (a unit vector)."""
     w, h = lay.measure(text, fs, weight, ("round", 0.25) if box else None)
-    return off(at, direction, w, h, max(gap_pt, MARGIN_PT + 1.5) * lay.k / lay.ppu)
+    return off(at, direction, w, h, max(gap_pt * lay.k / lay.ppu, lay.gap_for(fs) + 1.5 * lay.k / lay.ppu))
 
 
 def leader(ax, lay, here, box, color, start=0.0, lw=0.8):
@@ -546,18 +570,23 @@ def put(ax, lay, anchor, text, color, fs, near=(), weight="bold", box=False, ec=
     it."""
     frame = ("round", 0.25) if box else None
     w, h = lay.measure(text, fs, weight, frame)
+    gap = lay.gap_for(fs)
     if anchor is not None:
         ok = lay.own_only(anchor, ok)
-    spot = lay.find(anchor, w, h, near, rot, lead, ok=ok, target=target, always=always_lead, reach=reach) or (
-        None if optional else lay.anywhere(anchor, w, h, rot, lead, ok=ok, target=target))
+    spot = lay.find(anchor, w, h, near, rot, lead, ok=ok, target=target, always=always_lead, reach=reach, gap=gap) or (
+        None if optional else lay.anywhere(anchor, w, h, rot, lead, ok=ok, target=target, gap=gap))
     if spot is None:
         if optional:
             return None
         c = near[0] if near else anchor
         spot = (c[0], c[1], c[2] if len(c) == 3 else rot, False)
+        lay.crowd["forced"] += 1                     # nowhere free: the check will report it
     x, y, r, needs = spot
     shape = lay.rect(x, y, w, h, r)
-    lay.add(shape)
+    if needs and lay.reach is not None and anchor is not None:
+        if shape.distance(target if target is not None else Point(anchor)) > lay.reach:
+            lay.crowd["far"] += 1                    # an email picture: far from what it labels
+    lay.add(shape, gap=gap)
     lay.n += 1
     kw = dict(boxstyle="round,pad=0.25", fc=fc, ec=ec or "none", lw=1.2 * lay.k, alpha=0.92) if box else None
     ax.text(x, y, text, color=color, fontsize=fs, weight=weight, rotation=r, ha="center", va="center", zorder=z, bbox=kw,
@@ -574,12 +603,13 @@ def label(ax, lay, x, y, text, color, fs, weight="bold", box=True, ec=None, z=7,
                box=box, ec=ec, z=z, **kw)
 
 
-def piece_label(ax, lay, p, txt, fs):
+def piece_label(ax, lay, p, txt, fs, near_first=False):
     """The piece's label just above it, left-aligned to it, so it stays over its own piece (2026-12-10: a raised bar's
     long label had drifted over the knee wall beside it). Wider than the piece: on two lines, and centred over the piece
     when still too wide. When its spot is taken it moves up, then below the piece, never off the piece sideways (at each
     height it may slide right while it stays over the piece); with none of those free, inside the piece near its top,
-    else further out with a leader."""
+    else further out with a leader. near_first (an email picture, Task 21: "Each label sits by its own piece"): above and
+    below in turn, nearest first, and never with another piece or outline between the label and its piece."""
     b = p.bbox
     w, h = lay.measure(txt, fs)
     if w > b[2] - b[0] and "  ·  " in txt:
@@ -589,8 +619,21 @@ def piece_label(ax, lay, p, txt, fs):
     xs = [x, (b[0] + b[2]) / 2, b[2] - w / 2] if w <= b[2] - b[0] else [x]
     ys = [b[3] + h / 2 + h * k / 2 for k in range(1, 9)] + [b[1] - h / 2 - h * k / 2 for k in range(1, 9)] \
         + [b[3] - h / 2 - h * k / 2 for k in range(1, 4)]
+    ok = None
+    if near_first:
+        ys = [y for k in range(8) for y in (ys[k], ys[8 + k])] + ys[16:]
+        others = [g for g, key in lay.shapes if key != id(p)]
+
+        def ok(box):                                 # nothing between the label and its piece
+            a, c = nearest_points(box, p.poly)
+            between = LineString([(a.x, a.y), (c.x, c.y)])
+            return not any(between.intersects(o.buffer(-0.05)) for o in others if not o.buffer(-0.05).is_empty)
     spots = [(sx, sy) for sy in ys for sx in xs]
     q = nearest_points(p.poly.exterior, Point(x, b[3]))[0]
+    if ok is not None:                               # nothing between it and its piece, if that can be had at all
+        at = put(ax, lay, (q.x, q.y), txt, TEXT, fs, near=spots, target=p.poly, ok=ok, optional=True)
+        if at is not None:
+            return at
     return put(ax, lay, (q.x, q.y), txt, TEXT, fs, near=spots, target=p.poly)
 
 
@@ -605,7 +648,7 @@ def radius_spots(res, keep=None, cutouts=True):
     away from the stone (outside the piece for an outline corner, inside the opening for a cut-out; fireplace pieces
     too), and every curve bigger than a corner that turns at least CURVE_MIN_SWEEP (one per circle, at the middle of the
     curve). Square corners get none: the rules accept them, or a red ring shows the radius is missing. cutouts=False: on
-    the outlines only. [(the middle of the arc, the side away from the stone, 'R 1/4"', the piece)]."""
+    the outlines only. [(the middle of the arc, the side away from the stone, 'R 1/4"', the piece, in a cut-out)]."""
     out = []
     for c in res["corners"]:
         if c["square"] or c.get("arc") is None or (keep is not None and not keep(c["piece"])):
@@ -614,7 +657,8 @@ def radius_spots(res, keep=None, cutouts=True):
             continue
         s = c["arc"]
         o = tc.unit((s.mid[0] - s.center[0], s.mid[1] - s.center[1]))       # from the arc's centre through the arc
-        out.append((s.mid, o if c["stone"] == "outside" else neg(o), radius_text(c["r"]), c["piece"]))   # a concave corner's centre is off the stone
+        out.append((s.mid, o if c["stone"] == "outside" else neg(o), radius_text(c["r"]), c["piece"],    # a concave corner's centre
+                    c.get("where") == "cut-out"))                                                       # is off the stone
     for p, segs, opening in curved_edges(res):                            # big arcs too: an arched top, a curved front
         if (keep is not None and not keep(p)) or (not cutouts and opening is not None):
             continue
@@ -630,8 +674,20 @@ def radius_spots(res, keep=None, cutouts=True):
             mid = (ctr[0] + r * o[0], ctr[1] + r * o[1])
             probe = Point(mid[0] + 0.5 * o[0], mid[1] + 0.5 * o[1])
             stone = opening is None and p.poly.contains(probe) or opening is not None and not opening.contains(probe)
-            out.append((mid, neg(o) if stone else o, radius_text(r), p))
+            out.append((mid, neg(o) if stone else o, radius_text(r), p, opening is not None))
     return out
+
+
+def survey_at(r):
+    """Where a sink of the survey is: the middle of its fit's frame, else of its cabinet box, else of the sink."""
+    if r.get("fit") and r["fit"].get("_frame"):
+        fr = r["fit"]["_frame"]
+        return (fr["rt"][0] * (fr["c0"] + fr["c1"]) / 2 + fr["n_in"][0] * fr["tm"],
+                fr["rt"][1] * (fr["c0"] + fr["c1"]) / 2 + fr["n_in"][1] * fr["tm"])
+    for key in ("cabinet", "sink"):
+        if r.get(key) and r[key].get("poly") is not None:
+            return r[key]["poly"].centroid.coords[0]
+    return None
 
 
 def off_stone(p):
@@ -645,7 +701,7 @@ def radius_note(ax, lay, at, away, txt, fs, p=None, optional=False):
     or a little further out, when that spot is taken; else further out with a hairline to the arc; with `optional` (a
     phone picture), left out when there is no room near the arc (a long hairline across the drawing reads worse)."""
     w, h = lay.measure(txt, fs, "normal")
-    gap = max(3, MARGIN_PT + 1.5) * lay.k / lay.ppu
+    gap = max(max(3, MARGIN_PT + 1.5) * lay.k / lay.ppu, lay.gap_for(fs) + 1.5 * lay.k / lay.ppu)
     near = [off(at, turn(away, da), w, h, gap + s * h / 2) for s in (0, 1, 2) for da in (0, 30, -30, 60, -60)]
     return put(ax, lay, at, txt, NOTE, fs, near=near, weight="normal", lead_lw=0.5, lead_color=NOTE,
                ok=off_stone(p) if p is not None else None, optional=optional, reach=45 * lay.k / lay.ppu if optional else None)
@@ -678,15 +734,15 @@ def sink_used(fit):
     return f"{tc.inch(rev)} reveal · " + (f"{tc.inch(fit['lip'])} lip" if fit.get("lip") else "lip not given")
 
 
-def sink_note(ax, lay, c, txt, fs, n_in):
+def sink_note(ax, lay, c, txt, fs, n_in, optional=False):
     """What R3f used, written in the sink: on one line where that fits, else on two, else beside it with a leader."""
     for t in (txt, txt.replace(" · ", "\n")):
         w, h = lay.measure(t, fs)
         spots = [c] + [(c[0] + n_in[0] * h * f, c[1] + n_in[1] * h * f) for f in (0.8, -0.8, 1.6, -1.6)]
-        spot = next((s for s in spots if lay.free(s[0], s[1], w, h)), None)
+        spot = next((s for s in spots if lay.free(s[0], s[1], w, h, gap=lay.gap_for(fs))), None)
         if spot is not None:
-            return label(ax, lay, *spot, t, SINK, fs, box=False, anchor=c)
-    return label(ax, lay, *c, txt, SINK, fs, box=False)
+            return label(ax, lay, *spot, t, SINK, fs, box=False, anchor=c, optional=optional)
+    return label(ax, lay, *c, txt, SINK, fs, box=False, optional=optional)
 
 
 def head_size(lay, a, b, ms):
@@ -766,23 +822,24 @@ def overhang_mark(ax, lay, sd, n, depth, txt, fs, off_std=False):
     further out with a leader."""
     k = lay.k
     w, h = lay.measure(txt, fs, "bold", ("round", 0.25))
-    gap = max(4, MARGIN_PT + 1.5) * k / lay.ppu
+    gap = max(max(4, MARGIN_PT + 1.5) * k / lay.ppu, lay.gap_for(fs) + 1.5 * k / lay.ppu)
     ln = sd.line
     arrows = []
     for f in (1 / 3, 2 / 3, 1 / 2, 1 / 4, 3 / 4, 1 / 6, 5 / 6):
         q = ln.interpolate(f * ln.length).coords[0]
         tip = (q[0] + n[0] * depth, q[1] + n[1] * depth)
         area = arrow_area(lay, q, tip, head_size(lay, q, tip, 8), 1.6 * k)
-        if lay.clear(area):
+        if lay.clear(area, width=0.0):
             arrows.append((q, tip, area))
     if not arrows:
         q = ln.interpolate(ln.length / 3).coords[0]
         arrows = [(q, (q[0] + n[0] * depth, q[1] + n[1] * depth), None)]
+        lay.crowd["forced"] += 1                     # its arrow crosses a text
     pick = None
     for inside in (True, False):
         for q, tip, area in arrows:
             at = off(tip, n, w, h, gap) if inside else off(q, neg(n), w, h, gap)
-            if lay.free(at[0], at[1], w, h, extra=[(area, 0.0)] if area is not None else ()):
+            if lay.free(at[0], at[1], w, h, extra=[(area, 0.0)] if area is not None else (), gap=lay.gap_for(fs)):
                 pick = (q, tip, at)
                 break
         if pick:
@@ -804,7 +861,7 @@ def gap_label(ax, lay, sd, txt, col, fs, flat=False):
     nrm, ln = sd.normal, sd.line
     near = []
     for out_pt in (10, 10 + 1.5 * h * lay.ppu / lay.k):
-        d = h / 2 + out_pt * lay.k / lay.ppu
+        d = h / 2 + max(out_pt * lay.k / lay.ppu, lay.gap_for(fs) + 1.5 * lay.k / lay.ppu + (out_pt - 10) * lay.k / lay.ppu)
         for f in (0.5, 0.35, 0.65, 0.2, 0.8):
             q = ln.interpolate(f * ln.length).coords[0]
             near.append((q[0] + nrm[0] * d, q[1] + nrm[1] * d, ang))
@@ -820,9 +877,31 @@ def _tail(a, spot, rad):
     return LineString([a, (a[0] + (spot[0] - a[0]) * t, a[1] + (spot[1] - a[1]) * t)])
 
 
-def f_marker(ax, lay, i, f, fs, pieces, home):
+def outlines_of(pieces, loose=()):
+    """The lines an F marker's arrow should not cross: every piece's outline and cut-outs, and every outline that is not
+    a piece (R0)."""
+    rings = [r for q in pieces for r in [q.poly.exterior, *q.poly.interiors]]
+    rings += [lp["poly"].exterior for q in pieces for lp in q.inner_loops]
+    return rings + [o["poly"].exterior for o in loose]
+
+
+def crossings(a, spot, rad, rings, tip=0.0):
+    """How many outlines the arrow from a marker at `spot` (radius rad) to `a` crosses, the last `tip` before `a` left
+    out (where it reaches the edge it points at)."""
+    d = math.dist(a, spot)
+    if d <= rad + tip:
+        return 0
+    t0, t1 = tip / d, (d - rad) / d
+    seg = LineString([(a[0] + (spot[0] - a[0]) * t0, a[1] + (spot[1] - a[1]) * t0),
+                      (a[0] + (spot[0] - a[0]) * t1, a[1] + (spot[1] - a[1]) * t1)])
+    return sum(1 for r in rings if seg.intersects(r))
+
+
+def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False):
     """The numbered marker (F1 ...) of a finding: off the stone if there is room, else anywhere free, never on a line,
-    with an arrow from it to the place the finding is about; the arrow keeps clear of every text."""
+    with an arrow from it to the place the finding is about; the arrow keeps clear of every text. With cross=False (an
+    email picture, Task 21: "Its arrow crosses no other piece when a free spot exists") a spot whose arrow crosses no
+    outline (a piece's, a cut-out's or one that is not a piece, `loose`) comes first, near or far, then the rest."""
     pt = lay.k / lay.ppu
     a = f.at
     p = next((q for q in pieces if q.label == f.piece), None)
@@ -831,22 +910,30 @@ def f_marker(ax, lay, i, f, fs, pieces, home):
     txt = f"F{i}"
     w, h = lay.measure(txt, fs, "bold", ("circle", 0.32))
     rad = w / 2
+    gap = lay.gap_for(fs)
     stone = [q.poly.buffer(rad) for q in pieces]
     mine = lay.own_only(a) or (lambda box: True)
+    rings = [] if cross else outlines_of(pieces, loose)
+    tip = 3 * pt
 
     def way(x, y):                                  # its arrow, from the marker's edge to the place, keeps clear of every text
         t = _tail(a, (x, y), rad)
-        return t.geom_type == "Point" or lay.clear(arrow_area(lay, t.coords[1], a, 12 * lay.k, 1.8 * lay.k, both=False))
+        return t.geom_type == "Point" or lay.clear(arrow_area(lay, t.coords[1], a, 12 * lay.k, 1.8 * lay.k, both=False), width=0.0)
     spot = None
-    for outside in (True, False):                   # off the stone if there is room, else anywhere free
-        for dist_pt in (55, 85, 120, 165, 220, 280, 350):
-            for da in (0, 25, -25, 50, -50, 80, -80, 115, -115, 150, -150, 180):
-                ang = base + math.radians(da)
-                x, y = a[0] + math.cos(ang) * dist_pt * pt, a[1] + math.sin(ang) * dist_pt * pt
-                if outside and any(s.contains(Point(x, y)) for s in stone):
-                    continue
-                if mine(lay.rect(x, y, w, h)) and lay.free(x, y, w, h) and way(x, y):
-                    spot = (x, y)
+    for straight in ((True, False) if rings else (False,)):      # an arrow that crosses no outline first
+        for outside in (True, False):               # off the stone if there is room, else anywhere free
+            for dist_pt in (55, 85, 120, 165, 220) if straight else (55, 85, 120, 165, 220, 280, 350):   # near, either way
+                for da in (0, 25, -25, 50, -50, 80, -80, 115, -115, 150, -150, 180):
+                    ang = base + math.radians(da)
+                    x, y = a[0] + math.cos(ang) * dist_pt * pt, a[1] + math.sin(ang) * dist_pt * pt
+                    if outside and any(s.contains(Point(x, y)) for s in stone):
+                        continue
+                    if straight and crossings(a, (x, y), rad, rings, tip):
+                        continue
+                    if mine(lay.rect(x, y, w, h)) and lay.free(x, y, w, h, gap=gap) and way(x, y):
+                        spot = (x, y)
+                        break
+                if spot:
                     break
             if spot:
                 break
@@ -855,14 +942,23 @@ def f_marker(ax, lay, i, f, fs, pieces, home):
     if spot is None and lay.bounds is not None:     # anywhere on the sheet, nearest first, with the same tests
         x0, x1, y0, y1 = lay.bounds
         X, Y = np.meshgrid(np.arange(x0 + w / 2, x1 - w / 2, w / 2), np.arange(y0 + h / 2, y1 - h / 2, h / 2))
-        for i in np.argsort((X - a[0]) ** 2 + (Y - a[1]) ** 2, axis=None)[:6000]:
-            x, y = float(X.flat[i]), float(Y.flat[i])
-            if mine(lay.rect(x, y, w, h)) and lay.free(x, y, w, h) and way(x, y):
-                spot = (x, y)
+        order = np.argsort((X - a[0]) ** 2 + (Y - a[1]) ** 2, axis=None)[:6000]
+        for straight in (False,):                   # far off: the nearest free spot, crossing or not
+            for i in order:
+                x, y = float(X.flat[i]), float(Y.flat[i])
+                if straight and crossings(a, (x, y), rad, rings, tip):
+                    continue
+                if mine(lay.rect(x, y, w, h)) and lay.free(x, y, w, h, gap=gap) and way(x, y):
+                    spot = (x, y)
+                    break
+            if spot:
                 break
     if spot is None:                                # nowhere: the check reports it
         spot = (a[0] + math.cos(base) * 60 * pt, a[1] + math.sin(base) * 60 * pt)
-    lay.add(spot[0], spot[1], w, h)
+        lay.crowd["forced"] += 1
+    elif rings and crossings(a, spot, rad, rings, tip):
+        lay.crowd["crossed"] += 1
+    lay.add(spot[0], spot[1], w, h, gap=gap)
     lay.n += 1
     col = SEV[f.severity]
     ax.add_patch(FancyArrowPatch(spot, a, arrowstyle="-|>", mutation_scale=12 * lay.k, color=col, lw=1.8 * lay.k, zorder=9,
@@ -888,12 +984,28 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     loose_ok = loose_ok or (lambda o: True)
     pieces = res["pieces"] if pieces is None else pieces
     k, phone = sty["k"], sty["phone"]
+    outer = (lambda p: False) if sty.get("closeup") else keep      # a close-up of the sinks: what is inside them only
+    win = sty.get("window")
+
+    def here(pt):                                    # in the close-up's window (anywhere, when not a close-up)
+        return win is None or pt is None or (win[0] <= pt[0] <= win[1] and win[2] <= pt[1] <= win[3])
     pt = k / lay.ppu                                 # drawing inches per point of the sheet's own sizes
-    todo, kinds = [], set()
+    todo, kinds, inner, missed = [], set(), [], []
     lay.shapes += [(p.poly, id(p)) for p in pieces] + [(o["poly"], id(o)) for o in data.get("loose", []) if loose_ok(o)]
 
     def later(order, fn, *a, **kw):                 # a text, written once every line is down
         todo.append((order, len(todo), fn, a, kw))
+
+    def within(order, kind, text, fn, *a, **kw):    # a value inside a sink or a cut-out: on an email picture only where it
+        def run(*a2, **kw2):                         # fits (the picture is drawn again without them, and a close-up has them)
+            out = fn(*a2, **kw2)
+            (missed if out is None else inner).append(text)
+            if out is not None:
+                kinds.add(kind)
+            return out
+        if phone and not sty.get("force_inside"):
+            kw["optional"] = True
+        later(order, run, *a, **kw)
 
     def noted(kind, fn):                             # a text that may be left out: its kind counts only when written
         def run(*a, **kw):
@@ -907,7 +1019,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     inside = sty["inside"]                           # what is drawn inside the sinks and cut-outs (not on a phone)
     for cab in tc.sink_cabinets(res["survey"]) if inside else []:   # sink cabinets: width and depth, with arrows
         r = cab["_row"]
-        if not keep(r["piece"]):
+        if not keep(r["piece"]) or not here(r["cabinet"]["poly"].centroid.coords[0]):
             continue
         poly, front = r["cabinet"]["poly"], r["box"]["front"]
         u, n = front.direction, inward(front)
@@ -931,21 +1043,22 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         cn, cu, fs = tc.dot((c.x, c.y), n), (u0 + u1) / 2, sty["sinkcab"]
         spots = [beside(lay, P(u1, cn), u, txt, fs, 10), beside(lay, P(u0, cn), neg(u), txt, fs, 10),
                  beside(lay, P(cu, n0), neg(n), txt, fs, 10), beside(lay, P(cu, n1), n, txt, fs, 10)]
-        later(56, label, ax, lay, *spots[0], txt, SINK, fs, ec=SINK, z=9, anchor=P(u1, cn), near=spots[1:])
+        within(56, "sinkcab", txt, label, ax, lay, *spots[0], txt, SINK, fs, ec=SINK, z=9, anchor=P(u1, cn), near=spots[1:])
     for r in res["survey"] if inside else []:
-        if not keep(r["piece"]):
+        if not keep(r["piece"]) or not here(survey_at(r)):
             continue
         if r.get("fit") and r["fit"]["sink"] is not None and (r["fit"]["how"] != "drop-in" or r["fit"]["level"]):
-            draw_sink_fit(ax, lay, r["fit"], sty["fit"], defer=later)
+            draw_sink_fit(ax, lay, r["fit"], sty["fit"], defer=lambda order, fn, *a, **kw: within(order, "free", a[4], fn, *a, **kw))
         if r.get("fit") and r.get("sink") and r["sink"]["source"] == "drawn":     # a customer's sink: what was used (R3f)
             fr = r["fit"]["_frame"]
             c = (fr["rt"][0] * (fr["c0"] + fr["c1"]) / 2 + fr["n_in"][0] * fr["tm"],
                  fr["rt"][1] * (fr["c0"] + fr["c1"]) / 2 + fr["n_in"][1] * fr["tm"])
-            later(57, sink_note, ax, lay, c, sink_used(r["fit"]), sty["used"], fr["n_in"])
+            txt = sink_used(r["fit"])
+            within(57, "reveal", txt, sink_note, ax, lay, c, txt, sty["used"], fr["n_in"])
 
     # setbacks (R3s): an arrow from each cut-out to the front edge and to the wall; the distance beside it
     for r in res.get("setbacks", []) if inside else []:
-        if not keep(r["piece"]):
+        if not keep(r["piece"]) or not here(r["at"]):
             continue
         for v in (r["front"], r["back"]):
             q, h = v["arrow"]
@@ -958,17 +1071,18 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
                 at = (h[0] + (q[0] - h[0]) * f, h[1] + (q[1] - h[1]) * f)
                 spots += [beside(lay, at, side_, txt, fs, 5), beside(lay, at, neg(side_), txt, fs, 5)]
             spots += [beside(lay, q, d, txt, fs, 5), beside(lay, h, neg(d), txt, fs, 5)]
-            later(30, label, ax, lay, *spots[0], txt, SET, fs, anchor=((q[0] + h[0]) / 2, (q[1] + h[1]) / 2), near=spots[1:])
+            within(30, "setback", txt, label, ax, lay, *spots[0], txt, SET, fs, anchor=((q[0] + h[0]) / 2, (q[1] + h[1]) / 2),
+                   near=spots[1:])
     for p in res["pieces"]:
         if not keep(p):
             continue
         for lp in p.inner_loops:
-            if lp["kind"] in tc.RED_CUTOUTS:
+            if lp["kind"] in tc.RED_CUTOUTS and here(lp["poly"].centroid.coords[0]):
                 c = lp["poly"].centroid
                 txt = "cooktop" if lp["kind"] == "cooktop" else "drop-in sink cut-out"
                 later(60, label, ax, lay, c.x, c.y, txt, EDGE["red"], sty["cutout"], box=False, target=lp["poly"])
     for sm in res.get("seams", []):
-        if not keep(sm["piece"]):
+        if not outer(sm["piece"]):
             continue
         s0, fs = sm["seg"], sty["seam"]
         nrm = tc.unit((-(s0.p1[1] - s0.p0[1]), s0.p1[0] - s0.p0[0]))
@@ -980,7 +1094,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     offs = 0                                         # how many overhangs are off their standard (yellow)
     for r in sorted(res["rows"], key=lambda r: -r["side"].length):   # the longest edges first: they get the near spots
         p, sd = r["piece"], r["side"]
-        if not keep(p):
+        if not outer(p):
             continue
         m, n = sd.middle, inward(sd)
         off_std = r.get("verdict") in OFF_VERDICTS
@@ -990,7 +1104,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             kinds.update(("big", "off") if off_std else ("big",))
             b = bigs[id(sd)]
             dim_arrow(ax, lay, m, (m[0] + n[0] * b["mean"], m[1] + n[1] * b["mean"]), 22, line, 2.6)
-            txt, fs = f"{b['short']} overhang", sty["big"]
+            txt, fs = f"{b['short']} {'seating overhang' if b['verdict'] == 'seating' else 'overhang'}", sty["big"]
             at = (m[0] + n[0] * b["mean"] / 2, m[1] + n[1] * b["mean"] / 2)
             later(20, label, ax, lay, *beside(lay, at, sd.direction, txt, fs, 8), txt, text_, fs, ec=line, fc=fill, z=9, anchor=at,
                   near=[beside(lay, at, neg(sd.direction), txt, fs, 8)])
@@ -1003,6 +1117,13 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             txt, fs = f"{'drops' if st['drops'] else 'steps back'} to {tc.inch(st['mean'])}", sty["step"]
             later(20, label, ax, lay, *beside(lay, st["at"], n, txt, fs, 6), txt, OH, fs, anchor=st["at"],
                   near=[beside(lay, st["at"], neg(n), txt, fs, 6)])
+        for dw in r.get("dws", []):                          # the dishwasher's line (R1, the shop, 2026-12-11): "DW"
+            q = (dw["at"][0] + n[0] * dw["mean"], dw["at"][1] + n[1] * dw["mean"])
+            past = (dw["at"][0] + n[0] * dw["cab"], dw["at"][1] + n[1] * dw["cab"])
+            fs = sty["step"]
+            kinds.add("dw")
+            later(20, label, ax, lay, *beside(lay, past, n, "DW", fs, 6), "DW", TEXT, fs, box=False, anchor=q,
+                  near=[beside(lay, dw["at"], neg(n), "DW", fs, 6)])
         if r.get("verdict") in ("raised bar", "bar, no cabinet line") and (r["cab"] is None or r["cab_cover"] < 0.5):
             continue                                         # a raised bar needs no cabinet line (R1r), and a bar has no set rule (R1)
         if r["cab"] is None or r["cab_cover"] < 0.5:
@@ -1032,7 +1153,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
 
     # the installation gap along each red edge with a wall line (R4), written just outside it
     for g in sorted(res.get("gaps", []), key=lambda g: -g["side"].length):
-        if not g.get("gap") or g["cover"] < 0.9 or not keep(g["piece"]):
+        if not g.get("gap") or g["cover"] < 0.9 or not outer(g["piece"]):
             continue
         txt = f"{tc.inch(g['fine'])} gap" if g.get("fine") else f"{g['gap'][1]:.3f} gap"
         if sty.get("short"):                         # an email picture: its key says what a grey number along a red edge is
@@ -1042,7 +1163,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
 
     # range opening (R7): three arrows across it, each length beside its arrow
     for r in res.get("ranges", []):
-        if not (keep(r["a"]) or keep(r["b"])):
+        if not (outer(r["a"]) and outer(r["b"])):
             continue
         fs = sty["range"]
         kinds.add("range")
@@ -1076,7 +1197,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     # every splash's height, written across it
     for x in res.get("splashes", []):
         sp = x["piece"]
-        if not keep(sp):
+        if not outer(sp):
             continue
         short = min(sp.sides, key=lambda sd: sd.length)
         v = inward(short)
@@ -1094,7 +1215,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
 
     # fireplace pieces (R8): a tick where a flat (yellow) stretch turns into bevel (green); its length beside it
     for fe in res.get("fireplace", []):
-        if not keep(fe["_piece"]):
+        if not outer(fe["_piece"]):
             continue
         for f in fe["flats"]:
             sd = f["side"]
@@ -1113,7 +1234,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     # stretches drawn black (not those between two green edges, read as green), polish where the wall ends, corners
     greened = {id(path) for path in data.get("greened", [])}
     for path in data.get("bridged", []):
-        if id(path) in greened or not path or not seg_ok(path[0]):
+        if id(path) in greened or not path or not seg_ok(path[0]) or sty.get("closeup"):
             continue
         kinds.add("black")
         for s in path:
@@ -1121,7 +1242,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             ax.plot(x, y, color=BLK, lw=10 * k, alpha=0.35, zorder=4, solid_capstyle="round")
     for r in res["returns"]:
         p = r.get("_piece")
-        if p is not None and not keep(p):
+        if (p is not None and not outer(p)) or sty.get("closeup"):
             continue
         q, col = r["point"], (BLK if r["black"] else POL)
         kinds.add("black" if r["black"] else "polish")
@@ -1139,37 +1260,48 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             kinds.add("ring")
             ax.add_patch(Circle(c["at"], 22 * pt, fc="none", ec=SEV["CRITICAL"], lw=3.2 * k, zorder=8))
             lay.keepout.append(Point(c["at"]).buffer(22 * pt))
-    for _, f in marked:                              # the spots the markers point at stay clear
-        if f.at is not None:
-            lay.keepout.append(Point(f.at).buffer(6 * pt))
+    for _, f in marked:                              # the spots the markers point at stay clear (an email picture: room
+        if f.at is not None:                         # for the arrow's head and the texts' margins)
+            lay.keepout.append(Point(f.at).buffer((16 if phone else 6) * pt))
 
     # ---- the texts
     barred = {id(b["_piece"]) for b in res.get("bars", [])}
     for p in res["pieces"]:
-        if keep(p):
+        if outer(p):
             txt = p.label + ("  ·  raised bar" if id(p) in barred else "  ·  island" if tc.is_island(p) else "")
-            later(10, piece_label, ax, lay, p, txt, sty["piece"])
+            later(10, piece_label, ax, lay, p, txt, sty["piece"], near_first=phone)
     spots = radius_spots(res, keep, cutouts=inside)
-    for at, away, txt, p in spots:
-        later(70, noted("radius", radius_note), ax, lay, at, away, txt, sty["radius"], p, optional=phone)
+    once = set()
+    for at, away, txt, p, cut in spots:
+        if cut and phone:                            # an email picture: one note per cut-out and radius, not one per corner
+            lp = min(p.inner_loops, key=lambda lp: lp["poly"].exterior.distance(Point(at))) if p.inner_loops else None
+            if not here(at) or (id(lp), txt) in once:
+                continue
+            once.add((id(lp), txt))
+        if cut:
+            within(70, "radius", txt, radius_note, ax, lay, at, away, txt, sty["inner_radius"], p)
+        elif outer(p):
+            later(70, noted("radius", radius_note), ax, lay, at, away, txt, sty["radius"], p, optional=phone)
     for o in data.get("loose", []):                 # black outlines that are not pieces (R0): their size, or the knee wall
-        if not loose_ok(o):
+        if not loose_ok(o) or sty.get("closeup"):
             continue
         c = o["poly"].representative_point()
-        txt = f"knee wall {tc.inch(o['short'])}" if o["what"] and "knee wall" in o["what"] else tc.outline_text(o).replace(", not a plain rectangle", "")
+        txt = f"knee wall {tc.inch(o['short'])}" if o["what"] and "knee wall" in o["what"] else \
+            "tall splash to come" if o.get("tall") else tc.outline_text(o).replace(", not a plain rectangle", "")
         ang = math.degrees(math.atan2(o["dir"][1], o["dir"][0]))
         ang = ang - 180 if ang > 90 else ang + 180 if ang <= -90 else ang
-        kinds.add("loose")
+        kinds.add("tall" if o.get("tall") else "loose")
         later(80, label, ax, lay, c.x, c.y, txt, LOOSE, sty["loose"], box=False, near=[(c.x, c.y, ang)], target=o["poly"])
     minx, maxx, miny, maxy = extent(res)
     home = ((minx + maxx) / 2, (miny + maxy) / 2)
     for i, f in marked:          # numbered markers, away from the piece, with an arrow to the spot: early on the sheet, so
         if f.at is not None:     # that their arrows find a way through; on an email picture, where the drawing is small,
             # just after the overhang numbers, which have only the spots by their edges (a marker goes anywhere)
-            later(21 if phone else 12, f_marker, ax, lay, i, f, sty["F"], pieces, home)
+            later(21 if phone else 12, f_marker, ax, lay, i, f, sty["F"], pieces, home,
+                  loose=[o for o in data.get("loose", []) if loose_ok(o)], cross=not phone)
     for _, _, fn, a, kw in sorted(todo, key=lambda t: t[:2]):
         fn(*a, **kw)
-    return dict(radii=len(spots), off=offs > 0, kinds=kinds)
+    return dict(radii=len(spots), off=offs > 0, kinds=kinds, inner=inner, missed=missed)
 
 
 # ----------------------------------------------------------------------------
@@ -1204,19 +1336,23 @@ def markup_sheet(res, out_png):
     # title
     counts = {s: sum(1 for _, f in nf if f.severity == s) for s in SEV}
     fireplace = job["type"] == "fireplace"
+    hearths = [fe for fe in res.get("fireplace", []) if fe.get("hearth")]
+    others = [fe for fe in res.get("fireplace", []) if not fe.get("hearth")]
+    edges = ("green = polish" if others and not hearths else "hearth: yellow = flat edge, green = bevel; surround: green = polish"
+             if others else "yellow = flat edge, green = bevel")          # the bevel on a hearth only (R8, 2026-12-11)
     jt = tc.type_text(job) or "not known"
     fig.text(0.01, 0.962, f"{job['name']}  —  template check {tc.VERSION}", fontsize=24, weight="bold", va="center", color=TEXT)
     fig.text(0.01, 0.927, f"type: {jt}   ·   {counts['CRITICAL']} critical   ·   {counts['WARNING']} warnings   ·   "
              f"{counts['CHECK']} checks   ·   "
-             + ("yellow = flat edge, green = bevel" if fireplace else "green numbers = overhang past the cabinet line"),
+             + (edges if fireplace else "green numbers = overhang past the cabinet line"),
              fontsize=15, va="center", color="#333")
 
-    findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"])
+    findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"], flats=not others or bool(hearths))
     fig.savefig(out_png, **SAVE)
     plt.close(fig)
 
 
-def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False):
+def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False, flats=True):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
     A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8).
     With a raised bar on the drawing (R1r) the key says what its green numbers are, and with an overhang off its standard
@@ -1229,9 +1365,9 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
            (GAP, "installation gap, along the red edge"),
            (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
            (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
-    if fireplace:
-        key = [(FLAT, "flat edge (yellow): its length; tick: where the bevel (green) starts"),
-               (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?")]
+    if fireplace:                                    # flats=False: no hearth, so no flat edge and no bevel (R8)
+        key = [(FLAT, "flat edge (yellow): its length; tick: where the bevel (green) starts")] if flats else []
+        key += [(POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?")]
     if radii:
         key.append((NOTE, 'R 1/4" = corner radius'))
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
@@ -1271,7 +1407,7 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
 # ----------------------------------------------------------------------------
 # the email pictures: one per group of tops, its notes on the right (2026-12-10)
 # ----------------------------------------------------------------------------
-def groups(res):
+def groups(res, pairs=True):
     """The groups of tops for the email pictures: each top with its splashes and whatever is drawn right beside it (its
     knee wall, an outline within LOOSE_NEAR); tops that face each other across a range opening stay together. In
     reading order, top to bottom, then left to right. Every line drawn and every dimension label goes to one group: its
@@ -1290,7 +1426,7 @@ def groups(res):
         while root[x] != x:
             x = root[x]
         return x
-    for r in res.get("ranges", []):                  # the two tops of a range opening
+    for r in res.get("ranges", []) if pairs else []:  # the two tops of a range opening
         if id(r["a"]) in root and id(r["b"]) in root:
             root[find(id(r["a"]))] = find(id(r["b"]))
     by_root = {}
@@ -1418,6 +1554,9 @@ def turned(res, g, marked, deg):
     still written upright."""
     memo = {}
     r2 = _turned(res, deg, memo)
+    for t in r2["data"].get("texts", []):
+        a = ((t.get("rot", 0) or 0) + deg) % 180
+        t["rot"] = a - 180 if a > 90 else a
     g2 = dict(pieces=[memo[id(p)] for p in g["pieces"]], loose=[memo[id(o)] for o in g["loose"]],
               segs={id(memo[i]) for i in g["segs"] if i in memo}, texts={id(memo[i]) for i in g["texts"] if i in memo})
     g2["shape"] = unary_union([q.poly for q in g2["pieces"]] + [o["poly"] for o in g2["loose"]])
@@ -1433,8 +1572,11 @@ def email_pictures(res, out_dir, stem="email"):
     COMPUTER_PX wide), no text on a line. Landscape: a group drawn taller than wide is turned a quarter turn first
     (quarter_turn()), its texts upright; no picture is more than LANDSCAPE times as tall as it is wide. On the right a
     panel (email_panel()): the notes of the checklist rows with an F number on the picture, and the key. PNG, EMAIL_W_PX
-    wide. Returns [dict(png, pieces (the tops), findings (F numbers), size (w, h in px), turned (degrees, 0 when not))],
-    in reading order, as drawn."""
+    wide. What the sheet draws inside the sinks and cut-outs is drawn too, smaller (EMAIL); when it does not all fit, the
+    group is drawn without it and a close-up of its sinks follows its picture (sink_window(), CLOSEUP), with its own
+    panel. Returns [dict(png, pieces (the tops), findings (F numbers), size (w, h in px), turned (degrees, 0 when not),
+    group (its number), closeup (True for a close-up of the sinks), inner (the values drawn inside the sinks))], in
+    reading order, as drawn: a close-up right after its group."""
     os.makedirs(out_dir, exist_ok=True)
     gs = groups(res)
     rows = checklist_rows(res)
@@ -1446,17 +1588,84 @@ def email_pictures(res, out_dir, stem="email"):
                 mine[j].append((i, f))
     out = []
     for j, g in enumerate(gs):
-        png = os.path.join(out_dir, f"{stem}-{j + 1}.png")
-        deg = quarter_turn(g)
-        notes = panel_notes(rows, mine[j])
-        if deg:
-            r2, g2, marked = turned(res, g, mine[j], deg)
-            size = email_picture(r2, g2, marked, png, sty=dict(EMAIL, turned=True), notes=notes)
-        else:
-            size = email_picture(res, g, mine[j], png, notes=notes)
-        out.append(dict(png=png, pieces=[p.label for p in g["pieces"] if p.kind == "top"], findings=[i for i, _ in mine[j]],
-                        size=size, turned=deg))
+        pics = _group_pictures(res, g, mine[j], rows, out_dir, f"{stem}-{j + 1}")
+        top_count = sum(1 for p in g["pieces"] if p.kind == "top")
+        if pics[0]["crowd"]["forced"] and top_count > 1:          # still no room: one picture per top (Task 21: "split
+            parts = [h for h in groups(res, pairs=False)          # the group. Never crowd it.")
+                     if h["pieces"] and all(any(q is p for p in g["pieces"]) for q in h["pieces"])]
+            pics = []
+            for n, h in enumerate(parts, 1):
+                pics += _group_pictures(res, h, [(i, f) for i, f in mine[j] if group_of(parts, f) == n - 1], rows, out_dir,
+                                        f"{stem}-{j + 1}-{n}")
+        out += pics
+    k = 0
+    for p in out:                                    # numbered in order; a close-up takes its group's number
+        k += not p["closeup"]
+        p["group"] = k
     return out
+
+
+def _group_pictures(res, g, mine, rows, out_dir, stem):
+    """One group's email picture, and the close-ups of its sinks when what is inside them does not fit in it."""
+    png = os.path.join(out_dir, f"{stem}.png")
+    deg = quarter_turn(g)
+    r2, g2, marked = turned(res, g, mine, deg) if deg else (res, g, mine)
+    sty = dict(EMAIL, turned=True) if deg else EMAIL
+    tops = [p.label for p in g["pieces"] if p.kind == "top"]
+    pic = email_picture(r2, g2, marked, png, sty=sty, notes=panel_notes(rows, mine))
+    closes = []
+    if pic["missed"]:                            # the values inside the sinks do not all fit: drawn apart, close up
+        pic = email_picture(r2, g2, marked, png, sty=dict(sty, inside=False), notes=panel_notes(rows, mine))
+        wins = sink_windows(r2, g2)
+        for c, (kind, win) in enumerate(wins, 1):
+            cpng = os.path.join(out_dir, f"{stem}-{kind}-{c}.png")
+            inwin = [(i, f) for i, f in marked if f.at is not None and win[0] <= f.at[0] <= win[1] and win[2] <= f.at[1] <= win[3]]
+            for extra in (CLOSEUP, CLOSEUP_SMALL, dict(CLOSEUP_SMALL, force_inside=True)):   # 22 pt, else 16, else all
+                close = email_picture(r2, dict(g2, extent=win), inwin, cpng, sty=dict(sty, window=win, **extra),
+                                      notes=panel_notes(rows, inwin))
+                if not close["missed"]:
+                    break
+            same = sum(1 for kd, _ in wins if kd == kind)
+            closes.append(dict(png=cpng, pieces=tops, findings=[i for i, _ in inwin], size=close["size"], turned=deg,
+                               closeup=f"{kind} close-up" + (f" {sum(1 for kd, _ in wins[:c] if kd == kind)}/{same}"
+                                                             if same > 1 else ""), inner=close["inner"], crowd=close["crowd"]))
+    return [dict(png=png, pieces=tops, findings=[i for i, _ in mine], size=pic["size"], turned=deg, closeup=False,
+                 inner=pic["inner"], crowd=pic["crowd"])] + closes
+
+
+CLOSEUP = dict(closeup=True, setback=22, sinkcab=22, fit=22, used=22, inner_radius=22)     # a close-up of the sinks
+CLOSEUP_SMALL = dict(CLOSEUP, setback=16, sinkcab=16, fit=16, used=16, inner_radius=16)
+
+
+def sink_windows(res, g):
+    """What the close-ups of a group show (Task 21): one per sink cabinet box on its tops, with the loops drawn inside it
+    (the sink, a cut-out) and their setback arrows; one per loop outside every box (a cut-out, a cooktop) with its
+    setback arrows; each with room round it. [(kind: 'sink', 'cooktop' or 'cut-out', (x0, x1, y0, y1))], left to right."""
+    ids = {id(p) for p in g["pieces"]}
+    backs = [(Point(r["at"]), [LineString(v["arrow"]) for v in (r["front"], r["back"])])
+             for r in res.get("setbacks", []) if id(r["piece"]) in ids]
+    loops = [lp for p in g["pieces"] for lp in p.inner_loops]
+    items, used = [], set()
+    for c in tc.sink_cabinets(res["survey"]):
+        if id(c["_row"]["piece"]) not in ids:
+            continue
+        box = c["_row"]["cabinet"]["poly"]
+        near = box.buffer(1.0)
+        mine = [lp for lp in loops if near.contains(lp["poly"].representative_point())]
+        used.update(id(lp) for lp in mine)
+        items.append(("sink", [box] + [lp["poly"] for lp in mine] + [a for pt, arrows in backs if near.contains(pt) for a in arrows]))
+    for lp in loops:
+        if id(lp) in used:
+            continue
+        near = lp["poly"].buffer(1.0)
+        kind = "cooktop" if lp["kind"] == "cooktop" else "sink" if lp["kind"] in ("sink", "drop-in") else "cut-out"
+        items.append((kind, [lp["poly"]] + [a for pt, arrows in backs if near.contains(pt) for a in arrows]))
+    out = []
+    for kind, shapes in items:
+        b = unary_union(shapes).bounds
+        m = max(4.0, 0.15 * max(b[2] - b[0], b[3] - b[1]))
+        out.append((kind, (b[0] - m, b[2] + m, b[1] - m, b[3] + m)))
+    return sorted(out, key=lambda t: (t[1][0], -t[1][3]))
 
 
 def _ybounds(ax, art):
@@ -1604,41 +1813,31 @@ def draw_panel(fig, blocks):
 def email_picture(res, g, marked, png, sty=EMAIL, notes=None):
     """One group of tops, drawn for the email (see email_pictures): the drawing on the left, DRAW_FRAC of the width, and
     its panel on the right (email_panel; notes: panel_notes(), else worked out here). The picture is as tall as the
-    drawing or the panel, whichever is taller, never more than LANDSCAPE times its width. Returns (width, height) in
-    pixels."""
-    k = sty["k"]
+    drawing or the panel, whichever is taller, never more than LANDSCAPE times its width. The templater's own labels
+    last, only where they fit. Never crowded (Task 21): when a text finds no free spot, a label ends up far from what it
+    labels (a leader over LEAD_MAX_PT) or a marker's arrow crosses an outline, the group is drawn again smaller
+    (EMAIL_SHRINK), with more room round it, and the least crowded drawing is kept. Returns dict(size (width, height in
+    pixels), inner (the values drawn inside the sinks), missed (those that did not fit), kinds (what was drawn), crowd
+    (what still did not find room near its place))."""
     x0, x1, y0, y1 = g["extent"]
     gw, gh = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
     W = EMAIL_W_PX / EMAIL_DPI                       # 12 in
     Wd = W * DRAW_FRAC                               # the drawing's part, on the left
     top = W * LANDSCAPE                              # the tallest a picture may be: landscape
     fill = EMAIL_FILL_LONG if gw >= TURN_MIN * gh else EMAIL_FILL
-    scale = min(Wd * fill / gw, (top - 2 * ROOM_MIN) / gh)         # paper inches per drawing inch
-    room = 4.0                                       # in of paper above and below, for the labels; cut off after
-    H = min(gh * scale + 2 * room, top)
-    fig = plt.figure(figsize=(W, H), dpi=EMAIL_DPI, facecolor="white")
-    ax = fig.add_axes([0, 0, DRAW_FRAC, 1])
-    ax.axis("off")
-    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    hw, hh = Wd / scale / 2, H / scale / 2
-    ax.set_xlim(cx - hw, cx + hw)
-    ax.set_ylim(cy - hh, cy + hh)
-    ax.set_aspect("equal")
-    edge = 0.15 / scale                              # 0.15 in of paper kept clear round the drawing
-    lay = Layout(72 * scale, bounds=(cx - hw + edge, cx + hw - edge, cy - hh + edge, cy + hh - edge), ax=ax, k=k)
-    ids, loose = {id(p) for p in g["pieces"]}, {id(o) for o in g["loose"]}
-    draw_template(ax, res, lw=2.4 * k, thin=0.9 * k, texts=False, only=g["segs"])
-    n0 = len(ax.lines)
-    drawn = draw_marks(ax, lay, res, sty, marked=marked, keep=lambda p: id(p) in ids, seg_ok=lambda s: id(s) in g["segs"],
-                       loose_ok=lambda o: id(o) in loose, pieces=g["pieces"])
-    lo, hi = y0, y1                                  # cut the height to what is drawn: the group, its texts and marks
-    for b in lay.boxes:
-        lo, hi = min(lo, b.bounds[1]), max(hi, b.bounds[3])
-    for art in list(ax.lines)[n0:] + list(ax.patches):
-        yb = _ybounds(ax, art)
-        if yb:
-            lo, hi = min(lo, yb[0]), max(hi, yb[1])
-    lo, hi = max(lo - edge, cy - hh), min(hi + edge, cy + hh)
+    base = min(Wd * fill / gw, (top - 2 * ROOM_MIN) / gh)          # paper inches per drawing inch
+    best = None
+    for shrink in EMAIL_SHRINK:
+        trial = _email_drawing(res, g, marked, sty, base * shrink, W, Wd, top)
+        if best is None or trial["score"] < best["score"]:
+            if best is not None:
+                plt.close(best["fig"])
+            best = trial
+        else:
+            plt.close(trial["fig"])
+        if best["score"] == 0 or trial["drawn"]["missed"]:          # fine; or the values inside a sink do not fit,
+            break                                                   # and smaller will not help them
+    fig, ax, drawn, scale, lo, hi = (best[key] for key in ("fig", "ax", "drawn", "scale", "lo", "hi"))
     if notes is None:
         notes = panel_notes(checklist_rows(res), marked)
     blocks, need = email_panel(fig, notes, drawn["kinds"], top)
@@ -1650,7 +1849,51 @@ def email_picture(res, g, marked, png, sty=EMAIL, notes=None):
     fig.savefig(png, dpi=EMAIL_DPI, metadata={"Software": None}, facecolor="white")
     size = fig.canvas.get_width_height()
     plt.close(fig)
-    return size
+    return dict(size=size, inner=drawn["inner"], missed=drawn["missed"], kinds=drawn["kinds"], crowd=best["crowd"])
+
+
+EMAIL_SHRINK = (1.0, 0.85, 0.72)    # an email picture drawn again this much smaller while crowded (Task 21: "Never crowd it")
+LEAD_MAX_PT = 72.0                   # a label further than this (points of paper) from what it labels is far off
+
+
+def _email_drawing(res, g, marked, sty, scale, W, Wd, top):
+    """One try at an email picture's drawing at `scale` (paper inches per drawing inch): the figure, its drawing's axes,
+    what draw_marks drew, the height it needs (lo, hi in drawing inches), how crowded it is (crowd; score: weighted)."""
+    k = sty["k"]
+    x0, x1, y0, y1 = g["extent"]
+    gh = max(y1 - y0, 1.0)
+    room = 4.0                                       # in of paper above and below, for the labels; cut off after
+    H = min(gh * scale + 2 * room, top)
+    fig = plt.figure(figsize=(W, H), dpi=EMAIL_DPI, facecolor="white")
+    ax = fig.add_axes([0, 0, DRAW_FRAC, 1])
+    ax.axis("off")
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    hw, hh = Wd / scale / 2, H / scale / 2
+    ax.set_xlim(cx - hw, cx + hw)
+    ax.set_ylim(cy - hh, cy + hh)
+    ax.set_aspect("equal")
+    edge = 0.15 / scale                              # 0.15 in of paper kept clear round the drawing
+    lay = Layout(72 * scale, bounds=(cx - hw + edge, cx + hw - edge, cy - hh + edge, cy + hh - edge), ax=ax, k=k,
+                 rel=sty.get("rel"))
+    lay.reach = LEAD_MAX_PT / lay.ppu
+    ids, loose = {id(p) for p in g["pieces"]}, {id(o) for o in g["loose"]}
+    draw_template(ax, res, lw=2.4 * k, thin=0.9 * k, texts=False, only=g["segs"])
+    n0 = len(ax.lines)
+    drawn = draw_marks(ax, lay, res, sty, marked=marked, keep=lambda p: id(p) in ids, seg_ok=lambda s: id(s) in g["segs"],
+                       loose_ok=lambda o: id(o) in loose, pieces=g["pieces"])
+    if sty.get("inside") and not sty.get("closeup") and draw_dims(ax, lay, res, sty["dim"], keep=lambda t: id(t) in g["texts"]):
+        drawn["kinds"].add("dims")                   # the templater's own labels, light grey, only where they fit
+    lo, hi = y0, y1                                  # cut the height to what is drawn: the group, its texts and marks
+    for b in lay.boxes:
+        lo, hi = min(lo, b.bounds[1]), max(hi, b.bounds[3])
+    for art in list(ax.lines)[n0:] + list(ax.patches):
+        yb = _ybounds(ax, art)
+        if yb:
+            lo, hi = min(lo, yb[0]), max(hi, yb[1])
+    lo, hi = max(lo - edge, cy - hh), min(hi + edge, cy + hh)
+    crowd = dict(lay.crowd)
+    score = 100 * len(drawn["missed"]) + 10 * crowd["forced"] + crowd["far"] + crowd["crossed"]
+    return dict(fig=fig, ax=ax, drawn=drawn, scale=scale, lo=lo, hi=hi, crowd=crowd, score=score)
 
 
 # ----------------------------------------------------------------------------

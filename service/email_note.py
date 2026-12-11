@@ -81,10 +81,13 @@ def _table(rows: str, width: int) -> str:
 
 
 def caption(name: str, k: int, n: int, pic: dict) -> str:
-    """The small grey line over a picture: 'Kitchen 1/3 · 110 5/16" top · F2, F5'. A picture turned to lie across says
-    so: the notes' left, right, top and bottom are the drawing's."""
+    """The small grey line over a picture: 'Kitchen 1/3 · 110 5/16" top · F2, F5', and for the close-up of a group's
+    sinks after its picture 'Kitchen 1/3 · sink close-up · F3'. A picture turned to lie across says so: the notes'
+    left, right, top and bottom are the drawing's."""
     parts = [name + (f" {k}/{n}" if n > 1 else "")]
-    if pic.get("pieces"):
+    if pic.get("closeup"):                           # 'sink close-up', 'sink close-up 2/2', 'cooktop close-up'
+        parts.append(pic["closeup"] if isinstance(pic["closeup"], str) else "sink close-up")
+    elif pic.get("pieces"):
         parts.append(", ".join(pic["pieces"]))
     if pic.get("findings"):
         parts.append(refs_text([f"F{x}" for x in pic["findings"]]))
@@ -138,10 +141,11 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         look += sum(1 for r in rows if r["mark"] in ("crit", "warn"))
         asks += sum(1 for r in rows if r["mark"] == "ask")
         name, pics = heading(f), (pictures or {}).get(i, [])
+        groups = sum(1 for p in pics if not p.get("closeup"))           # a close-up of the sinks takes its group's number
         for k, pic in enumerate(pics, 1):
             cid = f"d{i}-{k}@template-check"
             cids.append((i, k, cid))
-            shots.append((cid, caption(name, k, len(pics), pic)))
+            shots.append((cid, caption(name, pic.get("group") or k, groups, pic)))
         sections.append((name, rows))
     questions = [" ".join(str(q).split()) for q in (review["questions"] if ok else [])][:MAX_QUESTIONS]
     if questions:

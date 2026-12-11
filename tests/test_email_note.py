@@ -278,3 +278,10 @@ def test_the_preview_writes_the_page_the_text_and_the_message(tmp_path, capsys):
     msg = email.message_from_bytes((out.parent / "email.eml").read_bytes(), policy=email.policy.default)
     assert msg["Subject"] == "[TEST] Re: Jane Doe" and len(list(msg.iter_parts())) == 3
     assert "2 picture(s)" in capsys.readouterr().out
+
+
+def test_a_close_up_of_a_sink_is_captioned_after_its_group():
+    """Task 21: a close-up of a group's sink follows its picture, with the group's number; two sinks, 1/2 and 2/2."""
+    assert email_note.caption("Master", 1, 1, dict(closeup="sink close-up 2/2", findings=[1], pieces=['91 9/16" top'])) ==         "Master · sink close-up 2/2 · F1"
+    assert email_note.caption("Kitchen", 1, 3, dict(closeup="sink close-up", pieces=['110 5/16" top'])) == "Kitchen 1/3 · sink close-up"
+    assert email_note.caption("Kitchen", 2, 3, dict(closeup=False, pieces=['67 1/2" top'], turned=90)) ==         'Kitchen 2/3 · 67 1/2" top · turned sideways'

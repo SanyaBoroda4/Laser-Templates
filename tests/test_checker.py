@@ -634,6 +634,7 @@ def test_overhang_over_8_inches_is_shown(tmp_path):
     assert b.severity == "INFO" and b.title == 'overhang over 8": 12" on the front'
     assert not [f for f in res["findings"] if f.rule == "R1" and f.severity == "NOTE"]      # it takes the place of R1's note
     assert tc.to_dict(res)["big_overhangs"][0]["short"] == '12" on the 60" top (front)'
+    assert [r["verdict"] for r in res["rows"] if r["role"] == "front"] == ["long"]      # a wall run: not a peninsula
 
 
 def test_an_island_side_over_8_inches_is_r1i_only(tmp_path):
@@ -748,6 +749,9 @@ def test_a_hearth_has_no_radius_or_gap_check_and_gets_its_flat_edge_and_bevel(tm
     assert sorted((f["edge"], f["length"], f["corner"]) for f in fe["flats"]) == [("left end", 1.5, "back"), ("right end", 1.5, "back")]
     assert all(x["marked"] for f in fe["flats"] for x in f["into"])             # the templater's ticks at the changes
     assert fe["short"] == 'Hearth 60": flat 1 1/2" at the back of each end; bevel 84" (left end 12", front 60", right end 12")'
+    assert [p.label for p in res["pieces"]] == ['60" hearth'] and fe["kind"] == "hearth" and fe["polish"] == 0
+    rows = tc.to_dict(res)["checklist"]
+    assert {"row": "Bevel", "value": '84"'} in rows and {"row": "Flat edge", "value": '1 1/2" each end'} in rows
     (r8,) = [f for f in res["findings"] if f.rule == "R8" and f.piece != "job"]
     assert r8.title == 'flat edge 3", bevel 84"'
     assert ('Right end: flat 1 1/2" (1.500) from the corner at the back, then bevel 12" (12.000). '
@@ -766,7 +770,15 @@ def test_a_surround_has_no_radius_or_gap_check_and_nothing_about_cabinet_lines(t
     assert "cabinet line" not in out.lower()
     (fe,) = res["fireplace"]
     assert fe["surround"] and fe["outside"] == pytest.approx(130.0) and fe["opening"] == pytest.approx(94.0)
-    assert fe["short"] == 'Surround 50": no flat edge; bevel 224" (130" outside, 94" round the opening)'
+    # green on a surround is the plain polished edge: edge profiles are only done on a hearth (the shop, 2026-12-11)
+    assert fe["short"] == 'Surround 50": polish 224" (130" outside, 94" round the opening)'
+    assert fe["bevel"] == 0 and fe["flat"] == 0 and fe["flats"] == [] and fe["polish"] == pytest.approx(224.0)
+    assert [p.label for p in res["pieces"]] == ['50" surround'] and fe["how"] == "the file is named for the surround"
+    (r8,) = [f for f in res["findings"] if f.rule == "R8" and f.piece != "job"]
+    assert r8.title == 'polish 224"' and r8.piece == '50" surround'
+    assert 'Green (polish): 130" = 130.00 in' in " ".join(ln for f in res["findings"] if f.rule == "R5" for ln in f.lines)
+    rows = tc.to_dict(res)["checklist"]
+    assert {"row": "Polish", "value": '224"'} in rows and not [r for r in rows if r["row"] in ("Bevel", "Flat edge")]
 
 
 def test_a_file_with_no_area_name_is_a_fireplace_job_when_the_email_says_so(tmp_path):
@@ -967,3 +979,93 @@ def test_a_named_sink_in_an_empty_box_on_a_kitchen_and_far_away(tmp_path):
     assert r3(synthetic.named_sink(str(tmp_path), name="demo - kitchen named"))[0][0] == "CHECK"   # library sinks are for vanities
     far = r3(synthetic.named_sink(str(tmp_path), at=(24.0, 30.0)))                              # 10 1/2" above the cabinet box
     assert far == [("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site")]
+
+
+# ---------------------------------------------------------------------------- Task 21 (the shop, 2026-12-11)
+def dishwashers(res):
+    return [d for r in res["rows"] for d in r.get("dws", [])]
+
+
+def steps(res):
+    return [s for r in res["rows"] for s in r["steps"]]
+
+
+def test_a_dishwasher_line_right_of_the_sink_is_not_a_step(tmp_path):
+    """A 24" line 7/16" in from the front, starting 1" right of the sink box: the dishwasher (R1)."""
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 72.0), (0.4375, 47.0, 71.0)), sink=(16.0, 46.0)))
+    (dw,) = dishwashers(res)
+    assert dw["of"] == "right" and dw["length"] == pytest.approx(24.0) and steps(res) == []
+    (f,) = [f for f in res["findings"] if "dishwasher" in f.title]
+    assert (f.rule, f.severity, f.email) == ("R1", "INFO", None)
+    assert f.title == 'dishwasher line right of the sink: 24" long, 7/16" in from the front edge'
+    assert not [f for f in res["findings"] if "drops" in f.title]
+    assert [r["cab_cover"] for r in res["rows"]] == [pytest.approx(1.0)]       # the cabinet line covers the edge on its own
+    (j,) = tc.to_dict(res)["dishwasher_lines"]
+    assert j["of"] == "right" and j["length"] == 24.0 and j["along"] == [47.0, 71.0]
+
+
+def test_a_dishwasher_line_left_of_the_sink(tmp_path):
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 72.0), (0.4375, 5.0, 29.0)), sink=(30.0, 60.0)))
+    (dw,) = dishwashers(res)
+    assert dw["of"] == "left" and dw["length"] == pytest.approx(24.0) and steps(res) == []
+
+
+def test_an_18_inch_dishwasher_line(tmp_path):
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 72.0), (0.4375, 47.0, 65.0)), sink=(16.0, 46.0)))
+    (dw,) = dishwashers(res)
+    assert dw["length"] == pytest.approx(18.0) and steps(res) == []
+
+
+@pytest.mark.parametrize("line, sink", [((0.4375, 31.0, 71.0), (10.0, 30.0)),        # 40" long: too long for a dishwasher
+                                        ((0.4375, 40.0, 64.0), (10.0, 30.0))])       # 24", but 10" from the sink
+def test_a_nearer_band_too_long_or_away_from_the_sink_is_still_a_step(tmp_path, line, sink):
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 96.0), line), sink=sink, length=96.0))
+    assert dishwashers(res) == [] and len(steps(res)) == 1 and steps(res)[0]["drops"]
+
+
+def test_a_peninsulas_seating_overhang_is_design(tmp_path):
+    """The back of a peninsula 12" past the cabinets: seating space, an INFO, a checklist row, drawn green (R1)."""
+    res = tc.run(synthetic.peninsula(str(tmp_path)))
+    (r,) = [r for r in res["rows"] if r.get("verdict") == "seating"]
+    assert r["piece"].peninsula and r["side"].name == "back" and r["cab"][0] == pytest.approx(12.0)
+    (f,) = [f for f in res["findings"] if f.title.startswith("seating overhang")]
+    assert (f.rule, f.severity, f.email) == ("R1", "INFO", None)
+    assert f.title == 'seating overhang 12" (72" top, back)'
+    assert not [f for f in res["findings"] if f.rule in ("R1", "R1b") and (f.severity != "INFO" or f.email)], titles(res["findings"])
+    assert {"row": "Seating", "value": '12"'} in tc.to_dict(res)["checklist"]
+    assert [b["verdict"] for b in res["bigs"]] == ["seating"]                    # R1b still draws it large, green
+
+
+def test_an_outline_behind_a_run_is_the_tall_splash_to_come(tmp_path):
+    res = tc.run(synthetic.kitchen_tall(str(tmp_path)))
+    (o,) = res["data"]["loose"]
+    assert [p.label for p in o["tall"]] == ['60" top']
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert f.title == "1 black outline not part of any piece: the tall splash to come"
+    assert f.lines[0] == '60" × 20": the tall splash to come behind the 60" top: approximate, templated later.'
+    assert tc.to_dict(res)["loose_outlines"][0]["what"] == "the tall splash to come behind the 60\" top: approximate, templated later"
+
+
+@pytest.mark.parametrize("kw", [dict(shift=70.0), dict(length=40.0)])
+def test_an_outline_off_to_the_side_or_not_in_line_with_the_run_stays_unnamed(tmp_path, kw):
+    res = tc.run(synthetic.kitchen_tall(str(tmp_path), **kw))
+    (o,) = res["data"]["loose"]
+    assert not o.get("tall")
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert f.title == "1 black outline not part of any piece" and "tall splash" not in " ".join(f.lines)
+
+
+def test_in_a_fireplace_file_the_u_is_the_surround_and_the_other_piece_the_hearth(tmp_path):
+    path = synthetic.fireplace_set(str(tmp_path))
+    res = tc.run(path)
+    by = {fe["kind"]: fe for fe in res["fireplace"]}
+    assert sorted(by) == ["hearth", "surround"]
+    assert by["surround"]["polish"] > 0 and by["surround"]["bevel"] == 0 and by["hearth"]["bevel"] == pytest.approx(92.0)
+    assert by["hearth"]["how"] == "taken as the hearth: it is not shaped like a surround, and nothing names it"
+    assert [p.label for p in res["pieces"]] == ['50" surround', '60" hearth']
+    assert "hearth: taken as the hearth: it is not shaped like a surround" in tc.report(res)
+    res = tc.run(path, "The hearth and the surround are ready.")
+    assert [p.fp_how for p in res["pieces"]][1] == "the email names the hearth, and it is the only piece that is not a surround"
+    res = tc.run(synthetic.fireplace_set(str(tmp_path), label="SURROUND", name="demo - fireplace 2"))
+    assert [(p.fp, p.fp_how) for p in res["pieces"]][1] == ("surround", "the drawing calls it the surround")
+    assert all(fe["bevel"] == 0 for fe in res["fireplace"])
