@@ -103,6 +103,8 @@ From the makers' guides and installation sheets (Whirlpool, Maytag, KitchenAid, 
 
 **Seating on a peninsula** (the shop, 2026-12-11, on *Job O*: "There is overhang 12" on the peninsula for sitting space so agent should not question it - it is design."). On a peninsula (a top whose end turns an outside corner at both ends), an edge that overhangs 6" or more is a seating side: an INFO, "seating overhang 12 1/4" (147 1/4" top, right edge)", not judged; the email gives it a ✓ row, "✓ Seating: 12 1/4"", with no F number; the pictures draw it green, and R1b still draws it large. A wall run's front at 12" stays a note ("fine if it is seating space") or R1b, as before.
 
+**Seating on any top** (the shop, 2026-12-11, answering the agent's question on *Job R*: "yes whenever there is and overhang greater than 7 " it is seating space. Agent must just relfect the overhang without any questions"). An edge more than 7" past its cabinet line, on any top, is seating space, by design: the same INFO ("seating overhang 14"–14 1/2" (115 15/16" top, right edge)"), ✓ row and green drawing as on a peninsula, never judged, never a question. Peninsulas and islands keep their 6"; a bar stays unjudged. *Job R*'s right edge (14"–14 1/2", the email: "14 in overhang") and *Job D*'s 38" vanity left end (18 7/8", a warning before: over 1" on an exposed side) are seating now. 7" or less is as before: a front a note, an exposed side over 1" a warning.
+
 **Standard (the shop, 2026-12-10).** "lets keep 1.5" as a standard ovehang for both kitchen and vanities (for front). For sides standard is 3/4 to 1"", and "for bar there is no certain rule as there is not cabinet line so it may different".
 
 | | Front | Exposed side |
@@ -536,7 +538,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
   - The corners of a red cut-out, cooktop or drop-in sink, are listed ("red cut-out") and never flagged.
   - Up to checker 0.15 every cooktop got four warnings: *Job E*, *Job M* kitchen, the 78 5/16" island and two more kitchens.
 - **Backsplash strips.** The templater does not template splashes, only draws plain rectangles. The agent does not check or mention their corners.
-- **An appliance edge (shop rule, 2026-11-30).** The yellow line is an appliance edge: a range or other appliance stands against it, so no radius is needed there. An outside corner where green meets yellow, or yellow meets yellow, is listed with its angle ("appliance edge") and not flagged. Inside corners and cut-out corners are not affected.
+- **An appliance edge (shop rule, 2026-11-30).** The yellow line is an appliance edge: a range or other appliance stands against it, so no radius is needed there. An outside corner where green meets yellow, or yellow meets yellow, is listed with its angle ("appliance edge") and not flagged. Since 2026-12-11 inside corners too: **no radius where a yellow line meets another edge**, a slide-in range goes there (the shop, answering the agent's question on *Job R*: "Regarding yellow cut - no radiuses in the corners. There will be slide in range. Never radiuses in the corners where yellow lines are"). *Job R*'s range notch had two square inside corners flagged; they are listed as appliance edges now.
 
 **How the agent reads a corner:**
 
@@ -591,6 +593,8 @@ Angles are as drawn at the corner itself. Job B's 94.2° and 96.6° come from th
 - are 20" to 60" apart
 
 Otherwise it says nothing. A range at the end of a run has only one yellow edge.
+
+**A range notch** (the shop, 2026-12-11: "agent should measure like a normal range opening"): a notch cut into one top, edged yellow on its sides, where a slide-in range goes, is measured the same way, between its two facing sides; the back is the end where the notch's third yellow edge joins them. *Job R – kitchen*: a 30" × 25 1/2" notch in the 115 15/16" L-top, "30" at the back, 30" in the middle, 30" at the front (a 30" range)"; the email's ✓ row "30" at 3 points".
 
 **What the agent reports, every time, on the picture and in the post:**
 - the distance between the two yellow edges at three points: at the back (the wall end), in the middle and at the front, about 1" in from each end

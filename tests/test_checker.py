@@ -634,7 +634,8 @@ def test_overhang_over_8_inches_is_shown(tmp_path):
     assert b.severity == "INFO" and b.title == 'overhang over 8": 12" on the front'
     assert not [f for f in res["findings"] if f.rule == "R1" and f.severity == "NOTE"]      # it takes the place of R1's note
     assert tc.to_dict(res)["big_overhangs"][0]["short"] == '12" on the 60" top (front)'
-    assert [r["verdict"] for r in res["rows"] if r["role"] == "front"] == ["long"]      # a wall run: not a peninsula
+    assert [r["verdict"] for r in res["rows"] if r["role"] == "front"] == ["seating"]   # over 7": seating, any top (2026-12-11)
+    assert [b["verdict"] for b in res["bigs"]] == ["seating"] and b.email is None
 
 
 def test_an_island_side_over_8_inches_is_r1i_only(tmp_path):
@@ -1174,3 +1175,35 @@ def test_a_box_width_range_runs_low_to_high():
              piece=type("P", (), {"label": "x"})(), typed=None, fit=None)
     (c,) = tc.sink_cabinets([r])
     assert c["short"].startswith('32 1/16"–32 3/16" wide')
+
+
+# ---------------------------------------------------------------------------- Task 23: yellow corners, range notches, seating
+@pytest.mark.parametrize("width,narrow", [(30.0, False), (29.0, True)])
+def test_a_slide_in_range_notch_is_measured_like_a_range_opening_and_its_corners_stay_square(tmp_path, width, narrow):
+    """The shop, 2026-12-11: "Regarding yellow cut - no radiuses in the corners. There will be slide in range. Never
+    radiuses in the corners where yellow lines are. ANd yes agent should measure like a normal range opening"."""
+    res = tc.run(synthetic.range_notch(str(tmp_path), width=width, name=f"demo - kitchen notch {width:.0f}"))
+    assert not [f for f in res["findings"] if f.rule == "R6" and f.severity != "INFO"], titles(res["findings"])
+    assert [c["verdict"] for c in res["corners"] if "yellow" in c["colors"]] == ["appliance edge"] * 4
+    (r,) = res["ranges"]
+    assert r["notch"] and r["names"] == ("the back", "the middle", "the front") and r["width"] == 30
+    assert r["values"] == pytest.approx([width] * 3) and r["narrow"] == narrow
+    assert [f.title for f in res["findings"] if f.rule == "R7" and f.severity == "WARNING"] ==         (['range opening 29": narrower than a 30" range needs'] if narrow else [])
+    (info,) = [f for f in res["findings"] if f.rule == "R7" and f.severity == "INFO"]
+    assert info.piece == '90" top' and info.lines[0].startswith('A notch in the 90" top, between its ')
+    assert ({"row": "Range opening", "value": '30" at 3 points'} in tc.checklist(res)) == (not narrow)
+    assert tc.to_dict(res)["range_openings"][0]["between"] == ['90" top']
+
+
+def test_an_overhang_over_7_inches_is_seating_on_any_top(tmp_path):
+    """The shop, 2026-12-11: "yes whenever there is and overhang greater than 7 " it is seating space. Agent must just
+    relfect the overhang without any questions"."""
+    res = tc.run(synthetic.seating_front(str(tmp_path)))
+    (f,) = [f for f in res["findings"] if f.title.startswith("seating overhang")]
+    assert (f.severity, f.title, f.email) == ("INFO", 'seating overhang 14" (72" top, front)', None)
+    assert "more than 7\": seating space, by design. Not judged." in f.lines[0]
+    assert not [x for x in res["findings"] if x.rule in ("R1", "R1b") and (x.severity != "INFO" or x.email)], titles(res["findings"])
+    assert {"row": "Seating", "value": '14"'} in tc.checklist(res)
+    assert [b["verdict"] for b in res["bigs"]] == ["seating"]                    # R1b still draws it large, green
+    res = tc.run(synthetic.seating_front(str(tmp_path), seat=6.5, name="demo - kitchen seating 2"))
+    assert [(x.severity, x.title) for x in res["findings"] if x.rule == "R1" and x.severity != "INFO"] ==         [("NOTE", 'front overhang is 6 1/2"')]                                  # 7" or less: as before

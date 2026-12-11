@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.26, beta).
+Laser-Templates: countertop template checker (v0.27, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -12,6 +12,8 @@ Rules
       Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
       No area name in the file name: kitchen guessed from a sink cabinet and 24-27" deep wall tops, else asked once.
       R1b: an overhang over 8" (not an island) is shown on the picture and in the post.
+      An overhang over 7" on any top (not a bar) is seating space, by design: reported, never judged (2026-12-11);
+      on a peninsula from 6".
       A green edge with no cabinet line that turns off a front and lies inside that front's overhang is the end of the
       overhang (information), not a missing cabinet line.
       The cabinet line is the nearest band of black lines (lines within 1/4" of each other's distance) that runs along at
@@ -47,8 +49,10 @@ Rules
       Where two red edges meet there is never a radius: listed as a wall corner, a radius drawn there is asked.
       A red cut-out (cooktop, drop-in sink or outlet) has no radius either: its corners are listed; a rounded cooktop is
       asked. Splash strips are plain rectangles and are not checked. Nothing is judged where a gap was closed (R0).
+      A square corner where a yellow edge meets is never flagged, inside or outside: a slide-in range goes there.
   R7  Range opening: two yellow edges facing each other 20-60" apart, measured at the back, middle and front, with the
-      nearest standard range width; narrower than that width by 1/16" or more: warning.
+      nearest standard range width; narrower than that width by 1/16" or more: warning. Between two tops, or a notch
+      in one top edged yellow on its sides (2026-12-11).
   R8  Fireplace jobs (hearth, surround, mantel): told from the area name in the file name; with no known area name,
       from the email subject or text, or from the shape (one piece like an upside-down U round the opening, red only
       at the feet of its legs), never when the drawing shows a cabinet. No radius checks (R6), no installation gap (R4),
@@ -91,7 +95,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.26"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.27"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -1533,6 +1537,7 @@ def measure_overhangs(pieces):
 
 
 SEATING_MIN = 6.0          # in, an island side overhanging this much is a seating side
+SEATING_ANY = 7.0          # in, on any top: an overhang more than this is seating space, by design (the shop, 2026-12-11)
 BIG_OVERHANG = 8.0         # in, R1b: an overhang over this is shown on the picture and in the post (the shop, 2026-12-07)
 NOT_PARALLEL = 0.125       # in, an island side whose overhang varies more than this: the cabinet line is not parallel
 KITCHEN_DEPTH = (24.0, 27.0)   # in, tops against a wall this deep, with a sink cabinet: a kitchen when the file has no area name
@@ -1690,11 +1695,16 @@ def rule_overhang(pieces, rows, job):
             if bar:                                      # no set rule: reported, never judged
                 r["verdict"] = "bar"
                 bar_lines.append(f"{where}: {inch(oh)} ({r['cab'][1]:.3f}-{r['cab'][2]:.3f}) past the cabinet line.")
-            elif p.peninsula and oh >= SEATING_MIN:      # seating space on a peninsula, by design (the shop, 2026-12-11)
+            elif (p.peninsula and oh >= SEATING_MIN) or oh > SEATING_ANY:
+                # seating space, by design (the shop, 2026-12-11): on a peninsula from 6"; on any top over 7" ("whenever there
+                # is and overhang greater than 7 " it is seating space. Agent must just relfect the overhang without any questions")
                 r["verdict"] = "seating"
-                findings.append(Finding("R1", "INFO", p.label, f"seating overhang {inch(oh)} ({p.label}, {sd.name})", [
-                    f"{where}: {overhang_text(r['cab'][1], r['cab'][2])} past the cabinet line, on a peninsula: seating "
-                    f"space, by design (an overhang of {inch(SEATING_MIN)} or more on a peninsula). Not judged."], at=sd.middle))
+                lo, hi = r["cab"][1], r["cab"][2]
+                size = inch(oh) if hi - lo <= NOT_PARALLEL else f"{inch(lo)}–{inch(hi)}"
+                why = (f"on a peninsula: seating space, by design (an overhang of {inch(SEATING_MIN)} or more on a peninsula)"
+                       if p.peninsula and oh >= SEATING_MIN else f"more than {inch(SEATING_ANY)}: seating space, by design")
+                findings.append(Finding("R1", "INFO", p.label, f"seating overhang {size} ({p.label}, {sd.name})", [
+                    f"{where}: {overhang_text(lo, hi)} past the cabinet line, {why}. Not judged."], at=sd.middle))
             elif std is None:
                 r["verdict"] = "type unknown"
                 if once:
@@ -2181,14 +2191,26 @@ def wall_end(piece, sd):
     return None
 
 
+def notch_back(piece, a, b):
+    """A range notch in one top (2026-12-11): the end of its side `a` where the notch's back edge, the side that joins
+    `a` to `b`, meets it; None when no side joins them."""
+    sides = piece.sides
+    k = next(i for i, x in enumerate(sides) if x is a)
+    for nb, end in ((sides[k - 1], a.p0), (sides[(k + 1) % len(sides)], a.p1)):
+        if nb is not b and nb is not a and min(dist(q, e) for q in (nb.p0, nb.p1) for e in (b.p0, b.p1)) <= 1.0:
+            return end
+    return None
+
+
 def range_openings(pieces):
+    """R7: every pair of yellow edges facing each other 20"-60" apart: on two tops, or the two sides of a notch in one top
+    (the shop, 2026-12-11, on a slide-in range: "agent should measure like a normal range opening")."""
     tops = [p for p in pieces if p.kind == "top"]
     yel = [(p, sd) for p in tops for sd in p.sides if sd.color == "yellow" and sd.chord >= RETURN_MAX]
     out = []
     for i, (pa, a) in enumerate(yel):
         for pb, b in yel[i + 1:]:
-            if pb is pa:
-                continue
+            notch = pb is pa
             t = angle_between(a.direction, b.direction)
             if min(t, 180 - t) > RANGE_PARALLEL:
                 continue
@@ -2203,7 +2225,7 @@ def range_openings(pieces):
             gap = abs(dot(sub(mb, ma), a.normal))
             if not RANGE_GAP[0] <= gap <= RANGE_GAP[1]:
                 continue
-            back = wall_end(pa, a) or wall_end(pb, b)
+            back = notch_back(pa, a, b) if notch else wall_end(pa, a) or wall_end(pb, b)
             inset = min(1.0, (hi - lo) / 4)
             ss = [lo + inset, (lo + hi) / 2, hi - inset]
             names = ("one end", "the middle", "the other end")
@@ -2225,7 +2247,7 @@ def range_openings(pieces):
                 vals = [g[0] for g in got]
                 width = min(RANGE_WIDTHS, key=lambda w: abs(w - min(vals)))      # the standard range this opening is for
                 out.append(dict(a=pa, b=pb, sides=(a, b), values=vals, names=names, arrows=[(g[1], g[2]) for g in got],
-                                taper=max(vals) - min(vals), width=width, narrow=width - min(vals) >= RANGE_NARROW - 1e-6))
+                                taper=max(vals) - min(vals), width=width, narrow=width - min(vals) >= RANGE_NARROW - 1e-6, notch=notch))
     return out
 
 
@@ -2239,31 +2261,37 @@ def range_text(r, decimals=True):
 def rule_ranges(ranges, findings):
     for r in ranges:
         (a, b), pa, pb = r["sides"], r["a"], r["b"]
-        where = f"{pa.label} and {pb.label}"
+        notch = r.get("notch")
+        where = pa.label if notch else f"{pa.label} and {pb.label}"
+        what = f"the notch in the {pa.label}" if notch else f"the opening between the {pa.label} and the {pb.label}"
         mid = ((r["arrows"][1][0][0] + r["arrows"][1][1][0]) / 2, (r["arrows"][1][0][1] + r["arrows"][1][1][1]) / 2)
         w = r["width"]
         findings.append(Finding("R7", "INFO", where, f"range opening: {range_text(r, False)} (a {w}\" range)", [
-            f"Between the {pa.label} ({a.name}, yellow) and the {pb.label} ({b.name}, yellow): {range_text(r)}. Measured square to the "
-            "edges, about 1\" in from each end. The tops sit where they go in the drawing, so this is the opening as templated.",
+            (f"A notch in the {pa.label}, between its {a.name} and its {b.name} (yellow): {range_text(r)}. Measured square to "
+             "the edges, about 1\" in from each end, like an opening between two tops (the shop, 2026-12-11: a slide-in range "
+             "goes there)." if notch else
+             f"Between the {pa.label} ({a.name}, yellow) and the {pb.label} ({b.name}, yellow): {range_text(r)}. Measured square to the "
+             "edges, about 1\" in from each end. The tops sit where they go in the drawing, so this is the opening as templated."),
             f"Nearest standard range width: {w}\". A range needs its full nominal width: a {w}\" range needs a {w}\" opening."], at=mid))
         if r["narrow"]:
             k = r["values"].index(min(r["values"]))
             v, n = r["values"][k], r["names"][k]
             findings.append(Finding("R7", "WARNING", where, f"range opening {inch(v)}: narrower than a {w}\" range needs", [
-                f"The opening between the {pa.label} and the {pb.label} is {inch(v)} ({v:.3f}) at {n.removeprefix('the ')}, "
+                f"{what[0].upper() + what[1:]} is {inch(v)} ({v:.3f}) at {n.removeprefix('the ')}, "
                 f"{inch(w - v, 32)} ({w - v:.3f}) under {w}\": {range_text(r)}. A {w}\" range needs a {w}\" opening. "
                 f"Ask {TEMPLATER}."], at=mid, email=mail("Range opening", f"**{inch(v)}** · narrower than a {w}\" range", label=False)))
         if r["taper"] >= RANGE_TAPER - 1e-9:
             findings.append(Finding("R7", "CHECK", where, f"range opening is {inch(min(r['values']))} at one end and {inch(max(r['values']))} at the other", [
-                f"The opening between the {pa.label} and the {pb.label} differs by {inch(r['taper'], 32)} ({r['taper']:.3f}): {range_text(r)}. "
+                f"{what[0].upper() + what[1:]} differs by {inch(r['taper'], 32)} ({r['taper']:.3f}): {range_text(r)}. "
                 f"Is that right for the range? Ask {TEMPLATER}."], at=mid,
                 email=mail("Range opening", f"**{inch(min(r['values']))}** at one end, **{inch(max(r['values']))}** at the other", label=False)))
 
 
 def range_json(r):
-    return dict(between=[r["a"].label, r["b"].label], values=[round(v, 3) for v in r["values"]],
-                where=[n.removeprefix("the ") for n in r["names"]], range_width=r["width"], narrow=r["narrow"],
-                short=f"{range_text(r, False)} (a {r['width']}\" range)")
+    return dict(between=[r["a"].label] if r.get("notch") else [r["a"].label, r["b"].label], notch=bool(r.get("notch")),
+                values=[round(v, 3) for v in r["values"]], where=[n.removeprefix("the ") for n in r["names"]],
+                range_width=r["width"], narrow=r["narrow"],
+                short=(f"notch in the {r['a'].label}: " if r.get("notch") else "") + f"{range_text(r, False)} (a {r['width']}\" range)")
 
 
 def splash_list(pieces):
@@ -4120,7 +4148,9 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
         if not c["square"]:
             c["verdict"] = "radius"
         elif c["stone"] == "inside" or c["where"] == "cut-out":
-            c["verdict"] = "flag"            # an inside corner cannot be square, whatever the finish
+            # an inside corner cannot be square, whatever the finish; but where a yellow edge meets, a slide-in range goes
+            # and square is right (the shop, 2026-12-11: "Never radiuses in the corners where yellow lines are")
+            c["verdict"] = "appliance edge" if "yellow" in (a, b) else "flag"
         elif "yellow" in (a, b) and a in POLISHED and b in POLISHED:
             c["verdict"] = "appliance edge"  # shop rule (2026-11-30): yellow is an appliance edge, the range sits against it
         elif a in POLISHED and b in POLISHED:
@@ -4546,7 +4576,7 @@ def report(res):
     if res.get("ranges"):
         P("RANGE OPENINGS (R7)   between two yellow edges facing each other, square to them, about 1 in from each end")
         for r in res["ranges"]:
-            P(f"  {r['a'].label} {r['sides'][0].name} / {r['b'].label} {r['sides'][1].name}: "
+            P(f"  {r['a'].label} {r['sides'][0].name} / {r['b'].label} {r['sides'][1].name}{' (a notch)' if r.get('notch') else ''}: "
               + ", ".join(f"{n.removeprefix('the ')} {v:.3f}" for v, n in zip(r["values"], r["names"]))
               + f"; a {r['width']}\" range" + (", NARROWER than it needs" if r["narrow"] else ""))
         P("")

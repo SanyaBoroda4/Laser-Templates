@@ -931,3 +931,39 @@ def lines_join(folder, name="demo - kitchen joined"):
     m.add_line((159, 1.5), (159, 25.5), dxfattribs=K)
     m.add_line((20.0, 12.0), (110.0, 12.0), dxfattribs=K)
     return _save(d, folder, name)
+
+
+def range_notch(folder, width=30.0, name="demo - kitchen notch"):
+    """A 90" x 51" top (a wall at the back and at the left end, its front and right end green, a 1/2" radius at the
+    front-right corner) with a notch `width` wide and 25 1/2" deep cut into its front at 30", edged yellow on its three
+    sides: a slide-in range goes there (the shop, 2026-12-11). The cabinet line 1 1/2" in from the front and from the
+    right end (a front too: it is the longer edge there)."""
+    d, m = _doc()
+    L, D, n0, nd, r = 90.0, 51.0, 30.0, 25.5, 0.5
+    n1 = n0 + width
+    for a, b, c in (((0, 0), (n0, 0), G), ((n0, 0), (n0, nd), Y), ((n0, nd), (n1, nd), Y), ((n1, nd), (n1, 0), Y),
+                    ((n1, 0), (L - r, 0), G)):
+        m.add_line(a, b, dxfattribs=c)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (n0 - 1.5, 1.5), dxfattribs=K)
+    m.add_line((n1 + 1.5, 1.5), (L - 1.5, 1.5), dxfattribs=K)
+    m.add_line((L - 1.5, 1.5), (L - 1.5, D), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def seating_front(folder, seat=14.0, name="demo - kitchen seating front"):
+    """A 72" x 36" kitchen run: walls at the back and on the left, the front and the right end green (1/4" radius between
+    them), the cabinets `seat` in from the front and 1" from the right end: seating space at the front."""
+    d, m = _doc()
+    L, D, r = 72.0, 36.0, 0.25
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, seat), (L - 1.0, seat), dxfattribs=K)
+    m.add_line((L - 1.0, seat), (L - 1.0, D), dxfattribs=K)
+    return _save(d, folder, name)

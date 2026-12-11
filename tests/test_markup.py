@@ -28,7 +28,8 @@ DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic
             synthetic.stepped_front, synthetic.cutout, synthetic.island_sink, synthetic.kitchen_splash, synthetic.range_pair,
             synthetic.wall_gap, synthetic.wedge_bar, synthetic.hearth, synthetic.surround, synthetic.dropped_line,
             synthetic.raised_bar, synthetic.bar_on_knee_wall, synthetic.l_bar, synthetic.gappy_kitchen, synthetic.open_sink,
-            synthetic.outlet_splash, synthetic.sink_and_cooktop, synthetic.far_note, synthetic.long_line, synthetic.lines_join]
+            synthetic.outlet_splash, synthetic.sink_and_cooktop, synthetic.far_note, synthetic.long_line, synthetic.lines_join,
+            synthetic.range_notch, synthetic.seating_front]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -732,3 +733,13 @@ def test_the_templaters_far_off_words_do_not_make_an_email_picture_taller(tmp_pa
     far = markup.email_pictures(tc.run(synthetic.far_note(str(tmp_path))), str(tmp_path / "f"))
     plain = markup.email_pictures(tc.run(synthetic.kitchen_run(str(tmp_path))), str(tmp_path / "p"))
     assert far[0]["size"] == plain[0]["size"]
+
+
+def test_a_seating_front_is_drawn_green_and_large_and_a_notch_gets_its_arrows(tmp_path, monkeypatch):
+    """Task 23: an overhang over 7" on any top is seating, drawn green (R1b still draws it large); a range notch is drawn
+    like a range opening, three arrows with their lengths."""
+    texts = drawn(monkeypatch, tc.run(synthetic.seating_front(str(tmp_path))), tmp_path / "s.png")
+    (big,) = [t for t in texts if t[0] == '14" seating overhang']
+    assert big[3] == markup.OH
+    texts = [t[0] for t in drawn(monkeypatch, tc.run(synthetic.range_notch(str(tmp_path))), tmp_path / "n.png")]
+    assert texts.count('30"') >= 3 and any("a 30\" range" in t for t in texts)
