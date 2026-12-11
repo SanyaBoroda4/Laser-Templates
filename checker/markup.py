@@ -41,10 +41,12 @@ corners that are fine (a radius, between walls, at an appliance edge). The same 
 
 Email pictures (--email-pictures, email_pictures(); email-<n>-<g>.png), for the email to the templater: one per group
 of tops, a top with its splashes and whatever is drawn right beside it (its knee wall, a wall outline), tops that face
-each other across a range opening together. Drawn for a phone, not cut from the sheet: the drawing only (no title,
-findings or key), the group's own labels and F markers, every text at least 12 px tall when the picture is shown
-380 px wide, the same layout as the sheet; PNG, 1800 px wide, landscape: a group at least TURN_MIN times as tall as
-wide is turned a quarter turn first (its geometry, its wall to the top; texts upright, the same labels and numbers).
+each other across a range opening together. Drawn for the email, not cut from the sheet: on the left two thirds the
+drawing (no title), the group's own labels and F markers, every label at least EMAIL_MIN_PT (22 pt: about 25 px when
+Gmail on a computer shows the picture 1000 px wide), the same layout as the sheet; on the right its panel (2026-12-10):
+"Notes", the checklist's words for each row with an F number on the picture, and "On the drawing", the key, only
+what is drawn on it. PNG, 1800 px wide, landscape: a group at least TURN_MIN times as tall as wide is turned a quarter
+turn first (its geometry, its wall to the top; texts upright, the same labels and numbers); the panel never turns.
 
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}, and with
 --email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "turned", "error"}].
@@ -75,6 +77,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points, unary_union
 
+import email_rows
 import template_check as tc
 
 W_IN, H_IN, DPI = 26, 15, 150
@@ -102,8 +105,12 @@ SAVE = dict(dpi=DPI, metadata={"Software": None})      # the same drawing gives 
 MARGIN_PT = 2.5                      # every text keeps this clear of every line and every other text
 LEADER_PT = 8.0                      # a text further than this from what it labels gets a thin leader to it
 EMAIL_DPI, EMAIL_W_PX = 150, 1800    # the email pictures: 12 in at 150 dpi, crisp at twice the size they are shown
-PHONE_PX, PHONE_TEXT_PX = 380, 12    # every text at least 12 px tall when the picture is shown 380 px wide (a phone)
-EMAIL_MIN_PT = PHONE_TEXT_PX * EMAIL_W_PX / PHONE_PX * 72 / EMAIL_DPI     # so no text under 27.3 pt there
+# the drawing's labels in an email picture: at least EMAIL_MIN_PT. Since the notes panel (Task 20) the drawing has two
+# thirds of the width; at a phone's size (12 px on a 380 px screen, 27.3 pt) busy kitchens had labels on lines, so the shop
+# chose smaller labels (2026-12-10): 22 pt, about 25 px when Gmail on a computer shows the picture 1000 px wide, about
+# 10 px on a phone, where the checklist above has the same words
+EMAIL_MIN_PT = 22
+COMPUTER_PX = 1000                   # how wide Gmail on a computer shows an email picture
 LOOSE_NEAR = 36.0                    # in, an outline that is not a piece goes in the picture of a group this near
 # landscape (the shop, 2026-12-10: "do in landscape mode so it does seem so long down below"): a group drawn taller than
 # wide is turned a quarter turn before it is drawn, and no email picture is more than LANDSCAPE times as tall as wide
@@ -111,22 +118,39 @@ LANDSCAPE = 0.9
 TURN_MIN = 1.25                      # a group this much taller than wide is turned; a nearly square one (an L-shaped
                                      # kitchen) stays as drawn, a little smaller: turned, it is no shorter, only on its side
 ROOM_MIN = 1.5                       # in of paper left above and below a group for its labels, at least
-EMAIL_FILL = 0.72                    # at most this much of an email picture's width is the drawing: the rest is for markers
-EMAIL_FILL_TURNED = 0.8              # a turned group is long: its labels have room above and below it
+EMAIL_FILL = 0.72                    # at most this much of the drawing's width is the group: the rest is for markers
+EMAIL_FILL_LONG = 0.9                # a long group (TURN_MIN times as wide as tall, turned or not): room above and below it
+# the panel on the right of an email picture (the shop, 2026-12-10: "I think we need to see all notes as well on the right
+# in the email"): the drawing takes DRAW_FRAC of the width, the panel the rest. Its text is as big as fits, from 18 pt down
+# to 16 (Gmail on a computer shows the picture 1000 px wide: 16 pt at 150 dpi is about 18 px there); headings bigger.
+DRAW_FRAC = 2 / 3
+PANEL_FS = (18, 17, 16)
+PANEL_HEAD_FS = 22
+PANEL_LEFT, PANEL_RIGHT, PANEL_EDGE = 26.0, 14.0, 16.0      # pt: from the drawing, to the right edge, top and bottom
+PANEL_TEXT, PANEL_GREY, PANEL_LINE = "#1f2328", "#57606a", "#d0d7de"
+# the key: what each kind of mark on the drawing means, in short words; a picture lists only the kinds drawn on it
+EMAIL_KEY = (("overhang", OH, "overhang past the cabinet line"), ("off", OFF_LINE, "yellow: overhang off the standard"),
+             ("big", OH, 'overhang over 8": a large dimension'), ("island", OH, "island: the overhang on each side"),
+             ("bar", OH, "raised bar: overhang past the knee wall"), ("range", RNG, "range opening"),
+             ("gap", GAP, "installation gap, along the red edge"), ("polish", POL, "polish where the wall ends"),
+             ("black", BLK, "drawn black: polished or not?"), ("ring", SEV["CRITICAL"], "red ring: corner with no radius"),
+             ("radius", NOTE, 'R 1/4" = corner radius'), ("flat", FLAT, "flat edge; tick: where the bevel starts"),
+             ("splash", TEXT, "number across a splash: its height"), ("loose", LOOSE, "grey outline: not a piece"))
 TURN_POINTS = ("at", "point", "p")   # what the check stores as a point (a key or a field), a direction, or two points
 TURN_VECTORS = ("normal", "dir", "rt", "n_in")
 TURN_PAIRS, TURN_PAIR_LISTS = ("arrow",), ("arrows",)
 
 # text sizes in points; k: how much bigger everything else is drawn (line widths, arrow heads, rings, gaps, margins).
-# The email pictures leave out what does not fit at a phone's text size: what is drawn inside the sink and the cut-outs
+# short: an email picture, whose panel has a key: a gap is written "1/16"" and a range opening "30" range" (the sheet: "1/16"
+# gap", "range opening 30""). The email pictures leave out what does not fit at their text size: what is drawn inside the sink and the cut-outs
 # (the sink cabinet's size, the free space, the reveal and lip, the setbacks, the radius notes at cut-out corners) and
 # the templater's own labels. Those values are on the sheet and in the email's own lines.
 SHEET = dict(k=1.0, phone=False, piece=15, oh=14, end=12, step=11, nocab=13, big=17, island=18, setback=11, gap=11,
              range=14, range_text=13, splash=12, flat=13, sinkcab=14, fit=13, used=12, cutout=13, seam=12, radius=9,
              loose=12, ret=14, F=16, dim=9, inside=True)
-EMAIL = dict(k=2.0, phone=True, piece=32, oh=30, end=28, step=28, nocab=30, big=30, island=30, setback=28, gap=28,
-             range=30, range_text=28, splash=28, flat=30, sinkcab=28, fit=28, used=28, cutout=28, seam=28, radius=28,
-             loose=28, ret=28, F=32, dim=28, inside=False)
+EMAIL = dict(k=1.6, phone=True, short=True, piece=22, oh=22, end=22, step=22, nocab=22, big=22, island=22, setback=22,
+             gap=22, range=22, range_text=22, splash=22, flat=22, sinkcab=22, fit=22, used=22, cutout=22, seam=22,
+             radius=22, loose=22, ret=22, F=22, dim=22, inside=False)
 
 
 # ----------------------------------------------------------------------------
@@ -769,9 +793,11 @@ def overhang_mark(ax, lay, sd, n, depth, txt, fs, off_std=False):
     return label(ax, lay, at[0], at[1], txt, text, fs, ec=line, fc=fill, anchor=((q[0] + tip[0]) / 2, (q[1] + tip[1]) / 2))
 
 
-def gap_label(ax, lay, sd, txt, col, fs):
+def gap_label(ax, lay, sd, txt, col, fs, flat=False):
     """R4 on the picture: the installation gap written along its red edge, turned with it, just outside the wall line
-    (never on it): at the middle, else further along, else further out, else with a leader to the edge."""
+    (never on it): at the middle, else further along, else further out, else with a leader to the edge. flat (an email
+    picture, where the drawing is small): with no room along the edge it may lie flat, its leader to the nearest point of
+    the edge."""
     ang = math.degrees(math.atan2(sd.direction[1], sd.direction[0]))
     ang = ang - 180 if ang > 90 else ang + 180 if ang <= -90 else ang
     w, h = lay.measure(txt, fs)
@@ -782,7 +808,7 @@ def gap_label(ax, lay, sd, txt, col, fs):
         for f in (0.5, 0.35, 0.65, 0.2, 0.8):
             q = ln.interpolate(f * ln.length).coords[0]
             near.append((q[0] + nrm[0] * d, q[1] + nrm[1] * d, ang))
-    return put(ax, lay, sd.middle, txt, col, fs, near=near, rot=ang)
+    return put(ax, lay, sd.middle, txt, col, fs, near=near, rot=0.0 if flat else ang, target=sd.line if flat else None)
 
 
 def _tail(a, spot, rad):
@@ -854,7 +880,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     important first (the piece labels, then the F markers and the ring labels, whose arrows and leaders need a way
     through, then the measurements), each where it covers no line and no other text (Layout).
     seg_ok and loose_ok: which stretches drawn black and which outlines that are not pieces belong in the picture;
-    pieces: the pieces drawn (the markers keep off them). Returns {"radii": how many radius notes}."""
+    pieces: the pieces drawn (the markers keep off them). Returns {"radii": how many radius notes, "off": an overhang off its
+    standard, "kinds": what kinds of marks were drawn (for the key of an email picture's panel)}."""
     data = res["data"]
     keep = keep or (lambda p: True)
     seg_ok = seg_ok or (lambda s: True)
@@ -862,11 +889,19 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     pieces = res["pieces"] if pieces is None else pieces
     k, phone = sty["k"], sty["phone"]
     pt = k / lay.ppu                                 # drawing inches per point of the sheet's own sizes
-    todo = []
+    todo, kinds = [], set()
     lay.shapes += [(p.poly, id(p)) for p in pieces] + [(o["poly"], id(o)) for o in data.get("loose", []) if loose_ok(o)]
 
     def later(order, fn, *a, **kw):                 # a text, written once every line is down
         todo.append((order, len(todo), fn, a, kw))
+
+    def noted(kind, fn):                             # a text that may be left out: its kind counts only when written
+        def run(*a, **kw):
+            out = fn(*a, **kw)
+            if out is not None:
+                kinds.add(kind)
+            return out
+        return run
 
     # ---- the lines whose place the drawing fixes, and what each will be labelled
     inside = sty["inside"]                           # what is drawn inside the sinks and cut-outs (not on a phone)
@@ -952,6 +987,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         offs += off_std
         line, text_, fill = (OFF_LINE, OFF_TEXT, OFF_BOX) if off_std else (OH, OH, "white")
         if id(sd) in bigs:
+            kinds.update(("big", "off") if off_std else ("big",))
             b = bigs[id(sd)]
             dim_arrow(ax, lay, m, (m[0] + n[0] * b["mean"], m[1] + n[1] * b["mean"]), 22, line, 2.6)
             txt, fs = f"{b['short']} overhang", sty["big"]
@@ -977,6 +1013,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         lo, hi = r["cab"][1], r["cab"][2]
         txt, mid = range_text(lo, hi), (lo + hi) / 2
         if tc.is_island(p):
+            kinds.add("island")
             q = sd.line.interpolate(0.3 * sd.line.length).coords[0]
             dim_arrow(ax, lay, q, (q[0] + n[0] * mid, q[1] + n[1] * mid), 20, OH, 2.4, z=6)
             side_word = "" if sty.get("turned") else f"{tc.sheet_side(sd)}  "     # turned: "left" would no longer be left
@@ -990,6 +1027,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             later(20, label, ax, lay, *spot, big, OH, fs, ec=OH, anchor=(q[0] + n[0] * mid / 2, q[1] + n[1] * mid / 2),
                   near=[beside(lay, m, neg(n), big, fs, 10)])          # moved away: its leader goes to the arrow
         else:                                       # an arrow from the edge to the cabinet line, the number boxed beside it
+            kinds.add("off" if off_std else "bar" if r.get("verdict") == "raised bar" else "overhang")
             later(20, overhang_mark, ax, lay, sd, n, mid, txt, sty["oh"], off_std)
 
     # the installation gap along each red edge with a wall line (R4), written just outside it
@@ -997,13 +1035,17 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if not g.get("gap") or g["cover"] < 0.9 or not keep(g["piece"]):
             continue
         txt = f"{tc.inch(g['fine'])} gap" if g.get("fine") else f"{g['gap'][1]:.3f} gap"
-        later(40, gap_label, ax, lay, g["side"], txt, GAP if g.get("fine") else SEV["WARNING"], sty["gap"])
+        if sty.get("short"):                         # an email picture: its key says what a grey number along a red edge is
+            txt = txt.removesuffix(" gap")
+        kinds.add("gap")
+        later(40, gap_label, ax, lay, g["side"], txt, GAP if g.get("fine") else SEV["WARNING"], sty["gap"], flat=phone)
 
     # range opening (R7): three arrows across it, each length beside its arrow
     for r in res.get("ranges", []):
         if not (keep(r["a"]) or keep(r["b"])):
             continue
         fs = sty["range"]
+        kinds.add("range")
         mids = []
         one = phone and len({tc.inch(v) for v in r["values"]}) == 1      # on a phone: the same at all three, written once
         for (q, h), v in zip(r["arrows"], r["values"]):
@@ -1021,6 +1063,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         txt = f"range opening · a {r['width']}\" range" + (" · too narrow" if r["narrow"] else "")
         if one:
             txt = txt.replace("range opening", f"range opening {tc.inch(r['values'][0])}", 1)
+        if sty.get("short"):                         # an email picture: its key says what the arrows are
+            txt = f"{tc.inch(r['values'][0]) + ' · ' if one else ''}a {r['width']}\" range" + (" · too narrow" if r["narrow"] else "")
         if phone:
             txt = txt.replace(" · ", "\n")
         fs = sty["range_text"]
@@ -1042,6 +1086,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         dim_arrow(ax, lay, q0, q1, 9, TEXT, 1.2)
         mid = ((q0[0] + q1[0]) / 2, (q0[1] + q1[1]) / 2)
         txt, fs = tc.inch(x["height"]), sty["splash"]
+        kinds.add("splash")
         e = tc.unit((q1[0] - q0[0], q1[1] - q0[1]))
         spots = [beside(lay, mid, v, txt, fs, 4, box=False), beside(lay, q1, e, txt, fs, 4, box=False),
                  beside(lay, q0, neg(e), txt, fs, 4, box=False), beside(lay, mid, neg(v), txt, fs, 4, box=False)]
@@ -1058,6 +1103,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
                 ax.plot([q[0] - nrm[0] * 14 * pt, q[0] + nrm[0] * 14 * pt], [q[1] - nrm[1] * 14 * pt, q[1] + nrm[1] * 14 * pt],
                         color=TEXT, lw=3.0 * k, zorder=8, solid_capstyle="butt")
             txt, fs = f"flat {tc.inch(f['length'])}", sty["flat"]
+            kinds.add("flat")
             spots = [beside(lay, sd.middle, sd.normal, txt, fs, 8), beside(lay, sd.middle, neg(sd.normal), txt, fs, 8)]
             for frac in (0.25, 0.75):
                 at = sd.line.interpolate(frac * sd.line.length).coords[0]
@@ -1069,6 +1115,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     for path in data.get("bridged", []):
         if id(path) in greened or not path or not seg_ok(path[0]):
             continue
+        kinds.add("black")
         for s in path:
             x, y = seg_xy(s)
             ax.plot(x, y, color=BLK, lw=10 * k, alpha=0.35, zorder=4, solid_capstyle="round")
@@ -1077,6 +1124,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if p is not None and not keep(p):
             continue
         q, col = r["point"], (BLK if r["black"] else POL)
+        kinds.add("black" if r["black"] else "polish")
         ax.add_patch(Circle(q, 16 * pt, fc="none", ec=col, lw=3 * k, zorder=8))
         lay.keepout.append(Point(q).buffer(16 * pt))
         txt = tc.return_short(r) if r["black"] else "polish " + tc.return_short(r).replace(", corner", ",\ncorner")
@@ -1088,6 +1136,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
               always_lead=True, lead_start=16 * pt, lead_lw=1.5)
     for c in res["corners"]:
         if c["verdict"] == "flag" and keep(c["piece"]):
+            kinds.add("ring")
             ax.add_patch(Circle(c["at"], 22 * pt, fc="none", ec=SEV["CRITICAL"], lw=3.2 * k, zorder=8))
             lay.keepout.append(Point(c["at"]).buffer(22 * pt))
     for _, f in marked:                              # the spots the markers point at stay clear
@@ -1102,7 +1151,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             later(10, piece_label, ax, lay, p, txt, sty["piece"])
     spots = radius_spots(res, keep, cutouts=inside)
     for at, away, txt, p in spots:
-        later(70, radius_note, ax, lay, at, away, txt, sty["radius"], p, optional=phone)
+        later(70, noted("radius", radius_note), ax, lay, at, away, txt, sty["radius"], p, optional=phone)
     for o in data.get("loose", []):                 # black outlines that are not pieces (R0): their size, or the knee wall
         if not loose_ok(o):
             continue
@@ -1110,15 +1159,17 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         txt = f"knee wall {tc.inch(o['short'])}" if o["what"] and "knee wall" in o["what"] else tc.outline_text(o).replace(", not a plain rectangle", "")
         ang = math.degrees(math.atan2(o["dir"][1], o["dir"][0]))
         ang = ang - 180 if ang > 90 else ang + 180 if ang <= -90 else ang
+        kinds.add("loose")
         later(80, label, ax, lay, c.x, c.y, txt, LOOSE, sty["loose"], box=False, near=[(c.x, c.y, ang)], target=o["poly"])
     minx, maxx, miny, maxy = extent(res)
     home = ((minx + maxx) / 2, (miny + maxy) / 2)
-    for i, f in marked:                              # numbered markers, away from the piece, with an arrow to the spot:
-        if f.at is not None:                         # early, so that their arrows find a way through
-            later(12, f_marker, ax, lay, i, f, sty["F"], pieces, home)
+    for i, f in marked:          # numbered markers, away from the piece, with an arrow to the spot: early on the sheet, so
+        if f.at is not None:     # that their arrows find a way through; on an email picture, where the drawing is small,
+            # just after the overhang numbers, which have only the spots by their edges (a marker goes anywhere)
+            later(21 if phone else 12, f_marker, ax, lay, i, f, sty["F"], pieces, home)
     for _, _, fn, a, kw in sorted(todo, key=lambda t: t[:2]):
         fn(*a, **kw)
-    return dict(radii=len(spots), off=offs > 0)
+    return dict(radii=len(spots), off=offs > 0, kinds=kinds)
 
 
 # ----------------------------------------------------------------------------
@@ -1218,7 +1269,7 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
 
 
 # ----------------------------------------------------------------------------
-# the email pictures: one per group of tops, drawn for a phone (2026-12-10)
+# the email pictures: one per group of tops, its notes on the right (2026-12-10)
 # ----------------------------------------------------------------------------
 def groups(res):
     """The groups of tops for the email pictures: each top with its splashes and whatever is drawn right beside it (its
@@ -1378,13 +1429,15 @@ def turned(res, g, marked, deg):
 def email_pictures(res, out_dir, stem="email"):
     """The drawing for the email to the templater (2026-12-10): one picture per group of tops (groups()), drawn for a
     phone rather than cut from the sheet. The drawing only (no title, findings or key), the group's own labels and F
-    markers (the same numbers as the sheet and the report), every text at least PHONE_TEXT_PX tall when the picture is
-    shown PHONE_PX wide, no text on a line. Landscape: a group drawn taller than wide is turned a quarter turn first
-    (quarter_turn()), its texts upright; no picture is more than LANDSCAPE times as tall as it is wide. PNG, EMAIL_W_PX
+    markers (the same numbers as the sheet and the report), every label at least EMAIL_MIN_PT (about 25 px when shown
+    COMPUTER_PX wide), no text on a line. Landscape: a group drawn taller than wide is turned a quarter turn first
+    (quarter_turn()), its texts upright; no picture is more than LANDSCAPE times as tall as it is wide. On the right a
+    panel (email_panel()): the notes of the checklist rows with an F number on the picture, and the key. PNG, EMAIL_W_PX
     wide. Returns [dict(png, pieces (the tops), findings (F numbers), size (w, h in px), turned (degrees, 0 when not))],
     in reading order, as drawn."""
     os.makedirs(out_dir, exist_ok=True)
     gs = groups(res)
+    rows = checklist_rows(res)
     mine = {j: [] for j in range(len(gs))}
     for i, f in numbered(res):
         if f.severity in SEV and f.at is not None:
@@ -1395,11 +1448,12 @@ def email_pictures(res, out_dir, stem="email"):
     for j, g in enumerate(gs):
         png = os.path.join(out_dir, f"{stem}-{j + 1}.png")
         deg = quarter_turn(g)
+        notes = panel_notes(rows, mine[j])
         if deg:
             r2, g2, marked = turned(res, g, mine[j], deg)
-            size = email_picture(r2, g2, marked, png, sty=dict(EMAIL, turned=True))
+            size = email_picture(r2, g2, marked, png, sty=dict(EMAIL, turned=True), notes=notes)
         else:
-            size = email_picture(res, g, mine[j], png)
+            size = email_picture(res, g, mine[j], png, notes=notes)
         out.append(dict(png=png, pieces=[p.label for p in g["pieces"] if p.kind == "top"], findings=[i for i, _ in mine[j]],
                         size=size, turned=deg))
     return out
@@ -1420,32 +1474,163 @@ def _ybounds(ax, art):
     return (float(xy[:, 1].min()), float(xy[:, 1].max())) if len(xy) else None
 
 
-def email_picture(res, g, marked, png, sty=EMAIL):
-    """One group of tops, drawn for the email (see email_pictures). Returns (width, height) in pixels."""
+def checklist_rows(res):
+    """The email's checklist rows for this drawing (email_rows.drawing_rows), before the AI review: the pictures are
+    drawn before it, so a finding the review lowers out of the checklist is still in a picture's panel."""
+    return email_rows.drawing_rows(tc.to_dict(res), 1, {})
+
+
+def panel_notes(rows, marked):
+    """The notes of one picture: each checklist row with an F number on it, once, with only this picture's F numbers,
+    coloured as their markers: [([(n, colour)], row, note)], in the checklist's order. A marker with no row (none should
+    be) gets its finding's title, so that every F number on the picture is in the panel."""
+    colour = {i: SEV[f.severity] for i, f in marked}
+    out, seen = [], set()
+    for r in rows:
+        hit = [n for n in r.get("ids", []) if n in colour]
+        if hit:
+            out.append(([(n, colour[n]) for n in hit], r["row"], r["note"].replace("**", "")))
+            seen.update(hit)
+    out += [([(i, colour[i])], f.piece if f.piece not in ("job", "drawing") else "Drawing", f.title)
+            for i, f in marked if i not in seen]
+    return out
+
+
+def _tsize(fig, text, fs, weight="normal"):
+    """(w, h) in points of a text as the renderer lays it out."""
+    t = Text(0, 0, text, fontsize=fs, weight=weight)
+    t.set_figure(fig)
+    bb = t.get_window_extent(fig.canvas.get_renderer())
+    return bb.width * 72 / fig.dpi, bb.height * 72 / fig.dpi
+
+
+def _wrap(fig, text, fs, weight, width, first=None):
+    """The lines of a text no wider than `width` points (its first line no wider than `first`, when given)."""
+    lines, cur, limit = [], "", width if first is None else first
+    for w in text.split():
+        trial = f"{cur} {w}" if cur else w
+        if cur and _tsize(fig, trial, fs, weight)[0] > limit:
+            lines.append(cur)
+            cur, limit = w, width
+        else:
+            cur = trial
+    return lines + [cur] if cur else lines
+
+
+def _panel_blocks(fig, notes, key, fs, width):
+    """The panel at type size fs, as blocks from the top: (kind, height, [(dx, dy, text, size, weight, colour, badge)]),
+    in points from the block's top-left corner; badge: the fill of the box round an F number, else None."""
+    lh = _tsize(fig, "Ag|()", fs)[1] * 1.2                 # one line of text
+    hh = _tsize(fig, "Ag|()", PANEL_HEAD_FS, "bold")[1] * 1.2
+    pad, gap = 0.25 * fs, 0.4 * fs                        # the F box's padding (as the round box draws it), between boxes
+    blocks = [("head", hh + 0.25 * fs, [(0, 0, "Notes", PANEL_HEAD_FS, "bold", PANEL_TEXT, None)])]
+    for badges, row, note in notes:
+        ops, x, top = [], 0.0, 0.0
+        for n, col in badges:
+            w, h = _tsize(fig, f"F{n}", fs, "bold")
+            ops.append((x + pad, pad, f"F{n}", fs, "bold", "white", col))
+            x += w + 2 * pad + gap
+            top = max(top, h + 2 * pad)
+        name = _wrap(fig, row, fs, "bold", width, first=width - x)
+        if name and _tsize(fig, name[0], fs, "bold")[0] > width - x:      # not even its first word fits beside the boxes
+            name = _wrap(fig, row, fs, "bold", width)
+            y = top + 0.15 * fs
+        else:
+            ops.append((x, pad, name[0], fs, "bold", PANEL_TEXT, None))
+            name, y = name[1:], max(top, pad + lh) + 0.1 * fs
+        for line in name:
+            ops.append((0, y, line, fs, "bold", PANEL_TEXT, None))
+            y += lh
+        for line in _wrap(fig, note, fs, "normal", width):
+            ops.append((0, y, line, fs, "normal", PANEL_GREY, None))
+            y += lh
+        blocks.append(("note", y + 0.55 * fs, ops))
+    if not notes:
+        blocks.append(("none", lh + 0.55 * fs, [(0, 0, "Nothing to fix here", fs, "normal", PANEL_GREY, None)]))
+    if key:
+        blocks.append(("head", hh + 0.25 * fs + 0.3 * fs, [(0, 0.3 * fs, "On the drawing", PANEL_HEAD_FS, "bold", PANEL_TEXT, None)]))
+        sw = _tsize(fig, "■", fs)[0] + 0.5 * fs
+        for col, words in key:
+            lines = _wrap(fig, words, fs, "normal", width - sw)
+            ops = [(0, 0, "■", fs, "normal", col, None)] + [(sw, k * lh, ln, fs, "normal", PANEL_TEXT, None) for k, ln in enumerate(lines)]
+            blocks.append(("key", len(lines) * lh + 0.25 * fs, ops))
+    return blocks
+
+
+def email_panel(fig, notes, kinds, tallest):
+    """The panel on the right of an email picture (the shop, 2026-12-10: "I think we need to see all notes as well on
+    the right in the email"): "Notes", one entry per checklist row with an F number on the picture (its F boxes in the
+    markers' colours, the row, its note), or "Nothing to fix here"; then "On the drawing", the key, only the kinds drawn
+    on it. As big as fits in `tallest` inches: PANEL_FS from 18 pt down to 16; then the last notes give way to
+    "... and N more in the checklist above". Returns (blocks, height in inches) for draw_panel()."""
+    width = (1 - DRAW_FRAC) * fig.get_figwidth() * 72 - PANEL_LEFT - PANEL_RIGHT
+    key = [(col, words) for kind, col, words in EMAIL_KEY if kind in kinds]
+    room = tallest * 72 - 2 * PANEL_EDGE
+    for fs in PANEL_FS:
+        blocks = _panel_blocks(fig, notes, key, fs, width)
+        if sum(b[1] for b in blocks) <= room:
+            return blocks, (sum(b[1] for b in blocks) + 2 * PANEL_EDGE) / 72
+    for keep in range(len(notes) - 1, -1, -1):            # at the smallest size: as many notes as fit, then the line
+        blocks = _panel_blocks(fig, notes[:keep], key, fs, width)
+        more = f"… and {len(notes) - keep} more in the checklist above"
+        lh = _tsize(fig, "Ag|()", fs)[1] * 1.2
+        lines = _wrap(fig, more, fs, "normal", width)
+        line = ("more", len(lines) * lh + 0.55 * fs, [(0, k * lh, ln, fs, "normal", PANEL_GREY, None) for k, ln in enumerate(lines)])
+        at = 1 + keep if keep else 1                       # after the notes kept ("Nothing to fix here" is not shown then)
+        blocks = [b for b in blocks if b[0] != "none"]
+        blocks.insert(at, line)
+        if sum(b[1] for b in blocks) <= room or keep == 0:
+            return blocks, (sum(b[1] for b in blocks) + 2 * PANEL_EDGE) / 72
+    return blocks, tallest
+
+
+def draw_panel(fig, blocks):
+    """Draws the panel's blocks in their own axes, right of the drawing, with a thin line between the two."""
+    W, H = fig.get_figwidth() * 72, fig.get_figheight() * 72
+    side = fig.add_axes([DRAW_FRAC, 0, 1 - DRAW_FRAC, 1])
+    side.axis("off")
+    side.set_xlim(0, (1 - DRAW_FRAC) * W)
+    side.set_ylim(0, H)
+    side.plot([1, 1], [PANEL_EDGE / 2, H - PANEL_EDGE / 2], color=PANEL_LINE, lw=1.0)
+    y = H - PANEL_EDGE
+    for _, height, ops in blocks:
+        for dx, dy, text, fs, weight, colour, badge in ops:
+            box = dict(boxstyle="round,pad=0.25", fc=badge, ec="none") if badge else None
+            side.text(PANEL_LEFT + dx, y - dy, text, fontsize=fs, weight=weight, color=colour, ha="left", va="top", bbox=box)
+        y -= height
+    return side
+
+
+def email_picture(res, g, marked, png, sty=EMAIL, notes=None):
+    """One group of tops, drawn for the email (see email_pictures): the drawing on the left, DRAW_FRAC of the width, and
+    its panel on the right (email_panel; notes: panel_notes(), else worked out here). The picture is as tall as the
+    drawing or the panel, whichever is taller, never more than LANDSCAPE times its width. Returns (width, height) in
+    pixels."""
     k = sty["k"]
     x0, x1, y0, y1 = g["extent"]
     gw, gh = max(x1 - x0, 1.0), max(y1 - y0, 1.0)
     W = EMAIL_W_PX / EMAIL_DPI                       # 12 in
+    Wd = W * DRAW_FRAC                               # the drawing's part, on the left
     top = W * LANDSCAPE                              # the tallest a picture may be: landscape
-    fill = EMAIL_FILL_TURNED if sty.get("turned") else EMAIL_FILL
-    scale = min(W * fill / gw, (top - 2 * ROOM_MIN) / gh)          # paper inches per drawing inch
+    fill = EMAIL_FILL_LONG if gw >= TURN_MIN * gh else EMAIL_FILL
+    scale = min(Wd * fill / gw, (top - 2 * ROOM_MIN) / gh)         # paper inches per drawing inch
     room = 4.0                                       # in of paper above and below, for the labels; cut off after
     H = min(gh * scale + 2 * room, top)
     fig = plt.figure(figsize=(W, H), dpi=EMAIL_DPI, facecolor="white")
-    ax = fig.add_axes([0, 0, 1, 1])
+    ax = fig.add_axes([0, 0, DRAW_FRAC, 1])
     ax.axis("off")
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    hw, hh = W / scale / 2, H / scale / 2
+    hw, hh = Wd / scale / 2, H / scale / 2
     ax.set_xlim(cx - hw, cx + hw)
     ax.set_ylim(cy - hh, cy + hh)
     ax.set_aspect("equal")
-    edge = 0.15 / scale                              # 0.15 in of paper kept clear round the picture
+    edge = 0.15 / scale                              # 0.15 in of paper kept clear round the drawing
     lay = Layout(72 * scale, bounds=(cx - hw + edge, cx + hw - edge, cy - hh + edge, cy + hh - edge), ax=ax, k=k)
     ids, loose = {id(p) for p in g["pieces"]}, {id(o) for o in g["loose"]}
     draw_template(ax, res, lw=2.4 * k, thin=0.9 * k, texts=False, only=g["segs"])
     n0 = len(ax.lines)
-    draw_marks(ax, lay, res, sty, marked=marked, keep=lambda p: id(p) in ids, seg_ok=lambda s: id(s) in g["segs"],
-               loose_ok=lambda o: id(o) in loose, pieces=g["pieces"])
+    drawn = draw_marks(ax, lay, res, sty, marked=marked, keep=lambda p: id(p) in ids, seg_ok=lambda s: id(s) in g["segs"],
+                       loose_ok=lambda o: id(o) in loose, pieces=g["pieces"])
     lo, hi = y0, y1                                  # cut the height to what is drawn: the group, its texts and marks
     for b in lay.boxes:
         lo, hi = min(lo, b.bounds[1]), max(hi, b.bounds[3])
@@ -1454,8 +1639,14 @@ def email_picture(res, g, marked, png, sty=EMAIL):
         if yb:
             lo, hi = min(lo, yb[0]), max(hi, yb[1])
     lo, hi = max(lo - edge, cy - hh), min(hi + edge, cy + hh)
-    fig.set_size_inches(W, (hi - lo) * scale)
-    ax.set_ylim(lo, hi)
+    if notes is None:
+        notes = panel_notes(checklist_rows(res), marked)
+    blocks, need = email_panel(fig, notes, drawn["kinds"], top)
+    tall = min(max((hi - lo) * scale, need), top)    # the drawing or the panel, whichever is taller; blank round the drawing
+    extra = (tall / scale - (hi - lo)) / 2
+    fig.set_size_inches(W, tall)
+    ax.set_ylim(lo - extra, hi + extra)
+    draw_panel(fig, blocks)
     fig.savefig(png, dpi=EMAIL_DPI, metadata={"Software": None}, facecolor="white")
     size = fig.canvas.get_width_height()
     plt.close(fig)

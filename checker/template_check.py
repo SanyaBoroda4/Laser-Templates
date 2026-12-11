@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.23, beta).
+Laser-Templates: countertop template checker (v0.24, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -84,7 +84,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.23"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.24"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions

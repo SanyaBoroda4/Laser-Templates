@@ -51,7 +51,7 @@ The full rulebook, with the reasoning behind each rule and the open questions, i
 pip install -r requirements.txt
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png (+ out/detail.png)
-python checker/markup.py out --email-pictures "jane doe - kitchen_Exploded View.dxf"   # + out/email-0-1.png …: one per group of tops, sized for a phone
+python checker/markup.py out --email-pictures "jane doe - kitchen_Exploded View.dxf"   # + out/email-0-1.png …: one per group of tops, its notes on the right
 python -m pytest tests
 ```
 
