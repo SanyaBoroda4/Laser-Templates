@@ -645,3 +645,53 @@ def test_drawing_pictures_are_shrunk_like_the_photos_and_a_bad_one_is_left_out(t
     with Image.open(out[0]["path"]) as img:
         assert img.format == "JPEG" and img.size == (1568, 905)
     assert review.prepare_drawings([], tmp_path / "none") == []
+
+
+# ---------------------------------------------------------------------------- the questions for the templater (Task 24)
+KEEP = "Which stone thickness did you deduct where the splash meets the raised bar?"
+
+
+def test_a_question_that_repeats_a_checklist_row_or_asks_about_a_casing_is_dropped():
+    """The shop, 2026-12-11: "It always clear the door casing so such kind of question should not be asked"; and most
+    of the questions repeated a checklist row, which already asks, with its F number."""
+    out = review.check(answer(questions_for_templater=[
+        "Did you add the installation gap and delete the wall lines (D1-F3)?",
+        "Kitchen F2: is the left wall really that far out of square?",
+        "Is the larger overhang on the open end wanted, and does it clear the door casing?",
+        KEEP,
+        "Does the F9 stay as it is?",                          # no F9 in this email: not a row, kept
+    ]), [one_file()], [])
+    assert out["questions"] == [KEEP, "Does the F9 stay as it is?"]
+    assert [r["reason"] for r in out["rejected"] if r["item"] == "question"] == [
+        "repeats a checklist row: it names D1-F3", "repeats a checklist row: it names F2",
+        "asks whether something clears a door or window casing: it always does (the shop, 2026-12-11)"]
+
+
+def test_a_question_about_a_seating_overhang_is_dropped():
+    """An overhang over 7" is seating, by design (the shop, 2026-12-11): never questioned, nor its shape."""
+    f = one_file()
+    f["findings"].append(dict(id="F6", rule="R1", severity="INFO", piece='48" top', title='seating overhang 14" (48" top, front)',
+                              lines=['Front (47 3/4"), front: 14" past the cabinet line, more than 7": seating space, by design.']))
+    out = review.check(answer(questions_for_templater=[
+        "The end overhang grows toward the seating side: is that intended?",
+        """Is the 48" top's overhang wanted that deep?""",
+        KEEP]), [f], [])
+    assert out["questions"] == [KEEP]
+    assert {r["reason"] for r in out["rejected"]} == {"questions a seating overhang: by design, never questioned (the shop, 2026-12-11)"}
+    plain = review.check(answer(questions_for_templater=["Is the larger overhang on the open end wanted?"]), [one_file()], [])
+    assert plain["questions"] == ["Is the larger overhang on the open end wanted?"]          # no seating in this email
+
+
+def test_the_emails_count_of_questions_follows_what_is_dropped():
+    from service import email_note
+    out = review.check(answer(questions_for_templater=[KEEP, "Did you add the gap (D1-F3)?"]), [one_file()], [])
+    note = email_note.build("Jane Doe", [one_file()], dict(out, ok=True), templater=TEMPLATER)
+    assert note["counts"]["questions"] == 1 and f"1 question for {TEMPLATER}" in note["text"]
+    assert KEEP in note["text"] and "D1-F3" not in note["text"]
+
+
+def test_the_prompt_says_what_not_to_ask():
+    system = review.SYSTEM
+    assert "never cite a finding in a question" in system and "casing" in system and '("Kitchen F2"), not "D1-F2"' in system
+    rules = review.RULES_FILE.read_text(encoding="utf-8")
+    assert "Never ask whether a top, an overhang or a cut-out clears a door or window casing or trim" in rules

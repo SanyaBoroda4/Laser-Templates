@@ -110,7 +110,7 @@ Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 - **A gap in an outline** closed for the check (2" or less) is listed once, with its place and size; nothing else is said about it (the shop, 2026-12-11).
 - **Fireplace jobs** have no cabinets, no sink and no splash: no overhang, sink or wall check. A firebox opening is not a sink. Since 2026-12-09 (R8) also no radius check, no installation gap and nothing about cabinet lines; on the hearth yellow is the flat edge, green the bevel; a surround's green is the plain polished edge, and a surround always stands on the hearth (the shop, 2026-12-11).
 - **A peninsula's overhang of 6" or more** is seating space, by design (the shop, 2026-12-11). Never question it.
-- **An overhang over 7" on any top** is seating space, by design (the shop, 2026-12-11): reflect the number, never question it.
+- **An overhang over 7" is seating: never question it, nor its shape (wider at one end)** (the shop, 2026-12-11). On any top; on a peninsula or an island from 6". Reflect the number only.
 - **A black outline behind a run** is the tall splash to come, templated later (the shop, 2026-12-11). Never ask about it.
 - **A raised bar** (a ledge on a knee wall) needs no cabinet line, and its overhang past the wall is not judged (the shop, 2026-12-10).
 - **A bar** has no set overhang, and **a full-height splash** needs no radius at any corner (the shop, 2026-12-10).
@@ -118,6 +118,14 @@ Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 - **A cabinet line that drops** along part of an edge is still the cabinet line (the shop, 2026-12-10); a line beside the sink, dishwasher long, is the dishwasher (2026-12-11).
 - **A splash that stops short of a wall end, or a wall with no splash,** is context, not a mistake, when the email or a photo explains it: a cabinet standing on the counter in the corner, or the note saying a cabinet will go on the stone.
 - **A green edge with no cabinet behind it** can be a knee space or an open end; a photo may show it.
+
+## Questions for the templater (the shop, 2026-12-11)
+
+- **A question never repeats what the checklist already says or asks.** Anything with an F number has its row in the email, with its own question when it needs one. Ask only about what the checklist does not cover; when nothing is left, ask nothing. A question that names a finding is dropped by the service.
+- **Never ask whether a top, an overhang or a cut-out clears a door or window casing or trim: it always does** (the shop, 2026-12-11: "It always clear the door casing so such kind of question should not be asked").
+- **Never question a seating overhang** (over 7"; on a peninsula or an island from 6"), nor its shape.
+- **Name a finding as the email does: "Kitchen F2", not "D1-F2".** The email names each drawing by its area.
+- Good questions are about what no finding covers and what changes what gets cut: for example, which stone thickness was deducted where a splash meets a raised bar, or whether a material thickness that was assumed is confirmed.
 
 ## Still open (the shop has not decided)
 
