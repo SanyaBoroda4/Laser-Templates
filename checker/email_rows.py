@@ -7,7 +7,7 @@ only: the service imports it as checker.email_rows, the markup process (which ru
 drawing_rows() takes one drawing as the service has it: the checker's JSON (findings with their id, severity, piece and
 `email` form; pieces; tall_splashes; checklist). A ✓ row comes from the checklist and shows the values; a problem row
 comes from a finding's own short form (Finding.email), grouped when the same thing is on several tops, with its F
-numbers. Levels are the final ones: the AI review may lower a finding (a note gets no row), never raise one.
+numbers, or its labels (A1 ..., Task 27) when the service has given the findings theirs. Levels are the final ones: the AI review may lower a finding (a note gets no row), never raise one.
 """
 from __future__ import annotations
 
@@ -21,16 +21,19 @@ LEVEL_MARK = {"CRITICAL": "crit", "WARNING": "warn", "CHECK": "ask"}
 
 
 def refs_text(ids: list[str]) -> str:
-    """['F3', 'F4', 'F5', 'F6'] -> 'F3–F6'; ['F1', 'F4'] -> 'F1, F4'."""
-    nums = sorted(int(x[1:]) for x in ids)
-    runs, out = [], []
-    for n in nums:
-        if runs and n == runs[-1][1] + 1:
-            runs[-1][1] = n
-        else:
-            runs.append([n, n])
-    for a, b in runs:
-        out.append(f"F{a}" if a == b else f"F{a}–F{b}" if b > a + 1 else f"F{a}, F{b}")
+    """['F3', 'F4', 'F5', 'F6'] -> 'F3–F6'; ['F1', 'F4'] -> 'F1, F4'. Labels (Task 27) the same within each letter, the
+    letters in order: ['C3', 'A2', 'C2', 'B1'] -> 'A2, B1, C2, C3'; ['C1', 'C2', 'C3'] -> 'C1–C3'."""
+    parts = sorted((m[1], int(m[2])) for m in (re.fullmatch(r"([A-Z]+)(\d+)", x) for x in ids) if m)
+    out = []
+    for letter in sorted({p[0] for p in parts}, key=lambda t: (len(t), t)):
+        runs = []
+        for n in sorted(n for t, n in parts if t == letter):
+            if runs and n == runs[-1][1] + 1:
+                runs[-1][1] = n
+            else:
+                runs.append([n, n])
+        for a, b in runs:
+            out.append(f"{letter}{a}" if a == b else f"{letter}{a}–{letter}{b}" if b > a + 1 else f"{letter}{a}, {letter}{b}")
     return ", ".join(out)
 
 
@@ -74,7 +77,7 @@ def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
         elif how == "many":
             text = _say(xs[0], tops)
         ids = sorted(int(x["id"][1:]) for x in xs)
-        bad.append(dict(row=row, mark=mark, refs=refs_text([x["id"] for x in xs]), note=text, first=ids[0], ids=ids))
+        bad.append(dict(row=row, mark=mark, refs=refs_text([x.get("label") or x["id"] for x in xs]), note=text, first=ids[0], ids=ids))
     has = {r["row"] for r in bad}
     out = []
     for row in ROWS:

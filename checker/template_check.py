@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.30, beta).
+Laser-Templates: countertop template checker (v0.31, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -95,7 +95,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.30"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.31"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -189,6 +189,7 @@ CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped c
 CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
 JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
 GAP_CLOSE_MAX = 2.0        # in, R0: an outline whose free ends are this close is closed with a straight line for the check
+OVERHANG_END_SQUARE = 10.0  # deg, R0: a gap this near square to the end of a front is the end of an overhang (2026-12-12)
 OPEN_GAP_MAX = 60.0        # in, R0: free ends further apart than this are not one gap: each is listed as a loose end
 OPEN = "open"              # the "colour" of that straight line: no finish, nothing judged on it (the shop, 2026-12-11)
 OUTLET_MAX = 7.0           # in, a red cut-out no bigger than this either way is an outlet or switch box (1 to 3 gangs: a
@@ -1233,6 +1234,7 @@ def build_pieces(data):
         classify_sides(p)
     for g in data["gaps"]:
         g["piece"], g["side"], g["place"] = gap_place(pieces, g["seg"])
+        g["end"] = open_at_overhang_end(g)
     return pieces, open_chains
 
 
@@ -1276,6 +1278,49 @@ def gap_place(pieces, gap):
             if any(s.handle == gap.handle for s in lp["segs"]):
                 return p, None, f"on the {CUTOUT_LABEL[lp['kind']]} drawn inside it"
     return None, None, ""
+
+
+def open_at_overhang_end(g):
+    """R0 (the shop, 2026-12-12, on a kitchen open for 1 1/2" at the end of its front: "[the templater] did not draw any line where the
+    overhang is where it adhered to the cabinet panel ... the overhang should 1.5 (missing line) should be polished. So
+    agent must ask that not closed line is supposed to be polished? Just ask, not saying something for sure"). A gap closed
+    for the check is the end of an overhang when it runs from the end of a green front, about square to it (within
+    OVERHANG_END_SQUARE), to the start of a red edge, and its far end lies on a cabinet line of the top (within 1/16"):
+    the cabinet's panel ends there and the top runs past it. Returns {end: 'left end', edge: 'bottom edge'} or None."""
+    p, front, seg = g["piece"], g["side"], g["seg"]
+    if p is None or front is None or front.color != "green" or front.role != "front" or not p.cabinet_lines:
+        return None
+    k = next((k for k, sd in enumerate(p.sides) if any(x.handle == seg.handle for x in sd.segs)), None)
+    if k is None:
+        return None
+    n = len(p.sides)
+    other = next((sd for sd in (p.sides[k - 1], p.sides[(k + 1) % n]) if sd is not front), None)
+    if other is None or other.color != "red":
+        return None
+    if abs(dot(unit((seg.p1[0] - seg.p0[0], seg.p1[1] - seg.p0[1])), front.direction)) > math.sin(math.radians(OVERHANG_END_SQUARE)):
+        return None
+    near = min((seg.p0, seg.p1), key=lambda q: min(dist(q, front.p0), dist(q, front.p1)))
+    far = seg.p1 if near is seg.p0 else seg.p0
+    if min(LineString(c.points(0.25)).distance(Point(far)) for c in p.cabinet_lines) > OVERHANG_TOL:
+        return None
+    a, b = end_names(front)
+    return dict(end=a if dist(front.p0, near) <= dist(front.p1, near) else b, edge=front.name)
+
+
+def gap_json(g):
+    """R0: a gap closed for the check, for the JSON and the AI's job reader: {piece, length, place, end_of_overhang, short}."""
+    e = g.get("end")
+    short = (f"open {inch(g['length'], 32)} at the {e['end']} of the {e['edge']}, from the front edge to the cabinet line"
+             if e else f"open {inch(g['length'], 32)} {g['place']}".rstrip())
+    return dict(piece=g["piece"].label if g["piece"] else None, length=round(g["length"], 3), place=g["place"],
+                end_of_overhang=bool(e), short=short)
+
+
+def overhang_end_line(g):
+    """R0: the end of an overhang left open, in words (a question, never an answer)."""
+    e = g["end"]
+    return (f"{g['piece'].label}: the outline is open for {inch(g['length'], 32)} at the {e['end']} of the {e['edge']}, from the "
+            "front edge to the cabinet line, where the panel ends. Is that end polished? Close it in green if it is, in red if not.")
 
 
 # ----------------------------------------------------------------------------
@@ -3919,6 +3964,8 @@ def rule_polish(data, pieces, findings, returns=(), fireplace=False):
             lines.append(f"Sink cut-out drawn on this top: {inch(cuts)} of polished cut line ({cuts:.2f} in), not counted in the edge total.")
         red = pm["totals"].get("red", 0.0)
         lines.append(f"Unfinished (red): {inch(red)}.")
+        lines += [f"Open {inch(g['length'], 32)} at the {g['end']['end']} of the {g['end']['edge']}: asked (R0), not counted."
+                  for g in data.get("gaps", []) if g.get("end") and g["piece"] is p]
         findings.append(Finding("R5", "INFO", p.label, f"polish: {inch(pol)} of edge = {feet(pol)}", lines, at=centre(p)))
     return dict(maps=maps, total=job_total, cutouts=cut_total)
 
@@ -4458,6 +4505,13 @@ def outline_findings(data, pieces, open_chains, returns=()):
         out.append(Finding("R0", "INFO", "drawing", "drawn black between two green edges: read as green", [
             f"{g}: black between two green edges, read as polished (a black arc there is the corner's radius)." for g in green_lines],
             at=data["greened"][0][0].p0))
+    ends = [g for g in data.get("gaps", []) if g.get("end")]
+    for g in ends:                                    # the end of an overhang left open (2026-12-12): ask, never say
+        out.append(Finding("R0", "CHECK", g["piece"].label, f"outline open for {inch(g['length'], 32)} at the {g['end']['end']} of the "
+                           f"{g['end']['edge']}, where the panel ends: polished?", [overhang_end_line(g)], at=g["seg"].mid,
+                           email=mail("Polish", f"open **{inch(g['length'], 32)}** past the panel: polished?",
+                                      f"{g['end']['end']} of the front")))
+    data = dict(data, gaps=[g for g in data.get("gaps", []) if not g.get("end")])     # the other gaps: the WARNING below
     gaps, opens = data.get("gaps", []), data.get("opens", [])
     if pieces and (open_chains or gaps or data.get("orphans")):
         # the shop (2026-12-11), on a kitchen left open by 1 1/2": the gap, with its place and size, for the templater to
@@ -4772,6 +4826,7 @@ def to_dict(res):
         job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed")),
                  type_from=job.get("found")),
         pieces=[dict(label=p.label, kind=p.shown) for p in res["pieces"]],
+        outline_gaps=[gap_json(g) for g in res["data"].get("gaps", [])],
         findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines],
                        at=[round(f.at[0], 3), round(f.at[1], 3)] if f.at is not None else None, email=f.email)
                   for i, f in enumerate(fs, 1)],

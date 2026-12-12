@@ -35,7 +35,8 @@ RAW_MAX = 5 * 1024 * 1024                        # the whole message as the Gmai
 ADDRESS = re.compile(r"[^\s@<>,;:\"()\\]+@[^\s@<>,;:\"()\\]+\.[^\s@<>,;:\"()\\]+")
 MESSAGE_ID = re.compile(r"<[^<>\s]+>")
 AI_LINE = "This is an analysis by AI, not by a person. Reply if something looks off."   # the shop: say so from the first line
-FOOTER = ("F1, F2… are the labels on each drawing.",)
+FOOTER = ("F1, F2… are the labels on each drawing.",)                       # findings with no label (no pictures drawn)
+FOOTER_LABELS = ("A1, B2…: the letter is the picture below, the number the mark on it.",)   # Task 27
 
 FONT = "-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 MARK = {"ok": ("✓", "#1a7f37", None), "warn": ("!", "#9a6700", "#fff8c5"),
@@ -81,23 +82,31 @@ def _table(rows: str, width: int) -> str:
 
 
 def caption(name: str, k: int, n: int, pic: dict) -> str:
-    """The small grey line over a picture: 'Kitchen 1/3 · 110 5/16" top · F2, F5', and for the close-up of a group's
-    sinks after its picture 'Kitchen 1/3 · sink close-up · F3'. A picture turned to lie across says so: the notes'
-    left, right, top and bottom are the drawing's."""
-    parts = [name + (f" {k}/{n}" if n > 1 else "")]
+    """The small grey line over a picture: 'A · Kitchen 1/3 · 110 5/16" top · A1, A2' (its letter first, Task 27), and
+    for the close-up of a group's sinks after its picture 'A · Kitchen 1/3 · sink close-up · A3'. A picture turned to lie
+    across says so: the notes' left, right, top and bottom are the drawing's. With no letter (no labels): its F numbers."""
+    parts = ([pic["letter"]] if pic.get("letter") else []) + [name + (f" {k}/{n}" if n > 1 else "")]
     if pic.get("closeup"):                           # 'sink close-up', 'sink close-up 2/2', 'cooktop close-up'
         parts.append(pic["closeup"] if isinstance(pic["closeup"], str) else "sink close-up")
     elif pic.get("pieces"):
         parts.append(", ".join(pic["pieces"]))
-    if pic.get("findings"):
+    if pic.get("letter") and pic.get("labels"):
+        parts.append(refs_text(pic["labels"]))
+    elif not pic.get("letter") and pic.get("findings"):
         parts.append(refs_text([f"F{x}" for x in pic["findings"]]))
     if pic.get("turned"):
         parts.append("turned sideways")
     return " · ".join(parts)
 
 
-def _caption_html(text: str) -> str:
-    return f'<tr><td style="padding:14px 0 4px;font-size:12px;color:#6e7781;">{html.escape(text)}</td></tr>'
+def _caption_html(text: str, letter: str | None = None) -> str:
+    """The caption over a picture; its letter (Task 27) bold and larger, so the eye finds it scrolling down."""
+    if letter and text.startswith(f"{letter} · "):
+        body = (f'<b style="font-size:16px;color:#1f2328;">{html.escape(letter)}</b> &middot; '
+                + html.escape(text[len(letter) + 3:]))
+    else:
+        body = html.escape(text)
+    return f'<tr><td style="padding:14px 0 4px;font-size:12px;color:#6e7781;">{body}</td></tr>'
 
 
 def _picture_html(cid: str, alt: str) -> str:
@@ -146,7 +155,7 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         for k, pic in enumerate(pics, 1):
             cid = f"d{i}-{k}@template-check"
             cids.append((i, k, cid))
-            shots.append((cid, caption(name, pic.get("group") or k, groups, pic)))
+            shots.append((cid, caption(name, pic.get("group") or k, groups, pic), pic.get("letter")))
         sections.append((name, rows))
     questions = [" ".join(str(q).split()) for q in (review["questions"] if ok else [])][:MAX_QUESTIONS]
     if questions:
@@ -178,17 +187,19 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
     if shots:                                        # then the drawings, each under its caption
         body.append(f"<tr><td>{_table(_section_html('Drawings'), 560)}</td></tr>")
         text.append("DRAWINGS")
-        for cid, cap in shots:
-            body += [_caption_html(cap), _picture_html(cid, cap)]
+        for cid, cap, letter in shots:
+            body += [_caption_html(cap, letter), _picture_html(cid, cap)]
             text.append(f"[{cap}]")
         text.append("")
-    foot = "<br>".join(html.escape(x) for x in FOOTER)
+    lettered = any(letter for _, _, letter in shots) or any(x.get("label") for f in files for x in f.get("findings") or [])
+    footer = FOOTER_LABELS if lettered else FOOTER
+    foot = "<br>".join(html.escape(x) for x in footer)
     body.append(f'<tr><td style="padding-top:16px;font-size:12px;color:#6e7781;line-height:1.5;">{foot}</td></tr>')
     if test_line:                                    # a test email only: what the AI's calls took
         body.append(f'<tr><td style="padding-top:10px;font-size:11px;color:#8c959f;line-height:1.4;">{html.escape(test_line)}</td></tr>')
     page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '</head><body style="margin:0;padding:16px 12px;background:#ffffff;">' + _table("".join(body), 1000) + "</body></html>")
-    text += list(FOOTER) + ([test_line] if test_line else [])
+    text += list(footer) + ([test_line] if test_line else [])
     return dict(subject=f"Re: {title}", title=title, html=page, text="\n".join(text) + "\n",
                 counts=dict(drawings=len(files), look=look, questions=asks), cids=cids)
 

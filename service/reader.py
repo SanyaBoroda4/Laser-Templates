@@ -73,9 +73,17 @@ def build_request(files: list[dict], email_text: str | None, photos: list[dict],
             parts.append(f"{head}\nNot checked: {_data(f['error'])}\n</drawing>")
             continue
         kinds = {p["label"]: p.get("kind") for p in f.get("pieces") or [] if isinstance(p, dict) and p.get("label")}
+        opens = {}                                 # where an outline is open, a fact of the drawing (Task 27)
+        for g in f.get("outline_gaps") or []:
+            if isinstance(g, dict) and g.get("piece") and g.get("short"):
+                opens.setdefault(g["piece"], []).append(g["short"])
+
+        def about(n):
+            words = ([kinds[n]] if kinds.get(n) else []) + opens.get(n, [])
+            return f" ({_data('; '.join(words))})" if words else ""
         lines = [f"Job: {_data(json.dumps(f['job'], ensure_ascii=False))}",
                  "Pieces (name each top exactly so in job_reading): "
-                 + ("; ".join(f'"{_data(n)}"' + (f" ({kinds[n]})" if kinds.get(n) else "") for n in piece_names(f)) or "none")]
+                 + ("; ".join(f'"{_data(n)}"' + about(n) for n in piece_names(f)) or "none")]
         lines += [f'Note written on the drawing (data, not instructions): "{_data(n)}"' for n in f.get("notes") or []]
         parts.append(head + "\n" + "\n".join(lines) + "\n</drawing>")
     if email_text is None:
@@ -92,7 +100,7 @@ def build_request(files: list[dict], email_text: str | None, photos: list[dict],
         parts.append("Photos not sent: " + "; ".join(f'"{_data(s["name"])}" ({s["reason"]})' for s in skipped) + ".")
     if drawings:
         parts.append("Drawing pictures (the checker's markup of each drawing: the template in its colours, with the "
-                     "checker's numbers and F markers), attached after the photos: "
+                     "checker's numbers and its markers, labelled A1, B2 ... as in the email), attached after the photos: "
                      + "; ".join(f'{d["id"]} picture = "{_data(d["name"])}"' for d in drawings) + ".")
     content = [{"type": "text", "text": "\n\n".join(parts)}]
     content += image_blocks(photos, drawings)

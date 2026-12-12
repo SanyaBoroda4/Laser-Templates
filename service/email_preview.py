@@ -45,7 +45,8 @@ def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path
             files.append(app.file_entry(dxf.name, res, err))
             if not err:
                 checked.append((dxf.name, dxf.resolve()))
-        _, _, phones = app.markup_pictures(checked, email.resolve() if email else None, work / "pictures", phone=True)
+        _, _, phones, labels = app.markup_pictures(checked, email.resolve() if email else None, work / "pictures", phone=True)
+        app.give_labels(files, labels)
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]
         pictures = {numbers[k]: v for k, v in phones.items()}
         note = email_note.build(subject or read_subject(email), files, None, pictures, ai.settings()["templater"])

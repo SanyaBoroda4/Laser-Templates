@@ -178,7 +178,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
                          "<b>AI read the job:</b> A vanity on two walls, and a kitchen run with a tall pantry cabinet at its left end.",
                          '• D1 48" top: vanity top on two walls', '• D2 60" top: kitchen run on base cabinets (P1)']
     assert "   ↳ AI: The front was drawn on the cabinet line, so the overhang must be added before cutting." in lines
-    assert any(ln.startswith("• F1 [R6 WARNING→CHECK] 60\" top:") for ln in lines)
+    assert any(ln.startswith("• B1 [R6 WARNING→CHECK] 60\" top:") for ln in lines)          # D2's first picture: B (Task 27)
     assert any(ln.endswith("(AI lowered 1)") for ln in lines)
     i = lines.index("<b>AI read the photos:</b>")
     assert lines[i + 1] == "• kitchen.jpg: A tall pantry cabinet stands at the left end of the run."
@@ -252,7 +252,7 @@ def test_a_failed_review_gives_the_code_only_result_and_one_line(env, monkeypatc
     lines = body["telegram_html"].splitlines()
     assert lines[2] == f"<i>AI review failed: {why}. Code-only result below.</i>"
     assert lines[-1] == svc.BETA_LINE
-    assert any(ln.startswith("• F1 [R1 CRITICAL]") for ln in lines) and not any("↳ AI" in ln for ln in lines)
+    assert any(ln.startswith("• A1 [R1 CRITICAL]") for ln in lines) and not any("↳ AI" in ln for ln in lines)
     assert f"AI review failed: {why}." in body["report_txt"]
 
 
@@ -460,7 +460,7 @@ def test_the_post_stays_under_the_limit_with_30_findings(env, n_files):
     assert lines[-7] == f"<b>Questions for {TEMPLATER}:</b>" and lines[-2].startswith("5. Question 5?")
     assert "<b>AI read the photos:</b>" not in msg and "<b>AI read the note:</b>" not in msg
     assert svc.CUT_LINE in msg                               # 30 notes of 300 characters cannot all fit
-    assert sum(1 for ln in lines if ln.startswith("• F") and "[R2 WARNING→CHECK]" in ln) <= svc.TELEGRAM_FINDINGS
+    assert sum(1 for ln in lines if re.match(r"• [A-Z]+\d+ ", ln) and "[R2 WARNING→CHECK]" in ln) <= svc.TELEGRAM_FINDINGS
 
 
 def test_photo_notes_go_first_then_note_points_then_findings():
@@ -699,7 +699,7 @@ def test_the_emails_count_of_questions_follows_what_is_dropped():
 
 def test_the_prompt_says_what_not_to_ask():
     system = review.SYSTEM
-    assert "never cite a finding in a question" in system and "casing" in system and '("Kitchen F2"), not "D1-F2"' in system
+    assert "never cite a finding in a question" in system and "casing" in system and 'by its label ("C1"), not "D1-F2" or "F2"' in system
     rules = review.RULES_FILE.read_text(encoding="utf-8")
     assert "Never ask whether a top, an overhang or a cut-out clears a door or window casing or trim" in rules
 
@@ -807,7 +807,7 @@ def test_the_split_review_reads_the_job_then_judges_it(split, monkeypatch, tmp_p
     assert "<reader_reading>" in text and "A vanity between two walls, the mirror above it." in text
     assert "The left end of the vanity meets a painted panel." in text and "whether the right end stands free" in text
     assert 'Checklist rows the email to Robin shows for this drawing ("Vanity")' in text
-    assert "    ? Wall gap (F2): No wall line on the back and left end. Was the 1/16\" gap added?" in text
+    assert "    ? Wall gap (A2): No wall line on the back and left end. Was the 1/16\" gap added?" in text     # its label (Task 27)
     content = call["messages"][0]["content"]
     assert [b["text"] for b in content if b["type"] == "text"][1:-1] == [f'D1 picture: "{name}"']
     assert sum(1 for b in content if b["type"] == "image") == 1 and "vanity.jpg" not in text.split("<reader_reading>")[0]
@@ -980,3 +980,49 @@ def test_the_footer_is_in_a_test_email_only(split, monkeypatch, tmp_path):
         line = "AI (test): reader 11,900 in / 1,600 out, 0 s; reviewer 31,500 in / 1,800 out, 0 s; 1 question dropped (1 repeats a row)"
         assert (last == line) is shown and (line in mail["html"]) is shown
         assert "AI (test)" not in mail["text"] if not shown else mail["text"].count("AI (test)") == 1
+
+
+# ---------------------------------------------------------------------------- Task 27: labels in the gate; never which of our sinks
+def test_a_question_that_names_a_label_is_dropped():
+    f = one_file()
+    for x, lab in zip(f["findings"], ("A1", "A2", "B1", "B2", None)):
+        x["label"] = lab
+    out = review.check(answer(questions_for_templater=["Kitchen A2: is the left wall really that far out of square?",
+                                                       "Did you add the gap at B1?", "Is the F3 gap added?", KEEP,
+                                                       "Does the Z9 stay as it is?"]), [f], [])
+    assert out["questions"] == [KEEP, "Does the Z9 stay as it is?"]                     # no Z9 in this email: kept
+    assert [r["reason"] for r in out["rejected"]] == ["repeats a checklist row: it names A2", "repeats a checklist row: it names B1",
+                                                      "repeats a checklist row: it names F3"]
+
+
+def test_never_ask_which_of_our_sinks_goes_in_a_box():
+    """The shop (2026-12-12), on the question "The kitchen sink box is empty with nothing typed in it: which of our sinks
+    goes there (large rect, small rect or other)?": the drawing says whose sink it is."""
+    q = "The kitchen sink box is empty with nothing typed in it: which of our sinks goes there (large rect, small rect or other)?"
+    out = review.check(answer(questions_for_templater=[q, "Is it a large rect?", KEEP]), [one_file()], [])
+    assert out["questions"] == [KEEP]
+    assert {r["reason"] for r in out["rejected"]} == {"a never-ask topic: which of the shop's sinks (the shop's rules)"}
+    assert "which of the shop's sinks goes in a sink box" in review.SYSTEM and "which of our sinks goes in a box" in \
+        reader.GUIDE_FILE.read_text(encoding="utf-8")
+
+
+def test_the_end_of_an_overhang_left_open_is_never_lowered_nor_asked_again():
+    f = one_file()
+    f["findings"].append(dict(id="F6", rule="R0", severity="CHECK", piece='48" top', label="A3", email=None,
+                              title='outline open for 1 1/2" at the left end of the front, where the panel ends: polished?',
+                              lines=['48" top: the outline is open for 1 1/2" at the left end of the front ...']))
+    f["checklist"] = []
+    f["findings"][-1]["email"] = dict(row="Polish", note='open **1 1/2"** past the panel: polished?', edge="left end of the front")
+    out = review.check(answer(findings=[dict(id="D1-F6", verdict="lower", new_severity="NOTE", note="The photo shows a panel there.")],
+                              questions_for_templater=["Is the open end by the panel polished?", KEEP]), [f], [])
+    assert out["findings"] == [] and out["rejected"][0]["reason"].startswith("the end of an overhang left open is asked as it is")
+    assert out["questions"] == [KEEP] and out["rejected"][1]["reason"].startswith("repeats a checklist row: the Polish row")
+
+
+def test_the_reader_is_told_where_an_outline_is_open(tmp_path):
+    f = with_pieces(one_file(), '48" top')
+    f["outline_gaps"] = [dict(piece='48" top', length=1.5, place="at the left end of the front (green, 47 3/4\")", end_of_overhang=True,
+                              short='open 1 1/2" at the left end of the front, from the front edge to the cabinet line')]
+    _, content = reader.build_request([f], None, [], [], [])
+    assert '"48" top" (top; open 1 1/2" at the left end of the front, from the front edge to the cabinet line)' in content[0]["text"]
+    assert "Never say whether it is polished" in reader.GUIDE_FILE.read_text(encoding="utf-8")

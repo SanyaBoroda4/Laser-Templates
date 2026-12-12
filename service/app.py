@@ -192,14 +192,15 @@ def file_entry(name: str, res: dict | None, err: str | None) -> dict:
 
 
 def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path,
-                    phone: bool = False) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]]]:
+                    phone: bool = False) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]], dict[int, dict]]:
     """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
     close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit.
-    Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); and with
-    phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings}]."""
-    drawn, phones = [], {}
+    Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); with
+    phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings, letter,
+    labels}]; and the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}."""
+    drawn, phones, labels = [], {}, {}
     if not dxfs:
-        return [], drawn, phones
+        return [], drawn, phones, labels
     cmd = [sys.executable, "-I", str(MARKUP), str(out_dir)] + (["--email", str(email)] if email else []) \
         + (["--email-pictures"] if phone else []) + [str(p) for _, p in dxfs]
     try:
@@ -207,22 +208,25 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
                               env=_child_env(), cwd=out_dir.parent)
     except subprocess.TimeoutExpired:
         log.warning("markup timed out")
-        return [], drawn, phones
+        return [], drawn, phones, labels
     try:
         result = json.loads(done.stdout)
     except ValueError:
         log.warning("markup failed (exit %s)", done.returncode)
-        return [], drawn, phones
+        return [], drawn, phones, labels
     index = {str(p): k for k, (_, p) in enumerate(dxfs)}
     for e in result.get("email", []):
         if e.get("png") and e.get("dxf") in index:
             phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"],
                                                                 turned=e.get("turned", 0), group=e.get("group"),
-                                                                closeup=e.get("closeup", False)))
+                                                                closeup=e.get("closeup", False), letter=e.get("letter"),
+                                                                labels=e.get("labels") or []))
         elif e.get("error"):
             log.warning("email picture not drawn: %s", e["error"][:120])
     out = []
     for k, ((name, _), m) in enumerate(zip(dxfs, result.get("markups", []))):
+        if isinstance(m.get("labels"), dict):
+            labels[k] = {str(a): str(b) for a, b in m["labels"].items()}
         if not m.get("png"):
             log.warning("markup not drawn: %s", (m.get("error") or "")[:120])
             continue
@@ -236,7 +240,17 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
                         for_file=dxfs[0][0] if len(dxfs) == 1 else None, kind="detail",
                         caption=_short(f"{which}: close-ups of what needs a look, tap to open full size", 1000),
                         png_base64=base64.b64encode(Path(result["detail"]).read_bytes()).decode("ascii")))
-    return out, drawn, phones
+    return out, drawn, phones, labels
+
+
+def give_labels(files: list[dict], labels: dict[int, dict]) -> None:
+    """Each finding's label (Task 27: the letter of its email picture and its number there, "C1"), from the markup, as
+    `label` beside its `id` (the F number per drawing stays). labels: per index among the checked drawings."""
+    checked = [f for f in files if f.get("ok")]
+    for k, f in enumerate(checked):
+        mine = labels.get(k) or {}
+        for x in f.get("findings") or []:
+            x["label"] = mine.get(x["id"])
 
 
 def templater_email(subject: str | None, files: list[dict], review: dict, pictures: dict[int, list[dict]], block) -> dict:
@@ -297,7 +311,8 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                     continue
                 checked.append((name, path))
             block = fields.get("email")               # the email to the templater, when the caller sends it on
-            pictures, drawn, phones = markup_pictures(checked, email, tmp / "pictures", phone=block is not None)
+            pictures, drawn, phones, labels = markup_pictures(checked, email, tmp / "pictures", phone=block is not None)
+            give_labels(files, labels)
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]      # the D number of each checked drawing
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0),
@@ -415,7 +430,7 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         for x in listed[:cap]:
             note = _note(notes, i, x)
             level_txt = x["severity"] + (f"→{note['new_severity']}" if _lowered(note) else "")
-            num = f"{x['id']} " if x.get("id") else ""          # the same F number as on the markup picture
+            num = f"{x.get('label') or x['id']} " if x.get("id") else ""     # the label on the pictures (Task 27), else its F number
             body.append(_e(_short(f"• {num}[{x['rule']} {level_txt}] {x['piece']}: {x['title']}", 250)))
             if note:
                 body.append("   ↳ AI: " + _e(note["note"]))

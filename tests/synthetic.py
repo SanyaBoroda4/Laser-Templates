@@ -836,17 +836,26 @@ def fireplace_set(folder, label=None, name="demo - fireplace"):
     return _save(d, folder, name)
 
 
-def _open_run(m, x0=0.0, gap=1.5):
+def _open_run(m, x0=0.0, gap=1.5, cab=1.5):
     """A 72" x 25 1/2" kitchen run at x0 (_run's), its left wall stopping `gap` short of the front: the outline is open
-    there, at the left end of the front, as on a real kitchen (2026-12-11)."""
+    there, at the left end of the front, as on a real kitchen (2026-12-11). Its cabinet line `cab` in from the front."""
     L, D, r = 72.0, 25.5, 0.25
     m.add_line((x0, 0), (x0 + L - r, 0), dxfattribs=G)
     m.add_arc((x0 + L - r, r), r, 270, 0, dxfattribs=G)
     m.add_line((x0 + L, r), (x0 + L, D), dxfattribs=G)
     m.add_line((x0 + L, D), (x0, D), dxfattribs=R)
     m.add_line((x0, D), (x0, gap), dxfattribs=R)
-    m.add_line((x0, 1.5), (x0 + L - 1.0, 1.5), dxfattribs=K)
-    m.add_line((x0 + L - 1.0, 1.5), (x0 + L - 1.0, D), dxfattribs=K)
+    m.add_line((x0, cab), (x0 + L - 1.0, cab), dxfattribs=K)
+    m.add_line((x0 + L - 1.0, cab), (x0 + L - 1.0, D), dxfattribs=K)
+
+
+def open_end(folder, gap=1.5, cab=1.5, name="demo - kitchen open end"):
+    """_open_run alone: open `gap` at the left end of its front, its cabinet line `cab` in from the front. With gap ==
+    cab the gap runs from the front to the cabinet line, where the cabinet's end panel stops: the end of an overhang left
+    open (the shop, 2026-12-12)."""
+    d, m = _doc()
+    _open_run(m, gap=gap, cab=cab)
+    return _save(d, folder, name)
 
 
 def gappy_kitchen(folder, name="demo - kitchen gaps"):

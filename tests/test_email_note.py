@@ -285,3 +285,34 @@ def test_a_close_up_of_a_sink_is_captioned_after_its_group():
     assert email_note.caption("Master", 1, 1, dict(closeup="sink close-up 2/2", findings=[1], pieces=['91 9/16" top'])) ==         "Master · sink close-up 2/2 · F1"
     assert email_note.caption("Kitchen", 1, 3, dict(closeup="sink close-up", pieces=['110 5/16" top'])) == "Kitchen 1/3 · sink close-up"
     assert email_note.caption("Kitchen", 2, 3, dict(closeup=False, pieces=['67 1/2" top'], turned=90)) ==         'Kitchen 2/3 · 67 1/2" top · turned sideways'
+
+
+# ---------------------------------------------------------------------------- one letter per picture (Task 27)
+def test_every_picture_has_a_letter_and_every_finding_a_label(tmp_path, client):
+    """The shop (2026-12-12): "F1 can be used multiple times in different drawings so it is quite confusing. On every
+    picture AI makes we have to use different letters so from check list it will be very easy to pick up and scroll down
+    to find the correct picture of warning"."""
+    files = as_json_files(synthetic.two_groups(str(tmp_path)), synthetic.crowded_vanity(str(tmp_path)))
+    body = post_json(client, dict(subject="Demo", email_text="Customer's sink, lip 1 inch.", files=files, email=TEST)).json()
+    text = body["email"]["text"]
+    caps = [ln for ln in text.splitlines() if ln.startswith("[")]
+    assert caps == ['[A · Kitchen Groups 1/2 · 60" top · A1]', '[B · Kitchen Groups 2/2 · 40" top, 40" top · B1, B2]',
+                    '[C · Vanity Small Sink · 36" top]', '[C · Vanity Small Sink · sink close-up]']    # a close-up: its picture's
+    assert "? Wall gap (A1, B1, B2): No wall line on 2 tops." in text                                   # a row across letters
+    assert text.rstrip().splitlines()[-2] == "A1, B2…: the letter is the picture below, the number the mark on it."
+    labels = [x["label"] for f in body["files"] for x in f["findings"] if x.get("label")]
+    assert sorted(labels) == ["A1", "B1", "B2"] and len(set(labels)) == len(labels)                    # each label once
+    kitchen = body["files"][0]
+    assert [x["id"] for x in kitchen["findings"]][:3] == ["F1", "F2", "F3"]                             # the F numbers stay
+    assert all(x["label"] is None for x in kitchen["findings"] if x["severity"] not in ("CRITICAL", "WARNING", "CHECK") and not x["email"])
+    html_ = body["email"]["html"]
+    assert '<b style="font-size:16px;color:#1f2328;">A</b> &middot; Kitchen Groups 1/2' in html_         # the letter, bold and larger
+    assert "• B1 [R4 CHECK] 40\" top" in body["telegram_html"]                                         # the post: labels too
+
+
+def test_labels_run_within_a_letter_and_sort_by_letter():
+    assert email_note.refs_text(["C3", "A2", "C2", "B1"]) == "A2, B1, C2, C3"
+    assert email_note.refs_text(["C1", "C2", "C3", "D1"]) == "C1–C3, D1"
+    assert email_note.refs_text(["A1", "A2"]) == "A1, A2"
+    assert email_note.caption("Kitchen", 1, 3, dict(letter="A", pieces=['110 5/16" top'], labels=["A2", "A1"], findings=[2, 5])) == \
+        'A · Kitchen 1/3 · 110 5/16" top · A1, A2'

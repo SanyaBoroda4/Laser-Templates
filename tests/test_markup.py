@@ -1,6 +1,7 @@
 """Tests for the pictures (checker/markup.py), the finding anchors and the appliance-edge rule. Made-up drawings only."""
 import json
 import math
+import re
 import os
 import subprocess
 import sys
@@ -443,8 +444,9 @@ def test_an_email_picture_is_drawn_for_the_email(tmp_path, monkeypatch):
             assert px > 25                                                                    # on a computer
             assert p["axes"] == 2 and p["titles"] == []
             sizes = {s: fs for s, fs, _ in p["panel"]}
-            assert min(sizes.values()) >= 16 and sizes["Notes"] > max(fs for s, fs, _ in p["panel"] if s not in ("Notes", "On the drawing"))
-            assert not {"Notes", "On the drawing"} & {s for s, _ in p["texts"]}             # the panel is not in the drawing
+            head = f"{e['letter']} · Notes"                                               # the picture's letter (Task 27)
+            assert min(sizes.values()) >= 16 and sizes[head] > max(fs for s, fs, _ in p["panel"] if s not in (head, "On the drawing"))
+            assert not {head, "On the drawing"} & {s for s, _ in p["texts"]}                # the panel is not in the drawing
 
 
 def test_each_email_picture_carries_only_its_own_groups_markers(tmp_path, monkeypatch):
@@ -452,8 +454,9 @@ def test_each_email_picture_carries_only_its_own_groups_markers(tmp_path, monkey
     out, seen = pictures(monkeypatch, res, tmp_path / "e")
     marked = [i for i, f in markup.numbered(res) if f.severity in MARKED and f.at is not None]
     assert marked and sorted(i for e in out for i in e["findings"]) == marked             # each marker in one picture, once
-    for e, p in zip(out, seen):
-        assert sorted(s for s, _ in p["texts"] if s[:1] == "F" and s[1:].isdigit()) == sorted(f"F{i}" for i in e["findings"])
+    for e, p in zip(out, seen):                                                           # their labels (Task 27)
+        assert sorted(s for s, _ in p["texts"] if is_label(s)) == sorted(res["labels"][i] for i in e["findings"]) == sorted(e["labels"])
+        assert all(s[0] == e["letter"] for s in e["labels"])
     assert {f.piece for i, f in markup.numbered(res) if i in out[0]["findings"]} == {'60" top'}
 
 
@@ -497,8 +500,9 @@ def test_a_crowded_sink_gets_a_close_up_after_its_group(tmp_path, monkeypatch):
     assert any(s.startswith("sink cabinet") for s, _ in close["texts"]) and "sink cabinet: width × depth" in panel_words(close)
     sys.path.insert(0, ROOT)
     from service import email_note
-    assert email_note.caption("Vanity", 1, 1, out[1]) == "Vanity · sink close-up"
-    assert email_note.caption("Kitchen", 1, 3, dict(out[1], findings=[3])) == "Kitchen 1/3 · sink close-up · F3"
+    assert out[1]["letter"] == out[0]["letter"] == "A"                                  # a close-up takes its picture's letter
+    assert email_note.caption("Vanity", 1, 1, out[1]) == "A · Vanity · sink close-up"
+    assert email_note.caption("Kitchen", 1, 3, dict(out[1], labels=["A3"])) == "A · Kitchen 1/3 · sink close-up · A3"
 
 
 # ---------------------------------------------------------------------------- landscape (2026-12-10)
@@ -567,9 +571,14 @@ def test_a_nearly_square_group_stays_as_drawn(tmp_path):
 
 
 # ---------------------------------------------------------------------------- the notes beside each picture (2026-12-10)
+def is_label(s):
+    """A finding's label on a picture (Task 27): a letter, then a number."""
+    return bool(re.fullmatch(r"[A-Z]+\d+", s))
+
+
 def badges(p):
-    """The F numbers in a picture's panel (the boxes), with their fills."""
-    return [(s, fc) for s, fs, fc in p["panel"] if fc and s[:1] == "F" and s[1:].isdigit()]
+    """The labels in a picture's panel (the boxes), with their fills."""
+    return [(s, fc) for s, fs, fc in p["panel"] if fc and is_label(s)]
 
 
 @pytest.mark.parametrize("make", [synthetic.two_groups, synthetic.crowded_l, synthetic.standing_bar, synthetic.cutout,
@@ -579,13 +588,13 @@ def test_every_f_number_on_a_picture_is_in_its_panel_and_only_those(tmp_path, mo
     picture once, in its marker's colour, with the checklist's words for its row; none from the other pictures."""
     res = tc.run(make(str(tmp_path)))
     out, seen = pictures(monkeypatch, res, tmp_path / "e")
-    level = {i: f.severity for i, f in markup.numbered(res)}
+    level = {res["labels"][i]: f.severity for i, f in markup.numbered(res) if i in res["labels"]}
     rows = markup.email_rows.drawing_rows(tc.to_dict(res), 1, {})
     for e, p in zip(out, seen):
-        marks = sorted(s for s, _ in p["texts"] if s[:1] == "F" and s[1:].isdigit())
-        assert marks == sorted(f"F{i}" for i in e["findings"])
+        marks = sorted(s for s, _ in p["texts"] if is_label(s))
+        assert marks == sorted(res["labels"][i] for i in e["findings"])
         assert sorted(s for s, _ in badges(p)) == marks                                    # the panel: those, and only those
-        assert all(fc == markup.SEV[level[int(s[1:])]] for s, fc in badges(p))
+        assert all(fc == markup.SEV[level[s]] for s, fc in badges(p))
         words = " ".join(s for s, fs, fc in p["panel"] if not fc)
         for r in rows:
             if set(r.get("ids", ())) & set(e["findings"]):
@@ -711,9 +720,9 @@ def test_a_line_past_the_tops_is_drawn_whole_and_a_line_into_another_group_joins
 def test_a_gap_in_the_outline_is_drawn_dashed_with_its_size(tmp_path, monkeypatch):
     res = tc.run(synthetic.gappy_kitchen(str(tmp_path)))
     texts = [t[0] for t in drawn(monkeypatch, res, tmp_path / "m.png")]
-    assert 'open 1 1/2"' in texts and 'open 5/32"' in texts
+    assert 'open 1 1/2": polished?' in texts and 'open 5/32"' in texts                 # the end of an overhang asks (Task 27)
     _, seen = pictures(monkeypatch, res, tmp_path / "e")
-    assert {'open 1 1/2"', 'open 5/32"'} <= {s for p in seen for s, _ in p["texts"]}
+    assert {'open 1 1/2": polished?', 'open 5/32"'} <= {s for p in seen for s, _ in p["texts"]}
     assert any("dashed: the outline is open there" in panel_words(p) for p in seen)
 
 

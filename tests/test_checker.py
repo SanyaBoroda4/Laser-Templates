@@ -1083,13 +1083,14 @@ def test_an_outline_open_by_2_inches_or_less_is_closed_checked_and_listed(tmp_pa
     res = tc.run(synthetic.gappy_kitchen(str(tmp_path)))
     assert [p.label for p in res["pieces"]] == ['72" top', '30" top'] and not res["open_chains"]
     assert [round(g["length"], 4) for g in res["data"]["gaps"]] == [1.5, 0.1562]
-    (f,) = [f for f in res["findings"] if f.rule == "R0"]
-    assert (f.severity, f.title) == ("WARNING", "outline open in 2 places: close them before the stone is cut")
-    assert f.lines[0].startswith('The outline of the 72" top is open for 1 1/2" at the left end of the front (green, 71 3/4"): '
-                                 "closed with a straight line for the check")
-    assert f.lines[1].startswith('The outline of the 30" top is open for 5/32" at the right end of the back (red, 30")')
-    assert f.email["note"] == 'outline open in 2 places (1 1/2", 5/32"): close them'
-    assert f.at == pytest.approx((0.0, 0.75))                                   # the bigger gap first
+    # the 72" run's gap is the end of its overhang, a polish question since 2026-12-12 (Task 27); the other keeps the WARNING
+    (end,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "CHECK"]
+    assert end.title == 'outline open for 1 1/2" at the left end of the front, where the panel ends: polished?'
+    (f,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "WARNING"]
+    assert f.title == "outline open in 1 place: close it before the stone is cut"
+    assert f.lines[0].startswith('The outline of the 30" top is open for 5/32" at the right end of the back (red, 30")')
+    assert f.email["note"] == '30" top open **5/32"** at the right end of the back: close it'
+    assert f.at == pytest.approx((130.0, 25.5 - 5 / 64))
     # nothing judged on the closing line: no corner, wall, wall gap or overhang there
     assert not [c for c in res["corners"] if tc.OPEN in c["colors"]]
     assert not [r for k in ("walls", "gaps", "rows") for r in res[k] if r["side"].color == tc.OPEN]
@@ -1240,3 +1241,28 @@ def test_a_sink_boxs_side_with_a_cabinet_line_in_front_gives_the_overhang_from_i
     j = tc.to_dict(res)["setbacks"][0]
     assert j["front"]["overhang"] and j["back"]["overhang"]
     assert "overhang from the cabinet line 12.000-12.000" in tc.report(res)
+
+
+# ---------------------------------------------------------------------------- R0: the end of an overhang left open (Task 27)
+def test_an_outline_open_from_the_front_to_its_cabinet_line_asks_whether_that_end_is_polished(tmp_path):
+    """The shop (2026-12-12): "agent must ask that not closed line is supposed to be polished? Just ask, not saying
+    something for sure"."""
+    res = tc.run(synthetic.open_end(str(tmp_path)))
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert (f.severity, f.piece) == ("CHECK", '72" top')
+    assert f.title == 'outline open for 1 1/2" at the left end of the front, where the panel ends: polished?'
+    assert f.lines == ['72" top: the outline is open for 1 1/2" at the left end of the front, from the front edge to the cabinet '
+                       "line, where the panel ends. Is that end polished? Close it in green if it is, in red if not."]
+    assert f.email == dict(row="Polish", note='open **1 1/2"** past the panel: polished?', edge="left end of the front", many=None, label=True)
+    (pol,) = [x for x in res["findings"] if x.rule == "R5" and x.title.startswith("polish:")]
+    assert pol.lines[-1] == 'Open 1 1/2" at the left end of the front: asked (R0), not counted.'
+    (g,) = tc.to_dict(res)["outline_gaps"]
+    assert g["end_of_overhang"] and g["short"] == 'open 1 1/2" at the left end of the front, from the front edge to the cabinet line'
+
+
+@pytest.mark.parametrize("gap,cab", [(1.5, 2.0), (1.0, 1.5)])
+def test_a_gap_that_does_not_end_on_the_cabinet_line_keeps_the_warning(tmp_path, gap, cab):
+    res = tc.run(synthetic.open_end(str(tmp_path), gap=gap, cab=cab, name=f"demo - kitchen open end {gap} {cab}"))
+    (f,) = [f for f in res["findings"] if f.rule == "R0"]
+    assert (f.severity, f.title) == ("WARNING", "outline open in 1 place: close it before the stone is cut")
+    assert not tc.to_dict(res)["outline_gaps"][0]["end_of_overhang"]

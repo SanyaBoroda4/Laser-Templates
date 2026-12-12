@@ -69,6 +69,7 @@ import dataclasses
 import json
 import math
 import os
+import re
 import sys
 import textwrap
 
@@ -253,8 +254,63 @@ def text_clashes(ax, tol=0.5, rel=None):
 # small helpers
 # ----------------------------------------------------------------------------
 def numbered(res):
-    """(number, finding) in report order: F1, F2 ... as in the post and the JSON."""
+    """(number, finding) in report order: F1, F2 ... as in the report and the JSON's `id`."""
     return list(enumerate(tc.ordered_findings(res), 1))
+
+
+# ----------------------------------------------------------------------------
+# labels (Task 27, the shop, 2026-12-12: "F1 can be used multiple times in different drawings so it is quite confusing.
+# On every picture AI makes we have to use different letters so from check list it will be very easy to pick up and
+# scroll down to find the correct picture of warning"): one letter per email picture, A, B ... for the whole email; each
+# finding its picture's letter and a number, A1, A2 ...; the label replaces the F number wherever a person reads it
+# ----------------------------------------------------------------------------
+def letter(k):
+    """The k-th picture's letter: 0 -> A ... 25 -> Z, 26 -> AA."""
+    out, k = "", k + 1
+    while k:
+        k, r = divmod(k - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def label_key(label):
+    """A label's place in order: by letter, then by number ('B2' after 'A10')."""
+    m = re.fullmatch(r"([A-Z]+)(\d+)", label or "")
+    return (len(m[1]), m[1], int(m[2])) if m else (99, label or "", 0)
+
+
+def label_order(res, rows=None):
+    """The findings that get a label: every one with a marker (CRITICAL, WARNING, CHECK) and every one with a checklist
+    row (an overhang off its standard, drawn yellow), in the order the checklist lists them (its rows in order, each
+    row's F numbers in order), then any other: [F number]."""
+    rows = checklist_rows(res) if rows is None else rows
+    nf = numbered(res)
+    want = {i for i, f in nf if f.severity in SEV or f.email}
+    order = list(dict.fromkeys(n for r in rows for n in r.get("ids", []) if n in want))
+    return order + [i for i, _ in nf if i in want and i not in order]
+
+
+def number_labels(order, where):
+    """{F number: label}: its picture's letter (where[i]) and its number among that letter's findings, in `order`."""
+    count, out = {}, {}
+    for i in order:
+        count[where[i]] = count.get(where[i], 0) + 1
+        out[i] = f"{where[i]}{count[where[i]]}"
+    return out
+
+
+def assign_labels(res, first=0):
+    """The labels when the email pictures are not drawn (no email asked for, or they failed): one letter per group of
+    tops (groups()), as the pictures would have them before any split. Sets res["labels"]; returns the next letter's index."""
+    gs = groups(res)
+    nf = dict(numbered(res))
+    order = label_order(res)
+    where = {}
+    for i in order:
+        j = group_of(gs, nf[i]) if nf[i].at is not None else None
+        where[i] = letter(first + (j or 0))
+    res["labels"] = number_labels(order, where)
+    return first + max(len(gs), 1)
 
 
 def seg_xy(s):
@@ -943,7 +999,7 @@ def crossings(a, spot, rad, rings, tip=0.0):
     return sum(1 for r in rings if seg.intersects(r))
 
 
-def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False):
+def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False, txt=None):
     """The numbered marker (F1 ...) of a finding: off the stone if there is room, else anywhere free, never on a line,
     with an arrow from it to the place the finding is about; the arrow keeps clear of every text. With cross=False (an
     email picture, Task 21: "Its arrow crosses no other piece when a free spot exists") a spot whose arrow crosses no
@@ -953,7 +1009,7 @@ def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False):
     p = next((q for q in pieces if q.label == f.piece), None)
     c = p.poly.centroid if p is not None else Point(home)
     base = math.atan2(a[1] - c.y, a[0] - c.x) if math.dist(a, (c.x, c.y)) > 1e-6 else math.pi / 2
-    txt = f"F{i}"
+    txt = txt or f"F{i}"                            # its label (A1 ..., Task 27), else its F number
     w, h = lay.measure(txt, fs, "bold", ("circle", 0.32))
     rad = w / 2
     gap = lay.gap_for(fs)
@@ -1298,7 +1354,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         s = g["seg"]
         ax.plot([s.p0[0], s.p1[0]], [s.p0[1], s.p1[1]], color=OPEN_C, lw=2.4 * k, ls=(0, (2, 1.5)), zorder=4)
         kinds.add("open")
-        txt = f"open {tc.inch(g['length'], 32)}"
+        txt = f"open {tc.inch(g['length'], 32)}" + (": polished?" if g.get("end") else "")   # the end of an overhang (2026-12-12)
         c = g["piece"].poly.centroid
         v = tc.unit((s.mid[0] - c.x, s.mid[1] - c.y))      # away from the piece
         later(13, label, ax, lay, *beside(lay, s.mid, v, txt, sty["open"], 14), txt, OPEN_C, sty["open"], ec=OPEN_C, anchor=s.mid,
@@ -1370,7 +1426,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if f.at is not None:     # that their arrows find a way through; on an email picture, where the drawing is small,
             # just after the overhang numbers, which have only the spots by their edges (a marker goes anywhere)
             later(21 if phone else 12, f_marker, ax, lay, i, f, sty["F"], pieces, home,
-                  loose=[o for o in data.get("loose", []) if loose_ok(o)], cross=not phone)
+                  loose=[o for o in data.get("loose", []) if loose_ok(o)], cross=not phone, txt=(sty.get("labels") or {}).get(i))
     for _, _, fn, a, kw in sorted(todo, key=lambda t: t[:2]):
         fn(*a, **kw)
     return dict(radii=len(spots), off=offs > 0, kinds=kinds, inner=inner, missed=missed)
@@ -1383,6 +1439,9 @@ def markup_sheet(res, out_png):
     job = res["job"]
     nf = numbered(res)
     marked = [(i, f) for i, f in nf if f.severity in SEV]
+    if res.get("labels") is None:                    # the email pictures set them; without them, as they would have
+        assign_labels(res)
+    labels = res["labels"]
     minx, maxx, miny, maxy = extent(res)
     span = max(maxx - minx, maxy - miny, 1.0)
     pad = 0.09 * span
@@ -1402,7 +1461,7 @@ def markup_sheet(res, out_png):
     lay = Layout(72 * scale, bounds=(cx - hw, cx + hw, cy - hh, cy + hh), ax=ax)
 
     draw_template(ax, res, texts=False)
-    drawn = draw_marks(ax, lay, res, SHEET, marked=marked)
+    drawn = draw_marks(ax, lay, res, dict(SHEET, labels=labels), marked=marked)
     draw_dims(ax, lay, res, SHEET["dim"])            # the templater's labels last, only where they are free
 
     # title
@@ -1419,14 +1478,15 @@ def markup_sheet(res, out_png):
              + (edges if fireplace else "green numbers = overhang past the cabinet line"),
              fontsize=15, va="center", color="#333")
 
-    findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"], flats=not others or bool(hearths))
+    findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"], flats=not others or bool(hearths),
+                   labels=labels)
     fig.savefig(out_png, **SAVE)
     cut = cut_count(ax)
     plt.close(fig)
     return dict(cut=cut)
 
 
-def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False, flats=True):
+def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False, flats=True, labels=None):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
     A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8).
     With a raised bar on the drawing (R1r) the key says what its green numbers are, and with an overhang off its standard
@@ -1460,7 +1520,7 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
             side.text(0, y, f"… and {len(marked) - k} more in the full report", fontsize=fs, va="top", color="#555")
             y -= 1.5 * line
             break
-        side.text(0, y, f"F{i}", fontsize=fs, weight="bold", color="white", va="top",
+        side.text(0, y, (labels or {}).get(i) or f"F{i}", fontsize=fs, weight="bold", color="white", va="top",
                   bbox=dict(boxstyle="round,pad=0.25", fc=SEV[f.severity], ec="none"))
         side.text(0.1, y, body, fontsize=fs, va="top", color=TEXT)
         y -= h
@@ -1660,7 +1720,7 @@ def turned(res, g, marked, deg):
     return r2, g2, [(i, memo[id(f)]) for i, f in marked]
 
 
-def email_pictures(res, out_dir, stem="email"):
+def email_pictures(res, out_dir, stem="email", first=0):
     """The drawing for the email to the templater (2026-12-10): one picture per group of tops (groups()), drawn for a
     phone rather than cut from the sheet. The drawing only (no title, findings or key), the group's own labels and F
     markers (the same numbers as the sheet and the report), every label at least EMAIL_MIN_PT (about 25 px when shown
@@ -1670,29 +1730,47 @@ def email_pictures(res, out_dir, stem="email"):
     wide. What the sheet draws inside the sinks and cut-outs is drawn too, smaller (EMAIL); when it does not all fit, the
     group is drawn without it and a close-up of its sinks follows its picture (sink_window(), CLOSEUP), with its own
     panel. Returns [dict(png, pieces (the tops), findings (F numbers), size (w, h in px), turned (degrees, 0 when not),
-    group (its number), closeup (True for a close-up of the sinks), inner (the values drawn inside the sinks))], in
-    reading order, as drawn: a close-up right after its group."""
+    group (its number), closeup (True for a close-up of the sinks), inner (the values drawn inside the sinks), letter
+    (Task 27: the picture's letter, A, B ..., from `first`, the index of the drawing's first letter in the email; a
+    close-up takes its group's), labels (the labels on it))], in reading order, as drawn: a close-up right after its group.
+    Every finding with a marker or a checklist row gets a label (label_order, number_labels): its picture's letter and its
+    number among that letter's findings, in the checklist's order; one on no picture takes the first picture's letter. A
+    group split into one picture per top gives each its own letter. Sets res["labels"] ({F number: label}), which the
+    sheet then uses."""
     os.makedirs(out_dir, exist_ok=True)
     gs = groups(res)
     rows = checklist_rows(res)
-    mine = {j: [] for j in range(len(gs))}
-    for i, f in numbered(res):
-        if f.severity in SEV and f.at is not None:
-            j = group_of(gs, f)
-            if j is not None:
-                mine[j].append((i, f))
-    out = []
+    nf = dict(numbered(res))
+    order = label_order(res, rows)
+    home = {i: group_of(gs, nf[i]) if nf[i].at is not None else None for i in order}
+    lost = [i for i in order if home[i] is None]     # on no picture: the letter of the drawing's first picture
+    mine = {j: [(i, f) for i, f in nf.items() if f.severity in SEV and f.at is not None and home.get(i) == j]
+            for j in range(len(gs))}
+    out, labels, k = [], {}, first
     for j, g in enumerate(gs):
-        pics = _group_pictures(res, g, mine[j], rows, out_dir, f"{stem}-{j + 1}")
+        ids = [i for i in order if home[i] == j or (j == 0 and i in lost)]
+        labs = number_labels(ids, {i: letter(k) for i in ids})
+        pics = _group_pictures(res, g, mine[j], rows, out_dir, f"{stem}-{j + 1}", labs, letter(k))
         top_count = sum(1 for p in g["pieces"] if p.kind == "top")
         if pics[0]["crowd"]["forced"] and top_count > 1:          # still no room: one picture per top (Task 21: "split
-            parts = [h for h in groups(res, pairs=False)          # the group. Never crowd it.")
+            parts = [h for h in groups(res, pairs=False)          # the group. Never crowd it."), a letter each
                      if h["pieces"] and all(any(q is p for p in g["pieces"]) for q in h["pieces"])]
-            pics = []
-            for n, h in enumerate(parts, 1):
-                pics += _group_pictures(res, h, [(i, f) for i, f in mine[j] if group_of(parts, f) == n - 1], rows, out_dir,
-                                        f"{stem}-{j + 1}-{n}")
+            part = {i: (group_of(parts, nf[i]) if nf[i].at is not None and home[i] == j else None) for i in ids}
+            pics, labs = [], {}
+            for n, h in enumerate(parts):
+                mine_n = [i for i in ids if (part[i] if part[i] is not None else 0) == n]
+                labs_n = number_labels(mine_n, {i: letter(k + n) for i in mine_n})
+                labs.update(labs_n)
+                pics += _group_pictures(res, h, [(i, f) for i, f in mine[j] if part.get(i) == n], rows, out_dir,
+                                        f"{stem}-{j + 1}-{n + 1}", labs_n, letter(k + n))
+            k += len(parts)
+        else:
+            k += 1
+        labels.update(labs)
         out += pics
+    if not gs:                                       # nothing grouped: every label on the drawing's one letter
+        labels = number_labels(order, {i: letter(first) for i in order})
+    res["labels"] = labels
     k = 0
     for p in out:                                    # numbered in order; a close-up takes its group's number
         k += not p["closeup"]
@@ -1700,33 +1778,38 @@ def email_pictures(res, out_dir, stem="email"):
     return out
 
 
-def _group_pictures(res, g, mine, rows, out_dir, stem):
-    """One group's email picture, and the close-ups of its sinks when what is inside them does not fit in it."""
+def _group_pictures(res, g, mine, rows, out_dir, stem, labels=None, letter_=None):
+    """One group's email picture, and the close-ups of its sinks when what is inside them does not fit in it. labels:
+    {F number: label} of the findings on it; letter_: its letter (Task 27)."""
     png = os.path.join(out_dir, f"{stem}.png")
     deg = quarter_turn(g)
     r2, g2, marked = turned(res, g, mine, deg) if deg else (res, g, mine)
-    sty = dict(EMAIL, turned=True) if deg else EMAIL
+    sty = dict(EMAIL, turned=True) if deg else dict(EMAIL)
+    sty.update(labels=labels or {}, letter=letter_)
     tops = [p.label for p in g["pieces"] if p.kind == "top"]
-    pic = email_picture(r2, g2, marked, png, sty=sty, notes=panel_notes(rows, mine))
+
+    def on_it(ids):                              # the labels on a picture, in their order
+        return sorted((labels[i] for i in ids if labels and i in labels), key=label_key)
+    pic = email_picture(r2, g2, marked, png, sty=sty, notes=panel_notes(rows, mine, labels))
     closes = []
     if pic["missed"]:                            # the values inside the sinks do not all fit: drawn apart, close up
-        pic = email_picture(r2, g2, marked, png, sty=dict(sty, inside=False), notes=panel_notes(rows, mine))
+        pic = email_picture(r2, g2, marked, png, sty=dict(sty, inside=False), notes=panel_notes(rows, mine, labels))
         wins = sink_windows(r2, g2)
         for c, (kind, win) in enumerate(wins, 1):
             cpng = os.path.join(out_dir, f"{stem}-{kind}-{c}.png")
             inwin = [(i, f) for i, f in marked if f.at is not None and win[0] <= f.at[0] <= win[1] and win[2] <= f.at[1] <= win[3]]
             for extra in (CLOSEUP, CLOSEUP_SMALL, dict(CLOSEUP_SMALL, force_inside=True)):   # 22 pt, else 16, else all
                 close = email_picture(r2, dict(g2, extent=win), inwin, cpng, sty=dict(sty, window=win, **extra),
-                                      notes=panel_notes(rows, inwin))
+                                      notes=panel_notes(rows, inwin, labels))
                 if not close["missed"]:
                     break
             same = sum(1 for kd, _ in wins if kd == kind)
             closes.append(dict(png=cpng, pieces=tops, findings=[i for i, _ in inwin], size=close["size"], turned=deg,
                                closeup=f"{kind} close-up" + (f" {sum(1 for kd, _ in wins[:c] if kd == kind)}/{same}"
                                                              if same > 1 else ""), inner=close["inner"], crowd=close["crowd"],
-                               cut=None))          # a close-up shows part of a top on purpose
+                               cut=None, letter=letter_, labels=on_it([i for i, _ in inwin])))   # a close-up shows part of a top
     return [dict(png=png, pieces=tops, findings=[i for i, _ in mine], size=pic["size"], turned=deg, closeup=False,
-                 inner=pic["inner"], crowd=pic["crowd"], cut=pic["cut"])] + closes
+                 inner=pic["inner"], crowd=pic["crowd"], cut=pic["cut"], letter=letter_, labels=on_it([i for i, _ in mine]))] + closes
 
 
 CLOSEUP = dict(closeup=True, setback=22, sinkcab=22, fit=22, used=22, inner_radius=22)     # a close-up of the sinks
@@ -1785,18 +1868,21 @@ def checklist_rows(res):
     return email_rows.drawing_rows(tc.to_dict(res), 1, {})
 
 
-def panel_notes(rows, marked):
-    """The notes of one picture: each checklist row with an F number on it, once, with only this picture's F numbers,
-    coloured as their markers: [([(n, colour)], row, note)], in the checklist's order. A marker with no row (none should
-    be) gets its finding's title, so that every F number on the picture is in the panel."""
+def panel_notes(rows, marked, labels=None):
+    """The notes of one picture: each checklist row with a marker on it, once, with only this picture's markers,
+    coloured as they are: [([(label, colour)], row, note)], in the checklist's order; label: the finding's label (A1 ...,
+    Task 27), else its F number. A marker with no row (none should be) gets its finding's title, so that every marker on
+    the picture is in the panel."""
     colour = {i: SEV[f.severity] for i, f in marked}
+    name = {i: (labels or {}).get(i) or i for i in colour}
     out, seen = [], set()
     for r in rows:
         hit = [n for n in r.get("ids", []) if n in colour]
         if hit:
-            out.append(([(n, colour[n]) for n in hit], r["row"], r["note"].replace("**", "")))
+            hit.sort(key=lambda n: label_key(name[n]) if isinstance(name[n], str) else ("", n))
+            out.append(([(name[n], colour[n]) for n in hit], r["row"], r["note"].replace("**", "")))
             seen.update(hit)
-    out += [([(i, colour[i])], f.piece if f.piece not in ("job", "drawing") else "Drawing", f.title)
+    out += [([(name[i], colour[i])], f.piece if f.piece not in ("job", "drawing") else "Drawing", f.title)
             for i, f in marked if i not in seen]
     return out
 
@@ -1822,18 +1908,19 @@ def _wrap(fig, text, fs, weight, width, first=None):
     return lines + [cur] if cur else lines
 
 
-def _panel_blocks(fig, notes, key, fs, width):
+def _panel_blocks(fig, notes, key, fs, width, letter=None):
     """The panel at type size fs, as blocks from the top: (kind, height, [(dx, dy, text, size, weight, colour, badge)]),
     in points from the block's top-left corner; badge: the fill of the box round an F number, else None."""
     lh = _tsize(fig, "Ag|()", fs)[1] * 1.2                 # one line of text
     hh = _tsize(fig, "Ag|()", PANEL_HEAD_FS, "bold")[1] * 1.2
     pad, gap = 0.25 * fs, 0.4 * fs                        # the F box's padding (as the round box draws it), between boxes
-    blocks = [("head", hh + 0.25 * fs, [(0, 0, "Notes", PANEL_HEAD_FS, "bold", PANEL_TEXT, None)])]
+    blocks = [("head", hh + 0.25 * fs, [(0, 0, f"{letter} · Notes" if letter else "Notes", PANEL_HEAD_FS, "bold", PANEL_TEXT, None)])]
     for badges, row, note in notes:
         ops, x, top = [], 0.0, 0.0
         for n, col in badges:
-            w, h = _tsize(fig, f"F{n}", fs, "bold")
-            ops.append((x + pad, pad, f"F{n}", fs, "bold", "white", col))
+            mark = n if isinstance(n, str) else f"F{n}"     # a label (A1 ...), else an F number
+            w, h = _tsize(fig, mark, fs, "bold")
+            ops.append((x + pad, pad, mark, fs, "bold", "white", col))
             x += w + 2 * pad + gap
             top = max(top, h + 2 * pad)
         name = _wrap(fig, row, fs, "bold", width, first=width - x)
@@ -1862,7 +1949,7 @@ def _panel_blocks(fig, notes, key, fs, width):
     return blocks
 
 
-def email_panel(fig, notes, kinds, tallest):
+def email_panel(fig, notes, kinds, tallest, letter=None):
     """The panel on the right of an email picture (the shop, 2026-12-10: "I think we need to see all notes as well on
     the right in the email"): "Notes", one entry per checklist row with an F number on the picture (its F boxes in the
     markers' colours, the row, its note), or "Nothing to fix here"; then "On the drawing", the key, only the kinds drawn
@@ -1872,11 +1959,11 @@ def email_panel(fig, notes, kinds, tallest):
     key = [(col, words) for kind, col, words in EMAIL_KEY if kind in kinds]
     room = tallest * 72 - 2 * PANEL_EDGE
     for fs in PANEL_FS:
-        blocks = _panel_blocks(fig, notes, key, fs, width)
+        blocks = _panel_blocks(fig, notes, key, fs, width, letter)
         if sum(b[1] for b in blocks) <= room:
             return blocks, (sum(b[1] for b in blocks) + 2 * PANEL_EDGE) / 72
     for keep in range(len(notes) - 1, -1, -1):            # at the smallest size: as many notes as fit, then the line
-        blocks = _panel_blocks(fig, notes[:keep], key, fs, width)
+        blocks = _panel_blocks(fig, notes[:keep], key, fs, width, letter)
         more = f"… and {len(notes) - keep} more in the checklist above"
         lh = _tsize(fig, "Ag|()", fs)[1] * 1.2
         lines = _wrap(fig, more, fs, "normal", width)
@@ -1935,8 +2022,8 @@ def email_picture(res, g, marked, png, sty=EMAIL, notes=None):
             break                                                   # and smaller will not help them
     fig, ax, drawn, scale, lo, hi = (best[key] for key in ("fig", "ax", "drawn", "scale", "lo", "hi"))
     if notes is None:
-        notes = panel_notes(checklist_rows(res), marked)
-    blocks, need = email_panel(fig, notes, drawn["kinds"], top)
+        notes = panel_notes(checklist_rows(res), marked, sty.get("labels"))
+    blocks, need = email_panel(fig, notes, drawn["kinds"], top, sty.get("letter"))
     tall = min(max((hi - lo) * scale, need), top)    # the drawing or the panel, whichever is taller; blank round the drawing
     extra = (tall / scale - (hi - lo)) / 2
     fig.set_size_inches(W, tall)
@@ -2043,7 +2130,7 @@ def detail_sheet(entries, out_png):
     fig.text(0.01, 0.965, "Close-ups: only what needs a look", fontsize=24, weight="bold", va="center", color=TEXT)
     more = f"   {len(entries)} of {total} shown; all are on the markup and in the report." if total > len(entries) else ""
     fig.text(0.01, 0.93, "Red ring: a corner with no radius where one is needed.   Purple: drawn black, polished or not?   "
-             "Red band: sink past a panel line.   F numbers as in the post and on the markup." + more,
+             "Red band: sink past a panel line.   Labels (A1 …) as in the post, the email and on the markup." + more,
              fontsize=15, va="center", color="#333")
     gw, gh = 0.98 / cols, 0.86 / rows
     for k, (name, res, item) in enumerate(entries):
@@ -2085,7 +2172,8 @@ def detail_sheet(entries, out_png):
             txt = f"drawn black\n{tc.inch(ret['depth'])} if polished" if ret and ret["depth"] is not None else "drawn black"
             label(ax, lay, *below, txt, BLK, 15, ec=BLK, z=9, anchor=a, near=[above])
         draw_dims(ax, lay, res, 11, window=win)
-        title = f"F{item['n']}  ·  {f.piece}: {f.title}" if f.piece not in ("job", "drawing") else f"F{item['n']}  ·  {f.title}"
+        tag = (res.get("labels") or {}).get(item["n"]) or f"F{item['n']}"
+        title = f"{tag}  ·  {f.piece}: {f.title}" if f.piece not in ("job", "drawing") else f"{tag}  ·  {f.title}"
         if name:
             title = f"{name}  ·  " + title
         ax.set_title(textwrap.fill(title, 62), fontsize=15, weight="bold", color=SEV[f.severity], loc="left")
@@ -2111,25 +2199,37 @@ def main(argv):
     result, panels = dict(markups=[], detail=None, panels=0), []
     if pictures:
         result["email"] = []
+    first = 0                                        # the next picture's letter, one sequence for the email (Task 27)
     for k, dxf in enumerate(rest):
         png = os.path.join(out_dir, f"markup-{k}.png")
         try:
             res = tc.run(dxf, email, subject)
+        except Exception as exc:                     # one bad drawing does not stop the others
+            result["markups"].append(dict(dxf=dxf, png=None, labels={}, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
+            continue
+        drawn = False
+        if pictures:                                 # first: the pictures give the letters, so the labels
+            try:
+                pics = email_pictures(res, out_dir, f"email-{k}", first)
+                result["email"] += [dict(dxf=dxf, error=None, **e) for e in pics]
+                first += len({e["letter"] for e in pics}) or 1
+                drawn = True
+            except Exception as exc:
+                plt.close("all")
+                res.pop("labels", None)
+                result["email"].append(dict(dxf=dxf, png=None, pieces=[], findings=[], size=None,
+                                            error=f"{type(exc).__name__}: {str(exc)[:200]}"))
+        if not drawn:                                # no email pictures: the labels as they would be
+            first = assign_labels(res, first)
+        labels = {f"F{i}": lab for i, lab in sorted(res["labels"].items())}
+        try:
             markup_sheet(res, png)
             name = (res["job"]["area"] or res["job"]["name"]) if len(rest) > 1 else None
             panels += [(name, res, it) for it in detail_items(res)]
-            result["markups"].append(dict(dxf=dxf, png=png, error=None))
-        except Exception as exc:                     # one bad drawing does not stop the others
+            result["markups"].append(dict(dxf=dxf, png=png, labels=labels, error=None))
+        except Exception as exc:
             plt.close("all")
-            result["markups"].append(dict(dxf=dxf, png=None, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
-            continue
-        if pictures:
-            try:
-                result["email"] += [dict(dxf=dxf, error=None, **e) for e in email_pictures(res, out_dir, f"email-{k}")]
-            except Exception as exc:
-                plt.close("all")
-                result["email"].append(dict(dxf=dxf, png=None, pieces=[], findings=[], size=None,
-                                            error=f"{type(exc).__name__}: {str(exc)[:200]}"))
+            result["markups"].append(dict(dxf=dxf, png=None, labels=labels, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
     if panels:
         path = os.path.join(out_dir, "detail.png")
         try:

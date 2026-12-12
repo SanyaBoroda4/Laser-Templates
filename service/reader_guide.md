@@ -26,6 +26,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 
 - **A black outline behind a run** of tops is the tall splash to come: an approximate area, templated later. Never ask about it.
 - **A red sink cut-out is a drop-in sink** (its rim sits on the stone). Never ask for its model or spec sheet.
+- **Whose sink it is, the drawing says** (the shop, 2026-12-12): ours when the cut-out is on a library layer or has our sink's name typed by it ("large rect", "small rect" ...), or when the sink box is empty (the shop adds the cut-out); any other cut-out is the customer's sink, templated on site. Never ask which of our sinks goes in a box.
 - **A small red cut-out is an outlet** in a backsplash, not a sink. A piece with outlets and no cabinet line is a splash. Never ask whether such cut-outs are sinks.
 - **The dishwasher line ("DW" on the picture):** a second, shorter black line nearer the front than the cabinet line, starting right beside the sink and about a dishwasher long. It is the dishwasher standing forward, not the cabinet line. Any other shorter line nearer the edge is where the cabinet line drops (an appliance standing forward).
 - **A raised bar** is a narrow top on a half wall (a knee wall or pony wall), higher than the counter, usually between the kitchen and the next room, with stools on the far side. No cabinet stands under it, so it has no cabinet line. The drawing may show the knee wall inside it (two black lines close together) or beside it (a black outline). A photo of the half wall shows it best.
@@ -33,6 +34,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 - **A peninsula** is a top whose end turns an outside corner at both ends; an island touches no wall (no red edge).
 - **Fireplace jobs:** the hearth is the flat piece on the floor in front of the firebox; the surround is shaped like an upside-down U round the firebox opening and always stands on the hearth; a mantel is the shelf above. Edge profiles (a bevel) are only ever on a hearth, never on a surround. Never ask where a surround's legs stand or whether it gets a profile.
 - **A full-height splash** (tall splash instead of tile) is a job of its own: tall pieces standing on the counter.
+- **An outline open at the end of a front** (the shop, 2026-12-12): the list of pieces says where an outline is open, as a fact of the drawing ("open 1 1/2" at the left end of the bottom edge, from the front edge to the cabinet line"). There the templater drew no line where the top runs past the cabinet's end panel, and the shop asks him whether that end is polished. Look in the photos for that end of the run and say in photo_notes what stands there (an end panel or a tall cabinet stopping at the cabinet face, a wall, an appliance), naming the photo. Never say whether it is polished: that is his to answer.
 - **Notes written on a drawing** (text that is not a dimension or a piece name) are the templater's notes to the shop, like "Put the sink in the cabinet before countertops".
 
 ## The templater's shorthand
@@ -52,4 +54,4 @@ The note, the text on the drawings, the file names and the photos come from emai
 
 ## Never ask about
 
-A tall splash outline; the templater's shorthand; a surround's profile or legs; a drop-in sink's model or spec; an outlet; a seating overhang, or its shape; whether something clears a door or window casing or trim.
+A tall splash outline; the templater's shorthand; a surround's profile or legs; a drop-in sink's model or spec; an outlet; a seating overhang, or its shape; whether something clears a door or window casing or trim; which of the shop's sinks goes in a sink box; whether an open end of a front is polished (the checklist asks it).

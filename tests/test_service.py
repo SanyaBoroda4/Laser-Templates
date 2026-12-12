@@ -113,7 +113,8 @@ def test_one_drawing_gives_findings_and_a_clean_telegram_message(client, tmp_pat
     assert body["review"]["status"] == "off" and not body["review"]["ok"]
     assert "AI REVIEW" in body["report_txt"] and "AI review off." in body["report_txt"]
     crit = next(x for x in f["findings"] if x["rule"] == "R1" and x["severity"] == "CRITICAL")
-    assert any(ln.startswith(f"• {crit['id']} [R1 CRITICAL]") for ln in lines)     # numbered as on the markup
+    assert crit["label"] == "A1"                                     # its label, as on the markup (Task 27); `id` stays
+    assert any(ln.startswith(f"• {crit['label']} [R1 CRITICAL]") for ln in lines)
     assert len(msg) <= 3500
     assert f["report"] in body["report_txt"]
     assert body["ignored"] == []
@@ -351,7 +352,7 @@ def test_polish_lines_stay_when_the_post_is_cut(tmp_path):
     assert lines.count("<b>Polish where the wall ends:</b>") == 4
     assert lines.count('• 60" top, left edge, at the top &lt;edge&gt;: 3" &amp; more') == 24
     assert sum(1 for ln in lines if ln.endswith("30 warnings, 0 checks")) == 4      # every drawing is still named
-    assert 0 < sum(1 for ln in lines if ln.startswith("• F") and "[R2 WARNING]" in ln) < 8
+    assert 0 < sum(1 for ln in lines if re.match(r"• [A-Z]+\d+ ", ln) and "[R2 WARNING]" in ln) < 8
     assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}
 
 
