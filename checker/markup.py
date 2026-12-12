@@ -1109,7 +1109,9 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             continue
         for v in (r["front"], r["back"]):
             q, h = v["arrow"]
-            dim_arrow(ax, lay, q, h, 9, SET, 1.4)
+            over = bool(v.get("overhang"))           # a sink box's side with a cabinet line in front: the overhang (Task 25)
+            col = OH if over else SET
+            dim_arrow(ax, lay, q, h, 9, col, 1.4)
             txt, fs = tc.setback_short(v), sty["setback"]
             d = tc.unit((q[0] - h[0], q[1] - h[1]))
             side_ = (-d[1], d[0])                    # beside the arrow, not on it; then along it; then past its ends
@@ -1118,8 +1120,9 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
                 at = (h[0] + (q[0] - h[0]) * f, h[1] + (q[1] - h[1]) * f)
                 spots += [beside(lay, at, side_, txt, fs, 5), beside(lay, at, neg(side_), txt, fs, 5)]
             spots += [beside(lay, q, d, txt, fs, 5), beside(lay, h, neg(d), txt, fs, 5)]
-            within(30, "setback", txt, label, ax, lay, *spots[0], txt, SET, fs, anchor=((q[0] + h[0]) / 2, (q[1] + h[1]) / 2),
-                   near=spots[1:], reach=lay.reach)        # an email picture: by its arrow, else in the close-up (Task 22)
+            within(30, "overhang" if over else "setback", txt, label, ax, lay, *spots[0], txt, col, fs, ec=OH if over else None,
+                   anchor=((q[0] + h[0]) / 2, (q[1] + h[1]) / 2), near=spots[1:],
+                   reach=lay.reach)                # an email picture: by its arrow, else in the close-up (Task 22)
     for p in res["pieces"]:
         if not keep(p):
             continue

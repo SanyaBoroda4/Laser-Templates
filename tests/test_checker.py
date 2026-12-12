@@ -524,9 +524,12 @@ def test_setbacks_on_an_island_go_to_both_edges(tmp_path):
 
 
 def test_setbacks_of_an_empty_sink_box(tmp_path):
+    """Toward the front the cabinet line lies between the box and the edge: the overhang from it, not the box's distance
+    (Task 25); toward the wall nothing does: the box's distance, as before."""
     _, r, line = setback(synthetic.cutout(str(tmp_path), "box"))
     assert r["kind"] == "sink box"
-    assert line == 'Sink box (no cut-out drawn) 30" × 21 3/4": front 2 1/4" (2.250) to the finished edge; back 1 1/2" (1.500) to the wall.'
+    assert line == ('Sink box (no cut-out drawn) 30" × 21 3/4": overhang 1 1/2" (1.500) from the cabinet line to the finished edge; '
+                    'back 1 1/2" (1.500) to the wall.')
 
 
 def test_a_red_cut_out_in_a_box_is_a_cooktop_not_a_sink(tmp_path):
@@ -1207,3 +1210,33 @@ def test_an_overhang_over_7_inches_is_seating_on_any_top(tmp_path):
     assert [b["verdict"] for b in res["bigs"]] == ["seating"]                    # R1b still draws it large, green
     res = tc.run(synthetic.seating_front(str(tmp_path), seat=6.5, name="demo - kitchen seating 2"))
     assert [(x.severity, x.title) for x in res["findings"] if x.rule == "R1" and x.severity != "INFO"] ==         [("NOTE", 'front overhang is 6 1/2"')]                                  # 7" or less: as before
+
+
+# ---------------------------------------------------------------------------- Task 25: fronts up to 1/4" over; a sink box's overhang
+@pytest.mark.parametrize("make", [synthetic.kitchen_run, synthetic.vanity])
+def test_a_front_up_to_a_quarter_inch_over_its_standard_is_fine(tmp_path, make):
+    """The shop, 2026-12-11, on a 1 11/16" front: "This is tolerable. No need to give even a yellow warning for this"."""
+    res = tc.run(make(str(tmp_path), front=1 + 11 / 16, name=f"demo - {make.__name__} a"))
+    assert not [f for f in res["findings"] if f.rule == "R1" and f.severity != "INFO"], titles(res["findings"])
+    (front,) = [r for r in res["rows"] if r["role"] == "front"]
+    assert front["verdict"] == "ok"                                              # green on the pictures, no F number
+    assert {"row": "Front overhang", "value": '1 11/16"'} in tc.checklist(res)
+    (ok,) = [f for f in res["findings"] if f.title == "overhang as it should be"]
+    assert any('1 11/16" overhang, no more than 1/4" over the 1 1/2" standard' in ln for ln in ok.lines)
+    res = tc.run(make(str(tmp_path), front=1 + 13 / 16, name=f"demo - {make.__name__} b"))
+    assert [(f.severity, f.title) for f in res["findings"] if f.rule == "R1" and f.severity != "INFO"] ==         [("NOTE", 'front overhang is 1 13/16"')]                               # more than 1/4" over: a note, as before
+
+
+def test_a_sink_boxs_side_with_a_cabinet_line_in_front_gives_the_overhang_from_it(tmp_path):
+    """The shop, 2026-12-11, on a peninsula's sink box: "overhang is measured incorrectly. It should start from the
+    nearest black line to the overhang but agent measureed from sink cabinet here"."""
+    res, r, line = setback(synthetic.peninsula_sink(str(tmp_path)))
+    assert r["kind"] == "sink box" and r["back"]["overhang"] and r["front"]["overhang"]
+    assert r["back"]["edge"].color == "green" and r["back"]["min"] == pytest.approx(12.0) and r["front"]["min"] == pytest.approx(1.5)
+    assert line == ('Sink box (no cut-out drawn) 30" × 20 3/4": overhang 1 1/2" (1.500) from the cabinet line to the finished edge; '
+                    'overhang 12" (12.000) from the cabinet line to the back (green).')
+    assert tc.setback_post(r) == ('72" top, sink box (no cut-out drawn): overhang 1 1/2" (from the cabinet line), '
+                                  'overhang 12" (from the cabinet line)')
+    j = tc.to_dict(res)["setbacks"][0]
+    assert j["front"]["overhang"] and j["back"]["overhang"]
+    assert "overhang from the cabinet line 12.000-12.000" in tc.report(res)

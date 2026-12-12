@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.28, beta).
+Laser-Templates: countertop template checker (v0.29, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
 Rules
   R1  Overhang on exposed (green) edges: cabinet line must be there, at the standard distance (the shop, 2026-12-10).
-      Kitchen and vanity: 1 1/2" on a front (more is fine: a note; shorter: kitchen critical, vanity warning), 3/4" to 1"
+      Kitchen and vanity: 1 1/2" on a front, up to 1 3/4" (more is fine: a note; shorter: kitchen critical, vanity warning), 3/4" to 1"
       on an exposed side (more: warning; less: note). A bar has no set rule: reported, never judged; an edge with no
       cabinet line is not "overhang not added". A bar word in the area name (dry bar, wet bar, bar top) wins over kitchen.
       Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
@@ -95,7 +95,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.28"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.29"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -172,6 +172,8 @@ EXT_LINE_GAP = 1.0         # in, an extension line starts this close to the outl
 # settings still to be confirmed by the shop
 # ----------------------------------------------------------------------------
 OVERHANG_TOL = 1 / 16      # in, how far from standard before it is worth a warning
+FRONT_OVER_OK = 0.25       # in, a front this much over its standard is at the standard (the shop, 2026-12-11: "This is
+                           # tolerable. No need to give even a yellow warning for this")
 # R2 wall limits, set 2026-12-04. The shop: "Well you can reduce the warning threshold to best of your knowledge
 # so we get a little less warnings." (At 1/4", 1/4" and 3/16", 20 of 31 stored tops with a wall got a warning.)
 SQUARE_WARN = 0.5          # in, wall this far out of square / not parallel to the front -> warning
@@ -1757,7 +1759,7 @@ def rule_overhang(pieces, rows, job):
                                             [f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line, "
                                              f"{inch(std - oh)} short of the {inch(std)} standard for a {job['type']}'s front."], at=sd.middle,
                                             email=mail("Front overhang", f"**{inch(oh)}** · standard {inch(std)}", sd.name)))
-            elif oh > std + OVERHANG_TOL:
+            elif round(oh * 16) / 16 > std + FRONT_OVER_OK:
                 r["verdict"] = "long"
                 if oh > BIG_OVERHANG:
                     continue                       # R1b shows it, on the picture and in the post
@@ -1765,6 +1767,9 @@ def rule_overhang(pieces, rows, job):
                 findings.append(Finding("R1", "NOTE", p.label, f"{sd.name} overhang is {inch(oh)}", [f"{where}: {why}."], at=sd.middle,
                                         email=mail("Front overhang", f"**{inch(oh)}** · standard {inch(std)}"
                                                    + (", fine for seating" if kitchen else ", if the customer asked"), sd.name)))
+            elif oh > std + OVERHANG_TOL:                # up to 1/4" over: at the standard (2026-12-11)
+                ok_lines.append(f"{where}: {inch(oh)} overhang, no more than {inch(FRONT_OVER_OK)} over the {inch(std)} "
+                                "standard: as it should be.")
             else:
                 ok_lines.append(f"{where}: {inch(oh)} overhang, standard.")
         if ok_lines:
@@ -3039,11 +3044,14 @@ def straight_parts(segs):
     return [(s.p0, s.p1) for s in segs if s.kind == "LINE" or (s.kind == "ARC" and s.r > CORNER_MAX_RADIUS)]
 
 
-def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim):
+def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim, blocks=()):
     """Distances from one side of a cut-out to the top's outline, square to the front edge: toward=-1 to the front,
     +1 to the back. Measured from the straight parts of the cut-out that face that way (the outermost of them), every
     1/20 of their length; a cut-out with no straight side (round, oval) from its outermost point. Only the distances
-    to an edge aim(side) accepts count (the front edge, the wall), unless none of them reaches one."""
+    to an edge aim(side) accepts count (the front edge, the wall), unless none of them reaches one.
+    blocks: black lines (a sink box's: the cabinet lines). When one lies between the box and a finished edge, the
+    distance given is the overhang, from the black line nearest the edge to the edge (overhang=True: the shop,
+    2026-12-11, "It should start from the nearest black line to the overhang")."""
     look = (n_in[0] * toward, n_in[1] * toward)
     facing = []
     for a, b in parts:
@@ -3081,6 +3089,19 @@ def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim):
     ds = [g[1] for g in got]
     edge = side_lines[max(sorted(set(hit)), key=hit.count)][0]          # the edge most of the rays hit
     at = got[int(0.3 * (len(got) - 1))]          # the picture's arrow, a third of the way along (a seam often runs mid-way)
+    if blocks and edge.color in POLISHED:
+        over = []
+        for g in got:
+            seg = LineString([g[2], g[3]])
+            cs = [c for b in blocks if seg.intersects(b) for c in geom_points(seg.intersection(b))
+                  if dist(c, g[2]) > 0.05 and dist(c, g[3]) > 0.05]
+            if cs:
+                c = min(cs, key=lambda c: dist(c, g[3]))                # the black line nearest the edge
+                over.append((g[0], dist(c, g[3]), c, g[3]))
+        if over and len(over) >= 0.5 * len(got):
+            ds = [o[1] for o in over]
+            at = over[int(0.3 * (len(over) - 1))]
+            return dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=edge, arrow=(at[2], at[3]), overhang=True)
     return dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=edge, arrow=(at[2], at[3]))
 
 
@@ -3129,6 +3150,7 @@ def measure_setbacks(data, pieces, survey):
                               [Seg("LINE", "", "", "", a, b) for a, b in zip(cs, cs[1:])], r))
         side_lines = [(sd, sd.line) for sd in p.sides]
         island = is_island(p)
+        black = [LineString(s.points(0.25)) for s in p.cabinet_lines]
         for kind, name, poly, segs, r in items:
             parts = straight_parts(segs)
             front = front_for(p, poly)
@@ -3139,9 +3161,10 @@ def measure_setbacks(data, pieces, survey):
 
             def along_front(sd, front=front):    # the front edge, or a finished edge parallel to it (a stepped front)
                 return sd is front or (sd.color in POLISHED and abs(dot(sd.direction, front.direction)) > math.cos(math.radians(10)))
-            f = setback_side(p, poly, parts, n_in, rt, -1, side_lines, along_front)
+            blocks = black if kind == "sink box" else ()          # an EMG sink box: the overhang where a cabinet line is between
+            f = setback_side(p, poly, parts, n_in, rt, -1, side_lines, along_front, blocks)
             b = setback_side(p, poly, parts, n_in, rt, +1, side_lines,
-                             (lambda sd: sd.color == "red") if not island else along_front)
+                             (lambda sd: sd.color == "red") if not island else along_front, blocks)
             if f is None or b is None:
                 continue
             if r is not None and r.get("box") and kind == "sink box":
@@ -3170,22 +3193,36 @@ def setback_where(v, island, which):
     return f"the {sd.name} ({sd.color})"
 
 
+def over_word(v):
+    """' (from the cabinet line)' after the overhang given for a sink box's side (setback_side, overhang=True), else ''."""
+    return " (from the cabinet line)" if v.get("overhang") else ""
+
+
 def setback_line(r):
     f, b = r["front"], r["back"]
     head = f"{r['name'][0].upper() + r['name'][1:]} {r['size']}"
+
+    def one(v, island, which, word):
+        if v.get("overhang"):                    # a cabinet line between the box and the edge: the overhang (2026-12-11)
+            return f"overhang {setback_text(v)} from the cabinet line to {setback_where(v, island, which)}"
+        return f"{word}{setback_text(v)} to {setback_where(v, island, which)}"
     if r["island"]:
-        return f"{head}: {setback_text(f)} to {setback_where(f, True, 'front')}, {setback_text(b)} to {setback_where(b, True, 'back')}."
-    return f"{head}: front {setback_text(f)} to {setback_where(f, False, 'front')}; back {setback_text(b)} to {setback_where(b, False, 'back')}."
+        return f"{head}: {one(f, True, 'front', '')}, {one(b, True, 'back', '')}."
+    return f"{head}: {one(f, False, 'front', 'front ')}; {one(b, False, 'back', 'back ')}."
 
 
 def setback_post(r):
-    """One line for the chat: '119 3/8" top, cooktop cut-out: front 2 15/16", back 2" (right) to 2 3/16" (left)'."""
+    """One line for the chat: '119 3/8" top, cooktop cut-out: front 2 15/16", back 2" (right) to 2 3/16" (left)'; a sink
+    box's side with a cabinet line in front of it: 'overhang 12 1/4" (from the cabinet line)'."""
     f, b = r["front"], r["back"]
-    if r["island"]:
-        txt = f"{setback_short(f)} to the {sheet_side(f['edge'])} edge, {setback_short(b)} to the {sheet_side(b['edge'])} edge"
-    else:
-        txt = f"front {setback_short(f)}, back {setback_short(b)}"
-    return f"{r['piece'].label}, {r['name']}: {txt}"
+
+    def one(v, which):
+        if v.get("overhang"):
+            return f"overhang {setback_short(v)}{over_word(v)}"
+        if r["island"]:
+            return f"{setback_short(v)} to the {sheet_side(v['edge'])} edge"
+        return f"{which} {setback_short(v)}"
+    return f"{r['piece'].label}, {r['name']}: {one(f, 'front')}, {one(b, 'back')}"
 
 
 def rule_setbacks(rows, findings):
@@ -3202,7 +3239,7 @@ def setback_json(r):
     def side(v, which):
         return dict(edge=v["edge"].name, color=v["edge"].color, min=round(v["min"], 3), max=round(v["max"], 3),
                     left=round(v["left"], 3), right=round(v["right"], 3), text=setback_text(v),
-                    to=setback_where(v, r["island"], which).removeprefix("the "))
+                    to=setback_where(v, r["island"], which).removeprefix("the "), overhang=bool(v.get("overhang")))
     return dict(piece=r["piece"].label, cutout=r["name"], kind=r["kind"], size=r["size"], island=r["island"],
                 front=side(r["front"], "front"), back=side(r["back"], "back"), short=setback_post(r))
 
@@ -4561,9 +4598,10 @@ def report(res):
         P("SETBACKS (R3s)   square to the front edge, from the straight part of each side; left/right as seen from the front")
         for r in res["setbacks"]:
             f, b = r["front"], r["back"]
-            P(f"  {r['piece'].label:14s} {r['name'] + ' ' + r['size']:44s} front {f['min']:.3f}-{f['max']:.3f} (left {f['left']:.3f}, "
-              f"right {f['right']:.3f}) to the {f['edge'].name}; back {b['min']:.3f}-{b['max']:.3f} (left {b['left']:.3f}, "
-              f"right {b['right']:.3f}) to the {b['edge'].name}")
+            words = [("overhang from the cabinet line " if v.get("overhang") else which + " ")
+                     + f"{v['min']:.3f}-{v['max']:.3f} (left {v['left']:.3f}, right {v['right']:.3f}) to the {v['edge'].name}"
+                     for v, which in ((f, "front"), (b, "back"))]
+            P(f"  {r['piece'].label:14s} {r['name'] + ' ' + r['size']:44s} {words[0]}; {words[1]}")
         P("")
     P("RED EDGES - installation gap to the black wall line")
     if fireplace:

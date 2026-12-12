@@ -111,6 +111,8 @@ Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 - **Fireplace jobs** have no cabinets, no sink and no splash: no overhang, sink or wall check. A firebox opening is not a sink. Since 2026-12-09 (R8) also no radius check, no installation gap and nothing about cabinet lines; on the hearth yellow is the flat edge, green the bevel; a surround's green is the plain polished edge, and a surround always stands on the hearth (the shop, 2026-12-11).
 - **A peninsula's overhang of 6" or more** is seating space, by design (the shop, 2026-12-11). Never question it.
 - **An overhang over 7" is seating: never question it, nor its shape (wider at one end)** (the shop, 2026-12-11). On any top; on a peninsula or an island from 6". Reflect the number only.
+- **A front up to 1/4" over its standard is fine** (the shop, 2026-12-11: "This is tolerable. No need to give even a yellow warning for this"): 1 1/2" up to 1 3/4" on a kitchen or vanity front is at the standard. Never flag or question it.
+- **An overhang is measured from the nearest black line** (the shop, 2026-12-11: "It should start from the nearest black line to the overhang"): where a cabinet line lies between an empty sink box and a finished edge, the checker gives the overhang from that line, not the box's distance to the edge.
 - **A black outline behind a run** is the tall splash to come, templated later (the shop, 2026-12-11). Never ask about it.
 - **A raised bar** (a ledge on a knee wall) needs no cabinet line, and its overhang past the wall is not judged (the shop, 2026-12-10).
 - **A bar** has no set overhang, and **a full-height splash** needs no radius at any corner (the shop, 2026-12-10).

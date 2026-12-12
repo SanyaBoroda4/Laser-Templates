@@ -743,3 +743,11 @@ def test_a_seating_front_is_drawn_green_and_large_and_a_notch_gets_its_arrows(tm
     assert big[3] == markup.OH
     texts = [t[0] for t in drawn(monkeypatch, tc.run(synthetic.range_notch(str(tmp_path))), tmp_path / "n.png")]
     assert texts.count('30"') >= 3 and any("a 30\" range" in t for t in texts)
+
+
+def test_a_sink_boxs_overhang_side_is_drawn_as_an_overhang(tmp_path, monkeypatch):
+    """Task 25: green, like an overhang, not teal like a setback; on the sheet and on the email's sink close-up."""
+    res = tc.run(synthetic.peninsula_sink(str(tmp_path)))
+    texts = drawn(monkeypatch, res, tmp_path / "m.png")
+    assert ('12"', markup.OH) in [(t[0], t[3]) for t in texts] and ('1 1/2"', markup.OH) in [(t[0], t[3]) for t in texts]
+    assert not [t for t in texts if t[3] == markup.SET and t[0] != "■"]           # no setback drawn for the box (but the key's)

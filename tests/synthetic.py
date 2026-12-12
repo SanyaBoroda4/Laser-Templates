@@ -967,3 +967,21 @@ def seating_front(folder, seat=14.0, name="demo - kitchen seating front"):
     m.add_line((0, seat), (L - 1.0, seat), dxfattribs=K)
     m.add_line((L - 1.0, seat), (L - 1.0, D), dxfattribs=K)
     return _save(d, folder, name)
+
+
+def peninsula_sink(folder, name="demo - kitchen peninsula sink"):
+    """peninsula()'s 72" x 36" peninsula (seating 12" at the back) with an empty blue sink box 30" wide, 2 1/4" to 23" from
+    the front: a cabinet line lies between the box and each finished edge, 1 1/2" in at the front, 12" at the back."""
+    d, m = _doc()
+    L, D, r, seat = 72.0, 36.0, 0.25, 12.0
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D - r), dxfattribs=G)
+    m.add_arc((L - r, D - r), r, 0, 90, dxfattribs=G)
+    m.add_line((L - r, D), (0, D), dxfattribs=G)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D - seat), dxfattribs=K)
+    m.add_line((L - 1.0, D - seat), (0, D - seat), dxfattribs=K)
+    _box(m, 20.0, 2.25, 50.0, 23.0, B)
+    return _save(d, folder, name)
