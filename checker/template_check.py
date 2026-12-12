@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.31, beta).
+Laser-Templates: countertop template checker (v0.32, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -95,7 +95,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.31"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.32"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -140,6 +140,8 @@ NO_CABINET_JOBS = ("fireplace", "splash")
 BRIDGE_MAX_SEGS = 3        # black outline pieces that close a gap in the finish-coloured outline (ASSUMED: left uncoloured by mistake)
 BRIDGE_MAX_LEN = 12.0      # in
 MARK_MAX = 3.0             # in, a black line inside a top shorter than this, touching the outline, is a mark, not a cabinet line
+WALL_LINE_MIN = 1.0        # in, R4 (Task 28): a black line at least this long, outside a top, with WALL_LINE_SHARE of it within
+WALL_LINE_SHARE = 0.6      # 1/4" of the outline, is a wall line, though its end runs on past the corner (the wall goes on)
 LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular small")   # EMG library, vanities only
 INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
 INSTALL_GAPS = (1 / 16, 1 / 8)   # in, either is fine (the shop, 2026-12-07: "Installation gap can be 1/8 or 1/16")
@@ -1178,6 +1180,8 @@ def build_pieces(data):
                 p.cabinet_lines.append(s)           # straight black line inside the piece
         elif max(away) <= 0.25:
             p.wall_lines.append(s)                  # black line hugging the outside of an edge = wall as measured
+        elif s.length >= WALL_LINE_MIN and sum(a <= 0.25 for a in away) >= WALL_LINE_SHARE * len(away):
+            p.wall_lines.append(s)                  # most of it hugs the edge, its end runs on past the corner (2026-12-12)
         elif min(away[0], away[-1]) <= 0.03 and (inside < 0.5 or s.length < MARK_MAX):
             p.marks.append(s)                       # short black line that only touches the outline = a mark
 
@@ -3692,9 +3696,11 @@ def _and(words):
 
 
 def rule_gaps(pieces, gaps, findings):
-    """R4. A wall line along the whole edge with the red line 1/16" or 1/8" inside it is fine: INFO, written along the
-    edge on the picture and one line in the post (the shop, 2026-12-07: "it is not a warning but agent must just mention
-    it and reflect on the drawing"). Any other gap, or a wall line along part of the edge: WARNING. No wall line: CHECK."""
+    """R4. A wall line with the red line 1/16" or 1/8" inside it is fine: INFO, written along the edge on the picture and
+    one line in the post (the shop, 2026-12-07: "it is not a warning but agent must just mention it and reflect on the
+    drawing"). A wall line along part of the edge is fine too: the gap where it runs (the shop, 2026-12-12: only a line not
+    closed at the overhang matters; the templater leaves black lines open). Any other gap: WARNING. No wall line: CHECK.
+    The cover and the gap are measured along the red edge as drawn, its lines and arcs (measure_gaps)."""
     for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
         mine = [g for g in gaps if g["piece"] is p and not g.get("step")]     # a short step at a wall end: not judged
         none = [g for g in mine if g["cover"] == 0]
@@ -3704,12 +3710,7 @@ def rule_gaps(pieces, gaps, findings):
             if g["cover"] == 0:
                 continue
             name = side_tag(g["side"], 4)
-            if g["cover"] < 0.9:
-                findings.append(Finding("R4", "WARNING", p.label, f"wall line covers only {g['cover']:.0%} of the {g['side'].name}",
-                                        [f"{name.capitalize()}: black wall line is missing along part of this red edge."], at=g["side"].middle,
-                                        email=mail("Wall gap", (f"{inch(fine_gap(g['gap'][1]))}, but the " if g["gap"] and fine_gap(g["gap"][1]) else "the ")
-                                                   + f"{g['side'].name} has a wall line on **{g['cover']:.0%}** only")))
-            elif fine_gap(g["gap"][1]) is None:
+            if fine_gap(g["gap"][1]) is None:
                 findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 1/16\" or 1/8\"",
                                         [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
                                          f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\" or 1/8\")."],
@@ -3723,7 +3724,9 @@ def rule_gaps(pieces, gaps, findings):
             title = "; ".join(f"{inch(z)} on the {join_names([g['side'].name for g in fine if g['fine'] == z])}" for z in sizes)
             findings.append(Finding("R4", "INFO", p.label, f"installation gap: {title}", [
                 f"{side_tag(g['side'], 4).capitalize()}: {inch(g['fine'])} ({g['gap'][1]:.3f}; from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}) "
-                "inside the black wall line. 1/16\" and 1/8\" are both fine." for g in fine], at=fine[0]["side"].middle))
+                "inside the black wall line. 1/16\" and 1/8\" are both fine."
+                + (f" The wall line runs along {g['cover']:.0%} of the edge; the rest is not flagged (the shop, 2026-12-12)."
+                   if g["cover"] < 0.9 else "") for g in fine], at=fine[0]["side"].middle))
         if none:
             lines = ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
                      + f". Either the 1/16\" gap was added and the wall line deleted, or the wall line was turned red with no gap. Ask {TEMPLATER} which."]

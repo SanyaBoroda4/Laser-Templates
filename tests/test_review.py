@@ -1026,3 +1026,39 @@ def test_the_reader_is_told_where_an_outline_is_open(tmp_path):
     _, content = reader.build_request([f], None, [], [], [])
     assert '"48" top" (top; open 1 1/2" at the left end of the front, from the front edge to the cabinet line)' in content[0]["text"]
     assert "Never say whether it is polished" in reader.GUIDE_FILE.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------- Task 28: never ask
+KEPT_031 = ["What stands beside the right end of the range-wall run: an open end, a cabinet panel, or a wall?",
+            "Has the customer confirmed the bevelled edge on the hearth, or should we hold cutting the hearth until they do?",
+            "Is the stone thickness you assumed confirmed for the customer's chosen material?",
+            "Which material thickness did you deduct from the splash between the raised bar and the counter, and at which end of the splash?",
+            "The wall board is off behind the counters: were the back edges templated to the bare studs or to where the finished wall "
+            "will be, and will new board go on before install?"]
+
+
+def test_never_ask_whether_a_wall_runs_to_the_end_about_levelling_a_yellow_edge_or_open_black_lines():
+    """The shop, 2026-12-12, on the test emails' questions: "Of course the wall or panel runs toward the end. Omit this
+    one."; "It is gonna be a flat polish"; "No, omit this one." The five questions the shop kept still pass."""
+    dropped = ["At the right end of the master vanity, does the wall run the full depth of the top, or does it stop short so part "
+               "of that end should be polished?",
+               "On the coffee dry bar, does the wall run the full depth of the right end, or does the front part stick out past it "
+               "and need polish?",
+               "The templater says the cabinets need levelling. Will that move them in height or position enough that the template "
+               "should be re-checked after the refinisher is done?",
+               "Is the yellow left end against an appliance, or should it be polished?",
+               "The black wall lines at the back do not meet: is the wall there?"]
+    for q in dropped:
+        assert review.never_asked(q) and review.never_asked(q).startswith("a never-ask topic"), q
+    assert [review.never_asked(q) for q in dropped[:3]] == [
+        "a never-ask topic: whether a wall runs the full depth (the shop's rules)"] * 2 + [
+        "a never-ask topic: levelling the cabinets (the shop's rules)"]
+    assert review.never_asked(dropped[3]) == "a never-ask topic: a yellow edge (the shop's rules)"
+    assert review.never_asked(dropped[4]) == "a never-ask topic: black lines left open (the shop's rules)"
+    assert [review.never_asked(q) for q in KEPT_031] == [None] * 5
+    out = review.check(answer(questions_for_templater=dropped[:3] + KEPT_031[:3]), [one_file()], [])
+    assert out["questions"] == KEPT_031[:3]
+    rules = review.RULES_FILE.read_text(encoding="utf-8")
+    assert "whether a wall or panel runs the full depth of an end" in rules and "black lines the templater left open" in rules
+    guide = reader.GUIDE_FILE.read_text(encoding="utf-8")
+    assert "levelling the cabinets after the template; a yellow edge; black lines left open" in guide

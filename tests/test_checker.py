@@ -1266,3 +1266,30 @@ def test_a_gap_that_does_not_end_on_the_cabinet_line_keeps_the_warning(tmp_path,
     (f,) = [f for f in res["findings"] if f.rule == "R0"]
     assert (f.severity, f.title) == ("WARNING", "outline open in 1 place: close it before the stone is cut")
     assert not tc.to_dict(res)["outline_gaps"][0]["end_of_overhang"]
+
+
+# ---------------------------------------------------------------------------- R4: a wall line along a kink or a curve (Task 28)
+@pytest.mark.parametrize("how", ["kink", "arc"])
+def test_a_wall_line_that_follows_a_kinked_or_curved_red_edge_covers_it(tmp_path, how):
+    """Three real tops warned "a wall line on 43%/54%/67% only" though the wall line ran all along the red edge, 1/16" or
+    1/8" out: one black line ran on past the corner and was not taken as a wall line. Measured along the red edge as drawn."""
+    res = tc.run(synthetic.wall_follow(str(tmp_path), how))
+    (p,) = res["pieces"]
+    (left,) = [g for g in res["gaps"] if g["side"].name == "left end"]
+    assert left["cover"] == pytest.approx(1.0) and left["fine"] == pytest.approx(1 / 16)
+    assert any(s.length > 7 and s.kind == "LINE" and abs(s.p0[0] + 1 / 16) < 1e-6 for s in p.wall_lines)     # the one past the corner
+    assert not [f for f in res["findings"] if f.rule == "R4" and f.severity != "INFO"], titles(res["findings"])
+    (info,) = [f for f in res["findings"] if f.rule == "R4"]
+    assert info.title == 'installation gap: 1/16" on the left end and back' and "runs along" not in " ".join(info.lines)
+
+
+def test_a_wall_line_that_stops_short_is_not_a_warning(tmp_path):
+    """The shop, 2026-12-12: "Agent must only pay attention if the black line is not closed at the overhang"."""
+    res = tc.run(synthetic.wall_follow(str(tmp_path), "half"))
+    assert not [f for f in res["findings"] if f.rule == "R4" and f.severity != "INFO"], titles(res["findings"])
+    (info,) = [f for f in res["findings"] if f.rule == "R4"]
+    assert any(ln.startswith('Left end (25 1/2"): 1/16"') and ln.endswith("The wall line runs along 50% of the edge; the rest is not "
+                                                                         "flagged (the shop, 2026-12-12).") for ln in info.lines)
+    assert {"row": "Wall gap", "value": '1/16"'} in tc.checklist(res)
+    res = tc.run(synthetic.open_end(str(tmp_path)))                     # an outline open at an overhang: still asked
+    assert [(f.severity, f.rule) for f in res["findings"] if f.rule == "R0"] == [("CHECK", "R0")]

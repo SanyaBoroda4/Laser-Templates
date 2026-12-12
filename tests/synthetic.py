@@ -994,3 +994,43 @@ def peninsula_sink(folder, name="demo - kitchen peninsula sink"):
     m.add_line((L - 1.0, D - seat), (0, D - seat), dxfattribs=K)
     _box(m, 20.0, 2.25, 50.0, 23.0, B)
     return _save(d, folder, name)
+
+
+def wall_follow(folder, how="kink", name=None):
+    """A 72" x 25 1/2" kitchen run (front green, right end green, back red) whose red left end is drawn as the templater
+    draws a wall that is not straight, with its black wall line 1/16" out along it all, as on three real tops (2026-12-12):
+    how="kink": two red lines with a 1 deg kink 7 5/8" from the front; "arc": a red line and a very flat red arc (r 300");
+    "half": straight, the wall line along its back half only. The wall line along the lower part runs on 1/2" past the
+    front corner (the wall goes on), and the back wall line 1/16" out along the back."""
+    import math
+    d, m = _doc()
+    L, D, r, g = 72.0, 25.5, 0.25, 1 / 16
+    if how == "kink":
+        k = 7.625
+        x0 = -k * math.tan(math.radians(1.0))                     # the front starts here: the lower part leans 1 deg
+        m.add_line((0, D), (0, k), dxfattribs=R)
+        m.add_line((0, k), (x0, 0), dxfattribs=R)
+        m.add_line((-g, D + g), (-g, k), dxfattribs=K)
+        u = (x0 - 0, 0 - k)
+        n = math.hypot(*u)
+        u = (u[0] / n, u[1] / n)
+        m.add_line((-g, k), (x0 - g + u[0] * 0.5, u[1] * 0.5 - 0.0), dxfattribs=K)     # on past the front corner
+    elif how == "arc":
+        x0, R_ = 0.0, 300.0
+        cx = math.sqrt(R_ ** 2 - 36.0)
+        m.add_line((0, D), (0, 12.0), dxfattribs=R)
+        m.add_arc((cx, 6.0), R_, math.degrees(math.atan2(6.0, -cx)), math.degrees(math.atan2(-6.0, -cx)) + 360, dxfattribs=R)
+        m.add_arc((cx, 6.0), R_ + g, math.degrees(math.atan2(6.0, -cx)), math.degrees(math.atan2(-6.0, -cx)) + 360, dxfattribs=K)
+        m.add_line((-g, D + 0.6), (-g, 12.0), dxfattribs=K)        # on past the back corner
+    else:
+        x0 = 0.0
+        m.add_line((0, D), (0, 0), dxfattribs=R)
+        m.add_line((-g, D + g), (-g, D / 2), dxfattribs=K)         # along the back half only
+    m.add_line((x0, 0), (L - r, 0), dxfattribs=G)
+    m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
+    m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D + g), (L, D + g), dxfattribs=K)
+    m.add_line((0.5, 1.5), (L - 1.0, 1.5), dxfattribs=K)
+    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    return _save(d, folder, name or f"demo - kitchen wall {how}")

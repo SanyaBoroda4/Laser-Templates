@@ -458,7 +458,9 @@ A sink that fits with 3/4" or more on each side gets no finding; the post still 
 **How the agent checks,** for every red edge of a top:
 
 1. A black wall line runs along the whole edge and the red edge sits 1/16" or 1/8" inside it (within 0.010"): fine, INFO. The gap is written along the edge on the picture, and the post has one line for the drawing, e.g. "Installation gap: 1/8" on the 55 3/16" top (left and bottom edges)". The templater's software writes the gaps as 0.062" and 0.125". The agent judges the gap along most of the edge (the middle value), because wall lines bend away at the corners.
-2. Wall line is there but the gap is another size, or it covers only part of the edge: warning. Example: the *Job O* dry bar's 24 1/4" angled wall, where the gap runs from 0.005" to 0.224" (middle value 0.200").
+2. Wall line is there but the gap is another size: warning. Example: the *Job O* dry bar's 24 1/4" angled wall, where the gap runs from 0.005" to 0.224" (middle value 0.200").
+   - **A wall line along part of the edge is not a warning** (the shop, 2026-12-12: "Agent must only pay attention if the black line is not closed at the overhang"; the templater leaves black lines open, and draws the final lines by copying them with an offset). The gap is given where the wall line runs (INFO, "the wall line runs along 43% of the edge; the rest is not flagged"), written along the edge on the picture.
+   - **Measured along the red edge as drawn,** its lines and arcs, not corner to corner: a black arc that follows a red arc is a wall line like a black line, and so is a black line whose end runs on past the corner (at least 1", most of it within 1/4" of the outline). Before this, three edges warned "a wall line on 43%/54%/67% only" although the wall line ran all along them, 1/16" or 1/8" out: *Job Q*'s master (a red line and a flat arc), *Job S*'s coffee bar (a flat arc and a line) and *Job O*'s dry bar (two lines with a 1° kink); in each, one black line ran on past the corner and was not counted.
 3. No wall line at all: "gap cannot be confirmed", and the agent asks the templater which of the two it is.
 4. **A short red step (under 2") at the end of a wall** is not judged and not listed, because the wall line turns away there (2026-12-09, the agent's own reading). It is a red edge that reaches a longer red edge (the wall) one way and a finished edge the other, through other short red edges. Example: the 1 1/8" steps at both ends of the *Job M* kitchen bar; up to checker 0.15 each got a "wall line covers only 33%" warning. On four more drawings, *Job N*, *Job O* kitchen, *Job E* and one more kitchen, steps of 1/4"–1 7/16" with no wall line drop out of the "gap cannot be confirmed" list; the question stays for the walls themselves.
 
@@ -530,7 +532,7 @@ A wall drawn as a very flat arc counts as straight; the red and the polished par
 | | other end, both sides | 7 5/8" (7.605) and 1 7/16" (1.446) | 7 1/8" + 1/2" radius; 1 3/16" + 1/4" radius. The corners are drawn black: asked until 2026-12-07, now read as green (R0) |
 | Kitchen top | one end of a back wall | drawn black: 2 11/16" if polished | a black line carrying on from the red wall into the polished front |
 
-**Not detected.** An edge left red all the way although the wall ends before the front. The drawing alone does not show it reliably, because the black wall line is often partial. The AI review may raise it from the photos.
+**Never asked.** Whether the wall or panel runs the full depth of an end, or stops short so part of the end should be polished: a red edge runs to its end (the shop, 2026-12-12, on the AI's question on *Job Q*: "Of course the wall or panel runs toward the end. Omit this one."). The checker does not raise it, and the AI review drops such a question.
 
 ### R6 — Corners: no square corner, outside or inside
 
@@ -731,6 +733,7 @@ The service builds the whole email after the AI review, and n8n hands it to Gmai
   - **Never about a seating overhang** (over 7"; from 6" on a peninsula or an island), nor its shape. Dropped by the code when the email has one.
   - **Never a label, never which of our sinks** (2026-12-12): a question that names a label ("A1", "Kitchen A1") is dropped as one that names an F number; so is one that asks which of the shop's sinks goes in a box (*Job Q*: "which of our sinks goes there (large rect, small rect or other)?").
   - **The footer:** "A1, B2…: the letter is the picture below, the number the mark on it."
+  - **Never asked either** (the shop, 2026-12-12, on the questions of the test emails): whether a wall or panel runs the full depth of an end (*Job Q*, *Job S*); whether levelling the cabinets after the template calls for a new check (*Job O*: "No, omit this one."); anything about a yellow edge, which has an appliance against it and gets a flat polish (*Job S*); black lines the templater left open, which are never a question or a warning except where the outline itself is open at an overhang (R0). The shop kept the others: what stands beside the end of a run, whether a bevel and a stone thickness are confirmed, which thickness was deducted from a splash, and whether the back edges were templated to the bare studs or the finished wall.
   - A finding is named as the email names it: "Kitchen F2", not "D1-F2".
 - **Footer:** "F1, F2… are the labels on each drawing."
 - **The plain-text version** has the same lines, one row per line, then "DRAWINGS" and each picture's caption in brackets: "[Kitchen 1/3 · 110 5/16" top · F2, F5]".

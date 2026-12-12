@@ -1261,7 +1261,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
 
     # the installation gap along each red edge with a wall line (R4), written just outside it
     for g in sorted(res.get("gaps", []), key=lambda g: -g["side"].length):
-        if not g.get("gap") or g["cover"] < 0.9 or not outer(g["piece"]):
+        if not g.get("gap") or not outer(g["piece"]):          # along part of the edge too (Task 28)
             continue
         txt = f"{tc.inch(g['fine'])} gap" if g.get("fine") else f"{g['gap'][1]:.3f} gap"
         if sty.get("short"):                         # an email picture: its key says what a grey number along a red edge is

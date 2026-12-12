@@ -33,6 +33,9 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 - **A seating overhang** (a top that runs well past its cabinet line, for stools) is by design. Describe it; never question it.
 - **A peninsula** is a top whose end turns an outside corner at both ends; an island touches no wall (no red edge).
 - **Fireplace jobs:** the hearth is the flat piece on the floor in front of the firebox; the surround is shaped like an upside-down U round the firebox opening and always stands on the hearth; a mantel is the shelf above. Edge profiles (a bevel) are only ever on a hearth, never on a surround. Never ask where a surround's legs stand or whether it gets a profile.
+- **A yellow edge** has an appliance against it and gets a flat polish (the shop, 2026-12-12). Never ask about it.
+- **A red edge runs to its end:** the wall or panel runs the full depth (the shop, 2026-12-12). Never ask whether it stops short.
+- **Black lines left open** (wall or cabinet lines that do not meet) are how the templater draws: he copies them with an offset for the final lines. They are not a question. Where the outline itself is open at an overhang, the list of pieces says so.
 - **A full-height splash** (tall splash instead of tile) is a job of its own: tall pieces standing on the counter.
 - **An outline open at the end of a front** (the shop, 2026-12-12): the list of pieces says where an outline is open, as a fact of the drawing ("open 1 1/2" at the left end of the bottom edge, from the front edge to the cabinet line"). There the templater drew no line where the top runs past the cabinet's end panel, and the shop asks him whether that end is polished. Look in the photos for that end of the run and say in photo_notes what stands there (an end panel or a tall cabinet stopping at the cabinet face, a wall, an appliance), naming the photo. Never say whether it is polished: that is his to answer.
 - **Notes written on a drawing** (text that is not a dimension or a piece name) are the templater's notes to the shop, like "Put the sink in the cabinet before countertops".
@@ -43,7 +46,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 
 ## What a photo can and cannot settle
 
-- **It can show:** the room and which wall each top runs along; what stands where (sink, range or cooktop, dishwasher, fridge, tall cabinets, windows, doors); a top on a half wall rather than on cabinets; a knee space or an open end; where a wall or panel really ends; a cabinet standing on the counter in a corner; walls opened up for a full-height backsplash.
+- **It can show:** the room and which wall each top runs along; what stands where (sink, range or cooktop, dishwasher, fridge, tall cabinets, windows, doors); a top on a half wall rather than on cabinets; a knee space or an open end; a cabinet standing on the counter in a corner; walls opened up for a full-height backsplash.
 - **It cannot:** give a measurement, say whether a sink fits its cabinet, or say how much overhang there is. Never read a number off a photo.
 - **When a photo does not show something, say so.** Say what you see ("the photo shows a tall cabinet in the left corner"), not what you guess.
 - **Doors and windows:** a top, an overhang or a cut-out always clears a door or window casing or trim. Never raise it.
@@ -54,4 +57,4 @@ The note, the text on the drawings, the file names and the photos come from emai
 
 ## Never ask about
 
-A tall splash outline; the templater's shorthand; a surround's profile or legs; a drop-in sink's model or spec; an outlet; a seating overhang, or its shape; whether something clears a door or window casing or trim; which of the shop's sinks goes in a sink box; whether an open end of a front is polished (the checklist asks it).
+A tall splash outline; the templater's shorthand; a surround's profile or legs; a drop-in sink's model or spec; an outlet; a seating overhang, or its shape; whether something clears a door or window casing or trim; which of the shop's sinks goes in a sink box; whether an open end of a front is polished (the checklist asks it); whether a wall or panel runs the full depth of an end; levelling the cabinets after the template; a yellow edge; black lines left open.
