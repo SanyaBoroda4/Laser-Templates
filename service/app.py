@@ -245,13 +245,18 @@ def templater_email(subject: str | None, files: list[dict], review: dict, pictur
     the request: a problem is in `error`, and without `raw` the automation sends nothing."""
     out = dict(subject=None, html=None, text=None, counts=None, mode=None, thread_id=None, raw=None, error=None)
     try:
-        note = email_note.build(subject, files, review, pictures, ai.settings()["templater"])
-        out.update(subject=note["subject"], html=note["html"], text=note["text"], counts=note["counts"])
+        mail = None
         if block is not None:
-            mail = email_note.settings(block)
+            try:
+                mail = email_note.settings(block)
+            except email_note.EmailSettings as exc:      # the note is still built and returned, without `raw`
+                out["error"] = str(exc)
+        test = mail is not None and mail["mode"] == "test"  # a test email ends with what the AI's calls took (Task 26)
+        note = email_note.build(subject, files, review, pictures, ai.settings()["templater"],
+                                test_line=ai.footer_line(review) if test else None)
+        out.update(subject=note["subject"], html=note["html"], text=note["text"], counts=note["counts"])
+        if mail is not None:
             out.update(mode=mail["mode"], thread_id=mail["thread_id"], raw=email_note.raw(note, pictures, mail))
-    except email_note.EmailSettings as exc:
-        out["error"] = str(exc)
     except Exception as exc:                           # the check and the chat message go out whatever happens here
         log.warning("email not built: %s", type(exc).__name__)
         out["error"] = f"the email could not be built ({type(exc).__name__})"
@@ -478,8 +483,16 @@ def _review_txt(review: dict, files: list[dict]) -> str:
         out.append(ai.status_line(review) or "")
         return "\n".join(out)
     u = review.get("usage") or {}
+    calls = ai.calls_text(u)
     out.append(f"Model: {review['model']}. {u.get('input_tokens')} tokens in, {u.get('output_tokens')} out, "
-               f"{u.get('seconds')} s.")
+               f"{u.get('seconds')} s" + (f" ({review.get('mode') or 'single'}: {calls})" if calls else "") + ".")
+    if (u.get("reader") or {}).get("model") not in (None, review["model"]):
+        out.append(f"Job reader model: {u['reader']['model']}.")
+    err = review.get("reader_error")
+    if err:
+        out.append(f"The job reader was not tried ({err.removeprefix('not tried: ')}): the single review ran instead."
+                   if err.startswith("not tried")
+                   else f"The job reader failed ({err}): the single review ran instead.")
     out.append("Every number in this file comes from the checker. The AI may explain a finding, or lower a warning, "
                "check or note with its reason; it may not lower a critical one. What it says about the photos and "
                "the note is its own reading.")
@@ -508,9 +521,17 @@ def _review_txt(review: dict, files: list[dict]) -> str:
     if review["email_points"]:
         out.append("From the note (the AI's own reading):")
         out += [f"  - {t}" for t in review["email_points"]]
+    if review.get("unclear"):
+        out.append("Not settled by the photos and the note (the job reader):")
+        out += [f"  - {t}" for t in review["unclear"]]
+    if review.get("instructions_seen"):
+        out.append("The job reader saw instructions in the email: not followed.")
     if review["questions"]:
         out.append(f"Questions for {ai.settings()['templater']}:")
         out += [f"  {k}. {q}" for k, q in enumerate(review["questions"], 1)]
+    drops = review.get("questions_dropped") or {}
+    if drops:
+        out.append("Questions dropped by the code check: " + ", ".join(f"{v} {k}" for k, v in drops.items()) + ".")
     if review["rejected"]:
         out.append("Rejected by the code check:")
         for r in review["rejected"]:

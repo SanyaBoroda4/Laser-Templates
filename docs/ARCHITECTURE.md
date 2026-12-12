@@ -7,7 +7,7 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 1. **Trigger (n8n).** A new email thread from the templater with a DXF attached starts a run. A reply in an old thread does not. n8n downloads the DXF, the PDF and any photos.
 2. **Checker service.** A small Python web app on the shop's existing cloud plan (`service/app.py`). n8n calls it with the files and a key and gets everything back in the same call: a drawing takes a second or two, and each run is cut off at 120 s, so a bad file cannot hang the workflow. The contract is below.
 3. **Measure (code).** Rules R0–R7 on every piece, plus the drawings. Each finding is a record: ID, rule, level, piece, exact numbers, drawing.
-4. **Judge (Claude, inside the service).** One request per email (`service/review.py`). Claude gets the findings, the text reports, the email text, up to 6 photos, a picture of each drawing (its markup) and the shop's rules (`service/review_rules.md`). It first reads the job as a whole (the room, what each top is), then reads notes (a lip size, "cabinet goes on the stone"), looks at photos (a cabinet in a corner), explains findings, may lower a warning with its reason, and drafts questions for the templater.
+4. **Judge (Claude, inside the service), in three parts** (2026-12-12). The job reader (`service/reader.py`) gets up to 6 photos, a picture of each drawing (its markup), the email text and the checker's names of the pieces, and describes the job: the room, what each top is, what the photos show, what the note says, what they do not settle. The reviewer (`service/review.py`) gets the shop's rules (`service/review_rules.md`), the findings and the text reports, the reader's reading, the drawing pictures and the checklist rows the email will show, but not the photos: it explains findings, may lower a warning with its reason, and asks at most 3 questions for the templater. The gate, in code, checks both answers. `REVIEW_MODE=single` sends everything in one request instead, as before.
 5. **Assemble (code).** Checks Claude's answer before any of it is used (the guards below), then builds the post: measured lines exactly as the checker wrote them, Claude's notes under them. If the review fails or times out, the code-only post goes out with one line saying why.
 6. **Post (n8n → Telegram).** The post, the pictures (sent as files, so the chat does not shrink them) and the full report as a file.
 7. **Email to the templater (n8n → Gmail, 2026-12-10).** Beside the post, not before it: the service builds the whole message (a short checklist per drawing, the pictures for a phone inside it) and n8n hands it to the Gmail API. In test mode it goes to the shop's other address only, marked [TEST]; live, as the shop's reply in the templater's thread. Nobody in copy in either mode. See [The email to the templater](#the-email-to-the-templater).
@@ -123,7 +123,7 @@ The same check for a caller that cannot build a multipart form with a varying nu
 
 `service/email_note.py`, after the AI review (the shop, 2026-12-10: "We need very short beatiful note that will look like table maybe with minimalistic format and like checklitsts"; "full size picture in the email so it is visible without clicking").
 
-- **The top.** "AI template check" first (so the inbox preview starts with it), the subject, "This is an analysis by AI, not by a person. Reply if something looks off.", and the summary line. The footer: "F1, F2… are the labels on each drawing."
+- **The top.** "AI template check" first (so the inbox preview starts with it), the subject, "This is an analysis by AI, not by a person. Reply if something looks off.", and the summary line. The footer: "F1, F2… are the labels on each drawing." In a test email only (`email.mode` `test`, never live), one small grey line at the very bottom says what the AI's calls took (2026-12-12), so the [TEST] emails can be measured: `AI (test): reader 11,900 in / 1,600 out, 18 s; reviewer 31,500 in / 1,800 out, 24 s; 2 questions dropped (1 repeats a row, 1 never-ask)` (`review.footer_line`).
 - **The rows.** One section per drawing, named after its area. Each finding the checker makes at CRITICAL, WARNING or CHECK, and each overhang off its standard, carries a short form written where it is made (`Finding.email`: the row, a note of about 70 characters, the edge, and the note for several tops); the checker's `checklist` gives the ✓ rows with their values. The email uses the final levels after the review (lowered to a note: no row), groups the same finding on several tops into one row with its F numbers (`F3–F6`), and shows a ✓ row only where no problem row has the item, except the two overhang rows. Up to three of the review's questions, from a review that passed the code check, follow the last drawing.
 - **The HTML.** Tables and inline styles only, no `<style>`, `<script>` or outside fonts. The order: the top, the checklist (every drawing's rows, 560 px wide, then the questions), then "Drawings": each picture in its own full-width row, `width="1000"`, `max-width:1000px`, `width:100%`, under a small grey caption (`Kitchen 1/3 · 110 5/16" top · F2, F5`, "turned sideways" when it was turned), which is also its `alt`; then the footer. Row backgrounds on the cells (Gmail). Every text is escaped. A plain-text version has the same rows, then `DRAWINGS` and each caption in brackets.
 - **The pictures** are `checker/markup.py --email-pictures`: one per group of tops, 1800 px wide, landscape, the drawing on the left two thirds and its notes and key on the right (see [The pictures](#the-pictures)). The service asks for them only when the request has an `email` block.
@@ -133,30 +133,52 @@ The same check for a caller that cannot build a multipart form with a varying nu
 
 ## The AI review
 
-`service/review.py`, run by both check routes after the checker, in the same request. It uses the Anthropic API (`anthropic` SDK) with one request per email.
+`service/review.py`, run by both check routes after the checker, in the same request. It uses the Anthropic API (`anthropic` SDK). Since 2026-12-12 (the shop: "all right let's split into 3 agent you mentioned") it is in three parts, so that each call has short instructions of its own and the job is read before anything is judged:
 
-**Settings** (app settings, never in the code):
+1. **The job reader** (`service/reader.py`, its instructions `service/reader_guide.md`): it describes the job and never judges.
+2. **The reviewer** (`service/review.py`): it judges the findings with the shop's rules and the reader's reading, and asks what is still open.
+3. **The gate** (code, no AI): it checks the reader's answer (`check_reading`) and the reviewer's (`check`) before anything is used.
+
+`review.run()` is the orchestrator: reader, its gate, reviewer, its gate. The result keeps the single call's fields, so the post, the report and the email work either way. **If the reader fails** (a time-out, an API error, bad JSON, a refusal), the single call runs instead, photos included, when at least 40 s are left; otherwise the review fails as below. The reader is given at most `READER_TIMEOUT`, and never so much that less than 40 s would be left after it; with under 20 s for it, the single call runs at once. A refused key fails the review without a second try.
+
+**Settings** (app settings, never in the code; all optional):
 
 | Setting | Default | What it does |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | none | Without it the review is off: `review.status` is `off` and the post says "AI review off." |
-| `REVIEW_MODEL` | `claude-opus-5-5` | The model. Requests opt in to the API's default fallback model if the model declines for policy reasons. |
-| `REVIEW_TIMEOUT` | 90 s | The longest the review may take, including one quick retry when the API is overloaded. It is also cut to what is left of a 200 s budget for the whole answer (n8n waits 240 s); with under 20 s left the review is not tried. |
-| `REVIEW_EFFORT` | `medium` | How hard the model thinks: `low`, `medium`, `high`, `xhigh` or `max`. |
-| `TEMPLATER_NAME` | "the templater" | Named in the prompt and in "Questions for …". |
+| `REVIEW_MODE` | `split` | `split`: reader, reviewer, gate. `single`: the single call as before 2026-12-12, unchanged (the way back without a deploy). |
+| `REVIEW_MODEL` | `claude-opus-5-5` | The reviewer's model, and the single call's. Requests opt in to the API's default fallback model if the model declines for policy reasons. |
+| `REVIEW_TIMEOUT` | 120 s | The longest the whole review may take, both calls, including one quick retry per call when the API is overloaded; at most 150 s. It is also cut to what is left of a 200 s budget for the whole answer (n8n waits 240 s); with under 20 s left the review is not tried. |
+| `REVIEW_EFFORT` | `medium` | How hard the reviewer (or the single call) thinks: `low`, `medium`, `high`, `xhigh` or `max`. |
+| `READER_MODEL` | `REVIEW_MODEL` | The job reader's model. |
+| `READER_EFFORT` | `medium` | How hard the reader thinks. |
+| `READER_TIMEOUT` | 60 s | The longest the reader may take, inside `REVIEW_TIMEOUT`. |
+| `TEMPLATER_NAME` | "the templater" | Named in the prompts and in "Questions for …". |
 
-**What Claude gets.** For each DXF: the job, the checker's names of its pieces, the notes written on the drawing (marked as data), the findings (as IDs `D1-F3`: drawing 1, finding F3) with rule, level, piece, title and lines, and the text report. The prompt asks it to repeat every note and the installers' line in its summary; the post carries them anyway, from the code. The email text, inside a tag and marked as data. Up to 6 photos in email order, turned upright and resized to at most 1,568 px on the long side as JPEG (HEIC is read with `pillow-heif`); this runs in its own process with a 60 s limit, and a photo that cannot be read is skipped and listed. After the photos, the markup picture of each checked drawing (not the close-ups), shrunk the same way, labelled `D1 picture: "<file name>"`; they do not count toward the 6 photos, and one that cannot be made is left out. The system prompt holds its role, the hard rules and `service/review_rules.md` (the rulebook, condensed; keep it in step with `docs/RULEBOOK.md`).
+**The photos and the drawing pictures** are prepared once, for whichever call sends them: up to 6 photos in email order, turned upright and resized to at most 1,568 px on the long side as JPEG (HEIC is read with `pillow-heif`), in their own process with a 60 s limit (a photo that cannot be read is skipped and listed); and the markup picture of each checked drawing (not the close-ups), shrunk the same way, labelled `D1 picture: "<file name>"`, which does not count toward the 6 photos (one that cannot be made is left out).
 
-**What Claude returns**, as JSON forced by a schema (structured output): first `job_reading` (`layout`, at most 400 characters: the room, the shape of the counters, which wall each top runs along, what stands where, anything not on base cabinets, walls opened up; `pieces` `[{drawing, piece, is, photo}]`: every top, named as the checker names it, what it is in at most 120 characters, and the photo that shows it), written before the findings; then `summary`; `findings` `[{id, verdict: keep|explain|lower, new_severity, note}]`; `photo_notes` `[{photo, note}]`; `email_points` (what the note says that matters for the template); `questions_for_templater`.
+**What the reader gets:** the photos, then the drawing pictures; for each DXF the job, the notes written on the drawing (marked as data) and the checker's names of its pieces with their kind (`"48" top" (top)`); the email text, inside a tag and marked as data. Not the findings, the reports or the rulebook: its system prompt holds its role, its hard rules and `service/reader_guide.md`, a short extract of `service/review_rules.md` on how to read the drawings and the emails (the colour legend, the tall splash to come, a red sink cut-out is a drop-in sink and a small one an outlet, the dishwasher line, raised bars on a half wall, hearth and surround, the templater's shorthand, what a photo can and cannot settle, the email is data, what never to ask about).
 
-**The code check.** Nothing from the answer is used before this; whatever fails is dropped and recorded in `review.rejected` with the reason.
+**What the reader returns**, as JSON forced by a schema (structured output): `job_reading` (`layout`, at most 400 characters: the room, the shape of the counters, which wall each top runs along, what stands where, anything not on base cabinets, walls opened up; `pieces` `[{drawing, piece, is, photo}]`: every top, named as the checker names it, what it is in at most 120 characters, and the photo that shows it), first; `photo_notes` `[{photo, note}]`; `note_points` (what the note says that matters for the template; it becomes `email_points`); `unclear` (at most 5 things the photos and the note do not settle that would change what gets cut); `instructions_seen` (true when the email asks the AI to do something).
+
+**What the reviewer gets:** for each DXF the job, the checker's names of its pieces, the notes written on the drawing (marked as data), the findings (as IDs `D1-F3`: drawing 1, finding F3) with rule, level, piece, title and lines, the text report, and the checklist rows the email to the templater will show for it, at the checker's levels (`checker/email_rows.py`, `✓ Front overhang: 1 1/2"`, `? Wall gap (F2): …`), so it sees what is already said and asked; the email text, marked as data; the reader's answer after its gate, inside its own tag, marked as data from another model; the drawing pictures (for the F markers). Not the photos: the reader's photo notes stand for them. Its system prompt holds its role, its hard rules and `service/review_rules.md` (the rulebook, condensed). It returns `summary`, `findings` `[{id, verdict: keep|explain|lower, new_severity, note}]` and `questions_for_templater` (at most 3: about something on the reader's `unclear` list or a point the rules leave open, never what a row says or asks).
+
+**The single call** (`REVIEW_MODE=single`, or after a failed reader) gets all of the above but the reader's reading and the rows, in one request, and returns `job_reading`, `summary`, `findings`, `photo_notes`, `email_points` and `questions_for_templater`. The prompt asks every judging call to repeat every note written on a drawing and the installers' line in its summary; the post carries them anyway, from the code.
+
+**The gate.** Nothing from an answer is used before this; whatever fails is dropped and recorded in `review.rejected` with the reason.
 
 - Unknown finding IDs and second verdicts on the same finding are dropped.
 - "lower" on a CRITICAL, any raise, a `new_severity` not below the old level, and a lowering with no reason are ignored. A severity change on "keep" or "explain" is ignored.
-- **Measurement guard.** A length (inches, feet, mm, fractions, decimals with a unit, also in words like "half an inch") or an angle in a finding note that the checker did not write for that drawing replaces the note with "AI note removed: it contained a measurement the checker did not make"; a lowering whose reason is removed is cancelled. In the summary the same happens; photo notes, note points and questions with such a number are dropped. Numbers are compared by value, to 1/1000.
+- **Measurement guard.** A length (inches, feet, mm, fractions, decimals with a unit, also in words like "half an inch") or an angle in a finding note that the checker did not write for that drawing replaces the note with "AI note removed: it contained a measurement the checker did not make"; a lowering whose reason is removed is cancelled. In the summary the same happens; photo notes, note points, the reader's `unclear` items and questions with such a number are dropped. Numbers are compared by value, to 1/1000.
 - The job reading: a top whose drawing or name is not the checker's, and a second entry for the same top, are dropped; a photo ID that was not sent is left out of its line; the measurement guard applies to the layout (replaced by "AI reading of the job removed: …") and to each top's text (the line is dropped).
-- **Questions for the templater** (2026-12-11): a question that names a finding of this email ("D1-F3", "F3", "Kitchen F3": its checklist row already asks), one that asks whether something clears a door or window casing or trim (it always does), and one about an overhang on a top with a seating overhang (by design, never questioned) are dropped; the log counts them ("N question(s) dropped").
-- Lengths are capped: summary and each note 300 characters, the layout 400, each top's text 120, at most 5 questions, 8 note points, 12 photo notes. Unknown photo IDs are dropped.
+- **Questions for the templater**, dropped when they:
+  - name a finding of this email ("D1-F3", "F3", "Kitchen F3": its checklist row already asks; 2026-12-11);
+  - ask whether something clears a door or window casing or trim (it always does; 2026-12-11);
+  - question a seating overhang: any question with a seating word, or about the overhang of a top with seating (by design; 2026-12-11, 2026-12-12);
+  - touch one of the rulebook's never-ask topics (2026-12-12): a tall splash outline, the templater's shorthand, a surround's profile or legs, a drop-in sink's spec, an outlet;
+  - **repeat a checklist row, also without an F number** (2026-12-12): each row has topic phrases (`ROW_TOPICS`: the Wall gap row "installation gap", "wall line"; Corners "radius", "square corner"; Exposed end "open end … overhangs"; Drawing "outlines … open"; …), and a question that uses one while the email has that row (✓ or a problem row, on any drawing, at the levels after the verdicts) is dropped. A phrase names the row's subject with what the row says about it, so "Which stone thickness did you deduct on the splash strip?" stays even with a Splashes row.
+  The reader's `unclear` items go through the casing, seating and never-ask checks too. The drops are counted by kind (`questions_dropped`) for the log, the report and the test emails' footer.
+- Lengths are capped: summary and each note 300 characters, the layout 400, each top's text 120, at most 3 questions (5 before 2026-12-12; the email shows 3), 8 note points, 5 `unclear` items, 12 photo notes. Unknown photo IDs are dropped.
 - Everything is HTML-escaped for Telegram.
 
 **`review` in the response:**
@@ -164,21 +186,27 @@ The same check for a caller that cannot build a multipart form with a varying nu
 | Field | What it is |
 |---|---|
 | `ok`, `status` | `status` is `ok`, `off` (no key), `skipped` (no drawing was checked) or `failed`. `ok` is true only for `ok`. |
-| `model` | The model that answered (the fallback model if one stepped in). |
-| `job_reading` | `{layout, pieces: [{drawing, file, piece, is, photo, photo_name}]}` after the code check, or `null`. |
+| `mode` | `split`, `single`, or `fallback` (the reader failed or had no time, and the single call ran). |
+| `reader_error` | Why the reader failed or was not tried; `null` otherwise. |
+| `model` | The model that judged (the reviewer's or the single call's; the fallback model if one stepped in). |
+| `job_reading` | `{layout, pieces: [{drawing, file, piece, is, photo, photo_name}]}` after the gate, or `null`. |
 | `summary` | Plain words, at most 300 characters, or `null`. |
 | `findings` | Only findings Claude said something about: `ref` (`D1-F3`), `file`, `id`, `rule`, `piece`, `title`, `verdict`, `severity` (the checker's), `new_severity` (only when lowered), `note`. The checker's own `files[].findings` are never changed. |
 | `photo_notes` | `[{photo, id, note}]`, Claude's own reading of a photo. |
 | `email_points`, `questions` | Lists of strings. |
-| `rejected` | `[{item, reason, text}]`: what the code check dropped, and why. |
+| `unclear`, `instructions_seen` | The reader's list of what the photos and the note do not settle, and whether it saw instructions in the email (`null` from the single call). |
+| `rejected` | `[{item, reason, text}]`: what the gate dropped, and why. |
+| `questions_dropped` | The questions the gate dropped, by kind: `{"repeats a row": 2, "never-ask": 1}`. |
 | `error` | Why the review is off, skipped or failed; `null` when ok. |
-| `usage` | `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `seconds`. |
+| `usage` | The totals, as before: `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `seconds` (the whole review); then each call, `reader`, `reviewer`, `single` (`null` when it did not run), each `{model, input_tokens, output_tokens, cache_read_input_tokens, seconds}` (no tokens after a time-out). |
 | `photos` | `used` (names sent) and `skipped` (`[{name, reason}]`). |
 | `drawings` | The drawing pictures sent (`D1`, `D2` …). |
 
 **The post.** Under the subject, `AI:` and the summary. Then `<b>AI read the job:</b>` with the layout, and one line per top (`• 67 1/2" top: raised bar on the half wall between the kitchen and the living room (P2)`, with the drawing number when the email has several). Under each finding Claude commented on, `↳ AI: note`; a lowered finding shows `[R2 WARNING→CHECK]` and its counts line says how many the AI lowered (the counts themselves stay the checker's). Then "AI read the photos:", "AI read the note:", "Questions for {templater}:" and the footer *Beta: measured by code, reviewed by AI. Every number comes from the code.* To stay within 3,500 characters the photo notes and the top lines go first, then the note points and the layout, then findings past the first 8 in the whole message; the questions stay.
 
-**When it fails.** A timeout, an API error, a refusal, a cut-off or unreadable answer: `review.status` is `failed`, the code-only post goes out as before with the line *AI review failed: {reason}. Code-only result below.*, and the request still answers 200. A review problem never fails a check.
+**The report** (`report_txt`, "AI REVIEW"): the model and the totals with each call (`Model: claude-opus-5-5. 43400 tokens in, 3400 out, 42.0 s (split: reader 11,900 in / 1,600 out, 18 s; reviewer 31,500 in / 1,800 out, 24 s).`), the reader's model when it differs, why the reader failed when it did, and after the note points the reader's `unclear` list, whether it saw instructions, the questions, and the questions dropped by kind.
+
+**When it fails.** A timeout, an API error, a refusal, a cut-off or unreadable answer from the reviewer or the single call, or from the reader with too little time left for the single call: `review.status` is `failed`, the code-only post goes out as before with the line *AI review failed: {reason}. Code-only result below.* (`reviewer: timed out after 120 s`, `the job reader failed (…), with 35 s left: too little for the single review`), and the request still answers 200. A review problem never fails a check. The log has counts, timings and tokens per call, never the prompt, the note or the photos.
 
 ## What Claude may and may not do
 

@@ -123,7 +123,7 @@ Levels, from worst: CRITICAL, WARNING, CHECK (a question), NOTE, INFO.
 
 ## Questions for the templater (the shop, 2026-12-11)
 
-- **A question never repeats what the checklist already says or asks.** Anything with an F number has its row in the email, with its own question when it needs one. Ask only about what the checklist does not cover; when nothing is left, ask nothing. A question that names a finding is dropped by the service.
+- **A question never repeats what the checklist already says or asks.** Anything with an F number has its row in the email, with its own question when it needs one. Ask only about what the checklist does not cover; when nothing is left, ask nothing. The service drops a question that names a finding, and one that is about what a row of the email already says or asks (a wall line or the installation gap when there is a Wall gap row, a radius when there is a Corners row), even without its F number. At most 3 questions.
 - **Never ask whether a top, an overhang or a cut-out clears a door or window casing or trim: it always does** (the shop, 2026-12-11: "It always clear the door casing so such kind of question should not be asked").
 - **Never question a seating overhang** (over 7"; on a peninsula or an island from 6"), nor its shape.
 - **Name a finding as the email does: "Kitchen F2", not "D1-F2".** The email names each drawing by its area.

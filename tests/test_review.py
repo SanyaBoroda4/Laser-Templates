@@ -23,7 +23,7 @@ sys.path.insert(0, HERE)
 
 import synthetic  # noqa: E402
 from service import app as svc  # noqa: E402
-from service import review  # noqa: E402
+from service import reader, review  # noqa: E402
 
 KEY = "test-key-not-a-secret"
 TEMPLATER = "Robin"                     # a made-up name
@@ -56,10 +56,13 @@ def request():
 
 @pytest.fixture
 def env(monkeypatch):
+    """The single call, as before Task 26 (REVIEW_MODE=single): the tests below were written for it. The split review
+    (reader, reviewer, gate) has its own tests at the end, with the `split` fixture."""
     monkeypatch.setenv("CHECKER_API_KEY", KEY)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key-not-real")
     monkeypatch.setenv("TEMPLATER_NAME", TEMPLATER)
-    for k in ("REVIEW_MODEL", "REVIEW_TIMEOUT", "REVIEW_EFFORT"):
+    monkeypatch.setenv("REVIEW_MODE", "single")
+    for k in ("REVIEW_MODEL", "REVIEW_TIMEOUT", "REVIEW_EFFORT", "READER_MODEL", "READER_TIMEOUT", "READER_EFFORT"):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -192,7 +195,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
 
     # what went to the API
     (call,) = fake.calls
-    assert fake.made == dict(key="test-anthropic-key-not-real", timeout=90.0)
+    assert fake.made == dict(key="test-anthropic-key-not-real", timeout=120.0)
     assert call["model"] == "claude-opus-5-5"
     assert call["output_config"]["effort"] == "medium"
     assert call["output_config"]["format"] == {"type": "json_schema", "schema": review.SCHEMA}
@@ -228,7 +231,7 @@ def test_with_no_key_the_post_says_ai_review_off(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("fake,why", [
-    (lambda: FakeClient(errors=[anthropic.APITimeoutError(request=request())]), "timed out after 90 s"),
+    (lambda: FakeClient(errors=[anthropic.APITimeoutError(request=request())]), "timed out after 120 s"),
     (lambda: FakeClient(errors=[RuntimeError("boom")]), "internal error (RuntimeError)"),
     (lambda: FakeClient(answer="this is not JSON"), "the answer was not valid JSON"),
     (lambda: FakeClient(answer=answer(), stop="refusal"), "the model declined to review (cyber)"),
@@ -272,7 +275,11 @@ def test_settings_come_from_the_environment(env, monkeypatch, tmp_path):
     assert fake.made["timeout"] == 45.0
     monkeypatch.setenv("REVIEW_TIMEOUT", "not a number")
     monkeypatch.setenv("REVIEW_EFFORT", "turbo")
-    assert (review.settings()["timeout"], review.settings()["effort"]) == (90.0, "medium")
+    assert (review.settings()["timeout"], review.settings()["effort"]) == (120.0, "medium")
+    monkeypatch.setenv("REVIEW_TIMEOUT", "400")
+    assert review.settings()["timeout"] == 150.0                              # never more than 150 s
+    monkeypatch.setenv("REVIEW_MODE", "turbo")
+    assert review.settings()["mode"] == "split"                               # the default
 
 
 def test_the_review_gets_only_the_time_the_checks_left(env, monkeypatch, tmp_path):
@@ -405,14 +412,14 @@ def test_measurements_elsewhere_are_dropped_and_lengths_are_limited():
     assert len(out["findings"][0]["note"]) == review.NOTE_MAX and out["findings"][0]["note"].endswith("…")
     assert out["photo_notes"] == [dict(photo="corner.jpg", id="P1", note="A cabinet in the corner.")]
     assert out["email_points"] == ["The cabinet goes on the stone."]
-    assert out["questions"] == [f"Question {k}?" for k in range(1, 6)]
+    assert out["questions"] == [f"Question {k}?" for k in range(1, 4)]       # at most 3 (Task 26; 5 before)
     reasons = [(r["item"], r["reason"].split(":")[0]) for r in out["rejected"]]
     assert ("summary", "contained a measurement the checker did not make") in reasons
     assert ("photo corner.jpg", "contained a measurement the checker did not make") in reasons
     assert ("photo P7", "unknown photo") in reasons
     assert ("email point", "contained a measurement the checker did not make") in reasons
     assert ("question", "contained a measurement the checker did not make") in reasons
-    assert reasons.count(("question", "more than 5")) == 2
+    assert reasons.count(("question", "more than 3")) == 4
     long = review.check(answer(summary="z" * 1000), [one_file()], [])
     assert len(long["summary"]) == review.SUMMARY_MAX
 
@@ -695,3 +702,281 @@ def test_the_prompt_says_what_not_to_ask():
     assert "never cite a finding in a question" in system and "casing" in system and '("Kitchen F2"), not "D1-F2"' in system
     rules = review.RULES_FILE.read_text(encoding="utf-8")
     assert "Never ask whether a top, an overhang or a cut-out clears a door or window casing or trim" in rules
+
+
+# ---------------------------------------------------------------------------- Task 26: the review in three parts
+class SplitFake:
+    """Stands in for the client in the split review: answers each call by its schema (the reader's, the reviewer's or
+    the single call's), can raise per call, and can move a fake clock forward by what each call takes."""
+    TOKENS = dict(reader=(11900, 1600), reviewer=(31500, 1800), single=(40000, 2000))
+
+    def __init__(self, answers, errors=None, clock=None, takes=None):
+        self.answers, self.errors = answers, {k: list(v) for k, v in (errors or {}).items()}
+        self.clock, self.takes, self.calls = clock, takes or {}, []
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+    @staticmethod
+    def role(kw):
+        props = kw["output_config"]["format"]["schema"]["properties"]
+        return "reader" if "unclear" in props else "single" if "job_reading" in props else "reviewer"
+
+    def _create(self, **kw):
+        role = self.role(kw)
+        self.calls.append((role, kw))
+        if self.clock is not None:
+            self.clock.t += self.takes.get(role, 0)
+        if self.errors.get(role):
+            raise self.errors[role].pop(0)
+        a = self.answers.get(role)
+        i, o = self.TOKENS[role]
+        return SimpleNamespace(stop_reason="end_turn", stop_details=None, model="claude-opus-5-5",
+                               content=[SimpleNamespace(type="text", text=a if isinstance(a, str) else json.dumps(a))],
+                               usage=SimpleNamespace(input_tokens=i, output_tokens=o, cache_read_input_tokens=0))
+
+    def roles(self):
+        return [r for r, _ in self.calls]
+
+    def call(self, role):
+        return next(kw for r, kw in self.calls if r == role)
+
+
+@pytest.fixture
+def split(env, monkeypatch):
+    monkeypatch.delenv("REVIEW_MODE")                      # the default: reader, reviewer, gate
+
+
+def reading(**over):
+    a = dict(job_reading=dict(layout="A vanity between two walls.", pieces=[]), photo_notes=[], note_points=[], unclear=[],
+             instructions_seen=False)
+    a.update(over)
+    return a
+
+
+def judging(**over):
+    a = dict(summary="", findings=[], questions_for_templater=[])
+    a.update(over)
+    return a
+
+
+def entry_of(make, tmp_path, **kw):
+    """The service's entry for a made-up drawing: the checker's JSON, with the email's rows in it."""
+    path = make(str(tmp_path), **kw)
+    res, err = svc.check_dxf(Path(path), None)
+    return svc.file_entry(os.path.basename(path), res, err)
+
+
+def test_the_split_review_reads_the_job_then_judges_it(split, monkeypatch, tmp_path):
+    vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # F1 R1 CRITICAL, F2 R4 CHECK (a Wall gap row)
+    name = os.path.basename(vanity)
+    fake = use(monkeypatch, SplitFake(dict(
+        reader=reading(job_reading=dict(layout="A vanity between two walls, the mirror above it.",
+                                        pieces=[piece("D1", '48" top', "vanity top between two walls", "P1")]),
+                       photo_notes=[dict(photo="P1", note="The left end of the vanity meets a painted panel.")],
+                       note_points=["The splash goes all round the room."],
+                       unclear=["The photos do not show whether the right end stands free or against a wall."]),
+        reviewer=judging(summary="The vanity front has no overhang added (Vanity F1).",
+                         findings=[dict(id="D1-F1", verdict="explain", new_severity=None,
+                                        note="The front was drawn on the cabinet line: add the overhang before cutting.")],
+                         questions_for_templater=["Does the right end stand free, or against a wall?",
+                                                  "Did you add the installation gap and delete the wall lines?"]))))
+    body = post([vanity, ("vanity.jpg", jpeg(3000, 2000))], subject="Demo", email_text="splash all round").json()
+    rev = body["review"]
+    assert fake.roles() == ["reader", "reviewer"]
+    assert rev["ok"] and rev["mode"] == "split" and rev["reader_error"] is None and rev["model"] == "claude-opus-5-5"
+
+    # the reader: the photos, the drawing pictures, the pieces and the note; no rules, no findings, no reports
+    call = fake.call("reader")
+    assert call["model"] == "claude-opus-5-5" and call["output_config"]["effort"] == "medium"
+    assert call["output_config"]["format"]["schema"] == reader.SCHEMA and call["fallbacks"] == "default"
+    assert "<reading_guide>" in call["system"] and "Colour legend" in call["system"]
+    assert "<shop_rules>" not in call["system"] and "R2 Walls" not in call["system"] and "WARNING" not in call["system"]
+    text = call["messages"][0]["content"][0]["text"]
+    assert 'Pieces (name each top exactly so in job_reading): "48" top" (top)' in text
+    assert "<templater_note>\nsplash all round\n</templater_note>" in text
+    assert "Findings:" not in text and "Checker report" not in text and "D1-F1" not in text and "overhang not added" not in text
+    content = call["messages"][0]["content"]
+    assert [b["text"] for b in content if b["type"] == "text"][1:-1] == ['P1: "vanity.jpg"', f'D1 picture: "{name}"']
+    assert sum(1 for b in content if b["type"] == "image") == 2
+
+    # the reviewer: the rules, the findings, the reader's reading and the checklist rows; the drawing pictures, no photos
+    call = fake.call("reviewer")
+    assert call["output_config"]["format"]["schema"] == review.REVIEWER_SCHEMA
+    assert "<shop_rules>" in call["system"] and "R2 Walls" in call["system"] and "Robin" in call["system"] and "{" not in call["system"][:200]
+    text = call["messages"][0]["content"][0]["text"]
+    assert "D1-F1 | R1 | CRITICAL" in text and "Checker report:" in text
+    assert "<reader_reading>" in text and "A vanity between two walls, the mirror above it." in text
+    assert "The left end of the vanity meets a painted panel." in text and "whether the right end stands free" in text
+    assert 'Checklist rows the email to Robin shows for this drawing ("Vanity")' in text
+    assert "    ? Wall gap (F2): No wall line on the back and left end. Was the 1/16\" gap added?" in text
+    content = call["messages"][0]["content"]
+    assert [b["text"] for b in content if b["type"] == "text"][1:-1] == [f'D1 picture: "{name}"']
+    assert sum(1 for b in content if b["type"] == "image") == 1 and "vanity.jpg" not in text.split("<reader_reading>")[0]
+
+    # the result keeps the single call's fields: the reading from the reader, the judging from the reviewer
+    assert rev["job_reading"]["layout"] == "A vanity between two walls, the mirror above it."
+    assert rev["photo_notes"] == [dict(photo="vanity.jpg", id="P1", note="The left end of the vanity meets a painted panel.")]
+    assert rev["email_points"] == ["The splash goes all round the room."]
+    assert rev["unclear"] == ["The photos do not show whether the right end stands free or against a wall."]
+    assert rev["summary"] == "The vanity front has no overhang added (Vanity F1)." and rev["findings"][0]["ref"] == "D1-F1"
+    assert rev["questions"] == ["Does the right end stand free, or against a wall?"]          # the other repeats a row
+    assert rev["questions_dropped"] == {"repeats a row": 1}
+    u = rev["usage"]
+    assert (u["input_tokens"], u["output_tokens"]) == (11900 + 31500, 1600 + 1800) and u["single"] is None
+    assert (u["reader"]["input_tokens"], u["reviewer"]["output_tokens"]) == (11900, 1800)
+    txt = body["report_txt"]
+    assert "Model: claude-opus-5-5. 43400 tokens in, 3400 out" in txt and "(split: reader 11,900 in / 1,600 out, " in txt
+    assert "Not settled by the photos and the note (the job reader):" in txt and "Questions dropped by the code check: 1 repeats a row." in txt
+    assert "<b>AI read the job:</b> A vanity between two walls, the mirror above it." in body["telegram_html"]
+
+
+@pytest.mark.parametrize("error,answer_,why", [
+    (anthropic.APITimeoutError(request=request()), None, "timed out after 60 s"),
+    (None, "this is not JSON", "the answer was not valid JSON"),
+])
+def test_a_failed_reader_falls_back_to_the_single_call(split, monkeypatch, tmp_path, error, answer_, why):
+    fake = use(monkeypatch, SplitFake(dict(reader=answer_, single=answer(summary="Read in one go.")),
+                                      errors=dict(reader=[error] if error else [])))
+    files = [with_pieces(one_file(), '48" top')]
+    rev = review.run(files, "a note", [], tmp_path)
+    assert fake.roles() == ["reader", "single"]
+    assert rev["ok"] and rev["mode"] == "fallback" and rev["reader_error"] == why and rev["summary"] == "Read in one go."
+    assert fake.call("single")["output_config"]["format"]["schema"] == review.SCHEMA      # today's request
+    assert rev["usage"]["single"]["input_tokens"] == 40000 and rev["usage"]["reader"]["seconds"] is not None
+    assert review.footer_line(rev).startswith(f"AI (test): reader failed ({why}); ")
+
+
+def test_with_less_than_40_s_left_after_a_failed_reader_the_review_fails_cleanly(split, monkeypatch, tmp_path):
+    clock = SimpleNamespace(t=1000.0)
+    monkeypatch.setattr(review.time, "monotonic", lambda: clock.t)
+    fake = use(monkeypatch, SplitFake(dict(reader="not JSON", single=answer()), clock=clock, takes=dict(reader=35)))
+    rev = review.run([with_pieces(one_file(), '48" top')], None, [], tmp_path, time_left=70)
+    assert fake.roles() == ["reader"]                     # the reader got 30 s (70 less the 40 kept back), took 35
+    assert rev["status"] == "failed" and rev["mode"] == "split"
+    assert rev["error"] == "the job reader failed (the answer was not valid JSON), with 35 s left: too little for the single review"
+    assert review.status_line(rev).startswith("AI review failed: the job reader failed")
+    clock.t = 1000.0
+    fake = use(monkeypatch, SplitFake(dict(single=answer(summary="ok")), clock=clock))
+    rev = review.run([with_pieces(one_file(), '48" top')], None, [], tmp_path, time_left=55)
+    assert fake.roles() == ["single"] and rev["ok"] and rev["mode"] == "fallback"     # 15 s for a reader: not tried
+    assert rev["reader_error"] == "not tried: too little time for two calls"
+    assert review.footer_line(rev).startswith("AI (test): reader not tried: too little time for two calls; single call 40,000 in")
+
+
+def test_a_refused_key_or_a_failed_reviewer_fails_the_review(split, monkeypatch, tmp_path):
+    refused = anthropic.AuthenticationError("bad key", response=httpx2.Response(401, request=request()), body=None)
+    fake = use(monkeypatch, SplitFake({}, errors=dict(reader=[refused])))
+    rev = review.run([with_pieces(one_file(), '48" top')], None, [], tmp_path)
+    assert fake.roles() == ["reader"] and rev["error"] == "job reader: the API key was refused"
+    fake = use(monkeypatch, SplitFake(dict(reader=reading()), errors=dict(reviewer=[anthropic.APITimeoutError(request=request())])))
+    rev = review.run([with_pieces(one_file(), '48" top')], None, [], tmp_path)
+    assert fake.roles() == ["reader", "reviewer"] and rev["status"] == "failed" and rev["error"] == "reviewer: timed out after 120 s"
+    assert rev["usage"]["reader"]["input_tokens"] == 11900
+
+
+def test_review_mode_single_sends_todays_request(env, monkeypatch, tmp_path):
+    fake = use(monkeypatch, SplitFake(dict(single=answer(summary="One call."))))
+    rev = review.run([with_pieces(one_file(), '48" top')], "a note", [], tmp_path)
+    assert fake.roles() == ["single"] and rev["mode"] == "single" and rev["summary"] == "One call."
+    call = fake.call("single")
+    system, content = review.build_request([with_pieces(one_file(), '48" top')], "a note", [], [], TEMPLATER, [])
+    assert call["system"] == system and call["messages"][0]["content"] == content
+    assert review.footer_line(rev) == "AI (test): single call 40,000 in / 2,000 out, 0 s; 0 questions dropped"
+
+
+def test_reader_settings_come_from_the_environment(split, monkeypatch, tmp_path):
+    monkeypatch.setenv("REVIEW_MODEL", "claude-opus-5-5")
+    monkeypatch.setenv("READER_MODEL", "claude-sonnet-5-5")
+    monkeypatch.setenv("READER_EFFORT", "low")
+    monkeypatch.setenv("READER_TIMEOUT", "45")
+    fake = use(monkeypatch, SplitFake(dict(reader=reading(), reviewer=judging())))
+    rev = review.run([with_pieces(one_file(), '48" top')], None, [], tmp_path)
+    assert fake.call("reader")["model"] == "claude-sonnet-5-5" and fake.call("reader")["output_config"]["effort"] == "low"
+    assert fake.call("reviewer")["model"] == "claude-opus-5-5"
+    assert fake.made["timeout"] == 120.0 and rev["mode"] == "split"
+    s = review.settings()
+    assert (s["mode"], s["reader_timeout"], s["timeout"]) == ("split", 45.0, 120.0)
+
+
+def test_the_readers_answer_goes_through_the_gate():
+    files = [with_pieces(one_file(), '48" top')]
+    out = review.check_reading(reading(
+        job_reading=dict(layout='An L of counters, the bar 12" deep.', pieces=[piece("D1", '48" top', "vanity top", "P1")]),
+        photo_notes=[dict(photo="P1", note="A 30\" sink cabinet."), dict(photo="P1", note="A tall cabinet in the corner.")],
+        note_points=["The lip is 1 inch.", "The cabinet goes on the stone."],
+        unclear=["Whether the black outline behind the run is a tall splash.", "Whether the end is 3 ft from the door.",
+                 "Whether the left end is a wall or a panel."] + [f"Open point {k}." for k in range(1, 6)],
+        instructions_seen=True), files, PHOTOS)
+    assert out["job_reading"]["layout"] == review.REMOVED_LAYOUT                     # a measurement in the layout: removed
+    assert [p["piece"] for p in out["job_reading"]["pieces"]] == ['48" top']
+    assert out["photo_notes"] == [dict(photo="corner.jpg", id="P1", note="A tall cabinet in the corner.")]
+    assert out["email_points"] == ["The cabinet goes on the stone."]
+    assert out["unclear"] == ["Whether the left end is a wall or a panel.", "Open point 1.", "Open point 2.", "Open point 3.",
+                              "Open point 4."]
+    reasons = {(r["item"], r["reason"].split(":")[0]) for r in out["rejected"]}
+    assert ("unclear", "a never-ask topic") in reasons and ("unclear", "contained a measurement the checker did not make") in reasons
+    assert ("unclear", "more than 5") in reasons and out["instructions_seen"] is True
+    assert review.check_reading(dict(reading(), instructions_seen="yes"), files, [])["instructions_seen"] is False
+    assert review.check_reading("not an object", files, [])["job_reading"] is None
+
+
+def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_path):
+    """The 12-11 [TEST] emails: most questions said again what a checklist row already says or asks."""
+    f = entry_of(synthetic.square_corners, tmp_path)          # ✓ Front overhang, ✓ Exposed end, ! Corners, ? Wall gap
+    f["checklist"].append(dict(row="Splashes", value='60" × 4"'))
+    asks = ["Did you add the installation gap and delete the wall lines on the left?",
+            "The small inside corner at the front has no radius: should it have one?",
+            "The open end overhangs more than standard: is that wanted?",
+            "Which stone thickness did you deduct on the splash strip?",
+            "Is the material thickness you assumed confirmed?"]
+    out = review.check(answer(questions_for_templater=asks), [f], [])
+    assert out["questions"] == asks[3:]
+    assert [r["reason"] for r in out["rejected"]] == [
+        'repeats a checklist row: the Wall gap row covers it ("installation gap")',
+        'repeats a checklist row: the Corners row covers it ("radius")',
+        'repeats a checklist row: the Exposed end row covers it ("open end overhangs")']
+    assert review.question_drops(out["rejected"]) == {"repeats a row": 3}
+    alone = review.check(answer(questions_for_templater=asks[:3]), [one_file()], [])        # no such rows: kept
+    assert alone["questions"] == asks[:3]
+    kept = review.check(answer(questions_for_templater=[KEEP, "Is the left return a wall or a panel?"]), [f], [])
+    assert kept["questions"] == [KEEP, "Is the left return a wall or a panel?"]
+
+
+def test_the_rulebooks_never_ask_topics_are_dropped():
+    asks = ["Is the black outline behind the run the tall splash?", "What does 4 people HLF mean?",
+            "Does the surround get a bevel profile?", "Which model is the drop-in sink?", "Are the small cut-outs outlets?",
+            "Is there room for stools on that side?", "Does the bar top clear the window casing?", KEEP]
+    out = review.check(answer(questions_for_templater=asks), [one_file()], [])
+    assert out["questions"] == [KEEP]
+    assert [r["reason"] for r in out["rejected"]][:5] == [f"a never-ask topic: {t} (the shop's rules)" for t in (
+        "a tall splash outline", "the templater's shorthand", "a surround's profile or legs", "a drop-in sink's spec", "an outlet")]
+    assert review.question_drops(out["rejected"]) == {"casing": 1, "seating": 1, "never-ask": 5}
+
+
+def test_the_footer_line_shows_each_call(split):
+    rev = dict(review._result("ok", model="claude-opus-5-5", mode="split"),
+               usage=dict(input_tokens=43400, output_tokens=3400, seconds=42.0, reader=dict(input_tokens=11900, output_tokens=1600, seconds=18.2),
+                          reviewer=dict(input_tokens=31500, output_tokens=1800, seconds=23.8), single=None),
+               questions_dropped={"repeats a row": 1, "never-ask": 1})
+    assert review.footer_line(rev) == ("AI (test): reader 11,900 in / 1,600 out, 18 s; reviewer 31,500 in / 1,800 out, 24 s; "
+                                       "2 questions dropped (1 repeats a row, 1 never-ask)")
+    assert review.footer_line(review._result("off")) == "AI (test): review off"
+    failed = dict(review._result("failed", error="reviewer: timed out after 120 s"), usage=dict(reader=dict(input_tokens=1, output_tokens=2, seconds=3)))
+    assert review.footer_line(failed) == "AI (test): reader 1 in / 2 out, 3 s; review failed: reviewer: timed out after 120 s; 0 questions dropped"
+
+
+TEST_MAIL = dict(mode="test", **{"from": "shop@example.com"}, test_to="owner@example.com")
+LIVE_MAIL = dict(mode="live", **{"from": "shop@example.com"}, to="pat@example.com", message_id_header="<abc@example.com>", thread_id="18f0a")
+
+
+def test_the_footer_is_in_a_test_email_only(split, monkeypatch, tmp_path):
+    from test_service import as_json_files, post_json
+    files = as_json_files(synthetic.kitchen_run(str(tmp_path)))
+    client = TestClient(svc.app)
+    for block, shown in ((TEST_MAIL, True), (LIVE_MAIL, False)):
+        use(monkeypatch, SplitFake(dict(reader=reading(), reviewer=judging(questions_for_templater=["Was the wall line deleted?"]))))
+        mail = post_json(client, dict(subject="Demo", files=files, email=block)).json()["email"]
+        assert mail["raw"] and mail["error"] is None
+        last = mail["text"].rstrip("\n").splitlines()[-1]
+        line = "AI (test): reader 11,900 in / 1,600 out, 0 s; reviewer 31,500 in / 1,800 out, 0 s; 1 question dropped (1 repeats a row)"
+        assert (last == line) is shown and (line in mail["html"]) is shown
+        assert "AI (test)" not in mail["text"] if not shown else mail["text"].count("AI (test)") == 1

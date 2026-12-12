@@ -122,11 +122,12 @@ def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tupl
 
 
 def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
-          templater: str | None = None) -> dict:
+          templater: str | None = None, test_line: str | None = None) -> dict:
     """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the top,
     the checklist (every drawing's rows, then the questions), the drawings, the footer.
     files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
-    ({png, pieces, findings, turned}); templater: the name for the questions ('for <name>'), or None."""
+    ({png, pieces, findings, turned}); templater: the name for the questions ('for <name>'), or None; test_line: one
+    small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line)."""
     title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
     ok = bool(review and review.get("ok"))
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
@@ -183,9 +184,11 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         text.append("")
     foot = "<br>".join(html.escape(x) for x in FOOTER)
     body.append(f'<tr><td style="padding-top:16px;font-size:12px;color:#6e7781;line-height:1.5;">{foot}</td></tr>')
+    if test_line:                                    # a test email only: what the AI's calls took
+        body.append(f'<tr><td style="padding-top:10px;font-size:11px;color:#8c959f;line-height:1.4;">{html.escape(test_line)}</td></tr>')
     page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '</head><body style="margin:0;padding:16px 12px;background:#ffffff;">' + _table("".join(body), 1000) + "</body></html>")
-    text += list(FOOTER)
+    text += list(FOOTER) + ([test_line] if test_line else [])
     return dict(subject=f"Re: {title}", title=title, html=page, text="\n".join(text) + "\n",
                 counts=dict(drawings=len(files), look=look, questions=asks), cids=cids)
 
