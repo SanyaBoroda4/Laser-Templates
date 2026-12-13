@@ -35,7 +35,9 @@ What is stored:
                                       size, its template. The link reads it first and opens only the templates that
                                       can fit. It can be made again from the records at any time (rebuild_index)
     events/<date>.jsonl               the event log
-    (programs/, courier/ and outbox/ are for the CNC side.)
+    programs/, courier/, outbox/, state/    the CNC side (service/cnc.py), which also adds `programs` and `stand` to
+                                      the area records: the checklist of each area
+    test/...                          the same for test uploads: a part of the store that can be wiped (wipe)
 
 Nothing here logs a file name, a customer name or file contents. An error is said in a few plain words.
 """
@@ -137,6 +139,16 @@ class DirBackend:
             with open(target, "ab") as fh:
                 fh.write(data)
 
+    def exists(self, path: str) -> bool:
+        return self._path(path).is_file()
+
+    def delete(self, path: str) -> None:
+        with self._Locked(self):
+            try:
+                self._path(path).unlink()
+            except FileNotFoundError:
+                pass
+
     def names(self, prefix: str) -> list:
         out = []
         for p in self.root.rglob("*"):
@@ -199,6 +211,22 @@ class BlobBackend:
                 blob.append_block(data)
         except ex.AzureError as exc:
             raise StoreError(f"the event log could not be written ({type(exc).__name__})") from None
+
+    def exists(self, path: str) -> bool:
+        ex = self._errors()
+        try:
+            return bool(self.container.get_blob_client(path).exists())
+        except ex.AzureError as exc:
+            raise StoreError(f"the store could not be read ({type(exc).__name__})") from None
+
+    def delete(self, path: str) -> None:
+        ex = self._errors()
+        try:
+            self.container.get_blob_client(path).delete_blob()
+        except ex.ResourceNotFoundError:
+            pass
+        except ex.AzureError as exc:
+            raise StoreError(f"the store could not be changed ({type(exc).__name__})") from None
 
     def names(self, prefix: str) -> list:
         ex = self._errors()
@@ -272,9 +300,17 @@ class Store:
         self.b = backend
         self._clock = clock
 
-    def now(self) -> str:
+    def utc(self) -> datetime:
+        """The time now, in UTC (the tests hand in a clock of their own)."""
         d = self._clock() if self._clock else datetime.now(timezone.utc)
-        return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return d.astimezone(timezone.utc)
+
+    def now(self) -> str:
+        return self.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def stamp(self) -> str:
+        """The time now to the microsecond, for telling which of two things in one second came first."""
+        return self.utc().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     # ---- records
     def get(self, path: str) -> dict | None:
@@ -307,26 +343,51 @@ class Store:
         raise StoreError("a record kept changing while it was written")
 
     # ---- files
-    def put_file(self, data: bytes) -> tuple:
-        """Stores a file under its SHA-256. Returns (the hash, whether it is new)."""
+    def put_file(self, data: bytes, part: str = "") -> tuple:
+        """Stores a file under its SHA-256 (part: "" or "test/", the part of the store for test uploads). Returns (the
+        hash, whether it is new)."""
         sha = hashlib.sha256(data).hexdigest()
         try:
-            self.b.write(f"files/{sha}", data, new=True)
+            self.b.write(f"{part}files/{sha}", data, new=True)
         except Conflict:
             return sha, False
         return sha, True
 
-    def file(self, sha: str) -> bytes | None:
-        got = self.b.read(f"files/{sha}")
+    def file(self, sha: str, part: str = "") -> bytes | None:
+        got = self.b.read(f"{part}files/{sha}")
         return got[0] if got else None
 
+    def have(self, shas, part: str = "") -> set:
+        """Which of these files the store holds. A few are asked for one by one; many with one listing."""
+        shas = {s for s in shas if re.fullmatch(r"[0-9a-f]{64}", str(s))}
+        if len(shas) > 20:
+            return shas & {n.rsplit("/", 1)[-1] for n in self.b.names(f"{part}files/")}
+        return {s for s in shas if self.b.exists(f"{part}files/{s}")}
+
+    def put_new(self, path: str, record: dict) -> bool:
+        """Writes a record only if there is none at that path yet. Returns whether it was written."""
+        try:
+            self.b.write(path, _dump(record), new=True)
+        except Conflict:
+            return False
+        return True
+
+    def wipe(self, part: str) -> int:
+        """Deletes the test part of the store, and nothing else. Returns how many records and files it deleted."""
+        if part != "test/":
+            raise StoreError("only the test part of the store can be wiped")
+        names = self.b.names(part)
+        for name in names:
+            self.b.delete(name)
+        return len(names)
+
     # ---- the event log
-    def events(self, lines: list) -> None:
+    def events(self, lines: list, part: str = "") -> None:
         if not lines:
             return
         at = self.now()
         text = "".join(json.dumps(dict(at=at, **ln), ensure_ascii=False, sort_keys=True) + "\n" for ln in lines)
-        self.b.append(f"events/{at[:10]}.jsonl", text.encode("utf-8"))
+        self.b.append(f"{part}events/{at[:10]}.jsonl", text.encode("utf-8"))
 
     def ping(self) -> None:
         """Reads the index: raises StoreError when the store cannot be reached."""
@@ -368,8 +429,14 @@ class Store:
                 if name not in rec["names"]:
                     rec["names"].append(name)
                 if mail is not None:
-                    same = next((e for e in rec["emails"] if (e.get("thread_id"), e.get("message_id")) == (mail["thread_id"], mail["message_id"])
-                                 and (mail["thread_id"] or mail["message_id"] or e.get("subject") == mail["subject"])), None)
+                    ids = (mail["thread_id"], mail["message_id"])
+                    same = next((e for e in rec["emails"] if (e.get("thread_id"), e.get("message_id")) == ids
+                                 and (any(ids) or e.get("subject") == mail["subject"])), None)
+                    if same is None and any(ids):    # known so far by its subject alone (stored from a PC): the same email
+                        same = next((e for e in rec["emails"] if not e.get("thread_id") and not e.get("message_id")
+                                     and e.get("subject") == mail["subject"]), None)
+                        if same is not None:
+                            same.update(thread_id=mail["thread_id"], message_id=mail["message_id"])
                     if same is None:
                         rec["emails"].append(dict(mail))
                     elif mail["received_at"] and not same.get("received_at"):
@@ -440,18 +507,25 @@ class Store:
             self.events([dict(what="index rebuilt", pieces=len(new["pieces"]))])
         return idx
 
-    def templates_for(self, shapes: list, program: str) -> list:
+    def candidates(self, shapes: list, program: str) -> tuple:
         """The stored templates a layout's outlines could be pieces of, for the link: it reads the index and opens only
-        those. shapes: (square inches, long side, short side, a plain strip?) per outline. Returns what
-        cnc_check.check takes as `templates`: dict(facts, received, source) each."""
+        those. shapes: (square inches, long side, short side, a plain strip?) per outline. Returns (what
+        cnc_check.check takes as `templates`: dict(facts, received, source) each, by the name of their job; how many
+        templates are stored in all, also those with no piece in the index)."""
         from cnc import link
         idx = self.get("index/pieces.json") or {}
+        rows = [r for r in idx.get("pieces") or [] if isinstance(r, dict) and r.get("template")]
         out = []
-        for sha in sorted(link.pick(idx.get("pieces") or [], shapes, program)):
+        for sha in sorted(link.pick(rows, shapes, program)):
             rec = self.get(f"templates/{sha}.json")
             if rec is not None and isinstance(rec.get("facts"), dict):
-                out.append(dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12]))
-        return out
+                name = str((rec["facts"].get("job") or {}).get("name") or "")
+                out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12])))
+        return [t for _, t in sorted(out, key=lambda x: x[0])], len(self.b.names("templates/"))
+
+    def templates_for(self, shapes: list, program: str) -> list:
+        """The first half of candidates(): the templates alone."""
+        return self.candidates(shapes, program)[0]
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -186,7 +186,13 @@ class Store:
     def __init__(self, templates=(), problems=()):
         self.templates = list(templates)
         self.problems = list(problems)           # templates that could not be read: (source, why)
-        self._index = {}
+        self.total = None                        # how many templates the whole store holds, when only the few that can
+        self._index = {}                         # fit were given to the check (a store with an index: --stored)
+
+    @property
+    def stored(self) -> int:
+        """How many templates are stored: what the report says. Never fewer than were given."""
+        return max(int(self.total or 0), len(self.templates))
 
     def __len__(self):
         return len(self.templates)

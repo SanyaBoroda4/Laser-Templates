@@ -1,0 +1,1241 @@
+"""The CNC inbox: the files the CNC programmer sends to the saw arrive here, each complete program is checked, and the
+shop gets a message when there is a mistake or a warning.
+
+A courier on the saw's PC uploads every new or changed file (POST /cnc/files) and says about once a minute what it sees
+in its folder (POST /cnc/heartbeat). This module is everything behind those two routes, and behind /cnc/watch and
+/cnc/status. It keeps all it knows in the job record (service/store.py), so nothing depends on one worker staying alive:
+
+    files/<sha256>                       every file received, once
+    programs/<pc>/<program>.json         one per program (the .mpf with a given name from a given PC): the arrivals of its
+                                         files, its versions with their results, the claim of the run in hand, and the
+                                         findings of the last message about it
+    results/<pc>/<program>/<version>.json   the checker's whole answer for one version
+    areas/<customer>/<area>.json         the template check's record of an area, to which this side adds `programs` (what
+                                         each program holds of its templates) and `stand` (the checklist as of the last
+                                         program): what has been cut so far is read from here
+    courier/<pc>.json                    the courier's state; courier/<pc>.files.json: the folder as it last listed it
+    outbox/<id>.json                     every message, for ever; state/outbox.json: the ones not delivered yet
+    state/pending.json                   the programs with a version that has no result yet
+    state/recent.json                    the last programs checked, for /cnc/status
+    state/sweep.json                     which worker is sweeping
+    test/...                             all of the above for test uploads (header X-Courier-Test: 1), which read the real
+                                         templates and change no real record
+
+A program is ready when its .mpf is stored and either the courier has said its folder is quiet, or 30 seconds have passed
+since the last file with that name arrived. The sweep (on every heartbeat and every /cnc/watch) runs the CNC checker on
+every ready version that has no result, in a process of its own, and sends what is in the outbox. It gives the same
+result however often it runs, and two workers never run it at once.
+
+Messages go to an n8n webhook (CNC_NOTIFY_URL), which holds the bot's token and posts to the chat. Nothing here logs a
+file name, a customer's name or file contents: the log has counts, sizes and timings.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import html
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from service import store as js
+from service.review import child_env
+
+ROOT = Path(__file__).resolve().parent.parent
+CNC = ROOT / "cnc" / "cnc_check.py"
+log = logging.getLogger("uvicorn.error")
+
+SCHEMA = 1
+MB = 1024 * 1024
+PARTS = ("", "test/")            # the real records, and the part of the store for test uploads
+EXTS = (".mpf", ".dxf", ".asd")
+MAX_FILE_BYTES = 20 * MB
+MAX_BEAT_BYTES = 8 * MB
+MAX_LISTED = 20000               # files in one heartbeat
+MAX_RESEND = 200                 # names asked for again in one answer
+MAX_UPLOADS_A_DAY = 3000         # from one PC: a courier in a loop is stopped, and the shop is told once
+MIN_KEY = 32                     # characters of the courier key
+READY_AFTER_S = 30               # a program is ready this long after its last file, when the courier has not said "quiet"
+CLAIM_S = 300                    # a claim older than this can be taken over (a run, a sweep, a message being sent)
+TRIES = 3                        # checks of one version
+SHAPES_TIMEOUT_S = 30
+CHECK_TIMEOUT_S = 120
+KEPT_ARRIVALS = 50               # per file type of one program
+KEPT_VERSIONS = 20               # per program
+KEPT_RECENT = 50
+NOTIFY_TRIES = 5
+NOTIFY_WAITS = (0, 60, 300, 1800, 7200)      # seconds before try 1, 2, ... of one message
+NOTIFY_TIMEOUT_S = 30
+NOTIFY_SUFFIX = ".n8n.cloud"     # messages, and the checker key with them, go to such a host only (CNC_NOTIFY_HOSTS adds)
+SILENT_MIN = 20                  # the courier was heard today and then not for this long
+MORNING_MIN = 60                 # ... or not at all by this long after the working day began
+TELEGRAM_MAX = 3500
+LINES_MAX = 8                    # CRITICAL and WARNING lines in one message
+CHECKS_MAX = 3                   # CHECK lines riding along
+LEVELS = ("CRITICAL", "WARNING", "CHECK")
+MARK = {"CRITICAL": "✗", "WARNING": "!", "CHECK": "?"}
+TITLE = "<b>CNC check (beta)</b>"
+CLOSING = "<i>Beta: measured by code, no AI. Only this chat gets it.</i>"
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+HOURS = "Mon-Fri 08:00-17:00"
+TZ = "America/New_York"
+
+
+class Refused(Exception):
+    """An upload or a heartbeat the service does not take. `status` is the HTTP answer, the text its `detail`."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+
+
+class CheckFailed(Exception):
+    """A check that gave no result. Its text is a few plain words for the shop."""
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# small things: time, names, paths
+# ---------------------------------------------------------------------------------------------------------------------
+def _t(text) -> datetime | None:
+    """A time of the store, to the second (Store.now) or to the microsecond (Store.stamp)."""
+    for form in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+        try:
+            return datetime.strptime(str(text), form).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    return None
+
+
+def _age(store, text) -> float:
+    """Seconds since a time of the store; a time that is missing is for ever ago."""
+    d = _t(text)
+    return float("inf") if d is None else (store.utc() - d).total_seconds()
+
+
+def _e(text) -> str:
+    """Telegram HTML: only & < > need escaping."""
+    return html.escape(str(text), quote=False)
+
+
+def _short(text, n: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _who() -> str:
+    return f"{re.sub(r'[^A-Za-z0-9]', '', socket.gethostname())[:20] or 'worker'}-{os.getpid()}-{secrets.token_hex(3)}"
+
+
+def pc_name(raw) -> str:
+    """The PC's name as the courier gives it: a Windows computer name. Raises Refused(400) for anything else."""
+    name = str(raw or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", name):
+        raise Refused(400, "the PC's name is missing or not a computer name")
+    return name
+
+
+def file_name(raw) -> str | None:
+    r"""A file's own name from what the courier sent: '..\..\job.mpf' and 'C:\x\job.mpf' -> 'job.mpf'. Spaces, commas,
+    apostrophes and letters of any language stay. None when nothing is left. The name is shown in messages and given to
+    the checker as the program's name; it never becomes a path of the store (program_key)."""
+    name = unicodedata.normalize("NFC", str(raw or "")).replace("\\", "/").rsplit("/", 1)[-1]
+    name = re.sub(r"^[A-Za-z]:", "", name)                       # 'C:job.mpf'
+    name = "".join(ch for ch in name if ch.isprintable() and ch not in '<>:"|?*').strip(" .")
+    stem, ext = os.path.splitext(name)
+    stem, ext = stem.strip(" ."), ext.lower()
+    while len(stem.encode("utf-8")) > 180:                       # a file name of the temp folder: 255 bytes at most
+        stem = stem[:-1]
+    stem = stem.strip(" .")
+    return stem + ext if stem and re.fullmatch(r"\.[a-z0-9]{1,8}", ext) else None
+
+
+def plain_name(text, ext: str) -> str:
+    """A name for a file handed to the chat: plain characters only."""
+    s = re.sub(r"[^A-Za-z0-9 ._()+,&'-]", "", unicodedata.normalize("NFKD", str(text)))
+    s = re.sub(r" +", " ", s).strip(" .")[:100].strip(" .")
+    return (s or "program") + ext
+
+
+def program_key(stem: str) -> str:
+    """The program's name as a path part of the store: readable, and the same for 'Job A' and 'JOB A' (one file on a
+    Windows disk)."""
+    return f"{js.slug(stem)[:48].strip('-') or 'none'}-{hashlib.sha256(stem.casefold().encode('utf-8')).hexdigest()[:10]}"
+
+
+def version_id(mpf_sha: str, dxf_sha: str | None) -> str:
+    """Each different pair of program and layout is a version of the program."""
+    return hashlib.sha256(f"{mpf_sha}:{dxf_sha or ''}".encode("ascii")).hexdigest()[:16]
+
+
+def current(rec: dict) -> tuple:
+    """The newest arrival of each file of a program: (mpf, dxf, asd, the version they make, whether it is from the
+    first-day batch). Without a program there is no version."""
+    last = {ext: (rows[-1] if rows else None) for ext, rows in (rec.get("files") or {}).items()}
+    mpf, dxf, asd = last.get(".mpf"), last.get(".dxf"), last.get(".asd")
+    if mpf is None:
+        return None, dxf, asd, None, False
+    first_day = bool(mpf.get("initial")) and (dxf is None or bool(dxf.get("initial")))
+    return mpf, dxf, asd, version_id(mpf["sha256"], dxf["sha256"] if dxf else None), first_day
+
+
+def area_path(part: str, customer, area) -> str:
+    return f"{part}areas/{js.slug(customer)}/{js.slug(area)}.json"
+
+
+def courier_path(part: str, slug_pc: str) -> str:
+    return f"{part}courier/{slug_pc}.json"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the settings
+# ---------------------------------------------------------------------------------------------------------------------
+def courier_key_problem() -> str | None:
+    """Why the courier routes are closed, or None when the courier key is fit for use."""
+    key = os.environ.get("COURIER_KEY", "")
+    if not key.strip():
+        return "the courier key is not configured on the server"
+    if len(key) < MIN_KEY:
+        return f"the courier key on the server is shorter than {MIN_KEY} characters"
+    if key == os.environ.get("CHECKER_API_KEY", ""):
+        return "the courier key on the server is the same as the checker key"
+    return None
+
+
+def post_all() -> bool:
+    return os.environ.get("CNC_POST", "").strip().lower() == "all"
+
+
+def working_hours() -> dict:
+    """CNC_HOURS ('Mon-Fri 08:00-17:00') and CNC_TZ ('America/New_York'): dict(days, start, end in minutes of the day,
+    tz, text, problem). A setting that cannot be read gives the usual hours and says so in `problem`."""
+    from zoneinfo import ZoneInfo
+
+    def read(text):
+        m = re.fullmatch(r"([A-Za-z]{3})(?:\s*-\s*([A-Za-z]{3}))?\s+(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})", text.strip())
+        if not m or m.group(1).lower() not in DAYS or (m.group(2) or m.group(1)).lower() not in DAYS:
+            return None
+        a, b = DAYS.index(m.group(1).lower()), DAYS.index((m.group(2) or m.group(1)).lower())
+        days = set(range(a, b + 1)) if a <= b else set(range(a, 7)) | set(range(0, b + 1))
+        start, end = int(m.group(3)) * 60 + int(m.group(4)), int(m.group(5)) * 60 + int(m.group(6))
+        return (days, start, end) if 0 <= start < end <= 24 * 60 else None
+
+    problem = None
+    text = os.environ.get("CNC_HOURS", "").strip() or HOURS
+    got = read(text)
+    if got is None:
+        problem, text, got = "CNC_HOURS could not be read: the usual hours are used", HOURS, read(HOURS)
+    name = os.environ.get("CNC_TZ", "").strip() or TZ
+    try:
+        tz = ZoneInfo(name)
+    except Exception:                                # an unknown zone, or no zone data on this machine
+        problem = "CNC_TZ could not be read: " + ("the usual time zone is used" if name != TZ else "the watch is off")
+        try:
+            tz, name = (ZoneInfo(TZ), TZ) if name != TZ else (None, name)
+        except Exception:
+            tz = None
+    return dict(days=got[0], start=got[1], end=got[2], tz=tz, text=text, zone=name, problem=problem)
+
+
+def local(store, hours: dict | None = None) -> datetime:
+    """The time now where the shop is (UTC when the zone cannot be read)."""
+    tz = (hours or working_hours())["tz"]
+    return store.utc().astimezone(tz) if tz is not None else store.utc()
+
+
+def notify_address() -> tuple:
+    """(the address messages are posted to, None) or (None, why not): not set, or not an https address on an allowed
+    host. The checker key travels with every message, so a typing mistake must not send it somewhere else."""
+    url = os.environ.get("CNC_NOTIFY_URL", "").strip()
+    if not url:
+        return None, "not set: messages wait in the outbox"
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").lower(), parts.port
+    except ValueError:
+        return None, "refused: the address cannot be read"
+    if parts.scheme.lower() != "https":
+        return None, "refused: the address is not https"
+    if parts.username or parts.password or port not in (None, 443) or not host:
+        return None, "refused: the address has a user name, a port or no host"
+    extra = [h.strip().lower() for h in os.environ.get("CNC_NOTIFY_HOSTS", "").split(",") if h.strip()]
+    if not (host.endswith(NOTIFY_SUFFIX) or host in extra):
+        return None, "refused: the host is not an allowed one"
+    return url, None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the outbox
+# ---------------------------------------------------------------------------------------------------------------------
+def queue(store, part: str, mid: str, kind: str, text: str, files=()) -> bool:
+    """Puts a message in the outbox, once: a second call with the same id adds nothing. Returns whether it was new.
+    files: dict(kind: "picture" or "report", sha256, name, caption) each, the bytes already in the store."""
+    path = f"{part}outbox/{mid}.json"
+    msg = dict(schema=SCHEMA, id=mid, kind=kind, test=bool(part), created=store.now(), text=("[TEST] " if part else "") + text,
+               files=list(files), tries=0, last_try=None, last_error=None, delivered=None, gave_up=False, claim=None)
+    new = store.put_new(path, msg)
+    if not new and ((store.get(path) or {}).get("delivered")):
+        return False
+
+    def add(old):
+        rec = old or dict(schema=SCHEMA, waiting=[])
+        if mid in rec["waiting"]:
+            return None
+        rec["waiting"].append(mid)
+        return rec
+    store.update(f"{part}state/outbox.json", add)
+    return new
+
+
+def send_to_n8n(url: str, payload: dict) -> tuple:
+    """Posts one message to the n8n webhook, with the checker key n8n already holds. Returns (delivered, a few words
+    when not). Delivered means n8n answered 200 after its last node. A redirect is never followed."""
+    import httpx
+    key = os.environ.get("CHECKER_API_KEY", "")
+    if not key.strip():
+        return False, "no checker key on the server"
+    try:
+        r = httpx.post(url, json=payload, headers={"X-Api-Key": key}, timeout=NOTIFY_TIMEOUT_S, follow_redirects=False)
+    except httpx.HTTPError as exc:
+        return False, f"no answer from n8n ({type(exc).__name__})"
+    return (True, None) if r.status_code == 200 else (False, f"n8n answered {r.status_code}")
+
+
+NOTIFY = send_to_n8n             # the tests put a stand-in here
+
+
+def _payload(store, part: str, msg: dict) -> dict:
+    pictures, report = [], None
+    for f in msg.get("files") or []:
+        data = store.file(f["sha256"], part)
+        if data is None:
+            continue
+        item = dict(name=f["name"], caption=f.get("caption") or f["name"], content_base64=base64.b64encode(data).decode("ascii"))
+        if f["kind"] == "picture":
+            pictures.append(item)
+        else:
+            report = item
+    return dict(id=msg["id"], kind=msg["kind"], test=bool(msg.get("test")), text=msg["text"], pictures=pictures, report=report)
+
+
+def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
+    """Sends every message of the outbox that has not been delivered: five tries at most, further and further apart.
+    A message is claimed before it is sent, so two workers never send the same one. beat: called before each message, so
+    a sweep that is waiting for n8n is not taken for dead."""
+    waiting = list((store.get(f"{part}state/outbox.json") or {}).get("waiting") or [])
+    if not waiting:
+        return
+    url, _ = notify_address()
+    gone = []
+    for mid in waiting:
+        path = f"{part}outbox/{mid}.json"
+        msg = store.get(path)
+        if msg is None or msg.get("delivered"):
+            gone.append(mid)
+            continue
+        if url is None or msg.get("gave_up"):
+            continue
+        st = {}
+
+        def claim(old):
+            st.clear()
+            if old is None or old.get("delivered") or old.get("gave_up"):
+                return None
+            c = old.get("claim") or {}
+            if c.get("by") not in (None, who) and _age(store, c.get("at")) < CLAIM_S:
+                return None
+            if old["tries"] >= NOTIFY_TRIES:
+                old["gave_up"] = True
+                return old
+            if old["tries"] and _age(store, old.get("last_try")) < NOTIFY_WAITS[min(old["tries"], len(NOTIFY_WAITS) - 1)]:
+                return None
+            old["tries"] += 1
+            old["last_try"] = store.now()
+            old["claim"] = dict(by=who, at=store.now())
+            st["go"] = True
+            return old
+        msg, _ = store.update(path, claim)
+        if not st.get("go"):
+            continue
+        if beat is not None:
+            beat()
+        t0 = time.monotonic()
+        try:
+            ok, why = NOTIFY(url, _payload(store, part, msg))
+        except Exception as exc:                     # a message that cannot be sent stays in the outbox
+            ok, why = False, f"the message could not be sent ({type(exc).__name__})"
+
+        def close(old):
+            if old is None:
+                return None
+            old["claim"] = None
+            if ok:
+                old["delivered"], old["last_error"] = store.now(), None
+            else:
+                old["last_error"] = _short(why, 200)
+                old["gave_up"] = old["tries"] >= NOTIFY_TRIES
+            return old
+        store.update(path, close)
+        done["sent" if ok else "not_sent"] += 1
+        log.info("cnc message: %s, try %d, %.1f s", "delivered" if ok else "not delivered", msg["tries"], time.monotonic() - t0)
+        store.events([dict(what="message delivered" if ok else "message not delivered", message=mid, tries=msg["tries"],
+                           **({} if ok else {"why": _short(why, 200)}))], part)
+        if ok:
+            gone.append(mid)
+    if gone:
+        def drop(old):
+            if old is None:
+                return None
+            old["waiting"] = [m for m in old["waiting"] if m not in gone]
+            return old
+        store.update(f"{part}state/outbox.json", drop)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# an upload
+# ---------------------------------------------------------------------------------------------------------------------
+def _new_courier(pc: str, slug_pc: str) -> dict:
+    return dict(schema=SCHEMA, pc=pc, slug=slug_pc, first_heard=None, heard=None, version=None, folder=None, files=0, sent=0,
+                waiting=0, last_error=None, settled=False, settled_at=None, initial_done=False, initial_results={},
+                initial_summary=None, uploads=dict(date=None, count=0, told=None), listing=dict(digest=None, date=None, missing=0),
+                alert=None)
+
+
+def take_file(store, part: str, pc: str, name: str, data: bytes, mtime: str | None, initial: bool) -> dict:
+    """Stores one file from the courier and notes its arrival in its program's record. The same bytes twice are one file
+    and one arrival. Returns the receipt. Raises Refused(429) past the day's limit for one PC."""
+    t0 = time.monotonic()
+    stem, ext = os.path.splitext(name)
+    slug_pc, key = js.slug(pc), program_key(stem)
+    pk = f"{slug_pc}/{key}"
+    now, stamp, today = store.now(), store.stamp(), local(store).date().isoformat()
+    seen = {}
+
+    def count(old):
+        rec = old or _new_courier(pc, slug_pc)
+        up = dict(rec.get("uploads") or {})
+        if up.get("date") != today:
+            up = dict(date=today, count=0, told=None)
+        seen.update(over=up["count"] >= MAX_UPLOADS_A_DAY, told=up.get("told") == today)
+        if not seen["over"]:
+            up["count"] += 1
+        rec["uploads"] = up
+        return rec
+    store.update(courier_path(part, slug_pc), count)
+    if seen["over"]:
+        if not seen["told"]:
+            queue(store, part, f"courier-{slug_pc}-flood-{today}", "courier",
+                  f"<b>The courier on {_e(pc)} sent more than {MAX_UPLOADS_A_DAY:,} files today.</b> The rest are refused until tomorrow.")
+
+            def told(old):
+                if old is None or (old.get("uploads") or {}).get("date") != today:
+                    return None
+                old["uploads"]["told"] = today
+                return old
+            store.update(courier_path(part, slug_pc), told)
+        raise Refused(429, f"more than {MAX_UPLOADS_A_DAY} uploads from this PC today")
+    sha, new = store.put_file(data, part)
+    note = {}
+
+    def arrive(old):
+        note.clear()
+        rec = old or dict(schema=SCHEMA, pc=pc, name=stem, key=key, files={}, versions={}, last_arrival=None, decided=None,
+                          decisions=0, posted=None, claim=None, areas=[])
+        rows = rec["files"].setdefault(ext, [])
+        note["arrival"] = not (rows and rows[-1]["sha256"] == sha)
+        if note["arrival"]:
+            rows.append(dict(sha256=sha, size=len(data), name=name, mtime=mtime, at=now, initial=bool(initial)))
+            del rows[:-KEPT_ARRIVALS]
+            rec["last_arrival"] = stamp
+        note["rec"] = rec
+        return rec
+    store.update(f"{part}programs/{pk}.json", arrive)
+    rec = note["rec"]
+    mpf, _, _, v, first_day = current(rec)
+    if mpf is not None and rec.get("decided") != v:      # a version with no result: it waits for its check
+        entry = dict(pc=slug_pc, key=key, version=v, last_arrival=rec["last_arrival"], mtime=mpf.get("mtime") or mpf["at"], initial=first_day)
+
+        def wait(old):
+            pend = old or dict(schema=SCHEMA, programs={})
+            if pend["programs"].get(pk) == entry:
+                return None
+            pend["programs"][pk] = entry
+            return pend
+        store.update(f"{part}state/pending.json", wait)
+    if note["arrival"]:
+        store.events([dict(what="cnc file arrived", sha256=sha, size=len(data), ext=ext, name=name, pc=slug_pc, program=key,
+                           new_file=new, initial=bool(initial))], part)
+    return dict(sha256=sha, new=new, arrival=note["arrival"], size=len(data), ext=ext, seconds=round(time.monotonic() - t0, 2))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a heartbeat
+# ---------------------------------------------------------------------------------------------------------------------
+def _listing(body: dict) -> tuple:
+    """The files of a heartbeat as the store keeps them, and the name each was sent under (asked for again by it)."""
+    files = body.get("files")
+    if files is None:
+        files = []
+    if not isinstance(files, list) or len(files) > MAX_LISTED:
+        raise Refused(400, f"'files' must be a list of at most {MAX_LISTED} files")
+    rows, raw = [], {}
+    for f in files:
+        if not isinstance(f, dict) or not isinstance(f.get("name"), str):
+            raise Refused(400, "each of 'files' needs a 'name'")
+        name = file_name(f["name"])
+        if name is None or os.path.splitext(name)[1] not in EXTS:
+            continue
+        sha = str(f.get("sha256") or "").lower()
+        sha = sha if re.fullmatch(r"[0-9a-f]{64}", sha) else None
+        size = f.get("size")
+        rows.append(dict(name=name, size=int(size) if isinstance(size, (int, float)) and not isinstance(size, bool) and size >= 0 else None,
+                         mtime=js.when(f.get("mtime")), sha256=sha, sent=bool(f.get("sent")) and sha is not None))
+        raw.setdefault(name, f["name"])
+    rows.sort(key=lambda r: (r["name"].casefold(), r["name"]))
+    return rows, raw
+
+
+def heartbeat(store, part: str, body: dict) -> dict:
+    """Stores what the courier says about itself and its folder. Returns the names of the files it lists as sent that the
+    store does not hold: the courier sends those again, so the two sides cannot drift apart. The first heartbeat ever
+    from a PC, and the first after the shop was told that the courier is silent, each put one message in the outbox."""
+    t0 = time.monotonic()
+    if not isinstance(body, dict):
+        raise Refused(400, "the body must be a JSON object")
+    pc = pc_name(body.get("pc"))
+    slug_pc = js.slug(pc)
+    rows, raw = _listing(body)
+    now, stamp, today = store.now(), store.stamp(), local(store).date().isoformat()
+    digest = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    path = courier_path(part, slug_pc)
+    old = store.get(path) or {}
+    was = old.get("listing") or {}
+    resend, missing = [], int(was.get("missing") or 0)
+    if was.get("digest") != digest or was.get("date") != today or missing:
+        # which of the files it calls sent does the store hold? Those found before are asked for again once a day only.
+        files_path = f"{part}courier/{slug_pc}.files.json"
+        before = store.get(files_path) or {}
+        known = set(before.get("verified") or []) if was.get("date") == today else set()
+        sent = {r["sha256"] for r in rows if r["sent"]}
+        have = (known & sent) | store.have(sent - known, part)
+        lost = sent - have
+        resend = [raw[r["name"]] for r in rows if r["sent"] and r["sha256"] in lost][:MAX_RESEND]
+        missing = len(lost)
+        store.b.write(files_path, js._dump(dict(schema=SCHEMA, at=now, digest=digest, files=rows, verified=sorted(have))))
+    said = {}
+
+    def change(old):
+        said.clear()
+        rec = old or _new_courier(pc, slug_pc)
+        said["first"] = not rec.get("heard")
+        rec.update(pc=pc, heard=now, first_heard=rec.get("first_heard") or now, version=_short(body.get("version") or "", 40) or None,
+                   folder=_short(body.get("folder") or "", 300) or None, files=len(rows), sent=sum(1 for r in rows if r["sent"]),
+                   waiting=int(body["waiting"]) if isinstance(body.get("waiting"), int) and not isinstance(body.get("waiting"), bool) else 0,
+                   last_error=_short(body.get("last_error") or "", 300) or None, settled=body.get("settled") is True,
+                   initial_done=bool(rec.get("initial_done")) or body.get("initial_done") is True,
+                   listing=dict(digest=digest, date=today, missing=missing))
+        if rec["settled"]:
+            rec["settled_at"] = stamp                # to the microsecond: a file that comes right after is not covered by it
+        alert = rec.get("alert")
+        if alert and not alert.get("back"):
+            alert["back"] = now
+            said["back"] = alert["date"]
+        return rec
+    rec, _ = store.update(path, change)
+    events = []
+    if said.get("first"):
+        queue(store, part, f"courier-{slug_pc}-online", "courier",
+              f"<b>Courier online</b> on {_e(pc)}: watching {_e(rec.get('folder') or 'a folder it did not name')}, "
+              f"{len(rows)} file{'' if len(rows) == 1 else 's'}.")
+        events.append(dict(what="courier online", pc=slug_pc, files=len(rows)))
+    if said.get("back") and not part:
+        queue(store, part, f"courier-{slug_pc}-back-{said['back']}", "courier", f"The courier on {_e(pc)} is back.")
+        events.append(dict(what="courier back", pc=slug_pc))
+    if resend:
+        events.append(dict(what="files asked for again", pc=slug_pc, files=len(resend)))
+    store.events(events, part)
+    return dict(resend=resend, files=len(rows), settled=rec["settled"], seconds=round(time.monotonic() - t0, 2))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the check of one version (step 2 of the run): the CNC checker in a process of its own
+# ---------------------------------------------------------------------------------------------------------------------
+def _child(args: list, timeout: float, cwd: Path) -> bytes:
+    cmd = [sys.executable, "-I", str(CNC), *args]
+    try:
+        done = subprocess.run(cmd, capture_output=True, timeout=timeout, env=child_env(), cwd=cwd)
+    except subprocess.TimeoutExpired:
+        raise CheckFailed(f"the checker took more than {timeout:g} s") from None
+    if done.returncode != 0:
+        lines = [ln.strip() for ln in done.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+        raise CheckFailed(f"the checker stopped (exit {done.returncode}): {_short(lines[-1] if lines else 'no error message', 200)}")
+    return done.stdout
+
+
+def _read(out: bytes) -> dict:
+    try:
+        data = json.loads(out)
+    except ValueError:
+        raise CheckFailed("the checker's answer could not be read") from None
+    if not isinstance(data, dict):
+        raise CheckFailed("the checker's answer could not be read")
+    return data
+
+
+def so_far(store, part: str, templates: list, own: str) -> list:
+    """What has been cut so far, for the check of one program: the records of the other programs that hold a piece of
+    the templates this one could be cut from. Each area's record keeps them (tick)."""
+    seen, recs = set(), {}
+    for t in templates:
+        job = t["facts"].get("job") or {}
+        path = area_path(part, job.get("customer"), job.get("area"))
+        if path in seen:
+            continue
+        seen.add(path)
+        for pk, e in ((store.get(path) or {}).get("programs") or {}).items():
+            if pk == own or not isinstance(e, dict) or not e.get("program"):
+                continue
+            r = recs.setdefault(pk, dict(program=e["program"], sent=e.get("sent"), layout=e.get("layout"), pieces=[]))
+            r["pieces"] += e.get("pieces") or []
+    return [recs[k] for k in sorted(recs)]
+
+
+def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) -> dict:
+    """Runs the CNC checker on one version: first only for the sizes of the layout's outlines, then, with the few stored
+    templates that can fit and what the other programs of those areas cut, for the check itself and its picture.
+    The two files are untrusted: they are only ever read by the checker, in its own process, with a time limit.
+    Returns dict(data: the checker's answer, picture: PNG bytes or None, seconds, templates)."""
+    t0 = time.monotonic()
+    program = store.file(mpf["sha256"], part)
+    layout = store.file(dxf["sha256"], part) if dxf else None
+    if program is None or (dxf and layout is None):
+        raise CheckFailed("a file of this program is not in the store")
+    with tempfile.TemporaryDirectory(prefix="cnc-", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        (tmp / "in").mkdir()
+        (tmp / "templates").mkdir()
+        files = [str(tmp / "in" / (name + ".mpf"))]
+        Path(files[0]).write_bytes(program)
+        if layout is not None:
+            files.append(str(tmp / "in" / (name + ".dxf")))
+            Path(files[1]).write_bytes(layout)
+        asked = _read(_child([*files, "--shapes"], SHAPES_TIMEOUT_S, tmp))
+        t1 = time.monotonic()
+        templates, total = store.candidates(asked.get("shapes") or [], str(asked.get("program") or name))
+        for k, t in enumerate(templates):
+            (tmp / "templates" / f"{k:03d}-{t['source']}.json").write_text(json.dumps(t), encoding="utf-8")
+        (tmp / "so-far.json").write_text(json.dumps(so_far(store, part, templates, own)), encoding="utf-8")
+        t2 = time.monotonic()
+        data = _read(_child([*files, "--json", "--picture", str(tmp / "sheet.png"), "--templates", str(tmp / "templates"),
+                             "--stored", str(total), "--so-far", str(tmp / "so-far.json")], CHECK_TIMEOUT_S, tmp))
+        picture = (tmp / "sheet.png").read_bytes() if (tmp / "sheet.png").is_file() else None
+    t3 = time.monotonic()
+    return dict(data=data, picture=picture, templates=len(templates),
+                seconds=dict(shapes=round(t1 - t0, 2), templates=round(t2 - t1, 2), check=round(t3 - t2, 2), total=round(t3 - t0, 2)))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# what the shop gets
+# ---------------------------------------------------------------------------------------------------------------------
+def _row(f: dict) -> dict:
+    return dict(level=f.get("level"), rule=f.get("rule"), topic=f.get("topic") or f.get("rule"), piece=f.get("piece") or "",
+                step=f.get("step"), title=str(f.get("title") or ""))
+
+
+def _same(a: list, b: list) -> bool:
+    key = lambda r: (r["level"], r["rule"], r["title"])      # noqa: E731
+    return sorted(map(key, a)) == sorted(map(key, b))
+
+
+def compare(last: list, now: list) -> tuple:
+    """A program saved again: (fixed, still there, new). A finding is still there when the same sentence is there, or
+    one of the same rule on the same piece (its step, its numbers or its level may have changed)."""
+    old, cur, still = list(last), list(now), []
+    for key in (lambda r: (r["level"], r["rule"], r["title"]), lambda r: (r["level"], r["rule"], r["piece"], r["step"]),
+                lambda r: (r["rule"], r["piece"])):
+        rest = []
+        for r in cur:
+            hit = next((o for o in old if key(o) == key(r)), None)
+            if hit is None:
+                rest.append(r)
+            else:
+                old.remove(hit)
+                still.append(r)
+        cur = rest
+    still.sort(key=lambda r: next(k for k, x in enumerate(now) if x is r))
+    return old, still, cur
+
+
+def what_to_post(posted: dict | None, rows: list, first_day: bool) -> tuple | None:
+    """Part 5: a message for a program with a CRITICAL or a WARNING; for one saved again only when those differ from the
+    last message about it; "clean now" when they are gone; nothing for the files of the first day."""
+    problems = [r for r in rows if r["level"] in ("CRITICAL", "WARNING")]
+    last = (posted or {}).get("findings") or []
+    if first_day:
+        return None
+    if not last:                                     # no message about it so far, or the last one said it was clean
+        return ("problems", problems) if problems else (("clean", []) if post_all() else None)
+    if not problems:
+        return "clean now", []
+    if _same(problems, last):
+        return None
+    return ("again", problems) + compare(last, problems)
+
+
+def _sent(data: dict) -> str | None:
+    m = re.match(r"\d{4}-(\d\d-\d\d) (\d\d:\d\d)", str((data.get("program") or {}).get("sent") or ""))
+    return f"{m.group(1)} {m.group(2)}" if m else None
+
+
+def facts_line(data: dict) -> str:
+    """'Sent 12-10 10:39 · 1 piece, 1 cut-out · 25 steps · 1 1/4"'"""
+    from cnc.words import inch, plural
+    prog = data.get("program") or {}
+    bits = [f"Sent {_sent(data)}" if _sent(data) else "No send time in the program"]
+    if data.get("layout") is None:
+        bits.append("no layout")
+    else:
+        bits.append(f"{plural(len(data.get('pieces') or []), 'piece')}, {plural(len(data.get('cutouts') or []), 'cut-out')}")
+    bits.append(plural(len(data.get("steps") or []), "step"))
+    if isinstance(prog.get("thickness"), (int, float)):
+        bits.append(inch(prog["thickness"]))
+    return _e(" · ".join(bits))
+
+
+def _line(r: dict, mark: str | None = None, limit: int = 600) -> str:
+    return f"{mark or MARK.get(r['level'], '•')} <b>{_e(r['topic'])}</b> · {_e(_short(r['title'], limit))}"
+
+
+def program_text(name: str, data: dict, post: tuple, rows: list) -> str:
+    """The message about one program, as Telegram HTML (<b> and <i> only, everything else escaped), 3,500 characters at
+    most. The words of every line are the report's own."""
+    kind = post[0]
+    head = f"{TITLE} · {_e(_short(name, 150))}"
+    if kind == "clean now":
+        return f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")
+    if kind == "clean":
+        return f"{head}: nothing to look at.\n{facts_line(data)}"
+    checks = [r for r in rows if r["level"] == "CHECK"][:CHECKS_MAX]
+    areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
+    for cap, limit in ((LINES_MAX, 600), (LINES_MAX, 300), (5, 200), (3, 150)):
+        if kind == "again":
+            _, problems, fixed, still, new = post
+            body, left = [], cap
+            for title, group, mark in (("Fixed", fixed, "✓"), ("Still there", still, None), ("New", new, None)):
+                if not group:
+                    continue
+                show = group[:4] if mark else group[:max(left, 0)]
+                if not mark:
+                    left -= len(show)
+                if show:
+                    body.append(f"<b>{title}:</b>")
+                    body += [_line(r, mark, limit if not mark else min(limit, 200)) for r in show]
+                if len(group) > len(show):
+                    body.append(f"… and {len(group) - len(show)} more in the full report")
+            top = [head + " · saved again", facts_line(data)]
+        else:
+            problems = post[1]
+            body = [_line(r, limit=limit) for r in problems[:cap]]
+            if len(problems) > cap:
+                body.append(f"… and {len(problems) - cap} more in the full report")
+            top = [head, facts_line(data)]
+        text = "\n".join(top + body + [_line(r, limit=limit) for r in checks] + areas + [CLOSING])
+        if len(text) <= TELEGRAM_MAX:
+            return text
+        checks, areas = checks[:1], areas[:3]
+    # still too long (names and sentences of a length no real program has): whole lines only, so no tag is cut in half
+    kept = text[:TELEGRAM_MAX - len(CLOSING) - 40].rsplit("\n", 1)[0]
+    return kept + "\n… cut short: the rest is in the full report\n" + CLOSING
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the run: one ready version
+# ---------------------------------------------------------------------------------------------------------------------
+def _unpend(store, part: str, pk: str, version: str | None) -> None:
+    """Takes a program off the list of those waiting for a check, unless a newer version of it is waiting by now."""
+    def change(old):
+        if old is None or pk not in old.get("programs", {}):
+            return None
+        if version is not None and old["programs"][pk].get("version") != version:
+            return None
+        del old["programs"][pk]
+        return old
+    store.update(f"{part}state/pending.json", change)
+
+
+def _recent(store, part: str, row: dict) -> None:
+    def change(old):
+        rec = old or dict(schema=SCHEMA, programs=[])
+        rows = [r for r in rec["programs"] if (r.get("pc"), r.get("key"), r.get("version"), r.get("n")) !=
+                (row["pc"], row["key"], row["version"], row["n"])]
+        rec["programs"] = ([row] + rows)[:KEPT_RECENT]
+        return rec
+    store.update(f"{part}state/recent.json", change)
+
+
+def _first_day(store, part: str, slug_pc: str, key: str, counts: dict | None) -> None:
+    """Notes the result of a program of the first-day batch in the courier's record, for the one summary."""
+    def change(old):
+        if old is None or old.get("initial_summary"):
+            return None
+        c = counts or {}
+        old.setdefault("initial_results", {})[key] = dict(critical=int(c.get("CRITICAL", 0)), warning=int(c.get("WARNING", 0)), failed=counts is None)
+        return old
+    store.update(courier_path(part, slug_pc), change)
+
+
+def tick(store, part: str, pk: str, version: str, data: dict, before: set) -> list:
+    """Step 4: writes what this program holds of each template into that area's record (`programs`), with the checklist
+    as the check wrote it (`stand`), and takes the program out of the areas it no longer holds a piece of. What has been
+    cut so far is read from these records by the next check (so_far). Returns the paths of the records it is in now."""
+    record = data.get("record") or {}
+    where = {}
+    for p in (data.get("pieces") or []) + (data.get("others") or []):
+        t = p.get("template")
+        if isinstance(t, dict) and t.get("template"):
+            where[t["template"]] = (t.get("customer"), t.get("area"))
+    by_path = {}
+    for name in sorted({e.get("template") for e in record.get("pieces") or []} & set(where)):
+        by_path.setdefault(area_path(part, *where[name]), []).append(name)
+    now = store.now()
+    for path, names in by_path.items():
+        entry = dict(program=record.get("program"), sent=record.get("sent"), layout=record.get("layout"), version=version, checked=now,
+                     pieces=[e for e in record["pieces"] if e.get("template") in names])
+        stand = dict(program=record.get("program"), sent=record.get("sent"), version=version, at=now,
+                     areas=[{k: a.get(k) for k in ("template", "line", "rows", "cut_here", "pieces", "not_programmed")}
+                            for a in data.get("areas") or [] if a.get("template") in names])
+        customer, area = where[names[0]]
+
+        def change(old, entry=entry, stand=stand, customer=customer, area=area):
+            rec = old or dict(schema=SCHEMA, customer=customer, area=area, templates=[])
+            have = (rec.get("programs") or {}).get(pk)
+            if have is not None and {k: v for k, v in have.items() if k != "checked"} == {k: v for k, v in entry.items() if k != "checked"}:
+                return None                          # the same again: nothing changes
+            rec.setdefault("programs", {})[pk] = entry
+            rec["stand"] = stand
+            return rec
+        store.update(path, change)
+    for path in sorted(set(before) - set(by_path)):
+        def drop(old):
+            if old is None or pk not in (old.get("programs") or {}):
+                return None
+            del old["programs"][pk]
+            return old
+        store.update(path, drop)
+    return sorted(by_path)
+
+
+def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
+    """The run for one program that is waiting: claim its newest version, check it (unless it was checked before), keep
+    the result, tick off its pieces, decide what to post, and note it all. A failure is kept on the version; after three
+    the shop gets one message. Returns what happened: "checked", "failed", "claimed" or "nothing"."""
+    path = f"{part}programs/{pk}.json"
+    slug_pc, key = pk.split("/", 1)
+    st = {}
+    now = store.now()
+
+    def claim(old):
+        st.clear()
+        st["go"] = "nothing"
+        if old is None:
+            return None
+        mpf, dxf, asd, v, first_day = current(old)
+        st["version"] = v
+        if mpf is None or old.get("decided") == v:
+            return None
+        c = old.get("claim") or {}
+        if c.get("by") not in (None, who) and _age(store, c.get("at")) < CLAIM_S:
+            st["go"] = "claimed"
+            return None
+        arrived = max(a["at"] for a in (mpf, dxf) if a)
+        ver = old["versions"].setdefault(v, dict(mpf=mpf["sha256"], dxf=dxf["sha256"] if dxf else None, asd=asd["sha256"] if asd else None,
+                                                 arrived=arrived, mtime=mpf.get("mtime"), initial=first_day, tries=0, error=None, result=None))
+        ver.update(arrived=arrived, initial=first_day, started=now)
+        if ver.get("failed"):                        # it failed before, and another version was decided since: from the start
+            ver.update(tries=0, failed=False, error=None)
+        if ver.get("result"):
+            st["go"] = "decide"                      # these two files were checked before: only what to post is decided
+        elif ver["tries"] >= TRIES:
+            st["go"] = "give up"                     # three runs began and none ended: a worker died each time
+        else:
+            ver["tries"] += 1
+            st["go"] = "check"
+        old["claim"] = dict(version=v, by=who, at=now)
+        st.update(mpf=mpf, dxf=dxf, first_day=first_day)
+        return old
+    rec, _ = store.update(path, claim)
+    go, v = st["go"], st.get("version")
+    if go == "nothing":
+        _unpend(store, part, pk, v)
+        return go
+    if go == "claimed":
+        return go
+    ver, name, first_day = rec["versions"][v], rec["name"], st["first_day"]
+    n = int(rec.get("decisions") or 0) + 1
+    mid = f"p-{slug_pc}-{key}-{v}-{n}"
+    t0 = time.monotonic()
+    try:
+        if go == "give up":
+            raise CheckFailed("the check stopped three times before it gave a result")
+        if go == "check":
+            got = examine(store, part, name, st["mpf"], st["dxf"], pk)
+            data = got["data"]
+            kept = dict(result=f"{part}results/{pk}/{v}.json", report=store.put_file(str(data.get("report") or "").encode("utf-8"), part)[0],
+                        picture=store.put_file(got["picture"], part)[0] if got["picture"] else None, seconds=got["seconds"],
+                        templates=got["templates"])
+            store.b.write(kept["result"], js._dump(data))
+        else:
+            data = store.get(ver["result"])
+            if data is None:
+                raise CheckFailed("the result of this version is not in the store")
+            kept = {k: ver.get(k) for k in ("result", "report", "picture", "seconds", "templates")}
+        rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
+        post = what_to_post(rec.get("posted"), rows, first_day)
+        if post is not None:
+            files = []
+            if post[0] in ("problems", "again"):
+                if kept["picture"]:
+                    files.append(dict(kind="picture", sha256=kept["picture"], name=plain_name(f"{name} - CNC check", ".png"),
+                                      caption=_short(f"{name}: the sheet, tap to open full size", 900)))
+                files.append(dict(kind="report", sha256=kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
+                                  caption=f"Full report (CNC check {_short(data.get('version') or '', 12)})"))
+            queue(store, part, mid, "program", program_text(name, data, post, rows), files)
+        paths = tick(store, part, pk, v, data, set(rec.get("areas") or []))
+        counts = {lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
+        lost = {}
+
+        def close(old):
+            lost.clear()
+            c = (old or {}).get("claim") or {}
+            if old is None or c.get("by") != who or c.get("version") != v:
+                lost["it"] = True                    # another worker took this run over: its result stands
+                return None
+            checked = store.now()
+            ver = old["versions"][v]
+            ver.update(checked=checked, by=f"cnc-check {_short(data.get('version') or '', 12)}", sent=(data.get("program") or {}).get("sent"),
+                       counts=counts, findings=rows, areas=[a.get("line") for a in data.get("areas") or []], record=data.get("record"),
+                       links=[dict(label=p.get("label"), **{k: p["template"].get(k) for k in ("template", "piece", "kind", "turn", "flipped", "fit")})
+                              for p in data.get("pieces") or [] if isinstance(p.get("template"), dict)],
+                       error=None, failed=False, message=mid if post else None, **kept)
+            old.update(decided=v, decisions=n, claim=None, areas=paths)
+            if post is not None:
+                old["posted"] = dict(version=v, at=checked, message=mid, kind=post[0], findings=post[1])
+            for gone in sorted((k for k in old["versions"] if k != v), key=lambda k: old["versions"][k].get("started") or "")[:-KEPT_VERSIONS + 1]:
+                del old["versions"][gone]
+            return old
+        rec, _ = store.update(path, close)
+        if lost:
+            return "claimed"
+    except Exception as exc:                         # steps 2 to 5: kept on the version, tried again by the next sweep
+        words = str(exc) if isinstance(exc, (CheckFailed, js.StoreError)) else f"the check failed ({type(exc).__name__})"
+        return _failed(store, part, pk, who, v, name, n, mid, first_day, _short(words, 300), done, type(exc).__name__)
+    ver = rec["versions"][v]
+    _unpend(store, part, pk, v)
+    waited = (_t(ver["checked"]) - _t(ver["arrived"])).total_seconds() if _t(ver.get("arrived")) else None
+    _recent(store, part, dict(at=ver["checked"], pc=slug_pc, key=key, program=name, version=v, n=n, counts=counts, first_day=first_day,
+                              failed=False, message=mid if post else None, posted=post[0] if post else None, arrived=ver.get("arrived"),
+                              started=ver.get("started"), seconds=kept.get("seconds"), templates=kept.get("templates")))
+    if first_day:
+        _first_day(store, part, slug_pc, key, counts)
+    store.events([dict(what="program checked", pc=slug_pc, program=key, version=v, by=ver["by"], counts=counts, mpf=ver["mpf"], dxf=ver["dxf"],
+                       again=go == "decide", message=mid if post else None, seconds=kept.get("seconds"))], part)
+    done["checked"] += 1
+    done["queued"] += 1 if post else 0
+    log.info("cnc check: %.1f s%s, %d template(s) given, %d CRITICAL %d WARNING %d CHECK, %s%s", time.monotonic() - t0,
+             f" (check {kept['seconds']['check']} s)" if go == "check" and kept.get("seconds") else " (checked before)" if go == "decide" else "",
+             kept.get("templates") or 0, counts["CRITICAL"], counts["WARNING"], counts["CHECK"],
+             f"message: {post[0]}" if post else "no message", f", {waited:.0f} s after its last file" if waited is not None else "")
+    return "checked"
+
+
+def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind) -> str:
+    """A run that gave no result: the reason is kept on the version. After three, the shop gets one message and the
+    version is closed, so the next sweep leaves it alone."""
+    path = f"{part}programs/{pk}.json"
+    slug_pc, key = pk.split("/", 1)
+    final = {}
+
+    def note(old):
+        final.clear()
+        c = (old or {}).get("claim") or {}
+        if old is None or c.get("by") != who or c.get("version") != v:
+            return None
+        ver = old["versions"][v]
+        ver["error"] = words
+        old["claim"] = None
+        final.update(it=ver["tries"] >= TRIES, tries=ver["tries"])
+        return old
+    store.update(path, note)
+    done["failed"] += 1
+    log.warning("cnc check: failed (%s), try %s", kind, final.get("tries", "?"))
+    events = [dict(what="program check failed", pc=slug_pc, program=key, version=v, why=words, tries=final.get("tries"))]
+    if final.get("it"):
+        if not first_day:
+            queue(store, part, f"{mid}-failed", "failed",
+                  f"{TITLE} · {_e(_short(name, 150))}\n✗ <b>The check of this program failed</b> ({final['tries']} tries): {_e(words)} "
+                  "It was not checked.")
+
+        def close(old):
+            if old is None or v not in old.get("versions", {}):
+                return None
+            old["versions"][v]["failed"] = True
+            old.update(decided=v, decisions=n)
+            return old
+        store.update(path, close)
+        _unpend(store, part, pk, v)
+        _recent(store, part, dict(at=store.now(), pc=slug_pc, key=key, program=name, version=v, n=n, counts=None, first_day=first_day,
+                                  failed=True, error=words, message=None if first_day else f"{mid}-failed", posted=None if first_day else "failed"))
+        if first_day:
+            _first_day(store, part, slug_pc, key, None)
+        events.append(dict(what="program check given up", pc=slug_pc, program=key, version=v))
+    store.events(events, part)
+    return "failed"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the sweep
+# ---------------------------------------------------------------------------------------------------------------------
+def is_ready(store, entry: dict, courier: dict) -> bool:
+    """The courier has said the folder is quiet since this program's last file, or that file came 30 seconds ago.
+    Both times are to the microsecond, so a file that arrives in the second of an earlier "quiet" does not count as covered."""
+    return (courier.get("settled_at") or "") >= entry["last_arrival"] or _age(store, entry["last_arrival"]) >= READY_AFTER_S
+
+
+def _couriers(store, part: str) -> list:
+    return [rec for path in store.b.names(f"{part}courier/") if not path.endswith(".files.json") for rec in [store.get(path)] if rec]
+
+
+def summaries(store, part: str) -> None:
+    """The first-day batch: when the courier has said it is through and none of its programs waits for a check, one
+    summary instead of a message per program."""
+    waiting = {e["pc"] for e in ((store.get(f"{part}state/pending.json") or {}).get("programs") or {}).values() if e.get("initial")}
+    for rec in _couriers(store, part):
+        if not rec.get("initial_done") or rec.get("initial_summary") or rec["slug"] in waiting:
+            continue
+        res = list((rec.get("initial_results") or {}).values())
+        if res:
+            failed = sum(1 for r in res if r.get("failed"))
+            critical = sum(1 for r in res if r.get("critical"))
+            warning = sum(1 for r in res if r.get("warning") and not r.get("critical"))
+            checked = len(res) - failed
+            queue(store, part, f"courier-{rec['slug']}-initial", "summary",
+                  f"{TITLE} · the first day on {_e(rec['pc'])}\n{checked} program{'' if checked == 1 else 's'} of the last 30 days "
+                  f"checked: {critical} with a CRITICAL, {warning} with a WARNING and no CRITICAL, {checked - critical - warning} with neither."
+                  + (f" {failed} could not be checked." if failed else "") + " None was posted one by one.")
+
+        def change(old):
+            if old is None or old.get("initial_summary"):
+                return None
+            old["initial_summary"] = store.now()
+            return old
+        store.update(courier_path(part, rec["slug"]), change)
+
+
+def watch(store) -> None:
+    """The courier watch: inside working hours, a courier not heard from today by an hour after the day began, or heard
+    today and then not for 20 minutes, gives one message, once a day at most. (Its first heartbeat after that says it is
+    back: heartbeat.)"""
+    hours = working_hours()
+    if hours["tz"] is None:
+        return
+    here = local(store, hours)
+    minute = here.hour * 60 + here.minute
+    if here.weekday() not in hours["days"] or not hours["start"] <= minute < hours["end"]:
+        return
+    today = here.date().isoformat()
+    for rec in _couriers(store, ""):
+        heard = _t(rec.get("heard"))
+        if heard is None or rec.get("retired"):
+            continue
+        heard = heard.astimezone(hours["tz"])
+        if heard.date() == here.date():
+            silent = here - heard >= timedelta(minutes=SILENT_MIN)
+        else:
+            silent = minute >= hours["start"] + MORNING_MIN
+        if not silent or (rec.get("alert") or {}).get("date") == today:
+            continue
+        queue(store, "", f"courier-{rec['slug']}-silent-{today}", "courier",
+              f"<b>The courier on {_e(rec['pc'])} has not been heard from since {heard.strftime('%a %m-%d %H:%M')}.</b> "
+              "Programs sent to the saw are not being checked.")
+
+        def change(old):
+            if old is None or (old.get("alert") or {}).get("date") == today:
+                return None
+            old["alert"] = dict(date=today, at=store.now(), since=rec.get("heard"), back=None)
+            return old
+        store.update(courier_path("", rec["slug"]), change)
+        store.events([dict(what="courier silent", pc=rec["slug"], since=rec.get("heard"))])
+
+
+def _sweep_lock(store, who: str, how: str, watching: bool = False) -> tuple:
+    """One sweep at a time for the whole store. Returns (yes, watch).
+    take: yes when this worker has it now; else the worker that has it is told to go round once more before it stops
+    (and to look for a silent courier too, when `watching`). beat: yes while it is still mine. done: let go, unless
+    another sweep was asked for meanwhile: then yes, go round again, and `watch` says whether that one wanted the watch."""
+    out = {}
+
+    def change(old):
+        out.clear()
+        rec = old or dict(schema=SCHEMA, by=None, at=None, beat=None, wanted=False, watch=False)
+        mine = rec.get("by") == who
+        out["watch"] = False
+        if how == "take":
+            if rec.get("by") and not mine and _age(store, rec.get("beat")) < CLAIM_S:
+                out["yes"] = False
+                if rec.get("wanted") and (rec.get("watch") or not watching):
+                    return None
+                rec.update(wanted=True, watch=bool(rec.get("watch")) or watching)
+                return rec
+            out["yes"] = True
+            rec.update(by=who, at=store.now(), beat=store.now(), wanted=False, watch=False)
+            return rec
+        if not mine:
+            out["yes"] = False
+            return None
+        if how == "beat":
+            out["yes"] = True
+            rec["beat"] = store.now()
+            return rec
+        out.update(yes=bool(rec.get("wanted")), watch=bool(rec.get("watch")))     # done
+        if out["yes"]:
+            rec.update(wanted=False, watch=False, beat=store.now())
+        else:
+            rec.update(by=None, beat=None)
+        return rec
+    store.update("state/sweep.json", change)
+    return out["yes"], out["watch"]
+
+
+stopping = threading.Event()     # set when the worker shuts down: the sweep stops after the run in hand
+
+
+def sweep(store, who: str | None = None, watching: bool = False) -> dict:
+    """Checks every ready version that has no result, oldest first, and sends what waits in the outbox; with `watching`
+    also looks for a silent courier. Running it twice, or in two workers at once, gives the same result as once."""
+    who = who or _who()
+    done = dict(ran=False, checked=0, failed=0, queued=0, sent=0, not_sent=0)
+    t0 = time.monotonic()
+    if not _sweep_lock(store, who, "take", watching)[0]:
+        return done
+    done["ran"] = True
+    tried = set()
+    beat = lambda: _sweep_lock(store, who, "beat")[0]        # noqa: E731
+    try:
+        while True:
+            ran = 0
+            for part in PARTS:
+                entries = (store.get(f"{part}state/pending.json") or {}).get("programs") or {}
+                couriers, ready = {}, []
+                for pk, e in entries.items():
+                    if (part, pk) in tried:
+                        continue
+                    if e["pc"] not in couriers:
+                        couriers[e["pc"]] = store.get(courier_path(part, e["pc"])) or {}
+                    if is_ready(store, e, couriers[e["pc"]]):
+                        ready.append((e.get("mtime") or e["last_arrival"], e["last_arrival"], pk))
+                for _, _, pk in sorted(ready):       # in the order the files were saved: each check knows the ones before it
+                    if stopping.is_set() or not beat():
+                        return done
+                    tried.add((part, pk))
+                    run_one(store, part, pk, who, done)
+                    ran += 1
+                    deliver(store, part, who, done, beat)
+                summaries(store, part)
+                if watching and not part:
+                    watch(store)
+                deliver(store, part, who, done, beat)
+            if stopping.is_set():
+                break
+            if not ran:
+                again, watching = _sweep_lock(store, who, "done")
+                if not again:
+                    break
+            else:
+                watching = False                         # looked once; a later round looks again only when asked to
+    finally:
+        if stopping.is_set() or sys.exc_info()[0] is not None:
+            _sweep_lock(store, who, "done")
+            _sweep_lock(store, who, "done")              # twice: once may only have taken the "once more" away
+        if done["checked"] or done["failed"] or done["sent"] or done["not_sent"]:
+            log.info("cnc sweep: %d checked, %d failed, %d message(s) queued, %d sent, %d not sent, %.1f s", done["checked"], done["failed"],
+                     done["queued"], done["sent"], done["not_sent"], time.monotonic() - t0)
+    return done
+
+
+# ---- started by a route, in this worker, without waiting for it
+_kick = threading.Lock()
+_state = dict(running=False, again=False, watching=False)
+_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cnc-sweep")
+
+
+def kick(watching: bool = False) -> None:
+    """Starts the sweep in this worker and returns at once. While one runs here, a second call makes it go round again."""
+    with _kick:
+        _state["watching"] = _state["watching"] or watching
+        if _state["running"]:
+            _state["again"] = True
+            return
+        _state["running"] = True
+    _pool.submit(_loop)
+
+
+def _loop() -> None:
+    while True:
+        with _kick:
+            watching, _state["watching"], _state["again"] = _state["watching"], False, False
+        try:
+            store = js.open_store()
+            if store is not None:
+                sweep(store, watching=watching)
+        except Exception as exc:                     # the next heartbeat starts the next sweep
+            log.warning("cnc sweep: stopped (%s)", type(exc).__name__)
+        with _kick:
+            if not _state["again"] or stopping.is_set():
+                _state["running"] = False
+                return
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# /cnc/status
+# ---------------------------------------------------------------------------------------------------------------------
+def status(store) -> dict:
+    """The courier's state, the last 20 programs with their counts by level, what is waiting for its check, and the
+    messages not delivered: for the shop, and for finding faults. The test part of the store is under "test"."""
+    url, why = notify_address()
+    hours = working_hours()
+    out = dict(settings=dict(courier_key=courier_key_problem() or "set", notify="set" if url else why, post="all" if post_all() else "problems",
+                             hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"]),
+               sweep={k: v for k, v in (store.get("state/sweep.json") or {}).items() if k in ("by", "at", "beat", "wanted")}, now=store.now())
+    for part in PARTS:
+        couriers = []
+        for rec in _couriers(store, part):
+            first = rec.get("initial_results") or {}
+            couriers.append({**{k: rec.get(k) for k in ("pc", "version", "folder", "first_heard", "heard", "files", "sent", "waiting", "last_error",
+                                                        "settled", "settled_at", "initial_done", "initial_summary", "uploads", "alert")},
+                             "missing": (rec.get("listing") or {}).get("missing", 0), "first_day_programs": len(first)})
+        pend = (store.get(f"{part}state/pending.json") or {}).get("programs") or {}
+        waiting = [dict(program=pk, last_arrival=e.get("last_arrival"), first_day=bool(e.get("initial"))) for pk, e in sorted(pend.items())]
+        outbox = []
+        for mid in (store.get(f"{part}state/outbox.json") or {}).get("waiting") or []:
+            msg = store.get(f"{part}outbox/{mid}.json")
+            if msg is not None and not msg.get("delivered"):
+                outbox.append({k: msg.get(k) for k in ("id", "kind", "created", "tries", "last_try", "last_error", "gave_up")})
+        block = dict(couriers=couriers, programs=((store.get(f"{part}state/recent.json") or {}).get("programs") or [])[:20],
+                     waiting=waiting, outbox=outbox)
+        if part:
+            out["test"] = block
+        else:
+            out.update(block)
+    return out

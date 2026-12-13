@@ -76,6 +76,18 @@ class FakeBlob:
                 raise azure.ResourceModifiedError("changed")
             self.c.blobs[self.name] = (bytes(data), f'"{len(self.c.blobs)}-{self.c.calls}"')
 
+    def exists(self):
+        with self.c.lock:
+            self.c.calls += 1
+            return self.name in self.c.blobs
+
+    def delete_blob(self):
+        with self.c.lock:
+            self.c.calls += 1
+            if self.name not in self.c.blobs:
+                raise azure.ResourceNotFoundError("not there")
+            del self.c.blobs[self.name]
+
     def create_append_blob(self, match_condition=None):
         with self.c.lock:
             if self.name in self.c.blobs and match_condition is MatchConditions.IfMissing:
@@ -117,6 +129,39 @@ BY = "template-check " + tc.VERSION
 # ---------------------------------------------------------------------------------------------------------------------
 # the store itself
 # ---------------------------------------------------------------------------------------------------------------------
+def test_files_in_a_part_of_the_store_and_wiping_the_test_part(store):
+    sha, new = store.put_file(b"a program", "test/")
+    assert new and store.put_file(b"a program", "test/") == (sha, False)       # the same bytes twice: one file
+    assert store.file(sha, "test/") == b"a program" and store.file(sha) is None  # the test part is apart from the real one
+    real, _ = store.put_file(b"a real file")
+    many = [store.put_file(b"file %d" % k, "test/")[0] for k in range(25)]
+    assert store.have([sha, real, "0" * 64, "not a hash"], "test/") == {sha}     # a few: asked one by one
+    assert store.have(many + [real, "f" * 64], "test/") == set(many)             # many: one listing
+    assert store.put_new("test/outbox/m-1.json", dict(id="m-1")) and not store.put_new("test/outbox/m-1.json", dict(id="other"))
+    assert store.get("test/outbox/m-1.json") == dict(id="m-1")
+    store.events([dict(what="made up")], "test/")
+    assert store.b.read("test/events/2026-01-05.jsonl") is not None and store.b.read("events/2026-01-05.jsonl") is None
+    with pytest.raises(js.StoreError):
+        store.wipe("")                                                           # only ever the test part
+    with pytest.raises(js.StoreError):
+        store.wipe("files/")
+    assert store.wipe("test/") == 28 and store.b.names("test/") == [] and store.wipe("test/") == 0
+    assert store.file(real) == b"a real file"
+    assert store.utc() == datetime(2026, 1, 5, 14, 0, 0, tzinfo=timezone.utc)
+
+
+def test_an_email_first_known_by_its_subject_is_one_email(store, tmp_path):
+    d = drawing(tmp_path / "d")
+    sha = __import__("hashlib").sha256(d[1]).hexdigest()
+    store.store_templates([item(d)], dict(subject="Demo vanity"), BY, route="tool")           # stored from a PC: no ids
+    store.store_templates([item(d)], MAIL, BY, route="check-json")                            # then through the service
+    rec = store.get(f"templates/{sha}.json")
+    assert rec["emails"] == [dict(subject="Demo vanity", thread_id="t-1", message_id="m-1", received_at="2026-01-04T14:30:00Z")]
+    assert rec["received"] == "2026-01-04T14:30:00Z" and rec["received_from"] == "email"
+    store.store_templates([item(d)], dict(MAIL, thread_id="t-2", message_id="m-2"), BY)       # sent again in another email
+    assert [e["message_id"] for e in store.get(f"templates/{sha}.json")["emails"]] == ["m-1", "m-2"]
+
+
 def test_a_template_is_stored_with_its_record_its_facts_and_its_index_lines(store, tmp_path):
     name, data, res = drawing(tmp_path / "d")
     out = store.store_templates([item((name, data, res))], MAIL, BY, route="check-json")
@@ -295,6 +340,9 @@ def test_the_link_opens_only_the_templates_that_can_fit(store, tmp_path):
     named = store.templates_for(shapes, "Jane Roe master and Demo slab")
     assert sorted(t["facts"]["job"]["name"] for t in named) == ["demo - kitchen", "jane roe - master"]
     assert store.templates_for([(10.0, 5.0, 2.0, False)], "Demo slab") == []
+    # ... and with them, how many templates the index holds in all: the CNC report says that number
+    few, total = store.candidates([list(s) for s in shapes], "Demo slab")    # the shapes as JSON gives them back
+    assert [t["source"] for t in few] == [t["source"] for t in picked] and total == 3
 
 
 # ---------------------------------------------------------------------------------------------------------------------

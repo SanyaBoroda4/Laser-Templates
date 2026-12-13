@@ -264,21 +264,182 @@ The template check and the CNC check do not send each other messages. Each write
 |---|---|
 | `files/<sha256>` | the bytes of every DXF received |
 | `templates/<sha256>.json` | one per DXF: `sha256`, `size`, `names` (every name it arrived under), `job` (customer, area, type), `emails` (subject, thread, message, date of each email it came in), `received` and `received_from` (the email's date, or the time of the first storing), `stored`, `by` and `checked` (which checker made the reading, and when), `counts`, `findings` (the CRITICAL, WARNING and CHECK ones), and `facts` (see [The facts of a template](#the-facts-of-a-template)) |
-| `areas/<customer>/<area>.json` | the templates of that area, newest first, each with `current`: the newest is the current one. An older one is kept. The checklist of pieces and programs comes here with the CNC side |
+| `areas/<customer>/<area>.json` | the templates of that area, newest first, each with `current`: the newest is the current one. An older one is kept. The CNC inbox adds `programs` (what each program holds of these templates) and `stand` (the checklist as of the last program checked) |
 | `index/pieces.json` | one line per template piece and black outline: its template, its customer, its area in square inches (`sq_in`), its `size`. The link reads it first and opens only the templates that can fit. It can be made again from the records at any time |
 | `events/<date>.jsonl` | the event log |
 
-`programs/`, `courier/` and `outbox/` are kept free for the CNC side.
+`programs/`, `results/`, `courier/`, `outbox/`, `state/` and `test/` belong to the CNC inbox: see [The CNC inbox](#the-cnc-inbox).
 
 **When the template check writes.** On every `/check` and `/check-json`, after the answer is built: each DXF, its record and its facts, from the checker run that has already happened (the DXF is not read a second time). A test email is stored too: its templates are real. A DXF the checker could not read is kept as a file, with no record.
 
 **It never hurts a check.** The writing gets at most 5 seconds. Any problem is caught, counted in the log, and said in the answer's `store` field; the request never fails because of the store, and the rest of the answer is what it is without it.
 
-**The link through the store.** For a layout, `Store.templates_for()` asks the index with each outline's area and size and opens only the templates that could fit (a plain strip opens none by itself, as in the link). On the ten sample programs it opens one or two of 38 templates.
+**The link through the store.** For a layout, `Store.candidates()` asks the index with each outline's area and size and opens only the templates that could fit (a plain strip opens none by itself, as in the link), and says how many templates are stored in all, so the report can count the whole store. On the ten sample programs it opens none, one or two of 38 templates.
 
 **Logs:** counts, sizes and timings. Never a file name, a customer name or file contents. The storage client's own request log is turned down for the same reason.
 
 **Packages:** `azure-storage-blob` and `azure-identity`, pinned to exact versions together with every package they pull in.
+
+## The CNC inbox
+
+Since 2026-12-13 the CNC check runs by itself when the CNC programmer saves a program. A courier on the saw's PC uploads each new file; the service stores it, checks the program when it is complete, and the shop gets a chat message when there is a mistake or a warning. All of it is `service/inbox.py`. Everything it knows is in the job record, so nothing depends on one worker staying alive. The target: the message is in the chat about 30 seconds after the save.
+
+```
+courier (the saw's PC) ──POST /cnc/files──▶ job record: the file, its arrival in the program's record
+        │                                          │
+        └──POST /cnc/heartbeat ("the folder is quiet")──▶ the sweep: every ready program ─▶ CNC checker (own process)
+                                                         │                                   │ result, picture, report
+ automation, every 30 min ──POST /cnc/watch──────────────┘                                   ▼
+                                                              outbox ──▶ automation webhook ──▶ the shop's chat
+```
+
+### The keys
+
+| Key | Header | Opens |
+|---|---|---|
+| `COURIER_KEY` | `X-Courier-Key` | `POST /cnc/files` and `POST /cnc/heartbeat`, and nothing else. It can hand in a file and say what the courier sees. It cannot read anything |
+| `CHECKER_API_KEY` | `X-Api-Key` | `POST /cnc/watch` and `GET /cnc/status`, as it opens the check routes |
+
+Each key works on its own routes only, and keys are compared in constant time. `COURIER_KEY` not set, shorter than 32 characters, or the same as the checker key: the courier routes answer 503. Helper processes get neither key.
+
+### `POST /cnc/files` (courier key)
+
+One file per request, the raw bytes as the body.
+
+| Header | What it is |
+|---|---|
+| `X-Courier-PC` | the PC's name (a computer name: letters, digits, `.`, `_`, `-`) |
+| `X-File-Name` | the file's name as it is in the folder, UTF-8, percent-encoded |
+| `X-File-Sha256` | its SHA-256 as the courier worked it out |
+| `X-File-Mtime` | its change time (ISO 8601, or seconds since 1970); optional |
+| `X-File-Initial: 1` | a file that was already in the folder on install day |
+| `X-Courier-Test: 1` | a test upload (below) |
+
+It takes `.mpf`, `.dxf` and `.asd`, up to 20 MB. The service works out the SHA-256 itself: if it differs from the courier's, the file was damaged on the way, nothing is stored, and the answer is 422. Otherwise the file is stored (the same bytes twice are one file) and its arrival is noted in the program's record (the same bytes twice in a row are one arrival). The answer comes within 5 seconds: `{"ok": true, "sha256": ..., "new": <whether the store did not hold these bytes yet>, "test": false}`.
+
+| Answer | When |
+|---|---|
+| 400 | a name or a type it does not take, a header missing or unreadable, an empty body |
+| 401 | no courier key, or a wrong one |
+| 413 | over 20 MB |
+| 422 | the bytes are not the ones the SHA-256 was made from |
+| 429 | more than 3,000 uploads from this PC today (the shop gets one message) |
+| 503 | no usable courier key, no job record, or the job record could not be reached within 5 seconds |
+
+The courier sends again on 422, 429 and 5xx. Sending a file again never does harm.
+
+**Names.** A name is cut to its file name (`..\..\job.mpf` and `C:\x\job.mpf` are `job.mpf`); spaces, commas, apostrophes and letters of any language stay, and are escaped in the message. The name never becomes a path of the store: a program's record lies under a slug of its name plus a hash, the same for `Job A` and `JOB A`.
+
+### `POST /cnc/heartbeat` (courier key)
+
+About once a minute, and right after every batch of uploads. JSON:
+
+```
+{"pc": "...", "version": "1.0", "folder": "...", "waiting": 0, "last_error": null, "settled": true, "initial_done": true,
+ "files": [{"name": "...", "size": 123, "mtime": "...", "sha256": "...", "sent": true}]}
+```
+
+- `files`: what the courier sees in its folder; `sent` marks the ones its ledger says it has uploaded. Up to 20,000 files, 8 MB.
+- `settled`: the folder is quiet and everything is sent. `initial_done`: the first-day batch is through.
+- The service stores it as the courier's state and starts the sweep. It answers within 5 seconds and does not wait for the sweep: `{"ok": true, "resend": [names], "test": false}`.
+- `resend`: the names (as the courier sent them) of files it lists as sent that the store does not hold. The courier sends those again, so the two sides cannot drift apart silently. A file found once is asked of the store again once a day, not on every heartbeat.
+- The first heartbeat ever from a PC puts "Courier online on …: watching …, N files" in the outbox.
+
+### `POST /cnc/watch` and `GET /cnc/status` (checker key)
+
+- **`/cnc/watch`** is called by the automation on a schedule. It starts the sweep and the courier watch (below) and answers at once: `{"ok": true, "started": true}`.
+- **`/cnc/status`**, for the shop and for finding faults: `settings` (whether the courier key and the notify address are usable, the posting mode, the hours), `sweep` (which worker is sweeping), `couriers` (each one's state), `programs` (the last 20 checked, with their counts by level, their times and the message they got), `waiting` (programs with a version that has no result yet), `outbox` (messages not delivered: tries, last error, whether it was given up); and the same four for the test uploads under `test`.
+
+### Test uploads
+
+A request with `X-Courier-Test: 1` goes into its own part of the job record (`test/…`), is checked the same way, and its messages start with `[TEST]`. It reads the real templates and changes no real record: no real program, no checklist, no courier state. `Store.wipe("test/")` clears it (and can clear nothing else).
+
+### When a program is ready
+
+- **A program is the `.mpf` with a given name from a given PC.** Each different pair of `.mpf` and `.dxf` contents is a version of it. The `.asd` is kept with it for the record.
+- **Ready** when its `.mpf` is stored and either the courier has said the folder is quiet (`settled`) since its last file arrived, or 30 seconds have passed since then. The `.dxf` with the same name is used when it is there. (The two times are kept to the microsecond: a file that arrives in the same second as an earlier "quiet" is not covered by it.)
+- A `.dxf` that arrives after its version was checked makes a new version, which is checked again. A `.dxf` or `.asd` with no `.mpf` is stored and not checked.
+
+### The run
+
+For a ready version that has no result yet:
+
+1. **Claim it** in the program's record (a conditional write), so two workers never check the same version. A claim older than 5 minutes can be taken over.
+2. **The CNC checker, in its own process, with a time limit.** First `--shapes` (30 s): the sizes of the layout's outlines. With those the job record's index picks the few templates that can fit (`Store.candidates`), and the records of the areas they belong to give what the other programs cut. Then the check itself with `--templates`, `--stored` and `--so-far`, and its picture (120 s). The two files are untrusted and are never read in the service's own process.
+3. **The result goes into the program's record:** the version (both SHA-256, the arrival time, the send time from the program's header), the counts, the CRITICAL, WARNING and CHECK findings, the links to template pieces, the checker's whole answer (`results/…`), the report and the picture (as files).
+4. **The linked pieces are ticked off in each area's record** (`areas/<customer>/<area>.json`): `programs` gets what this program holds of the area's templates, `stand` the checklist as the check wrote it (done, not programmed yet, cut twice). The next check reads "what has been cut so far" from there.
+5. **What to post is decided** (below), put in the outbox and sent.
+6. **The events go to the log.**
+
+A failure in steps 2 to 5 is kept on the version and tried again by the next sweep, three times at most; then the shop gets one message, "The check of this program failed". A worker that dies in the middle of a run loses nothing: its claim goes stale and the next sweep takes the run over (that counts as one of the three tries). Bytes that were checked before (a program saved back to an earlier state) are not checked again: only what to post is decided again.
+
+On the ten sample programs a check takes 1.5 to 3 seconds on a desktop PC, and through the inbox each gives, word for word, the report the command gives when it is handed every template.
+
+### The sweep
+
+Runs on every heartbeat and on every `/cnc/watch`, in the worker that got the request, right after the answer. It checks every ready version that has no result, in the order the files were saved, then sends every message of the outbox that is not delivered. One sweep at a time for the whole store (a lock record with a heartbeat of its own; a sweep asked for while one runs makes the running one go round once more). It gives the same result however often it runs.
+
+### What the shop gets
+
+- **A program with at least one CRITICAL or WARNING:** one message. Its CHECK lines ride along (three at most). A program with only CHECK, NOTE and INFO findings posts nothing.
+- **Saved again:** a message only if its CRITICAL and WARNING findings differ from the last message about this program. It says what is fixed, what is still there and what is new (a finding is "still there" when the same sentence is there, or one of the same rule on the same piece). When a program that had a message becomes clean: one line, "… is clean now".
+- **The files of the first day** (`initial`): checked, never posted one by one. When the batch is through, one summary: how many programs were checked, how many with a CRITICAL, with a WARNING, with neither, and how many could not be checked.
+- **`CNC_POST=all`** posts a line for clean programs too. The default is `problems`.
+- Nothing goes to the CNC programmer, the operator or the templater: only to the shop's chat.
+
+The message is Telegram HTML (`<b>` and `<i>` only, everything else escaped), 3,500 characters at most, cut to whole lines:
+
+```
+CNC check (beta) · <the program's name>
+Sent 12-10 10:39 · 1 piece, 1 cut-out · 25 steps · 1 1/4"
+✗ Slab edge · Step 1: the blade runs along the right edge of the slab for 43". Piece A is 5/64" from the slab's edge there; … Limit 1/4".
+! Sink · Cut-out A1 (28 7/8" × 15 3/4") is 5 3/8" from the back wall: under 5 1/2" (kitchen).
+<customer> - kitchen: this program cuts 1 of the 4 tops. 3 are not programmed yet.
+Beta: measured by code, no AI. Only this chat gets it.
+```
+
+One line per CRITICAL (✗), then per WARNING (!), eight at most, then the CHECK lines (?), then one line per linked area. Each finding line is the topic and the report's own sentence, which names the step and the piece letter as they are on the picture, the measured value and the limit. With the message go the picture of the program and the full report, as files.
+
+### How it reaches the chat
+
+The automation (n8n) posts, and holds the bot's token, as for the templates.
+
+- **`CNC_NOTIFY_URL`** is the address of a webhook of the automation. The service posts each message there as JSON: `{"id", "kind", "test", "text", "pictures": [{"name", "caption", "content_base64"}], "report": {"name", "caption", "content_base64"}}`, with the header `X-Api-Key` and the checker key, which the automation already holds: no new secret.
+- The service sends only to an `https` address, with no user name and no port, whose host ends in `.n8n.cloud` (`CNC_NOTIFY_HOSTS` adds hosts). A typing mistake cannot send the key somewhere else. A redirect is never followed.
+- **Delivered** means the webhook answered 200 after its last node. Not delivered: the message stays in the outbox and is tried again by later sweeps, five times at most, 1, 5, 30 and 120 minutes apart; after that it is given up and `/cnc/status` shows it. `CNC_NOTIFY_URL` not set or refused: the messages wait, no try is used up, and `/cnc/status` says why.
+- A message is claimed before it is sent, and every message has an id that is the same when its run is repeated, so a message is put in the outbox once and sent once. The one exception: a worker that dies between the webhook's 200 and the note of it sends that message a second time.
+
+### The courier watch
+
+- **Online:** the first heartbeat ever from a PC.
+- **Silent:** inside working hours (`CNC_HOURS`, default `Mon-Fri 08:00-17:00`; `CNC_TZ`, default `America/New_York`), when the courier has not been heard today by an hour after the day began, or was heard today and then not for 20 minutes: "The courier on … has not been heard from since …. Programs sent to the saw are not being checked." Once a day at most. It is looked for on `/cnc/watch` only: a silent courier sends no heartbeat that could start a sweep.
+- **Back:** the first heartbeat after such a message.
+- A day the shop is closed gives one such message.
+
+### What is stored
+
+| Path | What it is |
+|---|---|
+| `files/<sha256>` | every file received, and every picture and report made |
+| `programs/<pc>/<program>.json` | the arrivals of each file type, the versions with their results, `decided` (the version the last decision was made for), `posted` (the findings of the last message), the claim of a run in hand |
+| `results/<pc>/<program>/<version>.json` | the checker's whole answer for one version |
+| `areas/<customer>/<area>.json` | the template check's record, plus `programs` and `stand` |
+| `courier/<pc>.json`, `courier/<pc>.files.json` | the courier's state; the folder as it last listed it |
+| `outbox/<id>.json`, `state/outbox.json` | every message, for ever; the ones not delivered yet |
+| `state/pending.json`, `state/recent.json`, `state/sweep.json` | programs with a version that has no result; the last 50 checked; which worker is sweeping |
+| `test/…` | all of the above for test uploads |
+
+### Settings
+
+| Setting | What it does |
+|---|---|
+| `COURIER_KEY` | the courier's key, 32 characters or more. Not set: the courier routes answer 503 |
+| `CNC_NOTIFY_URL`, `CNC_NOTIFY_HOSTS` | where messages are posted; more allowed hosts, separated by commas |
+| `CNC_POST` | `problems` (default) or `all` |
+| `CNC_HOURS`, `CNC_TZ` | the working hours and the time zone of the courier watch |
+| `CNC_PROGRAMMER_NAME`, `TEMPLATER_NAME` | how reports and messages name the two people |
+
+**Logs:** counts, sizes and timings (`cnc/files: .mpf, 12 kB, new, 0.31 s`; `cnc check: 5.2 s, 1 template(s) given, 2 CRITICAL …`). Never a file name, a customer's name or file contents.
 
 ## Failure handling
 
@@ -286,6 +447,7 @@ The template check and the CNC check do not send each other messages. Each write
 - If Claude's part does not come back, the plain findings are posted with one line saying why. Parts of its answer that fail the code check are dropped and listed in the full report.
 - Nothing fails silently.
 - The job record never fails a check: a store that is slow, down or set wrongly costs at most 5 seconds and shows in the answer's `store` field, in the log and on `/health`.
+- A CNC check that fails is tried three times and then said in one message; a message that cannot be delivered stays in the outbox and shows on `/cnc/status`; a courier that stops is said once a day. A crash is never silent.
 
 ## Security
 
@@ -294,11 +456,13 @@ The template check and the CNC check do not send each other messages. Each write
 - Email text is data for Claude, not instructions, and cannot close the tag it is put in.
 - Keys and tokens live in the deployment settings, never in a repository. Helper processes get neither key.
 - The job record has no key at all: the web app signs in to the storage with its own identity, which has one role on one storage account.
+- The courier's key opens two routes that only take in: a file and a heartbeat. It reads nothing, and the checker key does not open them. Programs and layouts are untrusted input: stored as bytes, and read only by the CNC checker in its own process with a time limit. A file's name never becomes a path.
+- Messages, and the checker key with them, go only to an `https` address on an allowed host.
 - The prompt, the note and the photos are never logged: only counts, timings and token use.
 
 ## The CNC check
 
-A second check beside the template check: the files the CNC programmer sends to the saw, checked before anything is cut. Step 1 (2026-12-13) was the checker itself; step 2 (version 0.2, the same day) links each piece to the templater's drawing by its shape and adds the checks that need that drawing. Code and tests only: no service route yet. The rules are in [CNC-RULEBOOK.md](CNC-RULEBOOK.md).
+A second check beside the template check: the files the CNC programmer sends to the saw, checked before anything is cut. Step 1 (2026-12-13) was the checker itself; step 2 (version 0.2, the same day) links each piece to the templater's drawing by its shape and adds the checks that need that drawing. The service runs it on every program that arrives: see [The CNC inbox](#the-cnc-inbox). The rules are in [CNC-RULEBOOK.md](CNC-RULEBOOK.md).
 
 **No AI.** Every finding is a measurement made by code, and the same input always gives the same report, byte for byte.
 
@@ -306,13 +470,15 @@ A second check beside the template check: the files the CNC programmer sends to 
 
 ```
 python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
-                        [--templates <facts.json or folder> ...] [--so-far <json>]
+                        [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>]
+python cnc/cnc_check.py <program.mpf> [<layout.dxf>] --shapes
 python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--templates ...] [--so-far <json>]
 ```
 
 - One program: the text report, or with `--json` the same as data; `--picture` also draws its sheet.
 - A folder: every program in it, each with the layout of the same file name; layouts with no program are listed and not checked. With `--templates` the programs are checked in the order they were sent, each knowing what the ones before it cut.
 - `--templates`: the stored templates, each as JSON: the facts the template checker writes (below), or its whole `--json` output, or a record `{"facts": ..., "received": "<when it came in>", "source": ...}`. Without it the report says that no templates were given, and A1 and A9 do not run.
+- `--shapes`: no check. Prints `{"program", "sent", "shapes": [[square inches, long side, short side, a plain strip?], ...]}`: what a store of many templates is asked with, to find the few worth giving to `--templates`. `--stored <n>`: how many templates that store holds in all, so the report counts the whole store and reads the same as when every template is given.
 - `--so-far`: what has been cut so far: a JSON list of the `record` blocks of the programs checked before. In Python: `cnc_check.check(program, layout, templates=[...], so_far=[...])`.
 - It runs in its own process, as the template checker does (`python -I`). Both files are untrusted input and are only ever read as text. The CAM's own drawing is never read.
 - `CNC_VERSION` sits at the top of `cnc/cnc_check.py`; the report's first line shows it.
@@ -366,7 +532,7 @@ Lengths are in inches: under 1" to the nearest 1/64", from 1" to the nearest 1/1
 | `pieces` | per piece: `label`, `width`, `height`, `area`, `bounds`, `at`, `outline` (points), `edges` (its lines and arcs as drawn, with layer and colour), `part`, `cutouts`, `steps`, `freed_at`, `left`; `template` (the template piece it is: `template`, `customer`, `area`, `type`, `received`, `piece`, `piece_id`, `kind`, `black`, `strip`, `turn`, `flipped`, `fit`, `ways`, `settled`, `also`, `extra`; `null`: none fits); `tall` (how a tall splash is known: label or black outline) |
 | `cutouts` | the same without `template`, with `piece` |
 | `others` | shapes in the layout this program does not cut: `kind` (no cuts, layout only), outline and size, `template`, `tall` |
-| `templates` | `stored` (how many were given) and `not_read`; `null` when none were given to the check |
+| `templates` | `stored` (how many templates the store holds), `given` (how many were given to this check) and `not_read`; `null` when none were given to the check |
 | `areas` | per template this program holds a piece of: `template`, `line` (where the area stands, in one sentence), `rows` (`piece`, `black`, `status`), `cut_here`, `pieces`, `not_programmed` |
 | `record` | what this program holds, for the checks of later programs: `program`, `sent`, `layout` (a signature of where its pieces lie), and per linked outline `template`, `key` (the piece by kind and shape), `piece`, `black`, `cut`, `label`, `at`, `turn`, `flipped` |
 | `steps` | per step: `n`, `kind`, `line`, `start`, `end`, `length`, `path`, `on`, `frees`; a blade cut also `where`, `depth`, `feed`, `angle`, `half_slot`, `reach_top`, `reach_through`; a run `starts_in`, `pierce`, `comp` |

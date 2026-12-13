@@ -87,7 +87,7 @@ def text(res) -> str:
         else:
             tops = pieces + st.no_cuts + st.layout_only
             n = sum(1 for r in tops if r.match)
-            out.append(f"TEMPLATES ({plural(len(store), 'template')} stored; "
+            out.append(f"TEMPLATES ({plural(store.stored, 'template')} stored; "
                        + (f"{n} of the {plural(len(tops), 'outline')} of this layout found in them)" if n else "no outline of this layout found in them)"))
             out += [_link_line(r) for r in tops]
             if res["job"].areas:
@@ -248,7 +248,7 @@ def to_dict(res) -> dict:
     others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
                    **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
     job = res["job"]
-    templates = None if job.store is None else dict(stored=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])
+    templates = None if job.store is None else dict(stored=job.store.stored, given=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])
     steps = []
     for s in st.steps:
         d = dict(n=s.n, kind=s.kind, line=s.op.line, start=_pt(s.start), end=_pt(s.end), length=round(s.length, 4), on=s.labels,

@@ -7,6 +7,13 @@
                        (both: header X-Api-Key must equal the CHECKER_API_KEY setting; same answer)
     POST /cnc/templates  the same body as /check-json, the same key: stores the drawings in the job record and does
                        nothing else (no AI review, no pictures, no email, no chat text)
+    POST /cnc/files      one file from the courier on the saw's PC: the raw bytes, what it is in the headers
+    POST /cnc/heartbeat  what the courier sees in its folder; starts the sweep that checks every complete program
+                       (both: header X-Courier-Key must equal the COURIER_KEY setting, which opens nothing else)
+    POST /cnc/watch      called on a schedule: starts the sweep and looks for a silent courier (the checker key)
+    GET  /cnc/status     the courier, the last programs checked, what waits, what was not delivered (the checker key)
+
+The four /cnc routes below /cnc/templates are the CNC inbox: service/inbox.py.
 
 With the setting JOB_STORE, every drawing checked is also written into the job record (service/store.py): the file, its
 record and the facts of the template, for the CNC check to read. That never fails or changes a check: it gets 5 seconds,
@@ -26,6 +33,8 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
+import hashlib
 import hmac
 import html
 import io
@@ -41,6 +50,7 @@ import threading
 import time
 from pathlib import Path
 from typing import BinaryIO
+from urllib.parse import unquote
 
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as StoreTimeout
@@ -52,6 +62,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from service import email_note
+from service import inbox
 from service import review as ai
 from service import store as job_store
 
@@ -81,6 +92,7 @@ TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id", "received_at"
 STORE_BUDGET_S = 5.0              # what writing to the job record may add to a check, at most
 STORE_ONLY_BUDGET_S = 60.0        # ... and what it may take on /cnc/templates, which does nothing else
 STORE_ASK_S = 60.0                # /health asks the store how it is at most this often
+INBOX_BUDGET_S = 5.0              # an upload or a heartbeat is answered within this, or the courier is told to send it again
 
 log = logging.getLogger("uvicorn.error")
 
@@ -111,9 +123,29 @@ def _cnc_version() -> str:
 VERSION = _checker_version()
 CNC_VERSION = _cnc_version()
 COMMIT = _build_commit()
-app = FastAPI(title="Template checker", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+_store_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="store")
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app):
+    """At the start the job record is opened once in the background, so the first request does not pay for the sign-in.
+    At the end a sweep in hand is told to stop after the run it is on, and lets go of its lock."""
+    inbox.stopping.clear()
+    if os.environ.get("JOB_STORE", "").strip():
+        _store_pool.submit(_warm_store)
+    yield
+    inbox.stopping.set()
+
+
+def _warm_store() -> None:
+    try:
+        job_store.open_store().ping()
+    except Exception:                                # /health says how the store is
+        pass
+
+
+app = FastAPI(title="Template checker", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 _slots = threading.BoundedSemaphore(PARALLEL_CHECKS)
-_store_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="store")
 _store_failed = 0                 # since the process started: counted in the log
 _store_seen = dict(at=None, spec=None, state="off")
 
@@ -823,3 +855,145 @@ async def cnc_templates(request: Request):
         log.info("cnc/templates: %d file(s), %d DXF, %d ignored, %.1f s", len(items), len(body["files"]), len(body["ignored"]),
                  time.monotonic() - t0)
     return body
+
+
+# ----------------------------------------------------------------------------
+# the CNC inbox (service/inbox.py): two routes for the courier, two for the automation and the shop
+# ----------------------------------------------------------------------------
+def _no_store() -> JSONResponse | None:
+    if not os.environ.get("JOB_STORE", "").strip():
+        return _error(503, "the job record is not configured on the server (no JOB_STORE setting)")
+    return None
+
+
+def _courier_gate(request: Request) -> JSONResponse | None:
+    """The courier key, before any of the body is read. It opens the two courier routes and nothing else, and the
+    checker key does not open them."""
+    problem = inbox.courier_key_problem()
+    if problem:
+        return _error(503, problem + ", so the courier is refused")
+    given = request.headers.get("x-courier-key", "")
+    if not hmac.compare_digest(given.encode("utf-8"), os.environ.get("COURIER_KEY", "").encode("utf-8")):
+        return _error(401, "missing or wrong X-Courier-Key")
+    return _no_store()
+
+
+def _part(request: Request) -> str:
+    """A test upload (X-Courier-Test: 1) goes into its own part of the job record."""
+    return "test/" if request.headers.get("x-courier-test", "").strip() == "1" else ""
+
+
+def _inbox(work):
+    """Runs one piece of inbox work on the job record, with 5 seconds at most. Returns its result, or the error to answer
+    with: the courier sends again on 429 and 503, and the work gives the same result when it runs twice."""
+    try:
+        return _store_pool.submit(lambda: work(job_store.open_store())).result(timeout=INBOX_BUDGET_S)
+    except StoreTimeout:
+        return _error(503, f"the job record took more than {INBOX_BUDGET_S:g} s: send it again")
+    except inbox.Refused as exc:
+        return _error(exc.status, str(exc))
+    except job_store.StoreError as exc:
+        return _error(503, "the job record could not be reached: " + str(exc))
+
+
+@app.post("/cnc/files")
+async def cnc_files(request: Request):
+    """One file from the courier: the raw bytes as the body. Headers: X-Courier-Key; X-Courier-PC (the PC's name);
+    X-File-Name (the name as it is in the folder, UTF-8, percent-encoded); X-File-Sha256 (as the courier worked it out);
+    X-File-Mtime (the file's change time); X-File-Initial: 1 for a file that was in the folder on install day;
+    X-Courier-Test: 1 for a test upload. Takes .mpf, .dxf and .asd up to 20 MB. Answers with a receipt:
+    {"ok": true, "sha256": ..., "new": whether the store did not hold these bytes yet}.
+    400 a name or a header it does not take, 401 no key, 413 too big, 422 the bytes are not the ones the SHA-256 was
+    made from (nothing is stored), 429 too many uploads from this PC today, 503 no courier key, no job record, or the
+    job record cannot be reached."""
+    err = _courier_gate(request)
+    if err:
+        return err
+    t0 = time.monotonic()
+    h = request.headers
+    try:
+        pc = inbox.pc_name(h.get("x-courier-pc"))
+        name = inbox.file_name(unquote(h.get("x-file-name", ""), errors="strict"))
+    except inbox.Refused as exc:
+        return _error(exc.status, str(exc))
+    except UnicodeDecodeError:
+        return _error(400, "X-File-Name is not UTF-8, percent-encoded")
+    if name is None or _ext(name) not in inbox.EXTS:
+        return _error(400, "the file's name is missing, or it is not a .mpf, .dxf or .asd")
+    claimed = h.get("x-file-sha256", "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", claimed):
+        return _error(400, "X-File-Sha256 is missing or not a SHA-256")
+    mtime = None
+    if h.get("x-file-mtime", "").strip():
+        mtime = job_store.when(h["x-file-mtime"])
+        if mtime is None:
+            return _error(400, "X-File-Mtime is not a time")
+    length = h.get("content-length", "")
+    if length.isdigit() and int(length) > inbox.MAX_FILE_BYTES:
+        return _error(413, f"the file is over {inbox.MAX_FILE_BYTES // MB} MB")
+    try:
+        data = b"".join([chunk async for chunk in _limited(request, inbox.MAX_FILE_BYTES)])
+    except _TooBig:
+        return _error(413, f"the file is over {inbox.MAX_FILE_BYTES // MB} MB")
+    if not data:
+        return _error(400, "the file is empty")
+    if hashlib.sha256(data).hexdigest() != claimed:
+        return _error(422, "the bytes are not the ones the SHA-256 was made from: damaged on the way, send it again")
+    initial, part = h.get("x-file-initial", "").strip() == "1", _part(request)
+    got = await run_in_threadpool(_inbox, lambda store: inbox.take_file(store, part, pc, name, data, mtime, initial))
+    if isinstance(got, JSONResponse):
+        return got
+    log.info("cnc/files: %s, %d kB, %s%s, %.2f s", got["ext"], len(data) // 1024, "new" if got["new"] else "held already",
+             ", test" if part else "", time.monotonic() - t0)
+    return {"ok": True, "sha256": got["sha256"], "new": got["new"], "test": bool(part)}
+
+
+@app.post("/cnc/heartbeat")
+async def cnc_heartbeat(request: Request):
+    """What the courier sees, about once a minute and right after every batch of uploads. JSON: {"pc", "version",
+    "folder", "files": [{"name", "size", "mtime", "sha256", "sent"}], "waiting", "last_error", "settled",
+    "initial_done"}. Answers at once with {"ok": true, "resend": [names]}: the files it lists as sent that the job
+    record does not hold. The sweep starts right after the answer, in this worker."""
+    err = _courier_gate(request)
+    if err:
+        return err
+    t0 = time.monotonic()
+    try:
+        raw = b"".join([chunk async for chunk in _limited(request, inbox.MAX_BEAT_BYTES)])
+    except _TooBig:
+        return _error(413, f"the heartbeat is over {inbox.MAX_BEAT_BYTES // MB} MB")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return _error(400, "the body is not valid JSON")
+    part = _part(request)
+    got = await run_in_threadpool(_inbox, lambda store: inbox.heartbeat(store, part, body))
+    if isinstance(got, JSONResponse):
+        return got
+    inbox.kick()
+    log.info("cnc/heartbeat: %d file(s) listed, %d to send again, %s%s, %.2f s", got["files"], len(got["resend"]),
+             "settled" if got["settled"] else "not settled", ", test" if part else "", time.monotonic() - t0)
+    return {"ok": True, "resend": got["resend"], "test": bool(part)}
+
+
+@app.post("/cnc/watch")
+async def cnc_watch(request: Request):
+    """Called by the automation on a schedule: starts the sweep and the courier watch, and answers at once."""
+    err = _auth_error(request) or _no_store()
+    if err:
+        return err
+    inbox.kick(watching=True)
+    return {"ok": True, "started": True}
+
+
+@app.get("/cnc/status")
+async def cnc_status(request: Request):
+    """The courier's state, the last 20 programs with their counts by level, what is waiting, and the messages that
+    could not be delivered; the same for the test uploads under "test"."""
+    err = _auth_error(request) or _no_store()
+    if err:
+        return err
+    try:
+        return await run_in_threadpool(lambda: inbox.status(job_store.open_store()))
+    except job_store.StoreError as exc:
+        return _error(503, "the job record could not be reached: " + str(exc))

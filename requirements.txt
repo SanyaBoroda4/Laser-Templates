@@ -31,3 +31,5 @@ charset-normalizer==3.5.3
 certifi==2026.11.20
 idna==3.20
 typing-extensions==4.16.0
+# the CNC inbox (service/inbox.py): the working hours of the courier watch are in the shop's time zone
+tzdata==2026.6

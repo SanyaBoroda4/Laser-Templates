@@ -77,10 +77,10 @@ def linked(job) -> list:
         lines.append(f"No template of this shape is stored: {listing(name(r) for r in rest)}.")
     if tops:
         title = (f"{len(found)} of the {plural(len(tops), 'outline')} of the layout {'is' if len(found) == 1 else 'are'} in the stored templates "
-                 f"({plural(len(store), 'template')})." if found else
-                 f"No outline of the layout is in the stored templates ({plural(len(store), 'template')}): no template of "
+                 f"({plural(store.stored, 'template')})." if found else
+                 f"No outline of the layout is in the stored templates ({plural(store.stored, 'template')}): no template of "
                  f"{'this shape' if len(tops) == 1 else 'these shapes'} is stored.")
-        F.append(Finding("T1", "INFO", title, lines, numbers=dict(found=len(found), outlines=len(tops), templates=len(store))))
+        F.append(Finding("T1", "INFO", title, lines, numbers=dict(found=len(found), outlines=len(tops), templates=store.stored)))
     for r in found:
         m = r.match
         if not _judged(r):

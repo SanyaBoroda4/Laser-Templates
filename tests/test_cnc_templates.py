@@ -213,7 +213,7 @@ def test_a_piece_is_found_in_its_template_however_it_is_turned(tmp_path, turn):
     assert line == f'  A   top 96" × 60" of "demo - kitchen"  ·  turned {turn}°  ·  fits within 0.001"'
     d = report.to_dict(res)
     assert d["pieces"][0]["template"]["template"] == "demo - kitchen" and d["pieces"][0]["template"]["turn"] == pytest.approx(turn)
-    assert d["templates"] == dict(stored=1, not_read=[])
+    assert d["templates"] == dict(stored=1, given=1, not_read=[])
 
 
 def test_a_piece_turned_by_any_angle_is_found(tmp_path):
@@ -759,6 +759,35 @@ def test_the_command_takes_the_templates_and_what_was_cut_so_far(tmp_path):
     assert '[T3] Piece A (top 40" × 25 1/2" of "demo - kitchen") was already cut in program "Demo slab 0", sent 2026-01-04 09:00:00.' in out.stdout
     bad = subprocess.run([sys.executable, "-I", CMD, prog, lay, "--so-far", str(tmp_path / "missing.json")], capture_output=True, text=True, encoding="utf-8")
     assert bad.returncode == 1 and bad.stderr.startswith("Not checked:")
+
+
+def test_the_command_for_a_store_with_an_index(tmp_path):
+    """A store of many templates is asked first for the few that can fit (--shapes), and tells the check how many it
+    holds in all (--stored): the report then reads as if every template had been given."""
+    f = facts(tmp_path / "t", [RUN, END])
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "demo - kitchen.json").write_text(json.dumps(f), encoding="utf-8")
+    prog, lay = syn.write(str(tmp_path), syn.Job(name="Demo slab 1", slab=syn.scan(150, 90), pieces=[laid(RUN), laid(STRIP, at=(10.0, 50.0))]),
+                          sent="2026-01-05 09:30:00.000")
+    run = lambda *args: subprocess.run([sys.executable, "-I", CMD, *args], capture_output=True, text=True, encoding="utf-8")      # noqa: E731
+    out = run(prog, lay, "--shapes")
+    assert out.returncode == 0, out.stderr
+    asked = json.loads(out.stdout)
+    assert asked["program"] == "Demo slab 1" and asked["sent"] == "2026-01-05 09:30:00"
+    assert asked["shapes"] == [[pytest.approx(40 * 25.5, abs=0.1), pytest.approx(40.0, abs=0.01), pytest.approx(25.5, abs=0.01), False],
+                               [pytest.approx(240.0), pytest.approx(60.0), pytest.approx(4.0), True]]
+    assert json.loads(run(prog, "--shapes").stdout) == dict(program="Demo slab 1", sent="2026-01-05 09:30:00", shapes=[])   # no layout
+    bad = run(str(tmp_path / "missing.mpf"), "--shapes")
+    assert bad.returncode == 1 and bad.stdout == ""
+    few = run(prog, lay, "--templates", str(store), "--stored", "38")
+    assert few.returncode == 0, few.stderr
+    assert "TEMPLATES (38 templates stored; 1 of the 2 outlines of this layout found in them)" in few.stdout
+    assert "[T1] 1 of the 2 outlines of the layout is in the stored templates (38 templates)." in few.stdout
+    every = run(prog, lay, "--templates", str(store))
+    assert every.stdout == few.stdout.replace("38 templates", "1 template")                  # nothing else changes
+    d = json.loads(run(prog, lay, "--json", "--templates", str(store), "--stored", "38").stdout)
+    assert d["templates"] == dict(stored=38, given=1, not_read=[])
 
 
 def test_a_folder_is_checked_in_the_order_the_programs_were_sent(tmp_path):

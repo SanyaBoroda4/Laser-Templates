@@ -156,7 +156,7 @@ DROP_KINDS = (("repeats a checklist row: it names", "names a finding"), ("repeat
 REMOVED_NOTE = "AI note removed: it contained a measurement the checker did not make"
 REMOVED_SUMMARY = "AI summary removed: it contained a measurement the checker did not make"
 REMOVED_LAYOUT = "AI reading of the job removed: it contained a measurement the checker did not make"
-SECRET_ENV = ("CHECKER_API_KEY", "ANTHROPIC_API_KEY")
+SECRET_ENV = ("CHECKER_API_KEY", "ANTHROPIC_API_KEY", "COURIER_KEY")
 
 log = logging.getLogger("uvicorn.error")
 
