@@ -393,8 +393,9 @@ def test_s7_an_outline_with_no_cuts_and_no_label_is_a_check(tmp_path):
     res = run(tmp_path, syn.with_kept(label=None))
     c = found(res, "S7", "CHECK")
     assert len(c) == 1 and '40" × 20"' in c[0].title and [f.rule for f in flagged(res)] == ["S7"]
-    labelled = run(tmp_path, syn.with_kept())
-    assert not flagged(labelled) and any("For Layout Only" in f.title for f in found(labelled, "S7", "INFO"))
+    labelled = run(tmp_path, syn.with_kept())            # with its label it is a tall splash: A6 speaks of it, as INFO
+    assert not flagged(labelled) and found(labelled, "S7") == []
+    assert [(f.level, f.lines) for f in found(labelled, "A6")] == [("INFO", ['It is labelled "For Layout Only".'])]
 
 
 def test_s7_a_cut_out_with_no_cuts_is_a_check(tmp_path):
@@ -680,7 +681,8 @@ def test_the_same_files_give_the_same_report_and_no_folder_in_it(tmp_path):
     assert json.dumps(report.to_dict(one), sort_keys=True) == json.dumps(report.to_dict(two), sort_keys=True)
     assert str(tmp_path) not in text and tmp_path.name not in text and os.path.basename(lay_path) in text
     for part in ("PIECES AND CUT-OUTS (1 piece, 1 cut-out)", "STEPS (18: 10 blade, 0 miter, 0 pierce, 8 waterjet)", "FINDINGS",
-                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 4 INFO",
+                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 5 INFO",
+                 "TEMPLATES", "none given to this check: the pieces were not looked up in the templater's drawings",
                  "cut free at step 18", "sent 2026-01-05 09:30:00", 'Thickness: 1 1/4" (1.25)'):
         assert part in text, part
 
@@ -728,7 +730,7 @@ def test_the_command_prints_the_report_or_the_data(tmp_path):
     assert done.stdout == report.text(cnc_check.check(prog_path, lay_path))
     done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 4}
+    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 5}   # one says: no templates given
     done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "missing.mpf")], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 1 and "No such program: missing.mpf" in done.stderr and str(tmp_path) not in done.stderr
 

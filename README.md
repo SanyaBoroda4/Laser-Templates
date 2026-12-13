@@ -55,13 +55,18 @@ A second check, for the next stage: the program the CNC programmer sends to the 
 | C1–C6, the program against the layout | The round blade's slot on the top face cutting into the next piece (it runs 4.3" past the end of a cut in 1 1/4" stone), a waterjet start or a pierce on a piece, the jet offset to the wrong side, a piece outside the slab, a blade line not half a blade outside its edge |
 | S1–S7, the order of the cuts | A blade cut after the waterjet has started, a run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
 | A2–A8, the shop's own list | A waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs half off the stone |
+| T1–T3, A1, A6, A9, against the templater's drawing | Each piece is found in the stored templates by its shape (file names do not link them). Then: a piece laid out as a mirror image, a sink cut-out too close to a cabinet panel or the back wall, a tall splash cut together with the counters, a square corner where the template check's rule asks for a radius, and a piece that an earlier program already cut |
 
-Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, and a mark at each finding. The rules, the machine's numbers and the results on ten sample programs are in [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md). This is step 1: the checker and its tests. The checks that need the templater's drawing (the sink, tall splashes, the radius on exposed corners) and the route into the service come next.
+Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, and a mark at each finding; on a piece found in a template also the colours of the templater's edges, the sink cabinet with the measured distances, and the radius at every corner that needs one. The rules, the machine's numbers and the results on ten sample programs are in [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md). The checker and its tests are here; the route into the service comes next.
+
+The link needs no second reading of a template: the template checker writes the facts of each drawing in its own run (`--facts`), and the CNC check reads only those. An area often takes several programs, because its pieces do not fit on one slab: the check keeps a checklist of each template (which program cuts which piece, what is not programmed yet) from the records of the programs before.
 
 ```bash
 python cnc/cnc_check.py program.mpf layout.dxf                      # the report
 python cnc/cnc_check.py program.mpf layout.dxf --json --picture sheet.png
 python cnc/cnc_check.py folder-of-programs                         # each program with the layout of the same name
+python checker/template_check.py template.dxf --facts > facts.json  # what the CNC check needs to know of a template
+python cnc/cnc_check.py program.mpf layout.dxf --templates facts.json --so-far cut-so-far.json
 ```
 
 ## Run it
@@ -104,6 +109,8 @@ checker/evidence_corners.py   the older corner-check picture (the image above; t
 cnc/cnc_check.py              the CNC check: reads a saw program and its layout, prints the report (--json, --picture)
 cnc/mpf.py, cnc/layout.py     its readers: the program, and the layout (a tolerant DXF reader)
 cnc/sequence.py, cnc/checks.py   the order of the cuts, and the checks P, C, S and A
+cnc/template.py, cnc/link.py     the facts of the stored templates; the link of each piece to its template by shape
+cnc/template_checks.py, cnc/areas.py   the checks against the templater's drawing; one area cut in several programs
 cnc/machine.py, cnc/limits.py    the machine's numbers, and the shop's figures
 cnc/report.py, cnc/picture.py    the report and the data; the sheet
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
@@ -118,6 +125,7 @@ tests/test_service.py         service tests
 tests/test_review.py          AI review tests (fake API client, no network)
 tests/cnc_synthetic.py        made-up saw programs and layouts: a small CAM for the tests
 tests/test_cnc.py             CNC check tests
+tests/test_cnc_templates.py   the CNC check against made-up templates: the link, the sink, tall splashes, the radius, the areas
 docs/RULEBOOK.md              rules, reasoning, open questions
 docs/CNC-RULEBOOK.md          the CNC check's rules, the machine's numbers, results on the sample programs
 docs/ARCHITECTURE.md          how the agent runs

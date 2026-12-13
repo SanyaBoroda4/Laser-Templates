@@ -6,7 +6,8 @@ program was sent is the program's own header).
 from __future__ import annotations
 
 from cnc.checks import LEVELS
-from cnc.words import both, clean, dec, inch, listing, plural, point, size
+from cnc.template_checks import fit_text, tall_what, turn_text
+from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size
 
 KIND_WORD = {"blade": "blade", "miter": "miter", "pierce": "pierce", "jet": "waterjet"}
 STARTS = {"slot": "starts in a slot already cut", "pierce": "starts at its pierce", "stone": "STARTS IN SOLID STONE"}
@@ -72,9 +73,29 @@ def text(res) -> str:
         for c in [c for c in cutouts if c.parent is r]:
             out.append(_ring_line(c, width))
     for r in st.no_cuts:
-        out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label")
+        out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label"
+                   + (f": a {tall_what(r)}, by a black outline of a template" if r.tall else ""))
     for r in st.layout_only:
         out.append(f"  not cut by this program: a shape of {size(*r.outline.size)}, labelled \"For Layout Only\"")
+
+    # ---- which piece of which template each outline is, and where each area stands
+    store = res["job"].store
+    if lay is not None:
+        out.append("")
+        if store is None:
+            out += ["TEMPLATES", f"  none given to this check: the pieces were not looked up in {poss(TEMPLATER)} drawings"]
+        else:
+            tops = pieces + st.no_cuts + st.layout_only
+            n = sum(1 for r in tops if r.match)
+            out.append(f"TEMPLATES ({plural(len(store), 'template')} stored; "
+                       + (f"{n} of the {plural(len(tops), 'outline')} of this layout found in them)" if n else "no outline of this layout found in them)"))
+            out += [_link_line(r) for r in tops]
+            if res["job"].areas:
+                out.append("AREAS")
+                for a in res["job"].areas:
+                    out.append(f"  {a['line']}")
+                    w = max(len(row["piece"]) for row in a["rows"])
+                    out += [f"      {row['piece']:<{w}}  {row['status']}" for row in a["rows"]]
 
     # ---- every step, in machine order
     sc = step_counts(st)
@@ -115,6 +136,32 @@ def _ring_line(r, width) -> str:
     else:
         free = "no cuts"
     return f"  {what}  {free}"
+
+
+def _link_line(r) -> str:
+    """One outline of the layout and the template piece it is: 'A    top 110 5/8" × 65 5/8" of "customer - kitchen" ...'."""
+    if r.label:
+        who = f"{r.label:<4}"
+    elif r.kind == "layout only":
+        who = f"a shape of {size(*r.outline.size)} (\"For Layout Only\"): "
+    else:
+        who = f"an outline of {size(*r.outline.size)} (no cuts): "
+    m = r.match
+    if m is None:
+        return f"  {who}no template of this shape is stored"
+    plain = m.black or m.piece.strip                     # a strip or a black outline: which way round it lies changes nothing
+    bits = [f"{m.piece.name} of \"{clean(m.template.name, 80)}\"", turn_text(m.way), f"fits within {fit_text(m.fit)}"]
+    if m.flipped and not plain:
+        bits.append("FLIPPED")
+    elif len(m.ways) > 1 and not plain:
+        bits.append(f"fits in {len(m.ways)} ways, nothing settles which")
+    if m.settled and not plain:
+        bits.append(f"the way round is told by the {m.settled}")
+    if m.also:
+        bits.append("also fits " + listing(f'"{clean(n, 80)}"' for n in m.also))
+    if m.extra and not plain:
+        bits.append("a second piece of this shape")
+    return f"  {who}" + "  ·  ".join(bits)
 
 
 def _span(s) -> str:
@@ -194,11 +241,14 @@ def to_dict(res) -> dict:
     machine = {f.name: getattr(m, f.name) for f in fields(m)}
     machine.update(overridden=list(res["overridden"]), reach_top=round(m.reach_top(res["thickness"]), 4), reach_through=round(m.reach_through(), 4))
     pieces = [dict(label=r.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps),
-                   cutouts=[c.label for c in st.cutouts if c.parent is r], **_outline(r.outline)) for r in st.pieces]
+                   cutouts=[c.label for c in st.cutouts if c.parent is r], template=_link(r), tall=r.tall, **_outline(r.outline))
+              for r in st.pieces]
     cutouts = [dict(label=r.label, piece=r.parent.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
                for r in st.cutouts]
-    others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), **_outline(r.outline))
-              for r in st.no_cuts + st.layout_only]
+    others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
+                   **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
+    job = res["job"]
+    templates = None if job.store is None else dict(stored=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])
     steps = []
     for s in st.steps:
         d = dict(n=s.n, kind=s.kind, line=s.op.line, start=_pt(s.start), end=_pt(s.end), length=round(s.length, 4), on=s.labels,
@@ -214,4 +264,16 @@ def to_dict(res) -> dict:
     findings = [dict(id=f.id, rule=f.rule, topic=f.topic, level=f.level, piece=f.piece, step=f.step, title=f.title, lines=list(f.lines),
                      numbers=_num(f.numbers), at=_pt(f.at)) for f in F]
     return dict(version=res["version"], program=program, layout=layout, machine=machine, pieces=pieces, cutouts=cutouts, others=others,
-                steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, report=text(res))
+                steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, templates=templates, areas=job.areas,
+                record=job.record, report=text(res))
+
+
+def _link(r) -> dict | None:
+    """The template piece an outline is, as data; None: no template of its shape is stored (or none were given)."""
+    m = r.match
+    if m is None:
+        return None
+    t = m.template
+    return dict(template=t.name, customer=t.customer, area=t.area, type=t.type, received=t.received, piece=m.piece.name, piece_id=m.piece.id,
+                kind=m.piece.kind, black=m.black, strip=m.piece.strip, turn=m.way.turn, flipped=m.flipped, fit=round(m.fit, 5),
+                ways=len(m.ways), settled=m.settled or None, also=list(m.also), extra=m.extra)

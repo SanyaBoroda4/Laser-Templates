@@ -247,23 +247,26 @@ Every job is stored (files, findings, drawings, verdicts), so every template bec
 
 ## The CNC check
 
-A second check beside the template check: the files the CNC programmer sends to the saw, checked before anything is cut. Step 1 (2026-12-13) is the checker itself: code and tests, no service route yet. The rules are in [CNC-RULEBOOK.md](CNC-RULEBOOK.md).
+A second check beside the template check: the files the CNC programmer sends to the saw, checked before anything is cut. Step 1 (2026-12-13) was the checker itself; step 2 (version 0.2, the same day) links each piece to the templater's drawing by its shape and adds the checks that need that drawing. Code and tests only: no service route yet. The rules are in [CNC-RULEBOOK.md](CNC-RULEBOOK.md).
 
-**No AI.** Every finding is a measurement made by code, and the same two files always give the same report, byte for byte.
+**No AI.** Every finding is a measurement made by code, and the same input always gives the same report, byte for byte.
 
 ### The command
 
 ```
 python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
-python cnc/cnc_check.py <folder> [--json] [--pictures <folder>]
+                        [--templates <facts.json or folder> ...] [--so-far <json>]
+python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--templates ...] [--so-far <json>]
 ```
 
 - One program: the text report, or with `--json` the same as data; `--picture` also draws its sheet.
-- A folder: every program in it, each with the layout of the same file name; layouts with no program are listed and not checked.
+- A folder: every program in it, each with the layout of the same file name; layouts with no program are listed and not checked. With `--templates` the programs are checked in the order they were sent, each knowing what the ones before it cut.
+- `--templates`: the stored templates, each as JSON: the facts the template checker writes (below), or its whole `--json` output, or a record `{"facts": ..., "received": "<when it came in>", "source": ...}`. Without it the report says that no templates were given, and A1 and A9 do not run.
+- `--so-far`: what has been cut so far: a JSON list of the `record` blocks of the programs checked before. In Python: `cnc_check.check(program, layout, templates=[...], so_far=[...])`.
 - It runs in its own process, as the template checker does (`python -I`). Both files are untrusted input and are only ever read as text. The CAM's own drawing is never read.
 - `CNC_VERSION` sits at the top of `cnc/cnc_check.py`; the report's first line shows it.
 - A check that fails on a file says so in a NOTE and the other checks still run (`CNC_DEBUG=1` lets the error through, for the tests).
-- One check takes about half a second, and one to two seconds with its picture (the start of Python included).
+- One check takes about half a second, and one to two seconds with its picture (the start of Python included). The link to 38 stored templates is 0.1 s of that on average, 0.4 s at most; with 380 templates of other shapes it is the same, because only the pieces within 1% of an outline's area and of about its size are ever fitted.
 - A file far outside what a real one looks like is not worked through: a layout with more than 5,000 lines, with lines that cross each other all over, or with more than 400 closed outlines gets a NOTE and no geometry checks; a program with more than 2,000 cuts is refused (exit code 1). A broken or hostile file fails fast instead of keeping the check busy.
 
 ### The parts
@@ -273,7 +276,11 @@ python cnc/cnc_check.py <folder> [--json] [--pictures <folder>]
 | `cnc/mpf.py` | Reads the program: the header, the thickness, every blade cut, miter cut, pierce and waterjet run in machine order, every rapid move, and every line it does not know (kept with its number, never acted on) |
 | `cnc/layout.py` | Reads the layout with a tolerant reader of code and value pairs: the pieces and their cut-outs, the slab (scanned, or drawn on the piece layers), shapes marked "For Layout Only", the notes, and the ends of lines that meet no other end |
 | `cnc/sequence.py` | The order of the cuts: what each step works on, what a waterjet run starts in, and the step at which each outline is cut free; names the pieces A, B, C … |
-| `cnc/checks.py` | The checks P, C, S and A, each a function that returns findings |
+| `cnc/checks.py` | The checks P, C, S and A2 to A8, each a function that returns findings |
+| `cnc/template.py` | Reads the facts of the stored templates (never a template's DXF) and keeps their pieces in order of area |
+| `cnc/link.py` | The link: fits each outline of the layout on the template pieces of its area (a turn, a shift, and turned over), settles which way round by the cut-outs, tells the tall splashes |
+| `cnc/template_checks.py` | The checks that need the templater's drawing: T1 the link, T2 a flipped piece, T3 the areas, A1, A6, A9 |
+| `cnc/areas.py` | One area, several programs: the record of what a program holds, and the checklist of each template from the records so far |
 | `cnc/machine.py` | The machine's numbers (blade, waterjet, feeds, the post), each with its source; a JSON file can override them |
 | `cnc/limits.py` | The figures the shop set or agreed to, with its words and the date, and the tolerances of the checks |
 | `cnc/report.py`, `cnc/words.py` | The text report and the data; how lengths are written |
@@ -288,11 +295,12 @@ python cnc/cnc_check.py <folder> [--json] [--pictures <folder>]
 
 ### The report
 
-1. The first line: `CNC check v0.1`. Then the program's name and header (when it was sent, the post and versions), the thickness, the layout and its slab, the notes written in the layout, the machine's numbers.
+1. The first line: `CNC check v0.2`. Then the program's name and header (when it was sent, the post and versions), the thickness, the layout and its slab, the notes written in the layout, the machine's numbers.
 2. `RESULT:` the count at each level.
 3. The pieces and cut-outs with their sizes and the step that frees each; the shapes this program does not cut.
-4. Every step in machine order.
-5. The findings by level (F1, F2 … in that order), then the INFO lines.
+4. `TEMPLATES`: for each outline of the layout the template piece it is (the template, the piece, the turn, the fit; flipped, or more than one way), or "no template of this shape is stored". `AREAS`: for each template this program holds a piece of, where the area stands, and each of its pieces with the program that cuts it.
+5. Every step in machine order.
+6. The findings by level (F1, F2 … in that order), then the INFO lines.
 
 Lengths are in inches: under 1" to the nearest 1/64", from 1" to the nearest 1/16", with the exact decimal beside it. No clock time and no folder path is in the report; the time the program was sent is the program's own header.
 
@@ -304,22 +312,46 @@ Lengths are in inches: under 1" to the nearest 1/64", from 1" to the nearest 1/1
 | `program` | `name`, `file`, `header_name`, `sent`, `created`, `path_time`, `post`, `post_version`, `toolbar_version`, `cam_version`, `thickness`, `thickness_given`, `lines`, `unknown_lines` |
 | `layout` | `file`, `slab` (`source`: scan or drawn, `width`, `height`, `bounds`, `outline`, `drawn_by_hand`, `id`), `notes`, `pierce_marks`, `lines`; `null` when the program has no layout |
 | `machine` | every number used, `overridden`, and the slot's reach on the top face and through the stone |
-| `pieces` | per piece: `label`, `width`, `height`, `area`, `bounds`, `at`, `outline` (points), `edges` (its lines and arcs as drawn, with layer and colour), `part`, `cutouts`, `steps`, `freed_at`, `left` |
-| `cutouts` | the same, with `piece` |
-| `others` | shapes in the layout this program does not cut: `kind` (no cuts, layout only), outline and size |
+| `pieces` | per piece: `label`, `width`, `height`, `area`, `bounds`, `at`, `outline` (points), `edges` (its lines and arcs as drawn, with layer and colour), `part`, `cutouts`, `steps`, `freed_at`, `left`; `template` (the template piece it is: `template`, `customer`, `area`, `type`, `received`, `piece`, `piece_id`, `kind`, `black`, `strip`, `turn`, `flipped`, `fit`, `ways`, `settled`, `also`, `extra`; `null`: none fits); `tall` (how a tall splash is known: label or black outline) |
+| `cutouts` | the same without `template`, with `piece` |
+| `others` | shapes in the layout this program does not cut: `kind` (no cuts, layout only), outline and size, `template`, `tall` |
+| `templates` | `stored` (how many were given) and `not_read`; `null` when none were given to the check |
+| `areas` | per template this program holds a piece of: `template`, `line` (where the area stands, in one sentence), `rows` (`piece`, `black`, `status`), `cut_here`, `pieces`, `not_programmed` |
+| `record` | what this program holds, for the checks of later programs: `program`, `sent`, `layout` (a signature of where its pieces lie), and per linked outline `template`, `key` (the piece by kind and shape), `piece`, `black`, `cut`, `label`, `at`, `turn`, `flipped` |
 | `steps` | per step: `n`, `kind`, `line`, `start`, `end`, `length`, `path`, `on`, `frees`; a blade cut also `where`, `depth`, `feed`, `angle`, `half_slot`, `reach_top`, `reach_through`; a run `starts_in`, `pierce`, `comp` |
 | `counts`, `step_counts` | findings per level; steps per tool |
 | `findings` | `id`, `rule`, `topic` (two words for a message), `level`, `piece`, `step`, `title` (one sentence, lengths as fractions), `lines` (the details, with decimals), `numbers`, `at` (the point on the layout it is about) |
 | `report` | the text report |
 
-The `edges` of a piece are what the next step uses to find the same piece in the templater's drawing by its shape.
+### The facts of a template
+
+The link reads nothing of a template but its facts, and the template checker writes them in its own run: the `facts` block of `python checker/template_check.py <dxf> [email.txt] --json`, or alone with `--facts`. They are made from the DXF and its email only, so a job record can keep them and the DXF is never read a second time. A fault while making them never fails the template check: the block then holds `error`.
+
+| Field | What it holds |
+|---|---|
+| `facts_version` | 1. Raised when a field changes its meaning |
+| `checker` | the template checker's version |
+| `job` | `name`, `customer`, `area`, `type`, `type_guessed`, `type_from`, as the template checker tells them |
+| `corner_rule` | R6's own figures: `min_turn` (20°), `max_radius` (12"), `min_radius` (1/32": a smaller arc is a square corner) |
+| `pieces` | per piece: `id`, `label`, `kind` (top, splash strip, full-height splash, fireplace piece), `what` (a fireplace piece's name), `island`, `area`, `size` (the sides of the smallest rectangle round it), `bbox`, `at`, `ccw`, `outline`, `corners`, `cutouts`, `sink_boxes`, `centre_marks`, `centre_lines` |
+| `outline` | the lines and arcs as drawn, in order round the piece: `kind`, `color`, `p0`, `p1`; an arc also `centre`, `radius`, `ccw` |
+| `corners` | per corner: `at`, `vertex` (where its two edges meet, or would meet without the radius), `stone` (inside or outside), `radius` (0: square), `square`, `turn`, `colors` (of its two edges), `needs_radius` (R6 asks for a radius at this place, whatever is drawn), `asks` (R6's word for the place), `r6` (its verdict on what is drawn) |
+| `cutouts` | per cut-out: `id`, `kind` (sink, cooktop, drop-in, outlet, cut-out, library), `name`, `colors`, `polished`, `area`, `size`, `at`, `into` (from the front edge towards the wall), `setback` (R3s: to the front and to the back), `outline`, `corners` |
+| `sink_boxes` | per sink cabinet: `id`, `color`, `cooktop`, `area`, `what`, `lines` (as drawn), and how it faces: `panels` (left and right, seen from the front), `width_front`, `width_back`, `depth`, `into`, `right` |
+| `black_outlines` | the closed black outlines that are not pieces: `id`, `what` (tall splash to come, knee wall, or none), `text`, `rect`, `area`, `size`, `at`, `outline` |
+
+Which corners need a radius is decided in one place, `corner_asks()` of the template checker: R6's own findings and `needs_radius` both come from it.
 
 ### The sheet
 
 One picture per program, on the template sheets' canvas (3900 × 2250): the slab; the pieces with their letters and sizes; the cut-outs; every blade cut in blue with its slot on the top face in a lighter blue; every waterjet run in red; the pierces as dots; each step's number; a mark (F1 …) at every CRITICAL, WARNING and CHECK that is about a place; what is left uncut in orange; a left-over that can be saved dashed in green. On the right, those findings in words, the key, and the notes written in the layout.
+
+On a piece found in a template, lying one known way round, the sheet also shows what the template adds: the colour of each edge of the templater's drawing as a band just inside the outline (green polished, red wall, yellow appliance); the sink cabinet dashed in blue, with the distances A1 measured from the sink to its panels and to the wall (orange when under the limit); the radius, or "square", at every corner that needs one; "FLIPPED" across a flipped piece; and under the piece's letter the template piece it is. A name with no room under its letter is listed on the right.
 
 The same care as the template sheets, with their own layout code (`Layout`, `put` and `f_marker` of `checker/markup.py`): the frame takes every line drawn, so nothing is cropped; every line goes down first, then every text goes where it covers no line and no other text. A test checks both on every made-up job.
 
 ### Tests
 
 `tests/cnc_synthetic.py` holds a small CAM: from a short description of a job (a slab, pieces, cut-outs) it writes a program and a layout in the dialect of the real files. The made-up jobs are clean as they come; `tests/test_cnc.py` plants one mistake at a time and checks the finding. No real program or layout is in this repository.
+
+`tests/test_cnc_templates.py` makes each job up twice from one description: a template (`shaped()` of `tests/synthetic.py`), read by the template checker into its facts, and a program that cuts its pieces, turned, shifted or mirrored on its slab. It tests the facts, the link, A1, A6, A9, the flipped piece, the areas, the sheet, and on every made-up drawing that R6's warnings and the facts name the same corners.

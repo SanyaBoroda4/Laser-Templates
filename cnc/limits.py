@@ -69,6 +69,47 @@ EDGE_SIDE = 1.5             # in: a point this near a side of the slab's boundin
 HAND_DRAWN_POINTS = 9       # a slab outline with this many points or fewer, its size on a 1/4" grid, was drawn by hand
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The link: which piece of which of the templater's drawings a piece of the layout is. File names do not say it; the
+# shapes do, because the CNC programmer uses the templater's geometry as it is. (Figures of the planning side,
+# 2026-12-12, from the samples: the thirteen real matches all fit within 0.001".)
+# ---------------------------------------------------------------------------------------------------------------------
+FIT_AREA = 0.01             # two outlines whose areas differ by more than this share are not looked at
+FIT_MAX = 0.01              # in: the mean distance between the two outlines after the best turn and shift; within this, a match
+SAME_FIT = 0.002            # in: two ways of laying a template piece on a piece that fit within this of each other fit equally well
+SAME_WORST = 0.005          # ... when the largest distance between the two outlines is also the same within this. (The mean
+                            # hardly sees one rounded corner; the largest distance does: a 1/4" radius on a square corner is 0.1".)
+EXACT = 0.9                 # a cut-out lands exactly on another when the area they share is this share of the area they cover
+STRIP_WIDE = 8.0            # in: a plain rectangle up to this wide is a splash strip. A strip fits any strip of its size, so it
+                            # is linked only to a template another piece of the program is linked to, or whose customer's
+                            # name is in the program's name
+LANDS_ON = 0.5              # a cut-out lands on another when they share this much of the smaller one's area
+SAME_PLACE = 0.05           # in, and
+SAME_TURN = 0.5             # degrees: a piece that lies this near where an earlier program had it is the same layout posted again
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A1: the sink cut-out against the cabinet and the back wall (the shop, 2026-12-12 21:14: "agent needs to give a warning
+# when after [the CNC programmer] programs sink and there is less then 2" between the start cut out to the cabinet
+# panel."; 22:15: "It is applicable to kitchen. But let`s go down from 6" to 5.5" For the vanity it should give warning
+# if it is less than 5" from the back wall to start cut out.")
+# ---------------------------------------------------------------------------------------------------------------------
+SINK_PANEL = {"kitchen": 2.0}                   # in from the cut-out to a cabinet panel; a vanity's is reported, not
+                                                # judged (the shop has not said)
+SINK_WALL = {"kitchen": 5.5, "vanity": 5.0}     # in from the cut-out to the back wall
+ROOM_OF = {"kitchen": "kitchen", "vanity": "vanity"}    # the template checker's job types that are a kitchen and a vanity
+VANITY_DEEP = 23.0          # in: with no such type, a piece no deeper than this is a vanity, a deeper one a kitchen
+SPLASH_THICK = 1.25         # in: a splash on the wall behind the sink takes this much; what is left is reported
+SINK_ENDS = 1 / 32          # in: the two ends of the cut-out's back edge further apart than this from the wall: both are given
+UNDER = 0.0005              # in: a distance is under its limit when it is this much under it (5.4996 is 5 1/2")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A9: a radius on every exposed corner (the shop, 2026-12-12 22:15: "another thing which [the CNC programmer] can miss -
+# radiuses on exposed sides ( green lines from [the templater's] dxf). ... we must be sure that he added radiuses where
+# [the templater] missed it."). Which corners need one is the template checker's rule R6, read from the template's facts;
+# from what radius a corner is no longer square is R6's figure too (1/32").
+# ---------------------------------------------------------------------------------------------------------------------
+CORNER_NEAR = 0.2           # in: a corner of the layout this near a corner of the template is that corner
+
+# ---------------------------------------------------------------------------------------------------------------------
 # the checks of the program against the layout, and the order of the cuts (tolerances of the model, from the prototype
 # of 2026-12-12 run on the ten sample programs)
 # ---------------------------------------------------------------------------------------------------------------------

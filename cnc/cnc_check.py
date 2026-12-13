@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
-"""CNC check v0.1: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.2: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
-    python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--machine <json>]
+                            [--templates <facts.json or folder> ...] [--so-far <json>]
+    python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--machine <json>] [--templates ...] [--so-far <json>]
 
 One program: the report as text, or with --json as data; --picture also draws its sheet. Without a layout the program
 and the order of its cuts are still checked, and a NOTE says that the geometry checks did not run.
 A folder: every program in it, each with the layout of the same file name; layouts with no program are listed and not
-checked.
+checked. With --templates the programs are checked in the order they were sent, each knowing what the ones before cut.
 
-It reads the program (.mpf) and the layout (.dxf), and nothing else: the CAM's own drawing cannot be read without the
-CAM and is kept for the record only. Both files are untrusted input and are only ever read as text.
-Every finding is a measurement made by code. The same files always give the same report, byte for byte.
+--templates: the stored templates, as the facts the template checker writes for each (its --facts output, or its
+--json output, or a record with the facts and the time the template came in). Each outline of the layout is looked up
+in them by its shape; the checks A1, A6 and A9 and the checklist of each area need them.
+--so-far: what has been cut so far: a JSON list of the records of earlier programs (the `record` block of this check's
+--json output). A piece that an earlier program already cut is a warning.
+
+It reads the program (.mpf), the layout (.dxf) and those two, and nothing else: the CAM's own drawing cannot be read
+without the CAM and is kept for the record only. The program and the layout are untrusted input and are only ever read
+as text. Every finding is a measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.1"          # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.2"          # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json
@@ -25,10 +32,12 @@ if ROOT not in sys.path:                 # run as a script, with or without -I: 
     sys.path.insert(0, ROOT)
 
 
-def check(program_path, layout_path=None, machine_file=None) -> dict:
+def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None) -> dict:
     """Reads a program and, when given, its layout, and runs every check. Returns everything the report, the data and
-    the picture are made from."""
-    from cnc import checks, layout, limits, mpf, sequence
+    the picture are made from.
+    templates: the stored templates: a template.Store, or a list of facts (JSON data); None: none were given, and the
+    checks that need the templater's drawing say so. so_far: the records of the programs checked before this one."""
+    from cnc import checks, layout, limits, link, mpf, sequence, template
     from cnc import machine as machines
 
     m, overridden = machines.load(machine_file or os.environ.get("CNC_MACHINE"))
@@ -37,8 +46,13 @@ def check(program_path, layout_path=None, machine_file=None) -> dict:
         raise ValueError(f"the program has {len(prog.ops)} cuts, more than the {limits.MAX_STEPS} the check takes")
     lay = layout.read(layout_path) if layout_path else None
     thickness = prog.thickness if prog.thickness is not None else limits.USUAL_THICKNESS
-    st = sequence.study(prog, lay, m, thickness)
-    job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness)
+    st = sequence.study(prog, lay, m, thickness, names=False)
+    store = templates if templates is None or isinstance(templates, template.Store) else template.store(templates)
+    if store is not None and lay is not None:
+        link.link(st, store, prog.name)      # which piece of which template each outline is
+    link.mark_tall(st)                       # the tall splashes, and whether this program cuts them
+    sequence.name(st)                        # the letters, now that it is known what is cut
+    job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness, store=store, so_far=list(so_far or []))
     findings = checks.run(job)
     return dict(version=CNC_VERSION, prog=prog, lay=lay, st=st, job=job, machine=m, overridden=overridden, thickness=thickness,
                 findings=findings, program_file=os.path.basename(program_path),
@@ -59,8 +73,19 @@ def pairs(folder) -> tuple:
     return progs, alone
 
 
+def read_so_far(path) -> list:
+    """What has been cut so far, from a JSON file: a list of records, or {"programs": [...]}."""
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if isinstance(data, dict):
+        data = data.get("programs") or data.get("records") or []
+    if not isinstance(data, list):
+        raise ValueError("the file of what has been cut so far is not a list of records")
+    return [h for h in data if isinstance(h, dict)]
+
+
 def main(argv) -> int:
-    from cnc import report
+    from cnc import mpf, report, template
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("program", help="a program (.mpf), or a folder of programs and layouts")
@@ -69,6 +94,8 @@ def main(argv) -> int:
     ap.add_argument("--picture", metavar="PNG", help="draw the program's sheet to this file")
     ap.add_argument("--pictures", metavar="FOLDER", help="with a folder: draw every program's sheet into this folder")
     ap.add_argument("--machine", metavar="JSON", help="a file of machine numbers in place of the usual ones")
+    ap.add_argument("--templates", metavar="JSON", nargs="+", help="the stored templates: facts files, or folders of them")
+    ap.add_argument("--so-far", metavar="JSON", dest="so_far", help="what has been cut so far: the records of earlier programs")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -78,21 +105,40 @@ def main(argv) -> int:
         from cnc import picture
         return picture.sheet(res, png)
 
+    try:
+        store = template.load(args.templates) if args.templates else None
+        so_far = read_so_far(args.so_far) if args.so_far else []
+    except (OSError, ValueError) as exc:
+        print(f"Not checked: {exc}", file=sys.stderr)
+        return 1
     if os.path.isdir(args.program):
         if args.layout or args.picture:
             ap.error("with a folder, give no layout and use --pictures")
         progs, alone = pairs(args.program)
-        results, refused = [], []
-        for mpf_path, dxf_path in progs:
+        if store is not None:            # in the order they were sent: each program knows what the ones before it cut
+            def sent(pair):
+                try:
+                    return mpf.read(pair[0]).sent or ""
+                except (OSError, ValueError):
+                    return ""
+            order = sorted(range(len(progs)), key=lambda k: (sent(progs[k]), k))
+        else:
+            order = list(range(len(progs)))
+        results, refused = {}, []
+        for k in order:
+            mpf_path, dxf_path = progs[k]
             try:
-                res = check(mpf_path, dxf_path, args.machine)
+                res = check(mpf_path, dxf_path, args.machine, store, so_far)
             except ValueError as exc:    # far too big to be a program: said, and the others are still checked
                 refused.append(f"{os.path.basename(mpf_path)}: {exc}")
                 continue
+            if res["job"].record:
+                so_far = so_far + [res["job"].record]
             if args.pictures:
                 os.makedirs(args.pictures, exist_ok=True)
                 res["picture"] = draw(res, os.path.join(args.pictures, os.path.splitext(os.path.basename(mpf_path))[0] + ".png"))
-            results.append(res)
+            results[k] = res
+        results = [results[k] for k in sorted(results)]
         lonely = [os.path.basename(p) for p in alone]
         if args.json:
             print(json.dumps(dict(version=CNC_VERSION, programs=[report.to_dict(r) for r in results], layouts_without_program=lonely,
@@ -114,7 +160,7 @@ def main(argv) -> int:
         print(f"No such layout: {os.path.basename(args.layout)}", file=sys.stderr)
         return 1
     try:
-        res = check(args.program, args.layout, args.machine)
+        res = check(args.program, args.layout, args.machine, store, so_far)
     except ValueError as exc:            # a machine file the check cannot take, or a program far too big to be one
         print(f"Not checked: {exc}", file=sys.stderr)
         return 1

@@ -536,3 +536,72 @@ def _shapes(lay):
     lay.outlines = sorted(top, key=lambda o: (-round(o.poly.area, 3), round(o.poly.bounds[0], 3), round(o.poly.bounds[1], 3)))
     for k, o in enumerate(lay.outlines, 1):
         o.id = k
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the corners of an outline (A9)
+# ---------------------------------------------------------------------------------------------------------------------
+def loop(edges) -> list | None:
+    """The lines and arcs of a closed outline in order of travel: [(seg, forward?)], or None when they do not chain
+    into one closed loop. A circle alone is a loop."""
+    edges = [e for e in edges if e.length > 1e-9]
+    if not edges:
+        return None
+    if len(edges) == 1:
+        return [(edges[0], True)] if edges[0].kind == "circle" else None
+    if any(e.kind == "circle" for e in edges):
+        return None
+    tol = 2 * limits.SAME_END
+    left, out = list(edges[1:]), [(edges[0], True)]
+    here = edges[0].p1
+    while left:
+        k = next((i for i, e in enumerate(left) if min(math.dist(e.p0, here), math.dist(e.p1, here)) <= tol), None)
+        if k is None:
+            return None
+        e = left.pop(k)
+        fwd = math.dist(e.p0, here) <= math.dist(e.p1, here)
+        out.append((e, fwd))
+        here = e.p1 if fwd else e.p0
+    return out if math.dist(here, edges[0].p0) <= tol else None
+
+
+def _tangent(seg, fwd: bool, at_end: bool) -> tuple:
+    """The direction of travel at the start or the end of a line or arc travelled forward (as drawn) or backward."""
+    if seg.kind == "line":
+        a, b = (seg.p0, seg.p1) if fwd else (seg.p1, seg.p0)
+        d = math.dist(a, b)
+        return ((b[0] - a[0]) / d, (b[1] - a[1]) / d)
+    ang = (seg.a1 if at_end else seg.a0) if fwd else (seg.a0 if at_end else seg.a1)
+    return (-math.sin(ang), math.cos(ang)) if fwd else (math.sin(ang), -math.cos(ang))
+
+
+def corners(outline, min_turn: float = 20.0, max_radius: float = 12.0) -> list | None:
+    """The corners of an outline as drawn: a corner is an arc that turns the edge (a radius), or a spot where the edge
+    changes direction at a point (square, radius 0). `min_turn` (degrees) and `max_radius` are the template checker's
+    own figures for what a corner is, handed in with the template. Each corner: dict(vertex, at, radius, turn):
+    vertex is where its two edges meet, or would meet without the radius. None when the outline's lines do not chain."""
+    ch = loop(outline.edges)
+    if ch is None:
+        return None
+    out, n = [], len(ch)
+    if n == 1:
+        return out
+    for i, (s, fwd) in enumerate(ch):
+        nxt, nfwd = ch[(i + 1) % n]
+        end = s.p1 if fwd else s.p0
+        sweep = math.degrees(s.a1 - s.a0) if s.kind == "arc" else 0.0
+        if s.kind == "arc" and sweep >= min_turn and s.r <= max_radius:
+            p, q = (s.p0, s.p1) if fwd else (s.p1, s.p0)
+            u, v = _tangent(s, fwd, False), _tangent(s, fwd, True)
+            den = u[0] * v[1] - u[1] * v[0]
+            if abs(den) < 1e-9:
+                vertex = s.mid
+            else:
+                t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / den
+                vertex = (p[0] + u[0] * t, p[1] + u[1] * t)
+            out.append(dict(vertex=vertex, at=s.mid, radius=s.r, turn=sweep))
+        u, v = _tangent(s, fwd, True), _tangent(nxt, nfwd, False)
+        turn = abs(math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])))
+        if turn >= min_turn:
+            out.append(dict(vertex=end, at=end, radius=0.0, turn=turn))
+    return out

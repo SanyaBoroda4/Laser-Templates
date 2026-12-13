@@ -39,6 +39,10 @@ class Ring:
     left: float = 0.0            # inches of it not cut through when the program ends
     stretches: list = field(default_factory=list)        # those inches: [(middle point, length)], longest first
     uncut: list = field(default_factory=list)            # ... and as lines: [[(x, y), ...]]
+    match: object = None         # link.Match: the piece of the templater's drawing it is, when one fits
+    tall: str | None = None      # a tall splash, and how it is known: "label" or "black outline" (link.mark_tall)
+    tall_cut: bool = False       # ... and this program cuts it
+    own_steps: list = field(default_factory=list)        # ... with these steps of its own
     _reach: dict = field(default_factory=dict)
 
     @property
@@ -218,8 +222,9 @@ def _stretches(ring, zone):
     return [(p, L) for p, L, _ in out], sum(L for _, L, _ in out), [c for _, _, c in out]
 
 
-def study(prog, lay, machine, thickness) -> Study:
-    """Walks through the program's steps in machine order. `lay` is the layout, or None when there is none."""
+def study(prog, lay, machine, thickness, names: bool = True) -> Study:
+    """Walks through the program's steps in machine order. `lay` is the layout, or None when there is none.
+    names=False: the letters are given later, by name(), once the tall splashes are known."""
     rings = []
     if lay is not None:
         for o in lay.outlines:
@@ -284,7 +289,8 @@ def study(prog, lay, machine, thickness) -> Study:
             r.stretches, r.left, r.uncut = _stretches(r.ring, through)
     st = Study(steps=steps, rings=rings, thickness=thickness, through=through, top=top,
                first_jet=next((s.n for s in steps if s.kind in ("pierce", "jet")), None))
-    _name(st)
+    if names:
+        name(st)
     return st
 
 
@@ -298,9 +304,12 @@ def letter(k: int) -> str:
     return s
 
 
-def _name(st: Study):
-    """Letters for the pieces this program cuts, and A1, A2 ... for their cut-outs."""
+def name(st: Study):
+    """Letters for the pieces this program cuts, and A1, A2 ... for their cut-outs. A tall splash that is in the layout
+    and not cut gets none, though its neighbour's cut may run along it."""
     def cut(r):
+        if r.tall and not r.tall_cut:
+            return False
         return r.touched or any(c.touched for c in st.rings if c.parent is r)
     pieces = sorted((r for r in st.rings if r.kind == "piece" and cut(r)), key=lambda r: -r.poly.area)
     ordered, k = [], 0

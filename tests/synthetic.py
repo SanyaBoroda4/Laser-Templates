@@ -1034,3 +1034,46 @@ def wall_follow(folder, how="kink", name=None):
     m.add_line((0.5, 1.5), (L - 1.0, 1.5), dxfattribs=K)
     m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
     return _save(d, folder, name or f"demo - kitchen wall {how}")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# for the CNC check's tests: a template from a short description, so that a made-up program can cut its very pieces
+# ---------------------------------------------------------------------------------------------------------------------
+COLOURS = {"g": G, "r": R, "y": Y, "k": K}
+
+
+def shaped(folder, pieces, black=(), name="demo - kitchen"):
+    """A template drawn from a short description. Each piece is a dict:
+        pts       its corners, counter-clockwise
+        colors    one letter per edge (edge i runs from corner i to corner i + 1): g green, r red, y yellow
+        radius    {corner: radius}: that corner drawn as an arc (in green, or the colour in `arc`)
+        sinks     [(x, y, w, h, r)]: cut-outs drawn green, with corner radius r (0: square)
+        cooktops  [(x, y, w, h)]: cut-outs drawn red
+        boxes     [(x, y, w, h)]: sink cabinet boxes, drawn blue
+        lines     [((x, y), (x, y))]: black lines inside it (cabinet lines)
+    black: closed black outlines outside the pieces (lists of corners): the rough tall splashes to come.
+    The corners are rounded the same way tests/cnc_synthetic.py rounds them, so a made-up program cut from the same
+    corners fits the template to the last digit."""
+    from cnc_synthetic import chain
+    d, m = _doc()
+    for p in pieces:
+        for el in chain(p["pts"], p.get("radius")):
+            if el[0] == "line":
+                m.add_line(el[1], el[2], dxfattribs=COLOURS[p["colors"][el[3]]])
+            else:
+                a, b = (el[1], el[2]) if el[4] else (el[2], el[1])       # a DXF arc runs counter-clockwise
+                c = el[3]
+                m.add_arc(c, math.dist(el[1], c), math.degrees(math.atan2(a[1] - c[1], a[0] - c[0])) % 360,
+                          math.degrees(math.atan2(b[1] - c[1], b[0] - c[0])) % 360, dxfattribs=COLOURS[p.get("arc", "g")])
+        for x, y, w, h, r in p.get("sinks", ()):
+            _rounded(m, x, y, x + w, y + h, r, G) if r else _box(m, x, y, x + w, y + h, G)
+        for x, y, w, h in p.get("cooktops", ()):
+            _box(m, x, y, x + w, y + h, R)
+        for x, y, w, h in p.get("boxes", ()):
+            _box(m, x, y, x + w, y + h, B)
+        for a, b in p.get("lines", ()):
+            m.add_line(a, b, dxfattribs=K)
+    for pts in black:
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            m.add_line(a, b, dxfattribs=K)
+    return _save(d, folder, name)

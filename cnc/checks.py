@@ -7,7 +7,8 @@ is about.
   P1-P8   the program alone
   C1-C6   the program against the layout
   S1-S7   the order of the cuts
-  A2-A8   the shop's own list (A1, A6 and A9 need the templater's drawing and are not checked here; A5 is C1)
+  A2-A8   the shop's own list (A5 is C1)
+  T1-T3, A1, A6, A9   the checks that need the templater's drawing: cnc/template_checks.py
 
 docs/CNC-RULEBOOK.md has each rule in words, with the shop's reasons and figures.
 """
@@ -33,7 +34,8 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "P7": "Feeds", "P8": "Unknown lines", "C1": "Blade slot", "C2": "Waterjet start", "C3": "Waterjet side",
           "C5": "Outside the slab", "C6": "Blade line", "S1": "Order", "S2": "Waterjet start", "S3": "Order", "S5": "Order",
           "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over",
-          "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout"}
+          "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area",
+          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius"}
 
 
 @dataclass
@@ -60,6 +62,12 @@ class Job:
     st: object                   # sequence.Study
     machine: object
     thickness: float
+    store: object = None         # template.Store: the stored templates, or None when none were given to the check
+    so_far: list = field(default_factory=list)           # what has been cut so far: the records of earlier programs
+    record: dict | None = None   # this program's own record (areas.record), made by the checks
+    areas: list = field(default_factory=list)            # where each area of this program stands (areas.stand)
+    sinks: list = field(default_factory=list)            # A1: what was measured at each sink, for the picture
+    corner_marks: list = field(default_factory=list)     # A9: each corner that needs a radius, for the picture
     _cache: dict = field(default_factory=dict)
 
     def stone(self, shrink: float = 0.0):
@@ -487,15 +495,12 @@ def order(job) -> list:
                              ["The outline is drawn inside a piece this program cuts, and no cut runs along it." + job.unknown_note],
                              piece=r.label, at=r.outline.at))
     for r in st.no_cuts:
+        if r.tall:
+            continue                     # a tall splash, known by a black outline of the templater's drawing: A6 speaks of it
         F.append(Finding("S7", "CHECK", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program.",
-                         ["It has no \"For Layout Only\" label. Is it a piece that was left out, or stone kept for later?" + job.unknown_note],
+                         ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "")
+                          + ". Is it a piece that was left out, or stone kept for later?" + job.unknown_note],
                          numbers=dict(width=r.outline.size[0], height=r.outline.size[1]), at=r.outline.at))
-    for r in st.layout_only:
-        if r.touched:
-            F.append(Finding("S7", "INFO", f"A shape of {size(*r.outline.size)} is labelled \"For Layout Only\", and cuts run along it: step {listing(r.steps)}.",
-                             numbers=dict(steps=list(r.steps)), at=r.outline.at))
-        else:
-            F.append(Finding("S7", "INFO", f"A shape of {size(*r.outline.size)} is labelled \"For Layout Only\": no cut touches it.", at=r.outline.at))
     return F
 
 
@@ -933,7 +938,8 @@ WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S",
 
 def run(job) -> list:
     """Every check, in order. A check that fails on a program says so in a NOTE and the others still run."""
-    todo = [("P", program)] + (list(WITH_LAYOUT) if job.lay is not None else [("S", order)])
+    from cnc import template_checks          # it builds on this module
+    todo = [("P", program)] + (list(WITH_LAYOUT) + list(template_checks.WITH_TEMPLATES) if job.lay is not None else [("S", order)])
     F = []
     for rule, fn in todo:
         try:
@@ -945,7 +951,7 @@ def run(job) -> list:
                              ["The other checks ran. Tell the developer: this is a fault in the checker, not in the program."]))
     if job.lay is None:
         F.append(Finding("LAYOUT", "NOTE", "No layout with this program's name: only the program and the order of its cuts were checked.",
-                         ["The checks that need the pieces and the slab did not run: C1 to C6, S3 to S7, A2 to A8."]))
+                         ["The checks that need the pieces and the slab did not run: C1 to C6, S3 to S7, A1 to A9, and the link to the templates."]))
     order_of = {lv: k for k, lv in enumerate(LEVELS)}
     F.sort(key=lambda f: order_of[f.level])
     for k, f in enumerate(F, 1):

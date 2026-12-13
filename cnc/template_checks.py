@@ -1,0 +1,518 @@
+"""The checks that need the templater's drawing: the link itself, and the shop's checks A1, A6 and A9.
+
+  T1  the link: which outlines of the layout are in the stored templates; a piece that fits in more than one way with
+      nothing to settle which; a template piece that is in this program twice
+  T2  a piece that is flipped compared with its template
+  T3  one area, several programs: where each area stands; a piece an earlier program already cut
+  A1  the sink cut-out against the cabinet and the back wall
+  A6  tall splashes must not be cut together with the counters
+  A9  a radius on every exposed corner
+
+What the templater drew comes from the template's facts, written by the template checker (cnc/template.py). Which
+corners need a radius is its rule R6, read from those facts: it is not decided here. A piece with no template is never
+judged by guess: the check says "not judged", as INFO.
+"""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, Point
+from shapely.ops import nearest_points, unary_union
+
+from cnc import areas, layout, limits, link
+from cnc.checks import Finding, name
+from cnc.template import seg_points
+from cnc.words import PROGRAMMER as P
+from cnc.words import TEMPLATER as T
+from cnc.words import both, cap, clean, dec, inch, listing, plural, point, poss, size
+
+
+def fit_text(fit: float) -> str:
+    """'0.001"': the fit, to a thousandth, never shown as less than one."""
+    return f'{max(math.ceil(fit * 1000 - 1e-9) / 1000, 0.001):.3f}"'
+
+
+def turn_text(way) -> str:
+    return ("turned over and " if way.flipped else "") + f"turned {dec(way.turn)}°"
+
+
+def each_way(m, fn):
+    """Runs a check for every way the template piece may lie on the piece. fn(way) returns (findings, anything else).
+    When every way gives the same findings, returns the first way's answer; else None: nothing is judged."""
+    out = [fn(w) for w in m.ways]
+    sig = [[(f.rule, f.level, f.title) for f in fs] for fs, _ in out]
+    return out[0] if all(s == sig[0] for s in sig[1:]) else None
+
+
+def _more_ways(m) -> str:
+    turns = list(dict.fromkeys(turn_text(w) for w in m.ways))
+    return f"it fits {m.piece.name} of \"{m.template.name}\" in {len(m.ways)} ways ({' or '.join(turns)}), and nothing settles which"
+
+
+def _judged(r) -> bool:
+    """A piece whose way round matters: found in a template, a piece of stone, and not a plain strip."""
+    m = r.match
+    return m is not None and not m.black and not m.piece.strip
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# T1, T2: the link
+# ---------------------------------------------------------------------------------------------------------------------
+def linked(job) -> list:
+    F = []
+    st, store = job.st, job.store
+    if store is None:
+        return [Finding("T1", "INFO", f"No stored templates were given to this check: the pieces were not looked up in {poss(T)} "
+                        "drawings. A1 and A9 did not run, and a tall splash is known only by its label.")]
+    for src, why in store.problems:
+        F.append(Finding("T1", "NOTE", f"A stored template could not be read and was left out: {clean(src, 60)}.", [cap(clean(why, 160)) + "."]))
+    tops = [r for r in st.rings if r.kind != "cut-out"]
+    found = [r for r in tops if r.match is not None]
+    rest = [r for r in tops if r.match is None]
+    lines = [f"{name(r, True)}: {r.match.piece.name} of \"{r.match.template.name}\", {turn_text(r.match.way)}, fits within {fit_text(r.match.fit)}."
+             for r in found]
+    if rest:
+        lines.append(f"No template of this shape is stored: {listing(name(r) for r in rest)}.")
+    if tops:
+        title = (f"{len(found)} of the {plural(len(tops), 'outline')} of the layout {'is' if len(found) == 1 else 'are'} in the stored templates "
+                 f"({plural(len(store), 'template')})." if found else
+                 f"No outline of the layout is in the stored templates ({plural(len(store), 'template')}): no template of "
+                 f"{'this shape' if len(tops) == 1 else 'these shapes'} is stored.")
+        F.append(Finding("T1", "INFO", title, lines, numbers=dict(found=len(found), outlines=len(tops), templates=len(store))))
+    for r in found:
+        m = r.match
+        if not _judged(r):
+            continue
+        what = f"{m.piece.name} of \"{m.template.name}\""
+        if m.flipped:
+            lines = ([f"The outline fits both ways round. {cap(poss(T))} cut-outs land on the cut-outs of the layout only with the piece turned over."]
+                     if m.settled == "cut-outs" else
+                     [f"{cap(poss(T))} sink cabinet takes the cut-out of the layout only with the piece turned over."] if m.settled == "sink cabinet" else
+                     [f"Turned over it fits within {fit_text(m.fit)}; the right way up "
+                      + ("it does not fit." if m.direct_fit is None else
+                         f"only within {fit_text(m.direct_fit)}." if m.direct_fit > m.fit + limits.SAME_FIT else
+                         f"its outline is up to {both(m.direct_worst)} off the template's: a corner is on the other side.")])
+            lines.append("A piece laid out as a mirror image is cut with its polished face down.")
+            F.append(Finding("T2", "CRITICAL", f"{name(r, True)} is flipped compared with {poss(T)} template: it fits {what} only turned over.",
+                             lines, piece=r.label, numbers=dict(fit=m.fit, direct_fit=m.direct_fit, turn=m.way.turn), at=r.outline.at))
+        elif len(m.ways) > 1:
+            F.append(Finding("T1", "INFO", f"{name(r, True)}: {_more_ways(m)}. Nothing that depends on the way round is judged.",
+                             piece=r.label, numbers=dict(ways=len(m.ways)), at=r.outline.at))
+        if m.extra:
+            first = next((q for q in found if q is not r and q.match.piece is m.piece), None)
+            F.append(Finding("T1", "CHECK", f"{name(r, True)} is {what} a second time: the template has one piece of this shape"
+                             + (f", and {name(first)} of this program is that piece too." if first is not None else "."),
+                             ["Two pieces of one shape in one program: is one of them a spare, or is one laid out by mistake?"],
+                             piece=r.label, at=r.outline.at))
+    return F
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# T3: one area, several programs
+# ---------------------------------------------------------------------------------------------------------------------
+def standing(job) -> list:
+    F = []
+    st = job.st
+    job.record = areas.record(job.prog, st)
+    if job.store is None:
+        return F
+    job.areas, twice, reposts = areas.stand(job.store, job.so_far, job.record)
+    by_label = {r.label: r for r in st.pieces}
+
+    def where(e):
+        r = by_label.get(e.get("label"))
+        return r.outline.at if r is not None else None
+    for e, h in twice:
+        F.append(Finding("T3", "WARNING", f"Piece {e['label']} ({e['piece']} of \"{e['template']}\") was already cut in program "
+                         f"\"{clean(h['program'], 80)}\"" + (f", sent {h['sent']}." if h.get("sent") else "."),
+                         ["The template has no second piece of this shape, and the earlier program had it in another place on its slab.",
+                          "If the first one broke, this is its remake. If not, one of the two programs cuts it by mistake."],
+                         piece=e["label"] or "", numbers=dict(program=h["program"], sent=h.get("sent")), at=where(e)))
+    for e, h in reposts:
+        F.append(Finding("T3", "INFO", f"Piece {e['label']} ({e['piece']} of \"{e['template']}\") lies where program \"{clean(h['program'], 80)}\" "
+                         "had it: the same layout posted again, not a second cut.", piece=e["label"] or ""))
+    same = [h for h in areas.before(job.so_far, job.record) if job.record["layout"] and h.get("layout") == job.record["layout"]]
+    if same and not reposts:
+        F.append(Finding("T3", "INFO", f"This layout has the same pieces in the same places as program \"{clean(same[0]['program'], 80)}\""
+                         + (f", sent {same[0]['sent']}" if same[0].get("sent") else "") + ": the same layout posted again."))
+    for a in job.areas:
+        F.append(Finding("T3", "INFO", a["line"], [f"{row['piece']}: {row['status']}." for row in a["rows"]],
+                         numbers=dict(cut_here=a["cut_here"], pieces=a["pieces"], not_programmed=a["not_programmed"])))
+    return F
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A1: the sink cut-out against the cabinet and the back wall
+# ---------------------------------------------------------------------------------------------------------------------
+def room_of(template, piece) -> tuple:
+    """('kitchen' or 'vanity', how it was told)."""
+    room = limits.ROOM_OF.get(template.type)
+    if room:
+        return room, f"the template is a {template.type}"
+    deep = piece.long_short[1]
+    room = "vanity" if deep <= limits.VANITY_DEEP + 1e-9 else "kitchen"
+    kind = f"a {template.type} job" if template.type else "no kind of room"
+    return room, f"the template names {kind}; the piece is {inch(deep)} deep, so it is judged as a {room}"
+
+
+def _unit(v):
+    d = math.hypot(v[0], v[1])
+    return (v[0] / d, v[1] / d) if d > 1e-12 else None
+
+
+def _seen(C, n, edges) -> list:
+    """The edges of the piece that lie in the direction `n` from the cut-out C: each one a straight line from the
+    cut-out's outline, along n, meets first. edges: [(colour, line)]."""
+    ring = LineString(C.exterior.coords)
+    k = int(min(240, max(24, ring.length / 0.5)))
+    pts = shapely.get_coordinates(shapely.line_interpolate_point(ring, np.linspace(0.0, ring.length, k, endpoint=False)))
+    rays = shapely.linestrings(np.stack([pts, pts + 5000.0 * np.array(n)], axis=1))
+    starts = shapely.points(pts)
+    D = np.full((len(edges), k), np.inf)
+    for j, (_, g) in enumerate(edges):
+        d = shapely.distance(starts, shapely.intersection(rays, g))
+        D[j] = np.where(np.isnan(d), np.inf, d)
+    first = D.argmin(axis=0)
+    hit = sorted({int(j) for j, col in zip(first, range(k)) if np.isfinite(D[j, col])})
+    return [edges[j] for j in hit]
+
+
+def _back_edge(outline, n):
+    """The two ends of the straight edge of a cut-out that faces the direction n, the outermost one; None: it has none."""
+    c = outline.poly.centroid
+    best = None
+    for e in outline.edges:
+        if e.kind != "line" or e.length < 0.25:
+            continue
+        d = _unit((e.p1[0] - e.p0[0], e.p1[1] - e.p0[1]))
+        out = (-d[1], d[0])
+        mid = e.mid
+        if (mid[0] - c.x) * out[0] + (mid[1] - c.y) * out[1] < 0:
+            out = (-out[0], -out[1])
+        if out[0] * n[0] + out[1] * n[1] < math.cos(math.radians(45)):
+            continue
+        reach = mid[0] * n[0] + mid[1] * n[1]
+        if best is None or reach > best[0] + 1e-9:
+            best = (reach, e)
+    return (best[1].p0, best[1].p1) if best else None
+
+
+def _span(a, b) -> str:
+    """'5 3/8" to 5 1/2"', or one value when both read the same."""
+    lo, hi = sorted((a, b))
+    return inch(lo) if inch(lo) == inch(hi) else f"{inch(lo)} to {inch(hi)}"
+
+
+def measure_sink(m, way, cut) -> dict:
+    """One sink cut-out of the layout, measured inside the templater's drawing laid on the piece: to the two panels of
+    the sink cabinet as drawn, to the red edge behind it, to the polished edge in front of it."""
+    tp, C = m.piece, cut.ring.poly
+    box = cut.box
+    into = (box or {}).get("into") or (cut.drawn.fact.get("into") if cut.drawn is not None else None)
+    n = _unit(way.vec(into)) if into else None
+    out = dict(label=cut.ring.label, panels=None, width=None, wall=None, ends=None, front=None, into=n, lines=[], box=None)
+    edges = [(s.get("color"), LineString(way.pts(seg_points(s)))) for s in tp.segs if s.get("kind") != "circle"]
+    if box is not None:
+        out["box"] = [[way.pt(a), way.pt(b)] for a, b in box.get("lines") or []]
+    if box is not None and box.get("panels"):
+        panels = [LineString(way.pts(p)) for p in box["panels"]]
+        out["panels"] = sorted(C.distance(g) for g in panels)
+        out["width"] = sorted((float(box["width_front"]), float(box["width_back"])))
+        for g in panels:
+            a, b = nearest_points(C, g)
+            out["lines"].append(("panel", (a.x, a.y), (b.x, b.y), C.distance(g)))
+    if n is not None:
+        walls = [g for col, g in _seen(C, n, edges) if col == "red"]
+        if walls:
+            W = unary_union(walls)
+            out["wall"] = C.distance(W)
+            ends = _back_edge(cut.ring.outline, n)
+            if ends:
+                out["ends"] = sorted(Point(q).distance(W) for q in ends)
+            a, b = nearest_points(C, W)
+            out["lines"].append(("wall", (a.x, a.y), (b.x, b.y), out["wall"]))
+        fronts = [g for col, g in _seen(C, (-n[0], -n[1]), edges) if col in ("green", "yellow")]
+        if fronts:
+            out["front"] = C.distance(unary_union(fronts))
+    return out
+
+
+def _a1_way(r, m, way):
+    F, sinks = [], []
+    t, tp = m.template, m.piece
+    pl = link.placed(m, way)
+    room, how = room_of(t, tp)
+    for cut in pl.cuts:
+        c = cut.ring
+        if cut.kind == "unknown":
+            F.append(Finding("A1", "CHECK", f"{name(c, True)} is not in the template: {T} drew no cut-out here, and it lies in none of "
+                             f"the sink cabinets of the drawing.",
+                             [f"Piece {r.label} is {tp.name} of \"{t.name}\". A cut-out {P} adds belongs inside a sink cabinet {T} drew."],
+                             piece=c.label, at=c.outline.at))
+            continue
+        if cut.kind != "sink":
+            what = {"cooktop": "the cooktop's cut-out", "drop-in": "a drop-in sink's cut-out", "outlet": "an outlet"}[cut.kind]
+            F.append(Finding("A1", "INFO", f"{name(c, True)} is {what} ({'drawn red' if cut.drawn is not None else 'in the cabinet of the cooktop'}): "
+                             "not checked against the cabinet or the wall.", piece=c.label, at=c.outline.at))
+            continue
+        s = measure_sink(m, way, cut)
+        s["room"] = room
+        sinks.append(s)
+        who = (f"drawn by {T}" if cut.drawn is not None else f"added by {P} in the sink cabinet {T} drew")
+        bits, lines, nums = [], [], dict(room=room, panels=s["panels"], wall=s["wall"], ends=s["ends"], front=s["front"], width=s["width"])
+        lim_p, lim_w = limits.SINK_PANEL.get(room), limits.SINK_WALL.get(room)
+        if s["panels"]:
+            a, b = s["panels"]
+            bits.append(f"{inch(a)} and {inch(b)} to the cabinet panels" + (f" (limit {inch(lim_p)})" if lim_p else " (a vanity's are not judged)"))
+            width = _span(*s["width"])
+            lines.append(f"To the two panels of the sink cabinet as {T} drew them: {both(a)} and {both(b)}. The cabinet is {width} between the panels.")
+            if lim_p and a < lim_p - limits.UNDER:
+                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(a)} from a panel of the sink cabinet: under {inch(lim_p)} ({room}).",
+                                 [lines[-1], "The installers need room between the panel and the sink's lip."],
+                                 piece=c.label, numbers=dict(nums, limit=lim_p), at=c.outline.at))
+        else:
+            bits.append(f"no sink cabinet is drawn round it, so the panels are not judged")
+        if s["wall"] is not None:
+            lo, hi = s["ends"] or (s["wall"], s["wall"])
+            apart = hi - lo > limits.SINK_ENDS
+            bits.append(f"{_span(lo, hi) if apart else inch(s['wall'])} to the back wall (limit {inch(lim_w)})")
+            lines.append(f"To the red edge behind it in {poss(T)} drawing: {both(s['wall'])} at the closest point"
+                         + (f"; the two ends of its back edge are {both(lo)} and {both(hi)} from it." if apart else "."))
+            left = s["wall"] - limits.SPLASH_THICK
+            lines.append(f"With a {inch(limits.SPLASH_THICK)} splash on that wall, {inch(left)} is left behind the sink.")
+            if s["wall"] < lim_w - limits.UNDER:
+                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(s['wall'])} from the back wall: under {inch(lim_w)} ({room}).",
+                                 [lines[-2], lines[-1], "The faucet and its handle need room behind the sink."],
+                                 piece=c.label, numbers=dict(nums, limit=lim_w), at=c.outline.at))
+        else:
+            bits.append("no wall behind it (no red edge), so the back is not judged")
+        if s["front"] is not None:
+            bits.append(f"{inch(s['front'])} to the front edge")
+        if s["width"]:
+            bits.append(f"cabinet {_span(*s['width'])} between the panels")
+        if s["wall"] is not None:
+            bits.append(f"{inch(s['wall'] - limits.SPLASH_THICK)} left behind the sink with a {inch(limits.SPLASH_THICK)} splash")
+        F.append(Finding("A1", "INFO", f"{name(c, True)}, a sink {who}, {room}: {'; '.join(bits)}.",
+                         lines + [f"Piece {r.label} is {tp.name} of \"{t.name}\"; {how}."], piece=c.label, numbers=nums, at=c.outline.at))
+    for shape, g in pl.missing:
+        kind = shape.fact.get("kind")
+        what = {"cooktop": "a cooktop cut-out", "drop-in": "a drop-in sink cut-out", "outlet": "an outlet cut-out"}.get(kind, "a sink cut-out")
+        q = g.representative_point()
+        F.append(Finding("A1", "CHECK", f"Piece {r.label}: {T} drew {what} of {size(*shape.long_short)} here, and the layout has no cut-out there.",
+                         [f"Piece {r.label} is {tp.name} of \"{t.name}\". Is the cut-out left for the installers, or was it missed?"],
+                         piece=r.label, numbers=dict(kind=kind), at=(q.x, q.y)))
+    empty = [b for b, g in pl.boxes if not b.get("cooktop") and not any(c.box is b for c in pl.cuts)
+             and not any(not g.is_empty and g.contains(mg.representative_point()) for _, mg in pl.missing)]
+    if empty:
+        F.append(Finding("A1", "INFO", f"Piece {r.label}: {plural(len(empty), 'sink cabinet')} of {poss(T)} drawing "
+                         f"{'has' if len(empty) == 1 else 'have'} no cut-out in the layout.", piece=r.label))
+    return F, sinks
+
+
+def a1(job) -> list:
+    F, unjudged = [], []
+    st = job.st
+    if job.store is None:
+        return F
+    for r in st.pieces:
+        cuts = [c for c in st.cutouts if c.parent is r]
+        m = r.match
+        if m is None or m.black:
+            unjudged += cuts
+            continue
+        if m.piece.kind != "top":
+            continue                     # a splash strip, a full-height splash or a fireplace piece has no sink
+        got = each_way(m, lambda w: _a1_way(r, m, w))
+        if got is None:
+            if cuts or m.piece.cutouts or m.piece.boxes:
+                F.append(Finding("A1", "INFO", f"The cut-outs of piece {r.label} are not judged against the cabinet and the wall: {_more_ways(m)}.",
+                                 piece=r.label, at=r.outline.at))
+            continue
+        F += got[0]
+        job.sinks += got[1]
+    if unjudged:
+        one = len(unjudged) == 1
+        F.append(Finding("A1", "INFO", f"Cut-out{'' if one else 's'} {listing(c.label for c in unjudged)} {'is' if one else 'are'} not judged against "
+                         f"a cabinet or a wall: no template of {'its' if one else 'their'} piece's shape is stored.",
+                         piece=", ".join(c.label for c in unjudged), numbers=dict(cutouts=len(unjudged))))
+    return F
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A6: tall splashes must not be cut together with the counters
+# ---------------------------------------------------------------------------------------------------------------------
+def tall_what(r) -> str:
+    """'tall splash', or what the template checker takes the black outline for when it is not one: 'knee wall'."""
+    what = r.match.piece.fact.get("what") if r.tall == "black outline" else None
+    return what if what and "splash" not in what else "tall splash"
+
+
+def tall_name(r, capital: bool = True) -> str:
+    what = tall_what(r)
+    txt = f"{what} {r.label} ({size(*r.outline.size)})" if r.label else f"the {what} of {size(*r.outline.size)}"
+    return cap(txt) if capital else txt
+
+
+def a6(job) -> list:
+    F = []
+    st = job.st
+    counters = [r for r in st.pieces if not r.tall]
+    for r in (q for q in st.rings if q.tall):
+        m = r.match
+        if r.tall == "label":
+            how = 'It is labelled "For Layout Only".'
+        else:
+            what = m.piece.fact.get("what")
+            how = (f"It fits a black outline of {poss(T)} drawing \"{m.template.name}\" within {fit_text(m.fit)}"
+                   + (f": {clean(m.piece.fact.get('text') or what, 120)}." if what else "."))
+        if r.tall_cut and counters:
+            cuts = (f"It is cut free at step {r.freed_at}." if r.freed_at is not None else
+                    f"{plural(len(r.own_steps), 'cut')} of its own: step {listing(r.own_steps)}.")
+            later = ("A tall splash may be in the layout to show where it will come from. It is templated and cut later."
+                     if tall_what(r) == "tall splash" else f"{cap(T)} drew this outline black: it is not a piece of the template.")
+            F.append(Finding("A6", "WARNING", f"{tall_name(r)} is cut together with the counters.",
+                             [how, cuts, f"This program also cuts {listing(name(q) for q in counters[:6])}" + (" and more." if len(counters) > 6 else "."), later],
+                             piece=r.label, step=(r.own_steps[0] if r.own_steps else r.freed_at), numbers=dict(steps=list(r.own_steps)), at=r.outline.at))
+        elif r.tall_cut:
+            F.append(Finding("A6", "INFO", f"{tall_name(r)} is cut by this program, which cuts no counter with it.", [how], piece=r.label, at=r.outline.at))
+        else:
+            along = f" Cuts of the pieces beside it run along it: step {listing(r.steps)}." if r.steps else ""
+            F.append(Finding("A6", "INFO", f"{tall_name(r)} is in the layout and is not cut.", [how + along], piece=r.label,
+                             numbers=dict(steps=list(r.steps)), at=r.outline.at))
+    return F
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A9: a radius on every exposed corner
+# ---------------------------------------------------------------------------------------------------------------------
+WHY = {"outside": "an outside corner between two polished edges", "inside": "an inside corner"}
+
+
+def _pair(V, corners):
+    best = min(corners, key=lambda c: math.dist(c["vertex"], V), default=None)
+    return best if best is not None and math.dist(best["vertex"], V) <= limits.CORNER_NEAR else None
+
+
+def _estimate(V, turn, poly) -> dict:
+    """With an outline whose lines do not chain: the radius at a corner from how far the outline stays off the point
+    where the two edges would meet."""
+    k = 1 / math.cos(math.radians(min(float(turn), 170.0) / 2)) - 1
+    d = Point(V).distance(poly.exterior)
+    return dict(vertex=V, at=V, radius=(d / k if k > 1e-6 else 0.0), turn=turn)
+
+
+def _radius(v: float) -> str:
+    return f"R {inch(v)}"
+
+
+def _a9_way(r, m, way):
+    F, marks = [], []
+    t, tp = m.template, m.piece
+    rule, rmin = t.corner_rule, t.min_radius
+    turn, rmax = float(rule.get("min_turn", 20.0)), float(rule.get("max_radius", 12.0))
+    mine = layout.corners(r.outline, turn, rmax)
+    need = [c for c in tp.corners if c.get("needs_radius")]
+    good = []
+    for c in need:
+        V = way.pt(c["vertex"])
+        got = _pair(V, mine) if mine is not None else _estimate(V, c.get("turn", 90.0), r.poly)
+        drew = 0.0 if c.get("square") else float(c.get("radius") or 0.0)
+        why = WHY.get(c.get("stone"), "a corner that needs a radius")
+        if got is None:
+            F.append(Finding("A9", "CHECK", f"Piece {r.label}: the {c.get('stone')} corner {T} drew at {point(V)} is not there in the layout.",
+                             [f"It is {why}, and it needs a radius. The outline of the layout is different at this place."],
+                             piece=r.label, at=V))
+            marks.append(dict(at=V, text="?", ok=False))
+        elif got["radius"] < rmin:
+            F.append(Finding("A9", "WARNING", f"Piece {r.label}: the {c.get('stone')} corner at {point(V)} is square, and it needs a radius.",
+                             [(f"{cap(T)} drew {_radius(drew)}, it is gone in {poss(P)} file." if drew >= rmin else
+                               f"{cap(T)} drew it square and {P} did not add one."),
+                              f"It is {why} of {tp.name} of \"{t.name}\"."],
+                             piece=r.label, numbers=dict(drawn=drew, radius=got["radius"], stone=c.get("stone")), at=V))
+            marks.append(dict(at=V, text="square", ok=False))
+        else:
+            good.append(f"{_radius(got['radius'])} {c.get('stone')}" + ("" if drew >= rmin else f", added by {P}"))
+            marks.append(dict(at=tuple(got["at"]), text=_radius(got["radius"]), ok=True))
+    parts = []
+    if need:
+        each = [(f"{good.count(g)} × " if good.count(g) > 1 else "") + g for g in dict.fromkeys(good)]
+        parts.append(f"{plural(len(need), 'corner needs', 'corners need')} a radius and "
+                     + ("it has one" if len(need) == 1 and len(good) == 1 else "all have one" if len(good) == len(need) else f"{len(good)} of them have one")
+                     + (f": {', '.join(each)}" if each else ""))
+    else:
+        parts.append(f"none of its {plural(len(tp.corners), 'corner')} needs a radius")
+    for cut in link.placed(m, way).cuts:
+        c = cut.ring
+        if cut.kind != "sink" or (cut.drawn is not None and not cut.drawn.fact.get("polished", True)):
+            continue
+        cs = layout.corners(c.outline, turn, rmax)
+        if cs is None:
+            parts.append(f"the corners of cut-out {c.label} could not be read: its lines do not chain")
+            continue
+        theirs = [(way.pt(x["vertex"]), x) for x in (cut.drawn.corners if cut.drawn is not None else [])]
+        square = []
+        for x in cs:
+            near = min(theirs, key=lambda vx: math.dist(vx[0], x["vertex"]), default=None)
+            drawn = near[1] if near is not None and math.dist(near[0], x["vertex"]) <= limits.CORNER_NEAR else None
+            if drawn is not None and not drawn.get("needs_radius"):
+                continue                 # the template checker asks no radius at this corner (an appliance edge)
+            if x["radius"] < rmin:
+                square.append((x, drawn))
+        if square:
+            lines = []
+            for x, drawn in square:
+                had = None if drawn is None else (0.0 if drawn.get("square") else float(drawn.get("radius") or 0.0))
+                lines.append(f"At {point(x['vertex'])}: " + (f"{P} added this cut-out and left the corner square." if had is None else
+                                                             f"{T} drew {_radius(had)}, it is gone in {poss(P)} file." if had >= rmin else
+                                                             f"{T} drew it square and {P} did not add one."))
+                marks.append(dict(at=tuple(x["vertex"]), text="square", ok=False))
+            F.append(Finding("A9", "WARNING", f"{name(c, True)}: {plural(len(square), 'corner is', 'corners are')} square. "
+                             "A polished sink cut-out needs a radius at every corner.", lines, piece=c.label,
+                             numbers=dict(square=len(square), corners=len(cs)), at=tuple(square[0][0]["vertex"])))
+        radii = list(dict.fromkeys(_radius(x["radius"]) for x in cs if x["radius"] >= rmin))
+        parts.append(f"cut-out {c.label}: {plural(len(cs), 'corner')}" + (f", {' and '.join(radii)}" if radii else "")
+                     + (f", {len(square)} square" if square else ""))
+        if cs and not square:
+            q = c.outline.at
+            marks.append(dict(at=q, text=f"{len(cs)} × {radii[0]}" if len(radii) == 1 else "all round", ok=True, inside=c))
+    F.append(Finding("A9", "INFO", f"Piece {r.label}: " + "; ".join(parts) + ".", [f"Piece {r.label} is {tp.name} of \"{t.name}\"."],
+                     piece=r.label, numbers=dict(need=len(need), have=len(good)), at=r.outline.at))
+    return F, marks
+
+
+def a9(job) -> list:
+    F, unjudged, never = [], [], {}
+    st = job.st
+    if job.store is None:
+        return F
+    for r in st.pieces:
+        m = r.match
+        if m is None:
+            unjudged.append(r)
+            continue
+        if m.black:
+            continue                     # a tall splash: A6 speaks of it
+        if m.piece.never_asked:
+            never.setdefault(m.piece.never_asked, []).append(r)
+            continue
+        got = each_way(m, lambda w: _a9_way(r, m, w))
+        if got is None:
+            F.append(Finding("A9", "INFO", f"The corners of piece {r.label} are not judged: {_more_ways(m)}.", piece=r.label, at=r.outline.at))
+            continue
+        F += got[0]
+        job.corner_marks += got[1]
+    for why, rs in never.items():        # one line for the pieces whose corners are never asked for a radius, and why
+        F.append(Finding("A9", "INFO", f"Piece{'' if len(rs) == 1 else 's'} {listing(r.label for r in rs)}: corners not checked: {why}.",
+                         [f"Piece {r.label} is {r.match.piece.name} of \"{r.match.template.name}\"." for r in rs],
+                         piece=", ".join(r.label for r in rs), numbers=dict(pieces=len(rs))))
+    if unjudged:
+        one = len(unjudged) == 1
+        F.append(Finding("A9", "INFO", f"Corners not judged for piece{'' if one else 's'} {listing(r.label for r in unjudged)}: no template of "
+                         f"{'this shape' if one else 'these shapes'} is stored.",
+                         piece=", ".join(r.label for r in unjudged), numbers=dict(pieces=len(unjudged))))
+    return F
+
+
+WITH_TEMPLATES = (("T1", linked), ("T3", standing), ("A1", a1), ("A6", a6), ("A9", a9))

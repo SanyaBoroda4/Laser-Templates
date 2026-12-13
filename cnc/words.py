@@ -1,7 +1,22 @@
-"""How the CNC check writes lengths and sizes. Inches everywhere."""
+"""How the CNC check writes lengths and sizes, and what it calls the people. Inches everywhere."""
 from __future__ import annotations
 
+import os
 from fractions import Fraction
+
+# who draws the templates and who programs the saw. Reports name them; set the names in the deployment, not in the code
+# (TEMPLATER_NAME is the template checker's own setting).
+TEMPLATER = os.environ.get("TEMPLATER_NAME", "the templater")
+PROGRAMMER = os.environ.get("CNC_PROGRAMMER_NAME", "the CNC programmer")
+
+
+def cap(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def poss(name: str) -> str:
+    """'the templater's', 'Chris's'."""
+    return name + "'s"
 
 
 def inch(x: float) -> str:

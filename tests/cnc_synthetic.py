@@ -338,17 +338,18 @@ G4 0.015;POST: C:\\CAM\\POSTS\\{post}.asb
 G4 0.015;ACAM VERSION:  {cam}
 G4 0.015;PI TOOLBARS VERSION: {toolbar}
 G4 0.015;Park Industries Post Version: {post_version}
-G4 0.015;PIQ:SQFootage = 10.0,LinFootage = 20.0,BladeLength = 0,ToolLength = 0,gCodeSentTimeStamp = 2026-01-05 09:30:00.000,ProgramPathTime=12.5
+G4 0.015;PIQ:SQFootage = 10.0,LinFootage = 20.0,BladeLength = 0,ToolLength = 0,gCodeSentTimeStamp = {sent},ProgramPathTime=12.5
 ;---OPS Productivity Data Reporting---
 ;----OPS: SQFootage = 10.0
-;----OPS: gCodeSentTimeStamp = 2026-01-05 09:30:00.000
+;----OPS: gCodeSentTimeStamp = {sent}
 ;-------------------------------------*"""
 
 
 def program_lines(job, ops, thickness=True, post="PI-SaberJet_V2", post_version="1.0.13.3", toolbar="2023.4.2", cam="v2023.4.0.111",
-                  feed_blade=110.0, feed_jet=12.0, rpm=1700, depth=DEPTH, rapid_z=3.25):
-    """The program's lines, without numbers: the header, then the body. `ops` in the order given."""
-    head = HEADER.format(name=job.name, post=post, cam=cam, toolbar=toolbar, post_version=post_version).split("\n")
+                  feed_blade=110.0, feed_jet=12.0, rpm=1700, depth=DEPTH, rapid_z=3.25, sent="2026-01-05 09:30:00.000"):
+    """The program's lines, without numbers: the header, then the body. `ops` in the order given.
+    sent: the time the program was sent to the saw, as its header carries it."""
+    head = HEADER.format(name=job.name, post=post, cam=cam, toolbar=toolbar, post_version=post_version, sent=sent).split("\n")
     body = ["EXTERN SJ1_THICKNESS(REAL)", "EXTERN SJ11_MITERCUT_BLADE(REAL, REAL, REAL, REAL, REAL, REAL, REAL, REAL, INT, REAL)", "SJ0_BR_INIT"]
     if thickness:
         body.append(f"SJ1_THICKNESS({num(job.thickness)})")

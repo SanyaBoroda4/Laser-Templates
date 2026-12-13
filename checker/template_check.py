@@ -3186,12 +3186,7 @@ def measure_setbacks(data, pieces, survey):
         if p.kind != "top":
             continue
         items = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["poly"], lp["segs"], lp) for lp in p.inner_loops if lp["kind"] != "outlet"]
-        near = p.poly.buffer(0.1)
-        for layer in sorted(p.cutouts):
-            segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
-                    and near.contains(Point(s.mid))]
-            items += [("library", f"library sink '{layer.replace('_', ' ')}'", chain_polygon(ch), ch, None)
-                      for ch, ok in build_loops(segs) if ok and len(ch) >= 2]
+        items += [("library", f"library sink '{layer.replace('_', ' ')}'", chain_polygon(ch), ch, None) for layer, ch in library_loops(data, p)]
         for r in survey:
             if r["piece"] is p and r["sink"] is None and r["cabinet"] is not None:
                 cs = list(r["cabinet"]["poly"].exterior.coords)
@@ -4191,6 +4186,43 @@ def loop_corners(chain, ccw):
     return out
 
 
+def library_loops(data, p):
+    """The cut-outs placed on a top from the library, each on its own layer: [(layer, its closed chain)]."""
+    near = p.poly.buffer(0.1)
+    out = []
+    for layer in sorted(p.cutouts):
+        segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
+                and near.contains(Point(s.mid))]
+        out += [(layer, ch) for ch, ok in build_loops(segs) if ok and len(ch) >= 2]
+    return out
+
+
+def corner_asks(c):
+    """R6, the one place that says it: what a square corner at this place is. 'flag': a radius is needed there (an
+    inside corner, an outside corner between two polished edges, a corner of a polished cut-out); any other word: none
+    is needed, and why. The CNC check reads the same answer from the template's facts (facts())."""
+    a, b = c["before"].color, c["after"].color
+    if c["where"] == "outline" and a == "red" and b == "red":
+        # the shop (2026-12-07): "there should be never a radius when 2 red lines meet. It is unfinished, maybe wall or
+        # panel to which counter adhere to." Inside or outside, any angle: a wall corner.
+        return "wall"
+    if c["where"] == "cut-out" and c.get("kind") in RED_CUTOUTS:
+        # the shop (2026-12-09): "cook top cut out is always red lines (unpolished) so there should be never any
+        # radiuses". Square: listed, never flagged.
+        return "red cut-out"
+    if c["stone"] == "inside" or c["where"] == "cut-out":
+        # an inside corner cannot be square, whatever the finish; but where a yellow edge meets, a slide-in range goes
+        # and square is right (the shop, 2026-12-11: "Never radiuses in the corners where yellow lines are")
+        return "appliance edge" if "yellow" in (a, b) else "flag"
+    if "yellow" in (a, b) and a in POLISHED and b in POLISHED:
+        return "appliance edge"              # shop rule (2026-11-30): yellow is an appliance edge, the range sits against it
+    if a in POLISHED and b in POLISHED:
+        return "flag"                        # outside corner between two polished edges
+    if a not in POLISHED and b not in POLISHED:
+        return "wall"                        # shop rule: a corner between walls is good at 90 degrees or close, no radius needed
+    return "meets wall"                      # a polished edge running square into a wall or panel (agent's reading: not flagged)
+
+
 def corner_survey(data, pieces, fireplace=False, tall=False):
     """One row per corner: on the outline of every piece, and on every cut-out (drawn on site or from the library).
     On a fireplace job (R8) and on a full-height splash (R9) every corner's verdict is 'not judged'."""
@@ -4206,11 +4238,7 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
                      side_a=side_of.get(c["before"].handle), side_b=side_of.get(c["after"].handle))
             rows.append(c)
         loops = [("opening" if fireplace else CUTOUT_NAME[lp["kind"]], lp["segs"], lp) for lp in p.inner_loops]
-        near = p.poly.buffer(0.1)
-        for layer in sorted(p.cutouts):
-            segs = [s for s in data["segs"] if s.layer == layer and s.kind in ("LINE", "ARC") and s.color in OUTLINE_COLORS
-                    and near.contains(Point(s.mid))]
-            loops += [(f"library cut-out '{layer.replace('_', ' ')}'", ch, None) for ch, ok in build_loops(segs) if ok and len(ch) >= 2]
+        loops += [(f"library cut-out '{layer.replace('_', ' ')}'", ch, None) for layer, ch in library_loops(data, p)]
         for name, chain, lp in loops:
             for c in loop_corners(chain, chain_ccw(chain)):
                 if OPEN in (c["before"].color, c["after"].color):
@@ -4222,30 +4250,15 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
     for c in rows:
         a, b = c["before"].color, c["after"].color
         c["colors"] = (a, b)
-        if c["where"] == "outline" and a == "red" and b == "red":
-            # the shop (2026-12-07): "there should be never a radius when 2 red lines meet. It is unfinished, maybe wall or
-            # panel to which counter adhere to." Inside or outside, any angle: a wall corner. A radius drawn there is asked.
-            c["verdict"] = "wall" if c["square"] else "red radius"
-            continue
-        if c["where"] == "cut-out" and c.get("kind") in RED_CUTOUTS:
-            # the shop (2026-12-09): "cook top cut out is always red lines (unpolished) so there should be never any
-            # radiuses". Square: listed, never flagged. A cooktop drawn round is asked; a drop-in sink is left alone.
-            c["verdict"] = ("red cut-out" if c["square"] else "cooktop radius" if c["kind"] == "cooktop" else "radius")
-            continue
-        if not c["square"]:
-            c["verdict"] = "radius"
-        elif c["stone"] == "inside" or c["where"] == "cut-out":
-            # an inside corner cannot be square, whatever the finish; but where a yellow edge meets, a slide-in range goes
-            # and square is right (the shop, 2026-12-11: "Never radiuses in the corners where yellow lines are")
-            c["verdict"] = "appliance edge" if "yellow" in (a, b) else "flag"
-        elif "yellow" in (a, b) and a in POLISHED and b in POLISHED:
-            c["verdict"] = "appliance edge"  # shop rule (2026-11-30): yellow is an appliance edge, the range sits against it
-        elif a in POLISHED and b in POLISHED:
-            c["verdict"] = "flag"            # outside corner between two polished edges
-        elif a not in POLISHED and b not in POLISHED:
-            c["verdict"] = "wall"            # shop rule: a corner between walls is good at 90 degrees or close, no radius needed
+        c["asks"] = corner_asks(c)           # what R6 says of this place, however the corner is drawn
+        if c["square"]:
+            c["verdict"] = c["asks"]
+        elif c["where"] == "outline" and a == "red" and b == "red":
+            c["verdict"] = "red radius"      # a radius drawn between two red edges is asked
+        elif c["asks"] == "red cut-out":     # a cooktop drawn round is asked; a drop-in sink is left alone
+            c["verdict"] = "cooktop radius" if c["kind"] == "cooktop" else "radius"
         else:
-            c["verdict"] = "meets wall"      # a polished edge running square into a wall or panel (agent's reading: not flagged)
+            c["verdict"] = "radius"
     if fireplace or tall:
         for c in rows:
             # the shop (2026-12-10), on full-height splashes: "in that case we dont need radiuses as well between green
@@ -4854,6 +4867,7 @@ def to_dict(res):
         fireplace_edges=[fireplace_json(fe) for fe in res.get("fireplace", [])],
         tall_splashes=[tall_json(t) for t in res.get("talls", [])],
         checklist=checklist(res),
+        facts=safe_facts(res),
         report=report(res),
     )
 
@@ -4895,10 +4909,152 @@ def return_short(r):
     return txt + (" (flat polish)" if r["color"] == "yellow" else "")
 
 
+# ----------------------------------------------------------------------------
+# the facts of a template: what the CNC check needs to know of the drawing (2026-12-13)
+# ----------------------------------------------------------------------------
+FACTS_VERSION = 1          # raise it when a field changes its meaning: a job record keeps facts made by older versions
+
+
+def _xy(p):
+    return [round(float(p[0]), 6), round(float(p[1]), 6)]
+
+
+def seg_json(s):
+    """One line, arc or circle as drawn, in its direction of travel round its outline."""
+    if s.kind == "CIRCLE":
+        return dict(kind="circle", color=s.color, centre=_xy(s.center), radius=round(s.r, 6))
+    d = dict(kind="line" if s.kind == "LINE" else "arc", color=s.color, p0=_xy(s.p0), p1=_xy(s.p1))
+    if s.kind == "ARC":
+        d.update(centre=_xy(s.center), radius=round(s.r, 6), ccw=not s.flipped)
+    return d
+
+
+def rect_size(poly):
+    """The sides of the smallest rectangle round a shape, the longer first."""
+    q = list(poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    e1, e2 = dist(q[0], q[1]), dist(q[1], q[2])
+    return [round(max(e1, e2), 4), round(min(e1, e2), 4)]
+
+
+def corner_vertex(c):
+    """Where the two edges of a corner meet: the corner itself when it is square; for a radius, the point where the
+    lines through the two ends of its arc cross (the corner as it would be with no radius)."""
+    s = c["arc"]
+    if s is None:
+        return c["at"]
+    p, u, q, v = s.p0, s.tangent(False), s.p1, s.tangent(True)
+    den = u[0] * v[1] - u[1] * v[0]
+    if abs(den) < 1e-9:
+        return c["at"]
+    t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / den
+    return (p[0] + u[0] * t, p[1] + u[1] * t)
+
+
+def corner_json(c):
+    """A corner for the facts. needs_radius: R6 asks for a radius at this place (corner_asks), whatever is drawn there."""
+    asks = c.get("asks")
+    return dict(at=_xy(c["at"]), vertex=_xy(corner_vertex(c)), stone=c["stone"], radius=round(c["r"], 6), square=bool(c["square"]),
+                turn=round(c["turn"], 2), colors=list(c["colors"]), needs_radius=asks == "flag" and c.get("verdict") != "not judged",
+                asks=asks, r6=c.get("verdict"))
+
+
+def strip_corners(p):
+    """The corners of a splash strip, which R6 leaves out: listed for the facts, none of them asked for a radius."""
+    rows = []
+    for c in loop_corners(p.segs, chain_ccw(p.segs)):
+        c.update(stone="outside" if c["convex"] else "inside", colors=(c["before"].color, c["after"].color), asks="splash strip",
+                 verdict="not checked")
+        rows.append(c)
+    return rows
+
+
+def facts(res):
+    """The facts of one template as plain data (2026-12-13): what the CNC check needs to find each piece of a saw program
+    in the templater's drawing, and to check the program against it. Everything here is read from the DXF and its email
+    by the rules above and from nothing else, so a job record can keep it and the DXF is never read a second time.
+        job             customer, area and type, as told here
+        corner_rule     R6's figures: what counts as a corner, and from what radius a corner is no longer square
+        pieces          every piece: its outline as drawn (lines and arcs in order round the piece, each with its
+                        colour), its kind (top, splash strip, full-height splash, fireplace piece) and its size; every
+                        corner (where, inside or outside, its radius, the colours of its two edges, and whether R6 asks
+                        for a radius there); every cut-out with its outline, its colours, what it is taken for and its
+                        corners; the sink cabinet boxes with their lines as drawn and the way they face; centre marks
+        black_outlines  the closed black outlines that are not pieces: a tall splash to come, a knee wall
+    Lengths in inches; points as [x, y] in the drawing's own coordinates, rounded to a millionth."""
+    data, job, pieces = res["data"], res["job"], res["pieces"]
+    rows, setbacks = res.get("corners") or [], res.get("setbacks") or []
+    said = {id(c["_row"]["cabinet"]): c["kind"] for c in sink_cabinets(res.get("survey") or [])}
+
+    def side(v):
+        return dict(min=round(v["min"], 4), max=round(v["max"], 4), left=round(v["left"], 4), right=round(v["right"], 4),
+                    color=v["edge"].color, overhang=bool(v.get("overhang")))
+    out = []
+    for k, p in enumerate(pieces, 1):
+        pid = f"p{k}"
+        mine = [c for c in rows if c["piece"] is p]
+        corners = strip_corners(p) if p.kind == "splash" else [c for c in mine if c["where"] == "outline"]
+        loops = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["segs"], lp["poly"], lp["colors"]) for lp in p.inner_loops]
+        loops += [("library", f"library sink '{layer.replace('_', ' ')}'", ch, chain_polygon(ch), sorted({s.color for s in ch}))
+                  for layer, ch in library_loops(data, p)]
+        cuts = []
+        for j, (kind, name, segs, poly, colors) in enumerate(loops, 1):
+            handles = {s.handle for s in segs}
+            c = poly.centroid
+            sb = next((r for r in setbacks if r["piece"] is p and dist(r["at"], (c.x, c.y)) < 1e-6), None)
+            front = front_for(p, poly)
+            cuts.append(dict(id=f"{pid}c{j}", kind=kind, name=name, colors=list(colors), polished=kind not in RED_CUTOUTS,
+                             area=round(poly.area, 3), size=rect_size(poly), at=_xy((c.x, c.y)),
+                             into=_xy((-front.normal[0], -front.normal[1])) if front is not None else None,
+                             setback=dict(front=side(sb["front"]), back=side(sb["back"]), island=bool(sb["island"])) if sb else None,
+                             outline=[seg_json(s) for s in segs],
+                             corners=[corner_json(x) for x in mine if x["where"] == "cut-out" and x["before"].handle in handles]))
+        boxes = []
+        for j, cab in enumerate(p.sink_cabinets, 1):
+            pts = list(cab["poly"].exterior.coords)
+            b = dict(id=f"{pid}b{j}", color=cab["color"], cooktop=bool(cab.get("cooktop")), area=round(cab["poly"].area, 3),
+                     what=said.get(id(cab)) or ("cooktop cabinet" if cab.get("cooktop") else None),
+                     lines=[[_xy(a), _xy(z)] for a, z in zip(pts, pts[1:])])
+            bx = box_size(p, cab)
+            if bx:                       # how the cabinet faces: its two side panels, left and right seen from the front
+                b.update(panels=[[_xy(q) for q in bx["left_panel"]], [_xy(q) for q in bx["right_panel"]]],
+                         width_front=round(bx["width_front"], 4), width_back=round(bx["width_back"], 4),
+                         depth=round((bx["depth_a"] + bx["depth_b"]) / 2, 4), into=_xy(bx["n_in"]), right=_xy(bx["right"]))
+            boxes.append(b)
+        kind = ("fireplace piece" if job["type"] == "fireplace" else "full-height splash" if p.tall
+                else "splash strip" if p.kind == "splash" else "top")
+        out.append(dict(id=pid, label=p.label, kind=kind, what=p.fp or None, island=is_island(p), area=round(p.poly.area, 3),
+                        size=rect_size(p.poly), bbox=[round(v, 4) for v in p.bbox], at=_xy(centre(p)), ccw=chain_ccw(p.segs),
+                        outline=[seg_json(s) for s in p.segs], corners=[corner_json(c) for c in corners], cutouts=cuts,
+                        sink_boxes=boxes, centre_marks=[_xy(pt["p"]) for pt in data["points"] if p.poly.contains(Point(pt["p"]))],
+                        centre_lines=[[_xy(s.p0), _xy(s.p1)] for s in p.centerlines]))
+    blacks = []
+    for k, o in enumerate(data.get("loose", []), 1):
+        c = o["poly"].centroid
+        blacks.append(dict(id=f"b{k}", what="knee wall" if o["what"] else "tall splash to come" if o.get("tall") else None,
+                           text=o["what"] or (tall_text(o) if o.get("tall") else None), rect=bool(o["rect"]),
+                           area=round(o["poly"].area, 3), size=[round(o["long"], 4), round(o["short"], 4)], at=_xy((c.x, c.y)),
+                           outline=[seg_json(s) for s in o["segs"]]))
+    return dict(facts_version=FACTS_VERSION, checker=VERSION,
+                job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed")),
+                         type_from=job.get("found")),
+                corner_rule=dict(min_turn=CORNER_MIN_TURN, max_radius=CORNER_MAX_RADIUS, min_radius=MIN_RADIUS),
+                pieces=out, black_outlines=blacks)
+
+
+def safe_facts(res):
+    """The facts, or why they could not be made. A fault here must never fail the check of a template."""
+    try:
+        return facts(res)
+    except Exception as exc:              # noqa: BLE001
+        return dict(facts_version=FACTS_VERSION, checker=VERSION, error=f"{type(exc).__name__}: {exc}"[:200])
+
+
 def main(argv):
-    """template_check.py <dxf> [email.txt] [--json]"""
-    as_json = "--json" in argv
-    args = [a for a in argv if a != "--json"]
+    """template_check.py <dxf> [email.txt] [--json | --facts]
+
+    --json: the whole result as data, with the facts of the template in its 'facts' block; --facts: only those facts."""
+    as_json, as_facts = "--json" in argv, "--facts" in argv
+    args = [a for a in argv if a not in ("--json", "--facts")]
     if not args:
         print(main.__doc__, file=sys.stderr)
         return 2
@@ -4908,7 +5064,7 @@ def main(argv):
     res = run(args[0], email, subject)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")   # the report is UTF-8 everywhere (-I ignores PYTHONIOENCODING)
-    print(json.dumps(to_dict(res), indent=1) if as_json else report(res))
+    print(json.dumps(safe_facts(res), indent=1) if as_facts else json.dumps(to_dict(res), indent=1) if as_json else report(res))
     return 0
 
 

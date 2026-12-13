@@ -1,13 +1,14 @@
 # CNC check rulebook
 
-What the CNC check looks for in the files the CNC programmer sends to the saw, before anything is cut. Built from the shop's own list of mistakes and from ten sample programs. Version 0.1 (2026-12-13): the checks that need only the program and its layout. The checks that need the templater's drawing (the sink, tall splashes, the radius on exposed corners) come in the next step.
+What the CNC check looks for in the files the CNC programmer sends to the saw, before anything is cut. Built from the shop's own list of mistakes and from ten sample programs. Version 0.2 (2026-12-13): the checks that need only the program and its layout, and the checks that need the templater's drawing: each piece is found in the stored templates by its shape, and then the sink, the tall splashes and the radius on exposed corners are checked against what the templater drew.
 
 The people: **the templater** measures the job and draws the template; **the CNC programmer** lays the pieces out on a slab in the CAM and posts a program; **the operator** runs it on the saw. "The shop" below is the shop's owner, who set the limits.
 
 ## How the check works
 
 - **It reads two files:** the program the saw runs (`.mpf`) and the layout saved beside it (`.dxf`, same file name). The CAM's own drawing (`.asd`) cannot be read without the CAM; it is kept for the record and never read.
-- **Every finding is a measurement made by code.** There is no AI in this check. The same two files always give the same report.
+- **It is given two more things when they exist:** the stored templates, as the facts the template checker wrote for each (see "The link to the templater's drawings"), and what the programs before this one cut. It never reads a template's own file.
+- **Every finding is a measurement made by code.** There is no AI in this check. The same input always gives the same report.
 - **Levels,** as in the template check: CRITICAL, WARNING, CHECK, NOTE, INFO. A CHECK is a question; a NOTE is worth knowing; INFO is what was measured where nothing is wrong.
 - **A program with no layout** is still checked: the program itself and the order of its cuts. A NOTE says that the checks which need the pieces did not run. A layout with no program is listed and not checked.
 - **It never guesses.** A line of the program it does not know is kept as a NOTE with its line number, nothing in it is acted on, and reading goes on.
@@ -108,13 +109,13 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | S3 | A cut-out finished after its piece is already cut free | CHECK (the CNC programmer has not said whether it matters) |
 | S5 | A piece cut free by the blade, before the waterjet starts | NOTE |
 | S6 | An outline that is not cut free when the program ends: where, and how many inches are left | WARNING |
-| S7 | An outline in the layout that no cut touches, with "For Layout Only" inside it | INFO |
-| | The same with no label: a piece that was left out, or stone kept for later? | CHECK |
+| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template: a piece that was left out, or stone kept for later? | CHECK |
 | | A cut-out of a piece this program cuts, with no cuts of its own | CHECK |
+| | (An outline with the label, or one that fits a black outline of a template, is a tall splash: A6 speaks of it.) | |
 
 ### The shop's own list
 
-The shop listed nine mistakes to catch (2026-12-12). Six of them need only these two files. A1 (the sink against the cabinet and the wall), A6 (tall splashes) and A9 (a radius on every exposed corner) need the templater's drawing and are not in this version. A5 is C1; the second half of A7 is S6.
+The shop listed nine mistakes to catch (2026-12-12). Six of them need only these two files. A1 (the sink against the cabinet and the wall), A6 (tall splashes) and A9 (a radius on every exposed corner) need the templater's drawing: they follow in "The checks against the templater's drawing". A5 is C1; the second half of A7 is S6.
 
 **A2. Faucet holes, oval sinks, outlets: the waterjet must come to the edge slowly.**
 
@@ -165,10 +166,84 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - A slab outline drawn by hand (9 points or fewer, its size on a 1/4" grid) adds a NOTE: the real edge may be closer still.
 - No slab outline in the layout → INFO: cannot be checked.
 
-## What these two files cannot show
+## The link to the templater's drawings
+
+Three of the shop's checks need to know what the templater drew: where the cabinet and the wall are, which black outlines are tall splashes, which edges are polished. File names do not link a program to a template: one program can hold pieces of two customers, and two programs with the same words in their names can hold different areas. The shapes do: the CNC programmer lays out the templater's geometry as it is, so each of his pieces fits one of the templater's pieces to a thousandth of an inch.
+
+- **What the check is given:** the facts of every stored template. The template checker writes them in its own run (the `facts` block of its data): each piece with its outline as drawn and the colour of every edge, every corner with its radius and whether rule R6 asks for a radius there, every cut-out and what it is, the sink cabinets with their lines, the closed black outlines. The CNC check reads those facts and never the template's file, and no rule of the template check is written a second time.
+- **A match:** the same area within 1%, then a rigid fit of the outer outline: a turn and a shift. The fit is the mean distance between the two outlines; within 0.01" it is a match. On the samples every match is within 0.001".
+- **Cut-outs are no part of the fit.** The CNC programmer adds sinks the templater left out, and a radius where the templater drew a square corner.
+- **Flipped (T2, CRITICAL):** a piece that fits only as a mirror image was turned over in the layout. It would be cut with its polished face down.
+- **An outline that fits in more than one way** (a true rectangle fits turned half round, and mirrored):
+  - of the ways that fit equally well by the mean, the ones with the least of the largest distance are kept. One rounded corner hardly moves the mean; it moves the largest distance by 0.1".
+  - then the cut-outs decide: the way in which the templater's cut-outs land exactly on the layout's, else roughly, else the way that puts a cut-out the CNC programmer added inside a sink cabinet the templater drew. Cut-outs that agree only in a mirrored fit: flipped.
+  - when nothing settles it, every way is kept. A check then works out its answer for each way: the same answer every way is reported; different answers are not judged, and the report says why (T1, INFO).
+- **Plain strips** (a rectangle up to 8" wide) fit any strip of their size. A strip is linked only to a template that another piece of the same program is linked to, or whose customer's name is in the program's name. Otherwise it stays unlinked.
+- **Black outlines** are matched the same way, as their own class: a shape of the layout that fits one of the templater's closed black outlines is that outline.
+- **Several templates fit** (a corrected template, or two templates with a piece in common): the one another piece of this program matched, then the newest. The others are named ("also fits …").
+- **One template piece twice in one program** (T1, CHECK): a spare, or laid out by mistake?
+- **No template fits:** "no template of this shape is stored". The checks below then say "not judged" for that piece, as INFO. Nothing is guessed.
+- **The report** names, for each outline of the layout, the template, the piece, the turn in degrees, flipped or not, and the fit.
+
+### The checks against the templater's drawing
+
+**A1. The sink cut-out against the cabinet and the back wall.**
+
+- The shop: "agent needs to give a warning when after [the CNC programmer] programs sink and there is less then 2" between the start cut out to the cabinet panel." And: "It is applicable to kitchen. But let`s go down from 6" to 5.5" For the vanity it should give warning if it is less than 5" from the back wall to start cut out."
+
+| Room | Cut-out to a cabinet panel | Cut-out to the back wall |
+|---|---|---|
+| Kitchen | under 2" → WARNING | under 5 1/2" → WARNING |
+| Vanity | reported, not judged (the shop has not said) | under 5" → WARNING |
+
+- **Which cut-outs:** every sink cut-out of the program. One the templater drew polished (green) is a sink. One the CNC programmer added inside a sink cabinet the templater drew is a sink. One the templater drew red is a cooktop, a drop-in sink or an outlet, as the template checker says: not checked here.
+- **The room** is the template's job type (kitchen, vanity). With no such type, a piece up to 23" deep is judged as a vanity, a deeper one as a kitchen, and the report says so.
+- **How it measures:** the templater's piece is laid on the piece of the layout, and the cut-out is measured inside the templater's drawing: to the two side panels of the sink cabinet as drawn, to the red edge behind the sink, to the polished edge in front of it. The closest point counts. When the wall is not parallel to the cut-out, both ends of the cut-out's back edge are given ("5 3/8" to 5 1/2"").
+- **Reported every time, as INFO:** the distances, the cabinet's width between the panels, the distance to the front edge, and what is left behind the sink with a 1 1/4" splash on the wall.
+- **No red edge behind the sink** (an island): the back is not judged. No cabinet drawn round the sink: the panels are not judged.
+- **A cut-out the templater drew that is missing in the layout** → CHECK. **A cut-out the CNC programmer added outside every sink cabinet** → CHECK: "not in the template". A sink cabinet with no cut-out in the layout is said as INFO.
+- Why: the installers need room between the panel and the sink's lip, and the faucet and its handle need room behind the sink.
+
+**A6. Tall splashes must not be cut together with the counters.**
+
+- The shop: "Tall splashes may be in the lay out for visual but agent must actually check if tall splashes ace gonna be cut together with counter or not."
+- **A tall splash is** a shape with the label "For Layout Only", or a shape that fits one of the templater's closed black outlines. (The template checker reads one kind of black outline as a knee wall, not a tall splash; the report then calls it that. It is not stone to cut either way.)
+- **It is cut by this program** when it is cut free, or when a cut runs along it that runs along no piece being cut: a cut of its own, not its neighbour's.
+- Cut, in a program that cuts any other piece → WARNING: "tall splash … is cut together with the counters". Cut by a program that cuts nothing else → INFO. Not cut → INFO: "tall splash … is in the layout and is not cut".
+- An outline with no cuts, no label and no template stays the S7 CHECK.
+
+**A9. A radius on every exposed corner.**
+
+- The shop: "another thing which [the CNC programmer] can miss - radiuses on exposed sides ( green lines from [the templater's] dxf). So agent must pass info to new agent where are exposed sides and when [the CNC programmer] sends files to CNC we must be sure that he added radiuses where [the templater] missed it."
+- **The corners that need one are R6's,** read from the template's facts: an outside corner between two polished edges; any inside corner on a top unless both edges are red; every corner of a polished sink cut-out. A sink the CNC programmer added inside a sink cabinet counts as polished.
+- **Never asked:** where a polished edge meets a wall or an appliance edge, between two red edges, on a red cut-out, on a splash strip, on a full-height splash, on a fireplace piece. For such a piece one INFO line says why its corners were not checked.
+- **The verdict,** with the corner found in the layout through the fit and its radius read from the arc drawn there:
+  - an arc of 1/32" or more (R6's own figure) → ok. Where the templater drew that corner square: "added by the CNC programmer".
+  - square in the layout → WARNING, saying which: the templater drew a radius and it is gone, or the templater drew it square and none was added.
+  - the corner is not there in the layout (the outline differs at that place) → CHECK.
+- Only the presence of a radius is checked, as in R6. No smallest size.
+- **R6 has one source.** A test runs on every made-up drawing, and the replay on every stored template: the corners the facts name as needing a radius and drawn square are exactly the corners R6 warns about.
+
+### One area, several programs
+
+- The shop: "[The templater] always sends a dxf with a all files for one area but [the CNC programmer] very often has to send 2 or more files for the same area as all pieces simply dont fit on one slab so agent must understand that it may take separatr few files from [the CNC programmer] to cut all pieces that are in [the templater's] initial dxf."
+- **The checklist of an area** is every piece of one template and the program that cuts it:
+
+| A piece is | It is shown as |
+|---|---|
+| cut in one program | done, with the program's name and the time it was sent |
+| in no program yet | "not programmed yet": a status, never a warning (the shop has not said when, if ever, it should become one) |
+| cut in two different programs | WARNING on the later one (T3): "piece … was already cut in program …" |
+| in a program sent again under its own name | the later one takes the earlier one's place |
+| in a program under another name, in the same place on the slab | the same layout posted again: INFO, not a second cut |
+
+- **With each program the report says where each of its areas stands** (T3, INFO), for example: "kitchen: this program cuts 2 of the 4 tops. 1 was cut in "…". 1 is not programmed yet."
+- **The logic takes "what has been cut so far" as its input:** the records of the programs checked before, one per program, written by the check itself (the `record` block of its data). A piece is known in them by its template's name and its shape, not by its number in one file, so a corrected template keeps the pieces that did not change.
+
+## What these files cannot show
 
 - **A wrong thickness.** A program that says 3/4" for a 1 1/4" job reads as a correct program for 3/4" stone. Catching it needs the job's material.
-- **Whether a sink sits right, whether a tall splash is cut with the counters, whether an exposed corner has its radius.** These need the templater's drawing (the next step).
+- **Anything about a piece whose template is not stored.** Its sink, its corners and whether it is a tall splash are not judged.
 - **What the operator changes at the machine,** and whether a note in the layout was followed.
 
 ## On the ten sample programs
@@ -177,11 +252,11 @@ Ten programs from two days of work, nine of them with a layout. Letters stand fo
 
 | Program | Steps (blade / miter / pierce / waterjet) | At CRITICAL, WARNING or CHECK |
 |---|---|---|
-| A: a vanity top with two sinks and three splash strips | 36 = 18 / 0 / 5 / 13 | none. A left-over of 139 3/4" × 52 3/4" can be saved; no blade cut runs into it |
-| B: a vanity top with one sink and three strips | 30 = 18 / 0 / 3 / 9 | none. NOTE: a 4" strip is cut free by the blade |
-| C: an L-shaped kitchen top with a sink, on a remnant | 25 = 15 / 0 / 0 / 10 | **A8 CRITICAL** twice and **A8 WARNING** once: the piece is 5/64" and 1/16" from the slab's edges, and for 18" and 8" part of the blade is off the slab. This is the job where the blade went off. NOTE: the slab outline was drawn by hand |
-| D: two tops on a remnant, one blade apart | 11 = 9 / 0 / 0 / 2 | none. A3: one shared cut along 25 9/16" → ok |
-| E: two pieces, and three outlines with no cuts | 24 = 13 / 0 / 1 / 10 | **S7 CHECK** three times: three outlines have no cuts and no label |
+| A: a vanity top with two sinks and three splash strips | 36 = 18 / 0 / 5 / 13 | none. A left-over of 139 3/4" × 52 3/4" can be saved; no blade cut runs into it. All four pieces are one vanity template's. A1: the sinks are 5 15/16" and 5 13/16" from the wall → ok |
+| B: a vanity top with one sink and three strips | 30 = 18 / 0 / 3 / 9 | none. NOTE: a 4" strip is cut free by the blade. All four pieces are another vanity template's. A1: 6" to 6 1/16" from the wall → ok |
+| C: an L-shaped kitchen top with a sink, on a remnant | 25 = 15 / 0 / 0 / 10 | **A8 CRITICAL** twice and **A8 WARNING** once: the piece is 5/64" and 1/16" from the slab's edges, and for 18" and 8" part of the blade is off the slab. This is the job where the blade went off. NOTE: the slab outline was drawn by hand. **A1 WARNING:** the sink the CNC programmer added is 5 3/8" to 5 1/2" from the back wall, under 5 1/2" (to the panels 2 5/8" and 3 13/16" → ok). A9: both corners that need a radius have one |
+| D: two tops on a remnant, one blade apart | 11 = 9 / 0 / 0 / 2 | none. A3: one shared cut along 25 9/16" → ok. Both tops are the kitchen template's; A9: the one corner that needs a radius has it |
+| E: two pieces, and three outlines with no cuts | 24 = 13 / 0 / 1 / 10 | none. The three outlines with no cuts fit the kitchen template's three black outlines → A6 INFO (they were S7 CHECKs in version 0.1). One of the two pieces is another customer's full-height splash |
 | F: a mitered top with its apron strips, and other pieces | 53 = 25 / 8 / 5 / 15 | **S6 WARNING** twice: the mitered top (8 15/16" of its outline not cut through) and one strip (4 15/16") are not cut free. **A3 WARNING** twice: pieces 17/32" and 9/16" apart for 18 3/4" and 31 5/8". Two shapes are marked "For Layout Only" |
 | G: a backsplash with three outlets | 25 = 10 / 0 / 6 / 9 | **S3 CHECK:** the three outlets are finished after the piece is free. A2: pierced 1.19" to 1.24" from the edge → ok |
 | H: a backsplash with one outlet | 11 = 6 / 0 / 2 / 3 | none. A2: 1.23" → ok |
@@ -191,6 +266,8 @@ Ten programs from two days of work, nine of them with a layout. Letters stand fo
 - **C1:** in the nine programs with a layout, no slot cuts into a piece.
 - **A7:** no open line in any of the layouts.
 - **A8:** in the seven other programs with a slab outline the closest piece edge is 0.98" to 2.42" from the slab's edge.
+- **The link:** with 38 stored templates, 13 pieces in five programs (A to E) were found, each within 0.001", and the three black outlines in E's layout. No piece of the other programs fits a stored template: their checks against the template say "not judged". The four tops of the kitchen template are cut in three programs (C, D, E); no piece is cut twice, none is flipped.
+- **A9:** six corners of the matched tops need a radius and all six have one; so do the four corners of each of the four sinks. In the 38 templates 125 corners need a radius by R6, and the templater drew 8 of them square (in four templates): those are the corners where the check waits for the CNC programmer's radius.
 
 ## Planted mistakes
 
@@ -212,7 +289,14 @@ Copies of three of the real programs with one thing changed. The made-up jobs of
 | A blade cut made 30" longer, into a left-over | A4 WARNING: 97 1/2" × 52 3/4" left of 139 3/4" × 52 3/4" |
 | A top 0.17" from the slab's edge | A8 CRITICAL |
 | A top 0.42" from the slab's edge | A8 WARNING |
-| Thickness 0.75 in the program of a 1 1/4" job | not caught: see "What these two files cannot show" |
+| Thickness 0.75 in the program of a 1 1/4" job | not caught: see "What these files cannot show" |
+| The layout mirrored: the L-shaped top turned over | T2 CRITICAL: flipped compared with the template |
+| A 1/4" radius at the end of the L made square in the layout | A9 WARNING: the templater drew R 1/4", it is gone |
+| The 1/2" radius at the inside corner made square | A9 WARNING |
+| One corner of the sink the CNC programmer added made square | A9 WARNING: 1 corner is square |
+| The sink moved 2" along its cabinet | A1 WARNING: 21/32" from a panel, under 2" |
+
+The made-up jobs carry the rest: the templater forgot a radius and the CNC programmer added it (ok) or did not (WARNING); a tall splash cut with a counter (WARNING), not cut (INFO), cut alone (INFO); a piece cut in two programs (WARNING); a program sent again, and the same layout under another name (no warning).
 
 ## Open questions
 
@@ -227,4 +311,9 @@ For the CNC programmer:
 For the shop:
 
 6. A2: is 1/2" the right smallest distance from a waterjet start to the finished edge?
-7. An outline with no cuts and no label (S7): once the templater's drawing can be looked up, a tall splash sketched there answers it. Until then it is a question.
+7. A1 on a vanity: is the room between the sink and a cabinet panel to be judged, and from what distance?
+8. A1 on a bar: a bar is neither a kitchen nor a vanity in the template check. It is judged by the piece's depth for now (up to 23": as a vanity).
+9. A cut-out the templater drew that is not in the layout is asked about, a cooktop's too. Are cooktop cut-outs always programmed, or sometimes left for the installers?
+10. A sink cabinet with no cut-out in the layout is only reported. Should it be a question?
+11. A black outline the template check reads as a knee wall is treated like a tall splash: it must not be cut with the counters. Is that right?
+12. "Not programmed yet": should it ever become a warning (the day before the install, for example)?
