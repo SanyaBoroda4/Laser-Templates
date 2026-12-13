@@ -16,7 +16,7 @@ How the template check agent runs. Beta: reports go to a private Telegram group;
 
 ### `GET /health`
 
-No key. Answers `{"ok": true, "version": "0.25", "commit": "<git commit>"}`. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
+No key. Answers `{"ok": true, "version": "0.32", "commit": "<git commit>", "cnc_version": "0.2", "store": "ok"}`. `cnc_version` is the CNC check's version; `store` says how the job record is: `off` (no `JOB_STORE` setting), `ok` or `error` (asked of the store at most once a minute). Nothing else about the store, and no names. Used by the cloud plan's health check. `commit` is the commit the deployed copy was built from (`git archive` writes it into `service/build.txt`); a working copy answers `null`. A deploy waits until `/health` shows the new commit.
 
 ### `POST /check`
 
@@ -28,6 +28,7 @@ No key. Answers `{"ok": true, "version": "0.25", "commit": "<git commit>"}`. Use
 | `subject` | no | Email subject, echoed back and shown in the chat message. Also given to the checker and the markup as the first line of the email file (`Subject: …`): when a file name has no known area name, a subject that names a fireplace makes it a fireplace job (R8). |
 | `email_text` | no | The templater's note. Searched for a sink lip size (R3) and read by the AI review. Sent but empty means "the email says nothing"; left out means "no email text supplied", and the report says which. |
 | `thread_id`, `message_id` | no | Echoed back, so the workflow can match the answer to the email. |
+| `received_at` | no | When the email came in (an ISO date, an email `Date` header, or seconds or milliseconds since 1970). Kept with the template in the job record. Left out, or not a date: the time of the first storing counts. It never fails a check. |
 
 Upload names are cut to the base name and plain characters (`..\..\x.dxf` is stored as `x.dxf`). Each file goes into a fresh temp folder that is deleted after the request. The checker and the corner picture each run in their own process with a 120 s limit. File contents and email text are never logged.
 
@@ -44,6 +45,7 @@ Upload names are cut to the base name and plain characters (`..\..\x.dxf` is sto
 | `telegram_html` | Short summary for the chat, Telegram HTML (`<b>` and `<i>` only, `& < >` escaped, at most 3,500 characters): a title line, the subject, the AI summary (or one line saying the review is off or failed), then per DXF a line of counts and up to 8 findings, critical first, then warnings, then checks, each with Claude's note under it; then what the AI read in the photos and the note, the questions for the templater, and a closing beta line. |
 | `email` | The email to the templater: `subject` (`Re: …`), `html`, `text`, `counts` (`drawings`, `look`, `questions`); with an `email` block in a `/check-json` request also `raw` (the whole message, base64url, for the Gmail API), `mode` and, live, `thread_id`. `error` says why `raw` is missing when the block was sent but could not be used; it never fails the request. See [The email to the templater](#the-email-to-the-templater). |
 | `report_txt` | All the text reports in one file, one section per DXF, for sending as an attachment, then an "AI REVIEW" section with everything the review said, what the code check rejected and why, and the token use. |
+| `store` | Only when the server has a job record (`JOB_STORE`): how the writing went. `{"ok": true, "files", "new_files", "templates", "new", "changed"}` (drawings stored, of them new files; template records, of them new and changed), or `{"ok": false, "error": "<a few words>"}`. The rest of the answer is the same with and without the store. See [The job record](#the-job-record). |
 
 A finding: `{"id": "F1", "rule": "R1", "severity": "WARNING", "piece": "48\" top", "title": "...", "lines": ["..."], "at": [x, y], "label": "C1"}`. `label` (2026-12-12, set by the service from the markup): the letter of the email picture the finding is on and its number there, unique in the email, as every picture, the checklist, the post and the AI show it; `null` for a finding with no marker and no checklist row. `id` stays the F number per drawing, as in the report. `outline_gaps` (R0): every gap closed for the check, `{piece, length, place, end_of_overhang, short}`; `end_of_overhang` is true for one that runs from the end of a green front to its cabinet line (asked: "polished?"), and `short` is what the AI's job reader gets with the piece (`open 1 1/2" at the left end of the bottom edge, from the front edge to the cabinet line`). `at` is where on the drawing it is about, in drawing inches: the corner (R6), the middle of the side (R1, R2, R4), the sink cabinet box (R3), the sink (R3 sink fit), where the wall ends (R5), the start of the black stretch (R0), else the middle of the piece; `null` for the job as a whole. IDs run F1, F2 … in report order (by level, then in the order the rules found them). The same list comes from `python checker/template_check.py <dxf> [email.txt] --json`.
 
@@ -231,11 +233,59 @@ The shop replies to a finding in Telegram. Claude turns the reply into a propose
 
 Every job is stored (files, findings, drawings, verdicts), so every template becomes a test case. Before a rule change is deployed, all stored templates are run again and any changed result must be approved.
 
+### `POST /cnc/templates`
+
+The same body as `/check-json` and the same key. It stores each DXF, its record and the facts of the template in the job record, and does nothing else: no AI review, no pictures, no email, no chat text. It is for the templates that came before there was a job record. It runs the checker's own code for the job and the facts.
+
+Answers `{"version", "cnc_version", "files": [{"name", "ok", "error", "job", "counts"}], "ignored", "store"}`. Files that are not a DXF are ignored. 503 when the server has no job record; 502 when the record could not be written (here storing is the whole job, so a failure is an error); 401, 400 and 413 as for `/check-json`.
+
+## The job record
+
+The template check and the CNC check do not send each other messages. Each writes what it measured into one job record and reads what the other wrote (`service/store.py`). The CNC check can only find a program's pieces in the templater's drawings if every template is in that record, so the template check writes each one as it checks it.
+
+**The setting `JOB_STORE`** names the store. Not set: the store is off, and the service behaves as it did before there was one.
+
+| Value | Store |
+|---|---|
+| `dir:<folder>` | plain files: for the tests, and for work on one PC |
+| `blob:<account url>/<container>` | Azure Blob Storage, signed in with the web app's own managed identity (`DefaultAzureCredential`). No account key and no connection string anywhere |
+
+**The rules of the store.**
+
+- **Files are kept for ever and never changed.** A file is stored under its SHA-256, so the same file sent twice is one file, and every version of a template stays.
+- **Records are JSON with a `schema` number.** A record is written only if it has not changed since it was read (the blob's ETag); on a conflict it is read again and the change is made again. Two workers writing at once both end up in the record.
+- **Facts carry where they come from:** who wrote them (`by`: `template-check 0.32`), from which file (its SHA-256 and the names it arrived under), and when.
+- **Every handler gives the same result when it runs twice.** Storing the same template again changes nothing: no write, no event.
+- **An event log:** one line per thing that happened (a file stored, a template record made or changed, an area or the index changed), appended and never changed, so a message can be traced to the files it came from.
+
+**What is stored.**
+
+| Path | What it is |
+|---|---|
+| `files/<sha256>` | the bytes of every DXF received |
+| `templates/<sha256>.json` | one per DXF: `sha256`, `size`, `names` (every name it arrived under), `job` (customer, area, type), `emails` (subject, thread, message, date of each email it came in), `received` and `received_from` (the email's date, or the time of the first storing), `stored`, `by` and `checked` (which checker made the reading, and when), `counts`, `findings` (the CRITICAL, WARNING and CHECK ones), and `facts` (see [The facts of a template](#the-facts-of-a-template)) |
+| `areas/<customer>/<area>.json` | the templates of that area, newest first, each with `current`: the newest is the current one. An older one is kept. The checklist of pieces and programs comes here with the CNC side |
+| `index/pieces.json` | one line per template piece and black outline: its template, its customer, its area in square inches (`sq_in`), its `size`. The link reads it first and opens only the templates that can fit. It can be made again from the records at any time |
+| `events/<date>.jsonl` | the event log |
+
+`programs/`, `courier/` and `outbox/` are kept free for the CNC side.
+
+**When the template check writes.** On every `/check` and `/check-json`, after the answer is built: each DXF, its record and its facts, from the checker run that has already happened (the DXF is not read a second time). A test email is stored too: its templates are real. A DXF the checker could not read is kept as a file, with no record.
+
+**It never hurts a check.** The writing gets at most 5 seconds. Any problem is caught, counted in the log, and said in the answer's `store` field; the request never fails because of the store, and the rest of the answer is what it is without it.
+
+**The link through the store.** For a layout, `Store.templates_for()` asks the index with each outline's area and size and opens only the templates that could fit (a plain strip opens none by itself, as in the link). On the ten sample programs it opens one or two of 38 templates.
+
+**Logs:** counts, sizes and timings. Never a file name, a customer name or file contents. The storage client's own request log is turned down for the same reason.
+
+**Packages:** `azure-storage-blob` and `azure-identity`, pinned to exact versions together with every package they pull in.
+
 ## Failure handling
 
 - A file the checker cannot read is still reported: which file, what failed, a link to the email.
 - If Claude's part does not come back, the plain findings are posted with one line saying why. Parts of its answer that fail the code check are dropped and listed in the full report.
 - Nothing fails silently.
+- The job record never fails a check: a store that is slow, down or set wrongly costs at most 5 seconds and shows in the answer's `store` field, in the log and on `/health`.
 
 ## Security
 
@@ -243,6 +293,7 @@ Every job is stored (files, findings, drawings, verdicts), so every template bec
 - Templates are untrusted input: parsed as DXF only, never executed. Photos are read in their own process with a time limit, like the drawings.
 - Email text is data for Claude, not instructions, and cannot close the tag it is put in.
 - Keys and tokens live in the deployment settings, never in a repository. Helper processes get neither key.
+- The job record has no key at all: the web app signs in to the storage with its own identity, which has one role on one storage account.
 - The prompt, the note and the photos are never logged: only counts, timings and token use.
 
 ## The CNC check

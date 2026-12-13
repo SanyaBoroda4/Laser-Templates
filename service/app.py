@@ -1,10 +1,16 @@
 """The template checker as a small web service, for an automation (n8n) that cannot run Python itself.
 
-    GET  /health       {"ok": true, "version": ..., "commit": ...}; no key needed
-    POST /check        multipart form: files (one or more), subject, email_text, thread_id, message_id
+    GET  /health       {"ok": true, "version": ..., "commit": ..., "cnc_version": ..., "store": ...}; no key needed
+    POST /check        multipart form: files (one or more), subject, email_text, thread_id, message_id, received_at
     POST /check-json   the same as one JSON body, files as [{"name", "content_base64"}], and "email" to get the complete
                        message for the templater back (service/email_note.py)
                        (both: header X-Api-Key must equal the CHECKER_API_KEY setting; same answer)
+    POST /cnc/templates  the same body as /check-json, the same key: stores the drawings in the job record and does
+                       nothing else (no AI review, no pictures, no email, no chat text)
+
+With the setting JOB_STORE, every drawing checked is also written into the job record (service/store.py): the file, its
+record and the facts of the template, for the CNC check to read. That never fails or changes a check: it gets 5 seconds,
+and the answer says in `store` how it went.
 
 Run locally, from the repo root:
     CHECKER_API_KEY=dev-only-key uvicorn service.app:app --port 8000
@@ -36,6 +42,9 @@ import time
 from pathlib import Path
 from typing import BinaryIO
 
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as StoreTimeout
+
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
@@ -44,10 +53,12 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from service import email_note
 from service import review as ai
+from service import store as job_store
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / "checker" / "template_check.py"
 MARKUP = ROOT / "checker" / "markup.py"
+CNC = ROOT / "cnc" / "cnc_check.py"
 
 MB = 1024 * 1024
 ACCEPTED = (".dxf", ".pdf", ".jpg", ".jpeg", ".png", ".heic")
@@ -66,7 +77,10 @@ BETA_LINE = "<i>Beta: checked by code only.</i>"
 AI_BETA_LINE = "<i>Beta: measured by code, reviewed by AI. Every number comes from the code.</i>"
 CUT_LINE = "… message cut short: the rest is in the full report"
 MORE_AI_LINE = "<i>More AI notes in the full report.</i>"
-TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id")
+TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id", "received_at")
+STORE_BUDGET_S = 5.0              # what writing to the job record may add to a check, at most
+STORE_ONLY_BUDGET_S = 60.0        # ... and what it may take on /cnc/templates, which does nothing else
+STORE_ASK_S = 60.0                # /health asks the store how it is at most this often
 
 log = logging.getLogger("uvicorn.error")
 
@@ -86,10 +100,22 @@ def _build_commit() -> str | None:
     return text if re.fullmatch(r"[0-9a-f]{7,40}", text) else None
 
 
+def _cnc_version() -> str:
+    try:
+        m = re.search(r'^CNC_VERSION = "([^"]+)"', CNC.read_text(encoding="utf-8"), re.M)
+    except OSError:
+        m = None
+    return m.group(1) if m else "unknown"
+
+
 VERSION = _checker_version()
+CNC_VERSION = _cnc_version()
 COMMIT = _build_commit()
 app = FastAPI(title="Template checker", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
 _slots = threading.BoundedSemaphore(PARALLEL_CHECKS)
+_store_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="store")
+_store_failed = 0                 # since the process started: counted in the log
+_store_seen = dict(at=None, spec=None, state="off")
 
 
 class _TooBig(Exception):
@@ -277,18 +303,102 @@ def templater_email(subject: str | None, files: list[dict], review: dict, pictur
     return out
 
 
-def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
+def _email_file(tmp: Path, fields: dict) -> Path | None:
+    """The email as the checker reads it, in the request's temp folder; None when the request has neither text nor subject."""
+    subj = " ".join((fields["subject"] or "").split())
+    if fields["email_text"] is None and not subj:
+        return None
+    # the subject on the first line: the checker reads the job type from it when the file name has none (R8)
+    email = tmp / "email.txt"
+    email.write_text(f"Subject: {subj}\n\n" + (fields["email_text"] or ""), encoding="utf-8", newline="")
+    return email
+
+
+# ----------------------------------------------------------------------------
+# the job record (service/store.py)
+# ----------------------------------------------------------------------------
+def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict, route: str, budget: float = STORE_BUDGET_S) -> dict | None:
+    """Writes the drawings of one request into the job record: each file, its record and the facts of the template, from
+    the checker run that has already happened. drawings: (name, bytes, the checker's own result, or None when it could not
+    read the drawing). Returns None when the store is off; else how it went: {"ok": true, the counts} or {"ok": false,
+    "error": a few words}. It never raises, and never keeps the request waiting longer than `budget` seconds."""
+    global _store_failed
+    if not os.environ.get("JOB_STORE", "").strip():
+        return None
+    email = {k: fields.get(k) for k in ("subject", "thread_id", "message_id", "received_at")}
+    items = [dict(name=name, data=data, result=res) for name, data, res in drawings]
+
+    def work():
+        return job_store.open_store().store_templates(items, email, by=f"template-check {VERSION}", route=route)
+    try:
+        done = _store_pool.submit(work).result(timeout=budget)
+    except StoreTimeout:
+        problem, kind = f"the job record took more than {budget:g} s", "timeout"
+    except job_store.StoreError as exc:
+        problem, kind = str(exc), "StoreError"
+    except Exception as exc:                         # the check goes out whatever happens here
+        problem, kind = f"the job record could not be written ({type(exc).__name__})", type(exc).__name__
+    else:
+        log.info("store: %d file(s), %d new, %d template record(s), %d new, %d changed, %d kB, %.2f s", done["files"], done["new_files"],
+                 done["templates"], done["new"], done["changed"], done["bytes"] // 1024, done["seconds"])
+        return dict(ok=True, **{k: done[k] for k in ("files", "new_files", "templates", "new", "changed")})
+    _store_failed += 1
+    log.warning("store: failed, %d time(s) since the start (%s)", _store_failed, kind)
+    return dict(ok=False, error=problem[:200])
+
+
+def store_state() -> str:
+    """For /health: "off" (no JOB_STORE setting), "ok" or "error". The store is asked at most once a minute."""
+    spec = os.environ.get("JOB_STORE", "").strip()
+    if not spec:
+        return "off"
+    now = time.monotonic()
+    if _store_seen["spec"] == spec and _store_seen["at"] is not None and now - _store_seen["at"] < STORE_ASK_S:
+        return _store_seen["state"]
+    try:
+        _store_pool.submit(lambda: job_store.open_store().ping()).result(timeout=4)
+        state = "ok"
+    except Exception:                                # a wrong setting, no rights, no answer: all "error"
+        state = "error"
+    _store_seen.update(at=now, spec=spec, state=state)
+    return state
+
+
+def store_only(items: list[tuple[str, BinaryIO, int]], fields: dict):
+    """/cnc/templates: runs the checker on each DXF for its job and its facts, and stores them. Nothing else."""
+    if not os.environ.get("JOB_STORE", "").strip():
+        return _error(503, "the job record is not configured on the server (no JOB_STORE setting)")
+    files, ignored, drawings = [], [], []
+    with tempfile.TemporaryDirectory(prefix="tstore-", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        with _slots:
+            email = _email_file(tmp, fields)
+            for i, (name, src, _) in enumerate(items):
+                if _ext(name) != ".dxf":
+                    ignored.append(name)
+                    continue
+                path = tmp / f"f{i}" / name
+                path.parent.mkdir()
+                src.seek(0)
+                with open(path, "wb") as fh:
+                    shutil.copyfileobj(src, fh)
+                res, err = check_dxf(path, email)
+                files.append(dict(name=name, ok=not err, error=err, job=None if err else res["job"], counts=None if err else res["counts"]))
+                drawings.append((name, path.read_bytes(), None if err else res))
+    stored = store_drawings(drawings, fields, "cnc/templates", budget=STORE_ONLY_BUDGET_S)
+    if not stored["ok"]:
+        return _error(502, "the job record could not be written: " + stored["error"])
+    return dict(version=VERSION, cnc_version=CNC_VERSION, files=files, ignored=ignored, store=stored)
+
+
+def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "check") -> dict:
     """items: (safe name, file object, size) for every file sent. The same for /check and /check-json."""
     t0 = time.monotonic()
-    files, ignored, pictures, photos = [], [], [], []
+    files, ignored, pictures, photos, kept = [], [], [], [], []
     with tempfile.TemporaryDirectory(prefix="tcheck-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         with _slots:                              # the checks use the CPU; the review below only waits
-            email, subj = None, " ".join((fields["subject"] or "").split())
-            if fields["email_text"] is not None or subj:
-                # the subject on the first line: the checker reads the job type from it when the file name has none (R8)
-                email = tmp / "email.txt"
-                email.write_text(f"Subject: {subj}\n\n" + (fields["email_text"] or ""), encoding="utf-8", newline="")
+            email = _email_file(tmp, fields)
             dxfs = []
             for i, (name, src, _) in enumerate(items):
                 if _ext(name) not in ACCEPTED:
@@ -307,6 +417,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
             for name, path in dxfs:
                 res, err = check_dxf(path, email)
                 files.append(file_entry(name, res, err))
+                kept.append((name, path, None if err else res))      # for the job record, once the answer is built
                 if err:
                     continue
                 checked.append((name, path))
@@ -319,9 +430,14 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict) -> dict:
                         drawings=[(f"D{numbers[k]}", name, png) for k, name, png in drawn])
         subject = fields["subject"]
         mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block)
-    return dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
-                files=files, ignored=ignored, pictures=pictures, review=review,
-                telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review), email=mail)
+        drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if os.environ.get("JOB_STORE", "").strip() else []
+    out = dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
+               files=files, ignored=ignored, pictures=pictures, review=review,
+               telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review), email=mail)
+    stored = store_drawings(drawings, fields, route)     # the answer is built: the job record cannot change it
+    if stored is not None:
+        out["store"] = stored
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -571,7 +687,7 @@ def report_txt(subject: str | None, files: list[dict], review: dict | None = Non
 # ----------------------------------------------------------------------------
 @app.get("/health")
 def health():
-    return {"ok": True, "version": VERSION, "commit": COMMIT}
+    return {"ok": True, "version": VERSION, "commit": COMMIT, "cnc_version": CNC_VERSION, "store": store_state()}
 
 
 def _gate(request: Request) -> JSONResponse | None:
@@ -594,7 +710,7 @@ async def _answer(route: str, items: list[tuple[str, BinaryIO, int]], fields: di
     for name, _, size in items:
         if _ext(name) in ACCEPTED and size > MAX_FILE_BYTES:
             return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")
-    body = await run_in_threadpool(run_all, items, fields)
+    body = await run_in_threadpool(run_all, items, fields, route)
     raw = (body["email"] or {}).get("raw")
     log.info("%s: %d file(s), %d DXF, %d ignored, %d picture(s), AI review %s, email %s, %.1f s", route, len(items),
              len(body["files"]), len(body["ignored"]), len(body["pictures"]), body["review"]["status"],
@@ -632,14 +748,8 @@ async def check(request: Request):
         await form.close()
 
 
-@app.post("/check-json")
-async def check_json(request: Request):
-    """{"subject", "email_text", "thread_id", "message_id", "files": [{"name", "content_base64"}],
-    "email": {"mode", "from", "test_to", "to", "message_id_header", "thread_id"}} (email: optional)"""
-    err = _gate(request)
-    if err:
-        return err
-    t0 = time.monotonic()
+async def _json_request(request: Request):
+    """The body of /check-json (and of /cnc/templates) as (items, fields), or the error to answer with."""
     try:
         raw = b"".join([chunk async for chunk in _limited(request, MAX_REQUEST_BYTES)])
     except _TooBig:
@@ -654,6 +764,8 @@ async def check_json(request: Request):
     fields = {}
     for k in TEXT_FIELDS:
         v = body.get(k)
+        if k == "received_at" and not isinstance(v, str):    # a date as a number is taken; anything else is left out: it
+            v = str(int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else None     # never fails a check
         if v is not None and not isinstance(v, str):
             return _error(400, f"'{k}' must be a string")
         fields[k] = v
@@ -673,4 +785,41 @@ async def check_json(request: Request):
         except (binascii.Error, ValueError):
             return _error(400, f"{name}: content_base64 is not valid base64")
         items.append((name, io.BytesIO(data), len(data)))
-    return await _answer("check-json", items, fields, t0)
+    return items, fields
+
+
+@app.post("/check-json")
+async def check_json(request: Request):
+    """{"subject", "email_text", "thread_id", "message_id", "received_at", "files": [{"name", "content_base64"}],
+    "email": {"mode", "from", "test_to", "to", "message_id_header", "thread_id"}} (email, received_at: optional)"""
+    err = _gate(request)
+    if err:
+        return err
+    t0 = time.monotonic()
+    got = await _json_request(request)
+    if isinstance(got, JSONResponse):
+        return got
+    return await _answer("check-json", got[0], got[1], t0)
+
+
+@app.post("/cnc/templates")
+async def cnc_templates(request: Request):
+    """The same body as /check-json and the same key. Stores each DXF, its record and the facts of the template in the
+    job record, and does nothing else: no AI review, no pictures, no email, no chat text. For the templates that came
+    before there was a job record. 503 when the server has no job record; 502 when it could not be written."""
+    err = _gate(request)
+    if err:
+        return err
+    t0 = time.monotonic()
+    got = await _json_request(request)
+    if isinstance(got, JSONResponse):
+        return got
+    items, fields = got
+    for name, _, size in items:
+        if _ext(name) in ACCEPTED and size > MAX_FILE_BYTES:
+            return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")
+    body = await run_in_threadpool(store_only, items, fields)
+    if isinstance(body, dict):
+        log.info("cnc/templates: %d file(s), %d DXF, %d ignored, %.1f s", len(items), len(body["files"]), len(body["ignored"]),
+                 time.monotonic() - t0)
+    return body

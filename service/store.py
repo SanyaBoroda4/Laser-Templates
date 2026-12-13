@@ -1,0 +1,484 @@
+"""The job record: one store that every agent writes what it measured into, and reads what the others wrote.
+
+The template check and the CNC check do not send each other messages. Each writes its facts here; the other reads
+them. This module is the store itself and what the template check writes into it. The CNC side follows.
+
+Two backends behind one interface, chosen by the setting JOB_STORE:
+
+    dir:<folder>                      plain files: for the tests, and for work on one PC
+    blob:<account url>/<container>    Azure Blob Storage, signed in with the app's own identity (DefaultAzureCredential):
+                                      no account key and no connection string anywhere
+
+Not set: the store is off, and the service behaves as it did before there was one.
+
+The rules of the store:
+  - Files are kept for ever and never changed. A file is stored under its SHA-256, so the same file sent twice is one
+    file, and every version of a template stays.
+  - Records are JSON with a `schema` number. A record is written only if it has not changed since it was read (its
+    ETag); on a conflict it is read again and the change is made again. Two writers at once both end up in the record.
+  - Facts carry where they come from: who wrote them (`by`: "template-check 0.32"), from which file (its SHA-256 and
+    the names it arrived under), and when.
+  - Every handler gives the same result when it runs twice. Storing the same template again changes nothing.
+  - An event log: one line per thing that happened, appended and never changed, so a message can be traced to the files
+    it came from.
+
+What is stored:
+
+    files/<sha256>                    the bytes of every DXF received (the names it arrived under are in its record,
+                                      and in the event of its first storing)
+    templates/<sha256>.json           one per DXF: the names it arrived under, the job, the emails it came in, when it
+                                      was received, the checker's version, the counts and the CRITICAL, WARNING and
+                                      CHECK findings, and the facts of the template (checker/template_check.py: facts)
+    areas/<customer>/<area>.json      the templates of that area, newest first; the newest is the current one. An
+                                      older one is kept
+    index/pieces.json                 one line per template piece and black outline: its area in square inches, its
+                                      size, its template. The link reads it first and opens only the templates that
+                                      can fit. It can be made again from the records at any time (rebuild_index)
+    events/<date>.jsonl               the event log
+    (programs/, courier/ and outbox/ are for the CNC side.)
+
+Nothing here logs a file name, a customer name or file contents. An error is said in a few plain words.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+
+SCHEMA = 1
+FLAGGED = ("CRITICAL", "WARNING", "CHECK")
+TRIES = 8                    # times a record is read again and changed again when another writer got there first
+LOCK_WAIT_S = 10.0           # dir backend: how long one writer waits for another
+BLOB_TIMEOUTS = dict(connection_timeout=4, read_timeout=8, retry_total=2)
+
+
+class StoreError(Exception):
+    """The store could not be read or written. Its text is a few plain words: never a file name or file contents."""
+
+
+class Conflict(StoreError):
+    """A record changed between reading it and writing it (or a file that must be new is already there)."""
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the two backends: read, write (always, only if unchanged, or only if new), append, names
+# ---------------------------------------------------------------------------------------------------------------------
+class DirBackend:
+    """Plain files in a folder. A write is one rename; a lock file makes "read, compare, write" one step for the writers
+    of one PC, in one process or several."""
+
+    def __init__(self, folder):
+        self.root = Path(folder)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def _path(self, path: str) -> Path:
+        if not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", path) or ".." in path:
+            raise StoreError("not a path of the store")
+        return self.root / path
+
+    class _Locked:
+        def __init__(self, backend):
+            self.b, self.file = backend, backend.root / ".lock"
+
+        def __enter__(self):
+            self.b._lock.acquire()
+            end = time.monotonic() + LOCK_WAIT_S
+            while True:
+                try:
+                    os.close(os.open(self.file, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                    return self
+                except FileExistsError:
+                    if time.monotonic() > end:       # a writer that died left it: take it over
+                        return self
+                    time.sleep(0.01)
+                except OSError:
+                    self.b._lock.release()
+                    raise
+
+        def __exit__(self, *exc):
+            try:
+                os.unlink(self.file)
+            except OSError:
+                pass
+            self.b._lock.release()
+
+    def read(self, path: str):
+        try:
+            data = self._path(path).read_bytes()
+        except FileNotFoundError:
+            return None
+        return data, hashlib.sha256(data).hexdigest()
+
+    def write(self, path: str, data: bytes, etag: str | None = None, new: bool = False) -> None:
+        target = self._path(path)
+        with self._Locked(self):
+            have = self.read(path)
+            if new and have is not None:
+                raise Conflict("already there")
+            if etag is not None and (have is None or have[1] != etag):
+                raise Conflict("changed since it was read")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".part")
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+
+    def append(self, path: str, data: bytes) -> None:
+        target = self._path(path)
+        with self._Locked(self):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "ab") as fh:
+                fh.write(data)
+
+    def names(self, prefix: str) -> list:
+        out = []
+        for p in self.root.rglob("*"):
+            rel = p.relative_to(self.root).as_posix()
+            if p.is_file() and rel.startswith(prefix) and not rel.endswith(".part") and rel != ".lock":
+                out.append(rel)
+        return sorted(out)
+
+
+class BlobBackend:
+    """One container of Azure Blob Storage. `container` is an azure.storage.blob ContainerClient (the tests hand in a
+    stand-in with the same few methods)."""
+
+    def __init__(self, container):
+        self.container = container
+
+    @staticmethod
+    def _errors():
+        from azure.core import exceptions as ex
+        return ex
+
+    def read(self, path: str):
+        ex = self._errors()
+        try:
+            got = self.container.get_blob_client(path).download_blob()
+            return got.readall(), got.properties.etag
+        except ex.ResourceNotFoundError:
+            return None
+        except ex.AzureError as exc:
+            raise StoreError(f"the store could not be read ({type(exc).__name__})") from None
+
+    def write(self, path: str, data: bytes, etag: str | None = None, new: bool = False) -> None:
+        from azure.core import MatchConditions
+        ex = self._errors()
+        blob = self.container.get_blob_client(path)
+        try:
+            if new:
+                blob.upload_blob(data, overwrite=False)
+            elif etag is not None:
+                blob.upload_blob(data, overwrite=True, etag=etag, match_condition=MatchConditions.IfNotModified)
+            else:
+                blob.upload_blob(data, overwrite=True)
+        except (ex.ResourceExistsError, ex.ResourceModifiedError):
+            raise Conflict("changed since it was read") from None
+        except ex.AzureError as exc:
+            raise StoreError(f"the store could not be written ({type(exc).__name__})") from None
+
+    def append(self, path: str, data: bytes) -> None:
+        from azure.core import MatchConditions
+        ex = self._errors()
+        blob = self.container.get_blob_client(path)
+        try:
+            try:
+                blob.append_block(data)
+            except ex.ResourceNotFoundError:
+                try:                                 # the day's first line: make the log, unless another writer just did
+                    blob.create_append_blob(match_condition=MatchConditions.IfMissing)
+                except (ex.ResourceExistsError, ex.ResourceModifiedError):
+                    pass
+                blob.append_block(data)
+        except ex.AzureError as exc:
+            raise StoreError(f"the event log could not be written ({type(exc).__name__})") from None
+
+    def names(self, prefix: str) -> list:
+        ex = self._errors()
+        try:
+            return sorted(self.container.list_blob_names(name_starts_with=prefix))
+        except ex.AzureError as exc:
+            raise StoreError(f"the store could not be listed ({type(exc).__name__})") from None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# small things
+# ---------------------------------------------------------------------------------------------------------------------
+def slug(text) -> str:
+    """A customer or an area as a path part: 'Jane Doe' -> 'jane-doe'; nothing -> 'none'."""
+    s = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
+    return s[:80] or "none"
+
+
+def when(text) -> str | None:
+    """An email's date as the store keeps it, '2026-01-05T14:03:00Z', from an ISO date, an email header's date, or
+    seconds or milliseconds since 1970. None when it is none of these."""
+    if text is None:
+        return None
+    s = str(text).strip()
+    if not s:
+        return None
+    try:
+        if re.fullmatch(r"\d{9,13}", s):
+            n = int(s)
+            d = datetime.fromtimestamp(n / 1000 if n > 10 ** 11 else n, timezone.utc)
+        else:
+            try:
+                d = datetime.fromisoformat(s)
+            except ValueError:
+                d = parsedate_to_datetime(s)
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+    if not 2000 <= d.year <= 2100:
+        return None
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _dump(record) -> bytes:
+    return (json.dumps(record, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode("utf-8")
+
+
+def index_rows(record: dict) -> list:
+    """The lines of the index for one template record: one per piece and per black outline."""
+    facts, job = record.get("facts") or {}, record.get("job") or {}
+    rows = []
+    for black, shapes in ((False, facts.get("pieces") or []), (True, facts.get("black_outlines") or [])):
+        for s in shapes:
+            size = s.get("size") or [0.0, 0.0]
+            rows.append(dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
+                             piece=s.get("id"), kind="black outline" if black else s.get("kind"), black=black,
+                             sq_in=round(float(s.get("area") or 0.0), 3), size=[round(float(size[0]), 4), round(float(size[1]), 4)]))
+    return rows
+
+
+def _index_order(row) -> tuple:
+    return (str(row.get("customer") or ""), str(row.get("job") or ""), row["template"], row["black"], str(row.get("piece") or ""))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the store
+# ---------------------------------------------------------------------------------------------------------------------
+class Store:
+    def __init__(self, backend, clock=None):
+        self.b = backend
+        self._clock = clock
+
+    def now(self) -> str:
+        d = self._clock() if self._clock else datetime.now(timezone.utc)
+        return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # ---- records
+    def get(self, path: str) -> dict | None:
+        got = self.b.read(path)
+        if got is None:
+            return None
+        try:
+            rec = json.loads(got[0])
+        except ValueError:
+            raise StoreError("a record of the store is not JSON") from None
+        return rec if isinstance(rec, dict) else None
+
+    def update(self, path: str, change) -> tuple:
+        """Reads a record, lets `change` make the new one from it (None: there is none yet), and writes it only if it
+        was not changed meanwhile; otherwise once more from the start. Returns (the record, whether it was written)."""
+        for _ in range(TRIES):
+            got = self.b.read(path)
+            try:
+                old = json.loads(got[0]) if got else None
+            except ValueError:
+                raise StoreError("a record of the store is not JSON") from None
+            new = change(copy.deepcopy(old))
+            if new is None or new == old:
+                return old, False
+            try:
+                self.b.write(path, _dump(new), etag=got[1] if got else None, new=got is None)
+            except Conflict:
+                continue
+            return new, True
+        raise StoreError("a record kept changing while it was written")
+
+    # ---- files
+    def put_file(self, data: bytes) -> tuple:
+        """Stores a file under its SHA-256. Returns (the hash, whether it is new)."""
+        sha = hashlib.sha256(data).hexdigest()
+        try:
+            self.b.write(f"files/{sha}", data, new=True)
+        except Conflict:
+            return sha, False
+        return sha, True
+
+    def file(self, sha: str) -> bytes | None:
+        got = self.b.read(f"files/{sha}")
+        return got[0] if got else None
+
+    # ---- the event log
+    def events(self, lines: list) -> None:
+        if not lines:
+            return
+        at = self.now()
+        text = "".join(json.dumps(dict(at=at, **ln), ensure_ascii=False, sort_keys=True) + "\n" for ln in lines)
+        self.b.append(f"events/{at[:10]}.jsonl", text.encode("utf-8"))
+
+    def ping(self) -> None:
+        """Reads the index: raises StoreError when the store cannot be reached."""
+        self.b.read("index/pieces.json")
+
+    # ---- what the template check writes
+    def store_templates(self, items: list, email: dict | None, by: str, route: str = "") -> dict:
+        """Stores the drawings of one request. items: dict(name, data, result) per DXF, `result` the checker's own data
+        for it (with its `facts`), or None when the checker could not read it: then only the file is kept.
+        email: subject, thread_id, message_id, received_at. by: who made the reading ("template-check 0.32").
+        Returns the counts. Running it again with the same input changes nothing."""
+        t0 = time.monotonic()
+        now = self.now()
+        mail = None
+        if email and any(email.get(k) for k in ("thread_id", "message_id", "subject")):
+            mail = dict(subject=email.get("subject"), thread_id=email.get("thread_id"), message_id=email.get("message_id"),
+                        received_at=when(email.get("received_at")))
+        out = dict(files=0, new_files=0, templates=0, new=0, changed=0, bytes=0)
+        events, records = [], []
+        for item in items:
+            data, name, res = item["data"], item["name"], item.get("result")
+            sha, fresh = self.put_file(data)
+            out["files"] += 1
+            out["bytes"] += len(data)
+            if fresh:
+                out["new_files"] += 1
+                events.append(dict(what="file stored", sha256=sha, size=len(data), name=name, route=route))
+            if not res or not isinstance(res.get("facts"), dict):
+                continue
+            reading = dict(by=by, job=res.get("job"), counts=res.get("counts"), facts=res["facts"],
+                           findings=[{k: x.get(k) for k in ("id", "rule", "severity", "piece", "title", "lines")}
+                                     for x in res.get("findings") or [] if x.get("severity") in FLAGGED])
+
+            first = {}
+
+            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first):
+                first["time"] = old is None
+                rec = old or dict(schema=SCHEMA, sha256=sha, size=size, names=[], emails=[], stored=now, received=None, received_from=None)
+                if name not in rec["names"]:
+                    rec["names"].append(name)
+                if mail is not None:
+                    same = next((e for e in rec["emails"] if (e.get("thread_id"), e.get("message_id")) == (mail["thread_id"], mail["message_id"])
+                                 and (mail["thread_id"] or mail["message_id"] or e.get("subject") == mail["subject"])), None)
+                    if same is None:
+                        rec["emails"].append(dict(mail))
+                    elif mail["received_at"] and not same.get("received_at"):
+                        same["received_at"] = mail["received_at"]
+                dates = [e["received_at"] for e in rec["emails"] if e.get("received_at")]
+                if dates:                            # the email's own date; without one, the time of the first storing
+                    rec["received"], rec["received_from"] = min(dates), "email"
+                elif not rec.get("received"):
+                    rec["received"], rec["received_from"] = now, "stored"
+                if any(rec.get(k) != v for k, v in reading.items()):
+                    rec.update(copy.deepcopy(reading))
+                    rec["checked"] = now
+                return rec
+            rec, written = self.update(f"templates/{sha}.json", change)
+            out["templates"] += 1
+            if written:
+                out["new" if first["time"] else "changed"] += 1
+                events.append(dict(what="template stored" if first["time"] else "template record changed", sha256=sha, by=by, route=route))
+            records.append(rec)
+        # ---- the areas and the index: once for the whole request
+        for key in sorted({(slug((r.get("job") or {}).get("customer")), slug((r.get("job") or {}).get("area"))) for r in records}):
+            mine = [r for r in records if (slug((r.get("job") or {}).get("customer")), slug((r.get("job") or {}).get("area"))) == key]
+
+            def change(old, mine=mine):
+                job = mine[0].get("job") or {}
+                rec = old or dict(schema=SCHEMA, customer=job.get("customer"), area=job.get("area"), templates=[])
+                rows = [t for t in rec["templates"] if t["sha256"] not in {r["sha256"] for r in mine}]
+                rows += [dict(sha256=r["sha256"], name=r["names"][0], job=(r.get("job") or {}).get("name"), type=(r.get("job") or {}).get("type"),
+                              received=r["received"], stored=r["stored"]) for r in mine]
+                rows.sort(key=lambda t: (t["received"] or "", t["stored"] or "", t["sha256"]), reverse=True)
+                rec["templates"] = [dict(t, current=k == 0) for k, t in enumerate(rows)]
+                return rec
+            _, written = self.update(f"areas/{key[0]}/{key[1]}.json", change)
+            if written:
+                events.append(dict(what="area record changed", area=f"{key[0]}/{key[1]}", templates=len(mine)))
+        if records:
+            def change(old):
+                rec = old or dict(schema=SCHEMA, pieces=[])
+                rows = [x for x in rec["pieces"] if x["template"] not in {r["sha256"] for r in records}]
+                for r in records:
+                    rows += index_rows(r)
+                rec["pieces"] = sorted(rows, key=_index_order)
+                return rec
+            idx, written = self.update("index/pieces.json", change)
+            if written:
+                events.append(dict(what="index changed", pieces=len(idx["pieces"])))
+        self.events(events)
+        out["seconds"] = round(time.monotonic() - t0, 2)
+        return out
+
+    def templates(self) -> list:
+        """Every template record, by its path."""
+        out = []
+        for path in self.b.names("templates/"):
+            rec = self.get(path)
+            if rec is not None:
+                out.append(rec)
+        return out
+
+    def rebuild_index(self) -> dict:
+        """Makes the index again from the template records. Returns it."""
+        rows = []
+        for rec in self.templates():
+            rows += index_rows(rec)
+        new = dict(schema=SCHEMA, pieces=sorted(rows, key=_index_order))
+        idx, written = self.update("index/pieces.json", lambda old: new)
+        if written:
+            self.events([dict(what="index rebuilt", pieces=len(new["pieces"]))])
+        return idx
+
+    def templates_for(self, shapes: list, program: str) -> list:
+        """The stored templates a layout's outlines could be pieces of, for the link: it reads the index and opens only
+        those. shapes: (square inches, long side, short side, a plain strip?) per outline. Returns what
+        cnc_check.check takes as `templates`: dict(facts, received, source) each."""
+        from cnc import link
+        idx = self.get("index/pieces.json") or {}
+        out = []
+        for sha in sorted(link.pick(idx.get("pieces") or [], shapes, program)):
+            rec = self.get(f"templates/{sha}.json")
+            if rec is not None and isinstance(rec.get("facts"), dict):
+                out.append(dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12]))
+        return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the setting
+# ---------------------------------------------------------------------------------------------------------------------
+_opened: dict = {}
+_opening = threading.Lock()
+
+
+def open_store(spec: str | None = None) -> Store | None:
+    """The store the setting JOB_STORE names (or `spec`); None when it is not set. Raises StoreError when the setting is
+    not one of the two forms. One store per setting is kept for the life of the process."""
+    spec = (spec if spec is not None else os.environ.get("JOB_STORE", "")).strip()
+    if not spec:
+        return None
+    with _opening:
+        if spec not in _opened:
+            if spec.startswith("dir:") and spec[4:].strip():
+                _opened[spec] = Store(DirBackend(spec[4:].strip()))
+            elif spec.startswith("blob:") and "/" in spec[5:].rstrip("/").removeprefix("https://"):
+                url, _, container = spec[5:].rstrip("/").rpartition("/")
+                import logging
+                from azure.identity import DefaultAzureCredential
+                from azure.storage.blob import ContainerClient
+                logging.getLogger("azure").setLevel(logging.WARNING)     # its INFO lines carry the paths it reads: not for the log
+                cred = DefaultAzureCredential(exclude_interactive_browser_credential=True)
+                _opened[spec] = Store(BlobBackend(ContainerClient(url, container, credential=cred, **BLOB_TIMEOUTS)))
+            else:
+                raise StoreError("the setting JOB_STORE is neither dir:<folder> nor blob:<account url>/<container>")
+        return _opened[spec]

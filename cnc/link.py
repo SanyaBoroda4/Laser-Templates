@@ -488,3 +488,38 @@ def mark_tall(st):
                        if any(q is r for q, _ in s.on)
                        and not any(q is not r and not (q.parent or q).tall and q.kind != "layout only" for q, _ in s.on)]
         r.tall_cut = r.freed_at is not None or bool(r.own_steps)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# with a store of many templates: which of them to open at all
+# ---------------------------------------------------------------------------------------------------------------------
+def shapes_of(lay) -> list:
+    """What an index of template pieces is asked with: (square inches, long side, short side, a plain strip?) for each
+    top outline of a layout."""
+    out = []
+    for o in lay.outlines:
+        mrr = o.poly.minimum_rotated_rectangle
+        if mrr.geom_type != "Polygon":
+            continue
+        q = list(mrr.exterior.coords)
+        e1, e2 = math.dist(q[0], q[1]), math.dist(q[1], q[2])
+        out.append((o.poly.area, max(e1, e2), min(e1, e2), is_strip(o.poly)))
+    return out
+
+
+def pick(rows: list, shapes: list, program: str) -> set:
+    """The templates that the outlines of a layout could be pieces of, from an index with one row per template piece
+    (dict: template, customer, sq_in, size): a row within FIT_AREA of an outline's area and ALIKE_SIDE of its two sides.
+    A plain strip picks no template by itself, as in the link: it is looked up in the templates the other outlines
+    picked, and in those whose customer's name is in the program's name. Everything link() can match is in the pick."""
+    def alike(row, s):
+        try:
+            return (abs(float(row["sq_in"]) - s[0]) <= limits.FIT_AREA * s[0]
+                    and abs(float(row["size"][0]) - s[1]) <= ALIKE_SIDE and abs(float(row["size"][1]) - s[2]) <= ALIKE_SIDE)
+        except (KeyError, TypeError, ValueError, IndexError):
+            return False
+    picked = {row["template"] for row in rows for s in shapes if not s[3] and alike(row, s)}
+    strips = [s for s in shapes if s[3]]
+    if strips:
+        picked |= {row["template"] for row in rows if named(str(row.get("customer") or ""), program) and any(alike(row, s) for s in strips)}
+    return picked

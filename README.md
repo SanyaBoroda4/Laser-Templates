@@ -59,6 +59,8 @@ A second check, for the next stage: the program the CNC programmer sends to the 
 
 Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, and a mark at each finding; on a piece found in a template also the colours of the templater's edges, the sink cabinet with the measured distances, and the radius at every corner that needs one. The rules, the machine's numbers and the results on ten sample programs are in [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md). The checker and its tests are here; the route into the service comes next.
 
+**How the two checks work together.** They do not send each other messages. Each writes what it measured into one job record, and reads what the other wrote (`service/store.py`): every template the service checks is kept there with its facts, each file under its SHA-256, each record written only if nobody changed it meanwhile, with an event log of what happened. The store is a folder on one PC or a container in cloud blob storage that the service signs in to with its own identity: no key anywhere. It gets 5 seconds and can never fail a check.
+
 The link needs no second reading of a template: the template checker writes the facts of each drawing in its own run (`--facts`), and the CNC check reads only those. An area often takes several programs, because its pieces do not fit on one slab: the check keeps a checklist of each template (which program cuts which piece, what is not programmed yet) from the records of the programs before.
 
 ```bash
@@ -114,6 +116,7 @@ cnc/template_checks.py, cnc/areas.py   the checks against the templater's drawin
 cnc/machine.py, cnc/limits.py    the machine's numbers, and the shop's figures
 cnc/report.py, cnc/picture.py    the report and the data; the sheet
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
+service/store.py              the job record: what the template check and the CNC check leave for each other (a folder, or blob storage)
 service/review.py             AI review: runs the job reader and the reviewer; code checks both answers
 service/reader.py             AI review, part 1: the job reader (photos, drawing pictures, the note)
 service/review_rules.md       the rulebook, condensed, for the reviewer
@@ -122,6 +125,7 @@ service/photos.py             resizes job photos for the review (run in its own 
 tests/synthetic.py            made-up drawings used by the tests
 tests/test_checker.py         checker tests
 tests/test_service.py         service tests
+tests/test_store.py           job record tests: both backends, two writers at once, a store that fails or is slow
 tests/test_review.py          AI review tests (fake API client, no network)
 tests/cnc_synthetic.py        made-up saw programs and layouts: a small CAM for the tests
 tests/test_cnc.py             CNC check tests

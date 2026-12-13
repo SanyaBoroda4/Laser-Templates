@@ -13,3 +13,21 @@ httpx==0.29.0
 anthropic==2.14.0
 pillow==13.0.0
 pillow-heif==1.9.0
+# the job record (service/store.py): Azure Blob Storage, signed in with the app's own identity. These two and every
+# package they pull in are pinned to exact versions (2026-12-13): one unpinned package once broke the service for a day.
+azure-storage-blob==12.31.1
+azure-identity==1.27.1
+azure-core==1.41.0
+msal==1.40.0
+msal-extensions==1.3.1
+PyJWT==2.15.1
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12
+isodate==0.7.2
+requests==2.34.2
+urllib3==2.8.0
+charset-normalizer==3.5.3
+certifi==2026.11.20
+idna==3.20
+typing-extensions==4.16.0
