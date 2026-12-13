@@ -89,11 +89,11 @@ def laid(tp, turn=0, at=(10.0, 10.0), mirror=False, radius=None, sinks=None, **k
     return syn.Piece(pts, radius=rad, cutouts=cuts, **kw)
 
 
-def check(tmp_path, pieces, templates, name="made-up program", slab=(150, 90), so_far=None, **kw):
+def check(tmp_path, pieces, templates, name="made-up program", slab=(150, 90), so_far=None, named=None, **kw):
     """Writes a made-up program that cuts `pieces` and checks it against the templates (facts)."""
     job = syn.Job(name=name, slab=syn.scan(*slab), pieces=pieces)
     prog, lay = syn.write(str(tmp_path), job, **kw)
-    return cnc_check.check(prog, lay, templates=templates, so_far=so_far)
+    return cnc_check.check(prog, lay, templates=templates, so_far=so_far, named=named)
 
 
 def found(res, rule, level=None):
@@ -788,6 +788,42 @@ def test_the_command_for_a_store_with_an_index(tmp_path):
     assert every.stdout == few.stdout.replace("38 templates", "1 template")                  # nothing else changes
     d = json.loads(run(prog, lay, "--json", "--templates", str(store), "--stored", "38").stdout)
     assert d["templates"] == dict(stored=38, given=1, not_read=[])
+
+
+def test_a_program_taken_by_its_name_says_so_when_no_piece_fits(tmp_path):
+    """T4: the caller found the customer's name in the file name (--named). When no outline fits a template the report
+    says so in a CHECK; when one fits, or with no name given, nothing is said."""
+    f = facts(tmp_path / "t", [RUN, END])
+    halves = [syn.Piece(syn.rect(10, 10, 20, 25.5)), syn.Piece(syn.rect(40, 10, 20, 25.5))]      # the run cut in two at a seam
+    res = check(tmp_path, halves, [f], name="Demo slab 5")
+    assert found(res, "T4") == []
+    job = syn.Job(name="Demo slab 5", slab=syn.scan(150, 90), pieces=halves)
+    prog, lay = syn.write(str(tmp_path), job)
+    named = cnc_check.check(prog, lay, templates=[f], named="demo")
+    (c,) = found(named, "T4")
+    assert c.level == "CHECK" and c.topic == "Template" and c.numbers == dict(customer="demo")
+    assert c.title == "No piece of this program fits the templater's drawing exactly. It is taken as the shop's job by its name (customer demo)."
+    assert "  F" in report.text(named) and "[T4] No piece of this program fits" in report.text(named)
+    assert [x.title for x in named["findings"] if x.rule != "T4"] == [x.title for x in res["findings"]]      # nothing else changes
+    fits = check(tmp_path / "b", [laid(RUN)], [f], name="Demo slab 6", named="demo") if os.makedirs(str(tmp_path / "b")) is None else None
+    assert found(fits, "T4") == [] and match(fits) is not None                 # a piece fits: by shape, nothing to say
+    assert found(cnc_check.check(prog, lay, named="demo"), "T4") == []          # no templates given: nothing to say it of
+    store = tmp_path / "store"
+    store.mkdir()
+    (store / "demo - kitchen.json").write_text(json.dumps(f), encoding="utf-8")
+    run = lambda *more: subprocess.run([sys.executable, "-I", CMD, prog, lay, "--templates", str(store), *more],     # noqa: E731
+                                       capture_output=True, text=True, encoding="utf-8")
+    with_name, without = run("--named", "demo"), run()
+    assert with_name.returncode == 0 and "  F" in with_name.stdout and "[T4] No piece of this program fits" in with_name.stdout
+    assert "[T4]" not in without.stdout and "0 CHECK" in without.stdout.split("RESULT:")[1].splitlines()[0]
+
+
+def test_a_customers_name_in_a_programs_file_name():
+    assert link.in_name("jane roe", "3012 Jane_Roe kitchen 2") and link.in_name("Jane Roe", "jane-roe.KITCHEN") and link.in_name("roe", "Jane Roe")
+    assert not link.in_name("jane roe", "Jane and Roe") and not link.in_name("jane roe", "Roe Jane") and not link.in_name("jane roe", "Janet Roe")
+    assert not link.in_name("", "Jane Roe") and not link.in_name("j r", "J R kitchen") and not link.in_name("1200", "1200 Maple Court")
+    assert link.in_name("1200 maple court", "1200 Maple Court Kitchen_2") and link.in_name("Jörg", "JÖRG küche")
+    assert link.customer_in(["jane", "jane roe", "roe", "demo"], "Jane Roe kitchen") == "jane roe" and link.customer_in(["demo"], "Jane Roe") is None
 
 
 def test_a_folder_is_checked_in_the_order_the_programs_were_sent(tmp_path):

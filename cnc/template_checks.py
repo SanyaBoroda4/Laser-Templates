@@ -4,6 +4,7 @@
       nothing to settle which; a template piece that is in this program twice
   T2  a piece that is flipped compared with its template
   T3  one area, several programs: where each area stands; a piece an earlier program already cut
+  T4  a program taken as the shop's job by its file name, with no piece that fits a template
   A1  the sink cut-out against the cabinet and the back wall
   A6  tall splashes must not be cut together with the counters
   A9  a radius on every exposed corner
@@ -25,6 +26,7 @@ from cnc import areas, layout, limits, link
 from cnc.checks import Finding, name
 from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
+from cnc.words import SHOP
 from cnc.words import TEMPLATER as T
 from cnc.words import both, cap, clean, dec, inch, listing, plural, point, poss, size
 
@@ -107,6 +109,24 @@ def linked(job) -> list:
                              ["Two pieces of one shape in one program: is one of them a spare, or is one laid out by mistake?"],
                              piece=r.label, at=r.outline.at))
     return F
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# T4: the shop's job by its name alone
+# ---------------------------------------------------------------------------------------------------------------------
+def by_name(job) -> list:
+    """The caller took this program as the shop's job because its file name holds a customer's name (cnc_check:
+    --named), and no outline of its layout fits a template: a piece split at a seam, or changed, no longer fits the
+    templater's drawing. Said as a CHECK, so that nobody takes the silence of A1, A6 and A9 for "all is well"."""
+    if not job.named or job.store is None or any(r.match is not None for r in job.st.rings if r.kind != "cut-out"):
+        return []
+    return [Finding("T4", "CHECK", f"No piece of this program fits {poss(T)} drawing exactly. It is taken as {poss(SHOP)} job by its name "
+                    f"(customer {clean(job.named, 60)}).",
+                    [f"The file name holds the name of a customer whose template {T} sent. A piece that was split at a seam or changed "
+                     f"no longer fits the drawing.",
+                     "The checks against the template did not run on it: the sink (A1), tall splashes (A6), the corner radius (A9), "
+                     "and the checklist of the area."],
+                    numbers=dict(customer=str(job.named)))]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -515,4 +535,4 @@ def a9(job) -> list:
     return F
 
 
-WITH_TEMPLATES = (("T1", linked), ("T3", standing), ("A1", a1), ("A6", a6), ("A9", a9))
+WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A6", a6), ("A9", a9))

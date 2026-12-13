@@ -122,6 +122,7 @@ def item(d):
     return dict(name=d[0], data=d[1], result=d[2])
 
 
+L_TOP_AREA = 96 * 25.5 + 25.5 * 34.5                  # the L-shaped top of the made-up kitchen, without its corner radii
 MAIL = dict(subject="Demo vanity", thread_id="t-1", message_id="m-1", received_at="2026-01-04T09:30:00-05:00")
 BY = "template-check " + tc.VERSION
 
@@ -345,6 +346,65 @@ def test_the_link_opens_only_the_templates_that_can_fit(store, tmp_path):
     assert [t["source"] for t in few] == [t["source"] for t in picked] and total == 3
 
 
+def test_a_template_of_the_templaters_emails_is_marked_and_only_those_count(store, tmp_path):
+    kitchen, bath, strip = (shaped(tmp_path / "1", [L_TOP], "demo - kitchen"), shaped(tmp_path / "2", [VANITY, STRIP], "jane roe - master"),
+                            shaped(tmp_path / "3", [STRIP], "someone else - bath"))
+    sha = lambda d: __import__("hashlib").sha256(d[1]).hexdigest()           # noqa: E731
+    store.store_templates([item(kitchen)], dict(MAIL, message_id="1"), BY, route="check-json", mark=True)
+    store.store_templates([item(bath)], dict(MAIL, message_id="2"), BY, route="made by hand")            # cannot say so: not marked
+    rec = store.get(f"templates/{sha(kitchen)}.json")
+    assert (rec["mine"], rec["mine_by"], rec["mine_since"]) == (True, "check-json", "2026-01-05T14:00:00Z")
+    assert "mine" not in store.get(f"templates/{sha(bath)}.json")
+    idx = store.index()
+    assert {r["template"]: r["mine"] for r in idx["pieces"]} == {sha(kitchen): True, sha(bath): False}
+    assert idx["templates"] == [dict(template=sha(kitchen), job="demo - kitchen", customer="demo", received="2026-01-04T14:30:00Z", mine=True),
+                                dict(template=sha(bath), job="jane roe - master", customer="jane roe", received="2026-01-04T14:30:00Z", mine=False)]
+    changed = store.get("state/templates.json")["changed"]
+    assert changed == "2026-01-05T14:00:00.000000Z"
+    # the customers a program can be told by: of the templates that count, of the last 90 days
+    assert store.customers(idx, 90) == ["demo"] and store.customers(idx, 90, mine=False) == ["demo", "jane roe"]
+    store.time = datetime(2026, 4, 5, 14, 0, 0, tzinfo=timezone.utc)         # 91 days after the email
+    assert store.customers(idx, 90) == []
+    store.time = datetime(2026, 1, 6, 8, 0, 0, tzinfo=timezone.utc)
+    # the link asks only among the templates that count, and counts only those
+    prog, lay_path = syn.write(str(tmp_path), syn.Job(name="Demo slab", slab=syn.scan(150, 90), pieces=[
+        syn.Piece([(x + 10, y + 10) for x, y in L_TOP["pts"]], radius=L_TOP["radius"]), syn.Piece(syn.rect(10, 75, 60, 22))]))
+    shapes = link.shapes_of(layout.read(lay_path))
+    assert ([t["facts"]["job"]["name"] for t in store.candidates(shapes, "Demo slab")[0]], store.candidates(shapes, "Demo slab")[1]) == \
+        (["demo - kitchen", "jane roe - master"], 2)
+    assert ([t["facts"]["job"]["name"] for t in store.candidates(shapes, "Demo slab", mine=True)[0]], store.candidates(shapes, "Demo slab", mine=True)[1]) == \
+        (["demo - kitchen"], 1)
+    # the same template again, by a route that says so: marked from then on; the mark is never taken away
+    store.store_templates([item(bath)], dict(MAIL, message_id="2"), BY, route="cnc/templates", mark=True)
+    store.store_templates([item(kitchen)], dict(MAIL, message_id="1"), BY, route="made by hand")
+    assert store.get(f"templates/{sha(bath)}.json")["mine_by"] == "cnc/templates" and store.get(f"templates/{sha(kitchen)}.json")["mine"] is True
+    assert store.get("state/templates.json")["changed"] == "2026-01-06T08:00:00.000000Z" and all(t["mine"] for t in store.index()["templates"])
+    # the templates stored before the mark existed: marked in one go, and a second go changes nothing
+    store.store_templates([item(strip)], dict(MAIL, message_id="3"), BY)
+    assert store.mark_all("marked by hand") == 1 and store.get(f"templates/{sha(strip)}.json")["mine_by"] == "marked by hand"
+    before = {p: store.b.read(p)[0] for p in store.b.names("") if not p.startswith("events/")}
+    assert store.mark_all("marked by hand") == 0
+    assert {p: store.b.read(p)[0] for p in store.b.names("") if not p.startswith("events/")} == before
+    assert len(store.index()["templates"]) == 3 and all(r["mine"] for r in store.index()["pieces"])
+
+
+def test_an_index_from_before_the_mark_picks_nothing_that_counts_until_it_is_made_again(store, tmp_path):
+    store.store_templates([item(shaped(tmp_path / "1", [L_TOP], "demo - kitchen"))], dict(MAIL, message_id="1"), BY, mark=True)
+    old = store.get("index/pieces.json")
+    del old["templates"]
+    for row in old["pieces"]:
+        del row["mine"]
+    store.b.write("index/pieces.json", js._dump(old))                         # as the store wrote it before
+    shapes = [(L_TOP_AREA, 96.0, 60.0, False)]
+    assert store.candidates(shapes, "x", mine=True) == ([], 0) and len(store.candidates(shapes, "x")[0]) == 1
+    assert store.customers(store.index(), 90) == []
+    # a template stored meanwhile does not make half a list of templates
+    store.store_templates([item(shaped(tmp_path / "2", [VANITY], "jane roe - master"))], dict(MAIL, message_id="2"), BY, mark=True)
+    assert "templates" not in store.get("index/pieces.json")
+    store.rebuild_index()
+    assert len(store.candidates(shapes, "x", mine=True)[0]) == 1 and store.customers(store.index(), 90) == ["demo", "jane roe"]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the service
 # ---------------------------------------------------------------------------------------------------------------------
@@ -512,6 +572,17 @@ def test_cnc_templates_says_when_there_is_no_store_or_it_cannot_be_written(clien
     r = post_json(client, "/cnc/templates", body_of(path))
     assert r.status_code == 502 and r.json()["detail"] == "the job record could not be written: the store could not be written (ServiceRequestError)"
     assert post_json(client, "/cnc/templates", dict(files=[])).status_code == 400
+
+
+def test_the_services_routes_mark_the_templates_they_store(client, record, tmp_path):
+    """Every route of the service carries the templater's emails to the shop: what it stores counts for the CNC check."""
+    for folder in ("a", "b"):
+        os.makedirs(str(tmp_path / folder))
+    post_json(client, "/check-json", body_of(synthetic.vanity(str(tmp_path / "a")), subject="Demo vanity"))
+    post_json(client, "/cnc/templates", body_of(synthetic.vanity(str(tmp_path / "b"), name="jane roe - master"), subject="Jane Roe"))
+    marks = sorted((r["job"]["name"], r["mine"], r["mine_by"]) for r in record.templates())
+    assert [m[1:] for m in marks] == [(True, "check-json"), (True, "cnc/templates")]
+    assert [t["mine"] for t in record.index()["templates"]] == [True, True] and record.get("state/templates.json")["changed"]
 
 
 def test_the_log_names_no_file_and_no_customer(client, record, tmp_path, monkeypatch, caplog):

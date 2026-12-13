@@ -2,7 +2,7 @@
 """CNC check v0.2: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
-                            [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>]
+                            [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
     python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--machine <json>] [--templates ...] [--so-far <json>]
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] --shapes
 
@@ -16,6 +16,8 @@ checked. With --templates the programs are checked in the order they were sent, 
 in them by its shape; the checks A1, A6 and A9 and the checklist of each area need them.
 --stored: how many templates the store holds in all, when --templates gives only the few that can fit (a store with an
 index: the service). The report then counts the whole store, as it does when every template is given.
+--named: the caller holds this program to be a job of this customer, by its file name (a store that sorts programs by
+whose job they are: the service). When no outline of the layout fits a template, the report says so in a CHECK (T4).
 --so-far: what has been cut so far: a JSON list of the records of earlier programs (the `record` block of this check's
 --json output). A piece that an earlier program already cut is a warning.
 --shapes: no check. Prints the program's name, the time it was sent and the area and size of each outline of its layout,
@@ -37,12 +39,13 @@ if ROOT not in sys.path:                 # run as a script, with or without -I: 
     sys.path.insert(0, ROOT)
 
 
-def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None) -> dict:
+def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None, named=None) -> dict:
     """Reads a program and, when given, its layout, and runs every check. Returns everything the report, the data and
     the picture are made from.
     templates: the stored templates: a template.Store, or a list of facts (JSON data); None: none were given, and the
     checks that need the templater's drawing say so. so_far: the records of the programs checked before this one.
-    stored: how many templates the whole store holds, when `templates` is only the few that can fit."""
+    stored: how many templates the whole store holds, when `templates` is only the few that can fit.
+    named: the customer whose name the caller found in the program's file name (T4)."""
     from cnc import checks, layout, limits, link, mpf, sequence, template
     from cnc import machine as machines
 
@@ -60,7 +63,8 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
         link.link(st, store, prog.name)      # which piece of which template each outline is
     link.mark_tall(st)                       # the tall splashes, and whether this program cuts them
     sequence.name(st)                        # the letters, now that it is known what is cut
-    job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness, store=store, so_far=list(so_far or []))
+    job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness, store=store, so_far=list(so_far or []),
+                     named=str(named).strip() or None if named else None)
     findings = checks.run(job)
     return dict(version=CNC_VERSION, prog=prog, lay=lay, st=st, job=job, machine=m, overridden=overridden, thickness=thickness,
                 findings=findings, program_file=os.path.basename(program_path),
@@ -116,6 +120,7 @@ def main(argv) -> int:
     ap.add_argument("--templates", metavar="JSON", nargs="+", help="the stored templates: facts files, or folders of them")
     ap.add_argument("--stored", metavar="N", type=int, help="how many templates the store holds in all, when --templates gives a few")
     ap.add_argument("--so-far", metavar="JSON", dest="so_far", help="what has been cut so far: the records of earlier programs")
+    ap.add_argument("--named", metavar="CUSTOMER", help="the customer whose name the caller found in the program's file name")
     ap.add_argument("--shapes", action="store_true", help="no check: print the name, the send time and the outlines' sizes as JSON")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
@@ -188,7 +193,7 @@ def main(argv) -> int:
             return 1
         return 0
     try:
-        res = check(args.program, args.layout, args.machine, store, so_far, args.stored)
+        res = check(args.program, args.layout, args.machine, store, so_far, args.stored, args.named)
     except ValueError as exc:            # a machine file the check cannot take, or a program far too big to be one
         print(f"Not checked: {exc}", file=sys.stderr)
         return 1

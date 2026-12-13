@@ -361,7 +361,9 @@ def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict,
     items = [dict(name=name, data=data, result=res) for name, data, res in drawings]
 
     def work():
-        return job_store.open_store().store_templates(items, email, by=f"template-check {VERSION}", route=route)
+        # every route of this service carries the templater's emails to the shop: the templates are marked as such,
+        # and the CNC check counts them (service/inbox.py: whose job a program is)
+        return job_store.open_store().store_templates(items, email, by=f"template-check {VERSION}", route=route, mark=True)
     try:
         done = _store_pool.submit(work).result(timeout=budget)
     except StoreTimeout:

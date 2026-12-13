@@ -182,6 +182,7 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - **Black outlines** are matched the same way, as their own class: a shape of the layout that fits one of the templater's closed black outlines is that outline.
 - **Several templates fit** (a corrected template, or two templates with a piece in common): the one another piece of this program matched, then the newest. The others are named ("also fits …").
 - **One template piece twice in one program** (T1, CHECK): a spare, or laid out by mistake?
+- **A program taken by its name** (T4, CHECK): the service checks only the jobs whose templates the templater emailed to the shop (below). A program whose file name holds such a customer's name, and of which no outline fits a template, is still that customer's job: a piece split at a seam or changed no longer fits the drawing. The report says: "No piece of this program fits the templater's drawing exactly. It is taken as the shop's job by its name (customer …)." The checks against the template did not run on it, and the CHECK says so.
 - **No template fits:** "no template of this shape is stored". The checks below then say "not judged" for that piece, as INFO. Nothing is guessed.
 - **The report** names, for each outline of the layout, the template, the piece, the turn in degrees, flipped or not, and the fit.
 
@@ -239,6 +240,17 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 
 - **With each program the report says where each of its areas stands** (T3, INFO), for example: "kitchen: this program cuts 2 of the 4 tops. 1 was cut in "…". 1 is not programmed yet."
 - **The logic takes "what has been cut so far" as its input:** the records of the programs checked before, one per program, written by the check itself (the `record` block of its data). A piece is known in them by its template's name and its shape, not by its number in one file, so a corrected template keeps the pieces that did not change.
+
+## Whose job a program is
+
+- The shop (2026-12-13): "as for a new agent will process only that files (jobs), that are sent to my email from [the templater]. Because there also other managers and [the CNC programmer] sends [the operator] many jobs and not all of them are mine so those which are not sent by [the templater] to me should be skipped as for now."
+- **A template counts** when it came in an email the templater sent the shop.
+- **A program is the shop's** by shape (an outline of its layout fits a template that counts) or by name (its file name holds the customer's name of such a template of the last 90 days: the words in the same order, next to each other).
+- **Two jobs on one slab,** one of them the shop's: the whole program is checked. It is one slab and one cut.
+- **Every other program is skipped:** no report is posted, no checklist changes; the reason is kept with the program.
+- **A template that comes in later** makes the service look again at the programs it skipped in the last 30 days.
+- "As for now": the service has a switch (`CNC_SCOPE`) that checks every program again without new code.
+- The command itself checks whatever it is given. Whose job a program is belongs to the service: see ARCHITECTURE.md, "Whose job a program is".
 
 ## What these files cannot show
 

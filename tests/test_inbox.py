@@ -31,7 +31,7 @@ import template_check as tc  # noqa: E402
 from service import app as svc  # noqa: E402
 from service import inbox  # noqa: E402
 from service import store as js  # noqa: E402
-from test_cnc_templates import END, L_TOP, RUN, SINK, laid  # noqa: E402
+from test_cnc_templates import END, L_TOP, RUN, SINK, VANITY, laid  # noqa: E402
 
 KEY = "test-key-not-a-secret"
 COURIER = "courier-key-made-up-for-the-tests-0123456789"
@@ -67,6 +67,7 @@ class World:
         self.now = MONDAY_10
         self.sent, self.down, self.kicks = [], False, []
         self.findings, self.crash, self.calls, self.slow = {}, set(), [], 0.0
+        self.verdicts = {}                           # by the program's bytes: what the stand-in checker says of whose job it is
 
     def tick(self, seconds=0, minutes=0):
         self.now += timedelta(seconds=seconds, minutes=minutes)
@@ -91,8 +92,13 @@ class World:
             time.sleep(self.slow)
         if mpf["sha256"] in self.crash:
             raise inbox.CheckFailed("the checker stopped (exit 1): made up")
+        seconds = dict(shapes=0.0, templates=0.0, check=0.0, total=0.0)
+        verdict = self.verdicts.get(mpf["sha256"])
+        if verdict == "skipped":                     # not the shop's job: stopped after the first pass
+            return dict(data=None, picture=None, templates=0, seconds=seconds, mine=None, skipped=inbox.why_skipped(dxf is not None),
+                        named=None, shapes=[], tried=[])
         return dict(data=answer(name, self.findings.get(mpf["sha256"], []), layout=dxf is not None), picture=PNG, templates=0,
-                    seconds=dict(shapes=0.0, templates=0.0, check=0.0, total=0.0))
+                    seconds=seconds, **(dict(mine=verdict, skipped=None, named=None) if verdict else {}))
 
     def upload(self, name, data, pc=PC, key=COURIER, test=False, initial=False, mtime=None, claimed=None, headers=None, content=None):
         h = {"X-Courier-PC": pc, "X-File-Name": quote(name), "X-File-Sha256": claimed or sha(data),
@@ -134,6 +140,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("COURIER_KEY", COURIER)
     monkeypatch.setenv("JOB_STORE", f"dir:{tmp_path / 'record'}")
     monkeypatch.setenv("CNC_NOTIFY_URL", "https://made-up.n8n.cloud/webhook/cnc-check")
+    monkeypatch.setenv("CNC_SCOPE", "all")           # every program is checked and posted; the tests at the end sort them
+    monkeypatch.delenv("SHOP_NAME", raising=False)
     w = World(TestClient(svc.app), js.open_store())
     w.store._clock = lambda: w.now
     monkeypatch.setattr(inbox, "NOTIFY", w.notify)
@@ -404,7 +412,7 @@ def test_a_sweep_asked_for_while_one_runs_is_not_lost(world):
     time.sleep(0.1)
     world.upload("Second.mpf", b"two")                                       # arrives while the first is being checked
     world.beat()
-    assert world.sweep() == dict(ran=False, checked=0, failed=0, queued=0, sent=0, not_sent=0)
+    assert world.sweep() == dict(ran=False, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0)
     t.join()
     assert [c[1] for c in world.calls] == ["First", "Second"]                # the running sweep went round once more
 
@@ -437,7 +445,7 @@ def test_two_workers_never_check_the_same_version(world):
     world.slow = 0.3
     pk = f"saw-pc/{inbox.program_key('Demo kitchen')}"
     out = []
-    count = lambda: dict(checked=0, failed=0, queued=0, sent=0, not_sent=0)      # noqa: E731
+    count = lambda: dict(checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0)      # noqa: E731
     threads = [threading.Thread(target=lambda k=k: out.append(inbox.run_one(world.store, "", pk, f"worker-{k}", count()))) for k in range(2)]
     for t in threads:
         t.start()
@@ -485,7 +493,7 @@ def test_a_checker_that_fails_three_times_is_one_message(world):
     assert msg["kind"] == "failed" and msg["pictures"] == [] and msg["report"] is None
     assert msg["text"] == ("<b>CNC check (beta)</b> · Demo kitchen\n✗ <b>The check of this program failed</b> (3 tries): "
                            "the checker stopped (exit 1): made up It was not checked.")
-    assert world.sweep() == dict(ran=True, checked=0, failed=0, queued=0, sent=0, not_sent=0) and len(world.calls) == 3
+    assert world.sweep() == dict(ran=True, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0) and len(world.calls) == 3
     rec = world.program("Demo kitchen")
     assert rec["decided"] == v and rec["versions"][v]["failed"] is True and world.store.get("state/pending.json")["programs"] == {}
     # saved again in a form the checker takes: checked as any other
@@ -553,7 +561,7 @@ def saved(world, data, findings, name="Demo kitchen", layout=b"layout"):
 
 
 def test_a_clean_program_posts_nothing(world):
-    assert saved(world.known(), b"v1", [OPEN_C, NOTE_N, F("INFO", "No open line.")]) == dict(ran=True, checked=1, failed=0, queued=0, sent=0, not_sent=0)
+    assert saved(world.known(), b"v1", [OPEN_C, NOTE_N, F("INFO", "No open line.")]) == dict(ran=True, checked=1, skipped=0, failed=0, queued=0, sent=0, not_sent=0)
     assert [m for m in world.messages() if m["kind"] == "program"] == [] and world.program("Demo kitchen")["posted"] is None
     (row,) = world.store.get("state/recent.json")["programs"]
     assert row["counts"] == dict(CRITICAL=0, WARNING=0, CHECK=1, NOTE=1, INFO=1) and row["message"] is None and row["program"] == "Demo kitchen"
@@ -974,7 +982,8 @@ def test_the_status_shows_the_courier_the_programs_what_waits_and_the_outbox(wor
     world.beat(test=True)
     world.sweep()
     s = world.client.get("/cnc/status", headers={"X-Api-Key": KEY}).json()
-    assert s["settings"] == dict(courier_key="set", notify="set", post="problems", hours="Mon-Fri 08:00-17:00", time_zone="America/New_York", problem=None)
+    assert s["settings"] == dict(courier_key="set", notify="set", post="problems", scope="all", hours="Mon-Fri 08:00-17:00",
+                                 time_zone="America/New_York", problem=None)
     (c,) = s["couriers"]
     assert (c["pc"], c["version"], c["settled"], c["waiting"], c["missing"], c["uploads"]["count"]) == ("SAW-PC", "1.0", True, 0, 0, 5)
     assert [(p["program"], p["counts"]["CRITICAL"], p["counts"]["WARNING"], p["posted"]) for p in s["programs"]] == [
@@ -988,12 +997,13 @@ def test_the_status_shows_the_courier_the_programs_what_waits_and_the_outbox(wor
 # ---------------------------------------------------------------------------------------------------------------------
 # made-up jobs through the whole chain, with the real checker: upload -> message text, picture and report
 # ---------------------------------------------------------------------------------------------------------------------
-def template(world, folder, pieces, name="demo - kitchen"):
-    """Stores a made-up template in the job record, the way the template check does."""
+def template(world, folder, pieces, name="demo - kitchen", mark=False, received=None):
+    """Stores a made-up template in the job record, the way the template check does. mark: it came in an email the
+    templater sent the shop (the service's own routes always say so). received: the date of that email."""
     os.makedirs(str(folder), exist_ok=True)
     path = synthetic.shaped(str(folder), pieces, (), name)
     item = dict(name=os.path.basename(path), data=open(path, "rb").read(), result=tc.to_dict(tc.run(path)))
-    world.store.store_templates([item], dict(subject="Demo kitchen"), by="template-check " + tc.VERSION)
+    world.store.store_templates([item], dict(subject=name, received_at=received), by="template-check " + tc.VERSION, route="check-json", mark=mark)
 
 
 def program(world, folder, name, pieces, sent, slab=(150, 90), test=False, **kw):
@@ -1094,3 +1104,223 @@ def test_a_program_with_no_layout_and_one_the_checker_cannot_read(world, tmp_pat
     assert rec["versions"][rec["decided"]]["dxf"] is None
     text = next(t for t in world.texts() if "Demo vanity" in t)
     assert "no layout" in text.splitlines()[1]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# whose job a program is (CNC_SCOPE=mine, the default): only the jobs of the templater's emails to the shop
+# ---------------------------------------------------------------------------------------------------------------------
+NOT_MINE = "no piece fits a template the templater sent the shop, and the file name names none of the shop's customers"
+NO_LAYOUT = "no layout, so the pieces cannot be matched"
+CLOSE_SINK = (SINK[0], 4.9) + SINK[2:]              # 4.9" from the back wall: a WARNING
+
+
+@pytest.fixture
+def sorting(world, monkeypatch):
+    """The world with the default scope: the shop's jobs only, checked by the real checker."""
+    monkeypatch.delenv("CNC_SCOPE")
+    monkeypatch.setattr(inbox, "examine", REAL_EXAMINE)
+    return world.known()
+
+
+def decided(world, stem, part=""):
+    rec = world.program(stem, part=part)
+    return rec["versions"][rec["decided"]]
+
+
+def status_of(world, key="programs"):
+    s = world.client.get("/cnc/status", headers={"X-Api-Key": KEY}).json()
+    return {p["program"]: p["whose"] for p in s[key]}, s
+
+
+def test_a_program_is_the_shops_when_a_piece_fits_a_template_that_counts(sorting, tmp_path):
+    world = sorting
+    template(world, tmp_path / "t1", [L_TOP, RUN, END], "demo - kitchen", mark=True)
+    template(world, tmp_path / "t2", [VANITY], "other - bath")                # stored some other way: it does not count
+    program(world, tmp_path / "p1", "Slab 7", [laid(L_TOP, at=(10.0, 10.0), sinks=[CLOSE_SINK])], "2026-03-02 09:41:07.000")
+    program(world, tmp_path / "p2", "Slab 8", [laid(VANITY, at=(10.0, 10.0))], "2026-03-02 09:50:00.000", slab=(160, 110))
+    world.beat()
+    assert world.sweep() == dict(ran=True, checked=1, skipped=1, failed=0, queued=1, sent=1, not_sent=0)
+    (msg,) = world.sent
+    assert msg["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Slab 7"
+    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 1/2\" (kitchen)." in msg["text"].splitlines()
+    mine, other = decided(world, "Slab 7"), decided(world, "Slab 8")
+    assert (mine["mine"], mine["skipped"], mine["named"]) == ("shape", None, None) and mine["counts"]["WARNING"] >= 1
+    # the skipped one: its files and its version are kept, with the reason; stopped after the first pass, so no result
+    assert (other["mine"], other["skipped"]) == (None, NOT_MINE) and other["result"] is None and other["counts"] is None
+    assert world.store.file(other["mpf"]) is not None and other["seconds"]["check"] == 0.0 and other["templates"] == 0
+    # it never reaches the outbox or a checklist
+    assert [m["kind"] for m in world.messages()] == ["courier", "program"]
+    assert "programs" not in world.store.get("areas/other/bath.json") and world.program("Slab 8")["areas"] == []
+    assert sorted(world.store.get("areas/demo/kitchen.json")["programs"]) == [f"saw-pc/{inbox.program_key('Slab 7')}"]
+    whose, s = status_of(world)
+    assert whose == {"Slab 7": "the shop's (by shape)", "Slab 8": f"skipped ({NOT_MINE})"}
+    assert s["skipped_today"] == 1 and s["settings"]["scope"] == "mine" and s["waiting"] == []
+    # however often the sweep runs: decided once
+    world.beat()
+    assert world.sweep() == dict(ran=True, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0)
+    # the report counts the templates that count
+    report = world.store.file(mine["report"]).decode("utf-8")
+    assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
+
+
+def test_a_piece_that_no_longer_fits_is_taken_by_the_customers_name(sorting, tmp_path):
+    world = sorting
+    template(world, tmp_path / "t", [L_TOP, RUN, END], "jane roe - kitchen", mark=True)
+    # the long leg of the L cut as two pieces with a seam: neither fits the drawing. The two lie 0.4" apart: a WARNING
+    halves = [syn.Piece(syn.rect(10, 10, 48, 25.5)), syn.Piece(syn.rect(58.4, 10, 48, 25.5))]
+    program(world, tmp_path / "p1", "3012 Jane_Roe kitchen 2", halves, "2026-03-02 09:41:07.000")
+    program(world, tmp_path / "p2", "Jane and Roe kitchen", halves, "2026-03-02 09:45:00.000")     # the words are not next to each other
+    world.beat()
+    out = world.sweep()
+    assert (out["checked"], out["skipped"], out["queued"]) == (1, 1, 1)
+    (msg,) = world.sent
+    lines = msg["text"].splitlines()
+    assert lines[0] == "<b>CNC check (beta)</b> · 3012 Jane_Roe kitchen 2"
+    assert ("? <b>Template</b> · No piece of this program fits the templater's drawing exactly. It is taken as the shop's job by its name "
+            "(customer jane roe).") in lines
+    assert any(ln.startswith("! <b>Pieces too close</b> · Pieces A and B are ") for ln in lines)
+    ver = decided(world, "3012 Jane_Roe kitchen 2")
+    assert (ver["mine"], ver["named"], ver["skipped"], ver["links"]) == ("name", "jane roe", None, [])
+    report = world.store.file(ver["report"]).decode("utf-8")
+    assert "[T4] No piece of this program fits the templater's drawing exactly." in report and ver["counts"]["CHECK"] >= 1
+    assert decided(world, "Jane and Roe kitchen")["skipped"] == NOT_MINE
+    assert status_of(world)[0]["3012 Jane_Roe kitchen 2"] == "the shop's (by name)"
+    # a program with no layout yet whose name names the customer: the shop's, and it gets the program-only check
+    os.makedirs(str(tmp_path / "p3"))
+    prog, _ = syn.write(str(tmp_path / "p3"), syn.vanity(name="Jane Roe vanity"), layout=False)
+    world.upload("Jane Roe vanity.mpf", open(prog, "rb").read())
+    world.beat()
+    assert world.sweep()["checked"] == 1
+    ver = decided(world, "Jane Roe vanity")
+    assert (ver["mine"], ver["named"], ver["dxf"]) == ("name", "jane roe", None)
+    assert "[T4]" not in world.store.file(ver["report"]).decode("utf-8")      # nothing is said of pieces nobody has seen
+
+
+def test_a_name_counts_for_ninety_days_and_a_shape_for_ever(sorting, tmp_path):
+    world = sorting
+    long_ago = (world.now - timedelta(days=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    template(world, tmp_path / "t", [L_TOP, RUN, END], "jane roe - kitchen", mark=True, received=long_ago)
+    assert world.store.customers(world.store.index(), 90) == [] and world.store.customers(world.store.index(), 101) == ["jane roe"]
+    halves = [syn.Piece(syn.rect(10, 10, 48, 25.5)), syn.Piece(syn.rect(58.4, 10, 48, 25.5))]
+    program(world, tmp_path / "p1", "Jane Roe kitchen 2", halves, "2026-03-02 09:41:07.000")
+    program(world, tmp_path / "p2", "Jane Roe kitchen 3", [laid(RUN, at=(10.0, 10.0))], "2026-03-02 09:45:00.000")
+    world.beat()
+    out = world.sweep()
+    assert (out["checked"], out["skipped"]) == (1, 1)
+    assert decided(world, "Jane Roe kitchen 2")["skipped"] == NOT_MINE          # its customer's template came in 100 days ago
+    assert decided(world, "Jane Roe kitchen 3")["mine"] == "shape"              # a piece that fits is the shop's whenever it came
+
+
+def test_two_jobs_on_one_slab_one_of_them_the_shops(sorting, tmp_path):
+    world = sorting
+    template(world, tmp_path / "t1", [L_TOP, RUN, END], "demo - kitchen", mark=True)
+    template(world, tmp_path / "t2", [VANITY], "other - bath")
+    # the run of the shop's kitchen and the other job's vanity, 0.4" apart on one slab
+    program(world, tmp_path / "p", "Slab 9", [laid(RUN, at=(10.0, 10.0)), laid(VANITY, at=(10.0, 35.9))], "2026-03-02 09:41:07.000")
+    world.beat()
+    assert world.sweep()["checked"] == 1
+    lines = world.sent[0]["text"].splitlines()
+    assert any(ln.startswith("! <b>Pieces too close</b>") for ln in lines)       # the whole program is checked: one slab, one cut
+    assert "demo - kitchen: this program cuts 1 of the 3 tops. 2 are not programmed yet." in lines and "other - bath" not in world.sent[0]["text"]
+    ver = decided(world, "Slab 9")
+    assert ver["mine"] == "shape" and [k["template"] for k in ver["links"]] == ["demo - kitchen"]
+    assert world.program("Slab 9")["areas"] == ["areas/demo/kitchen.json"] and "programs" not in world.store.get("areas/other/bath.json")
+
+
+def test_a_template_that_comes_in_after_the_program(sorting, tmp_path):
+    world = sorting
+    template(world, tmp_path / "t0", [VANITY], "someone - bath", mark=True)
+    prog, lay = syn.write(str(tmp_path), syn.Job(name="Slab 10", slab=syn.scan(150, 90), pieces=[laid(L_TOP, at=(10.0, 10.0), sinks=[CLOSE_SINK])]),
+                          sent="2026-03-02 09:41:07.000")
+    for path in (prog, lay):                                                  # a file of the first-day batch
+        world.upload(os.path.basename(path), open(path, "rb").read(), initial=True)
+    program(world, tmp_path / "p2", "Slab 11", [syn.Piece(syn.rect(10, 10, 33, 21))], "2026-03-02 09:50:00.000")
+    world.beat()
+    assert world.sweep()["skipped"] == 2 and world.sent == []
+    listed = world.store.get("state/skipped.json")["programs"]
+    assert sorted(e["name"] for e in listed.values()) == ["Slab 10", "Slab 11"] and all(e["reason"] == NOT_MINE and e["tried"] == [] for e in listed.values())
+    # a template is stored that has nothing to do with either: both are looked at, neither goes back
+    world.tick(minutes=5)
+    template(world, tmp_path / "t1", [dict(VANITY, pts=syn.rect(0, 0, 50, 22), boxes=[], sinks=[])], "someone else - bath", mark=True)
+    assert world.sweep() == dict(ran=True, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0) and len(world.calls) == 0
+    # the templater's email for the first one comes in late: it is the shop's now, and is handled as a new program
+    world.tick(minutes=5)
+    template(world, tmp_path / "t2", [L_TOP, RUN, END], "demo - kitchen", mark=True)
+    out = world.sweep()
+    assert (out["checked"], out["skipped"], out["queued"], out["sent"]) == (1, 0, 1, 1)
+    assert world.sent[0]["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Slab 10"      # also from the first-day batch: it is posted
+    ver = decided(world, "Slab 10")
+    assert (ver["mine"], ver["skipped"], ver["late"], ver["initial"]) == ("shape", None, True, False) and world.program("Slab 10")["decisions"] == 2
+    assert sorted(e["name"] for e in world.store.get("state/skipped.json")["programs"].values()) == ["Slab 11"]
+    # no second message on the next sweep, nor when another template comes in
+    world.beat()
+    world.sweep()
+    world.tick(minutes=5)
+    template(world, tmp_path / "t3", [dict(VANITY, pts=syn.rect(0, 0, 44, 22), boxes=[], sinks=[])], "a third - bath", mark=True)
+    world.sweep()
+    assert len(world.sent) == 1 and world.program("Slab 10")["decisions"] == 2
+    # after 30 days a skipped program is not looked at again
+    world.tick(minutes=31 * 24 * 60)
+    template(world, tmp_path / "t4", [dict(VANITY, pts=syn.rect(0, 0, 33, 21), boxes=[], sinks=[])], "late - bath", mark=True)
+    assert world.sweep()["checked"] == 0 and world.store.get("state/skipped.json")["programs"] == {}
+
+
+def test_a_program_alone_with_no_layout_is_skipped_until_its_layout_comes(sorting, tmp_path):
+    world = sorting
+    template(world, tmp_path / "t", [L_TOP, RUN, END], "demo - kitchen", mark=True)
+    prog, lay = syn.write(str(tmp_path), syn.Job(name="Slab 12", slab=syn.scan(150, 90), pieces=[laid(RUN, at=(10.0, 10.0))]),
+                          sent="2026-03-02 09:41:07.000")
+    world.upload("Slab 12.mpf", open(prog, "rb").read())
+    world.beat()
+    assert world.sweep()["skipped"] == 1
+    first = decided(world, "Slab 12")
+    assert (first["skipped"], first["dxf"], first["result"]) == (NO_LAYOUT, None, None)
+    world.tick(minutes=1)
+    world.upload("Slab 12.dxf", open(lay, "rb").read())                       # its layout arrives: the new version is decided again
+    world.beat()
+    assert world.sweep()["checked"] == 1
+    assert decided(world, "Slab 12")["mine"] == "shape" and len(world.program("Slab 12")["versions"]) == 2
+    assert world.store.get("state/skipped.json")["programs"] == {}
+
+
+def test_a_skipped_program_of_the_first_day_is_only_in_the_summarys_last_line(world, monkeypatch):
+    monkeypatch.delenv("CNC_SCOPE")
+    for k, (verdict, findings) in enumerate((("shape", [EDGE_1, SINK_W]), ("name", [SINK_W]), ("shape", []), ("skipped", []), ("skipped", []))):
+        data = b"old program %d" % k
+        world.findings[sha(data)], world.verdicts[sha(data)] = findings, verdict
+        world.upload(f"Old {k}.mpf", data, initial=True)
+        world.upload(f"Old {k}.dxf", b"layout %d" % k, initial=True)
+    world.beat(initial_done=True)
+    out = world.sweep()
+    assert (out["checked"], out["skipped"]) == (3, 2)
+    assert [m["kind"] for m in world.sent] == ["courier", "summary"]
+    assert world.sent[1]["text"] == ("<b>CNC check (beta)</b> · the first day on SAW-PC\n3 programs of the last 30 days checked: 1 with a CRITICAL, "
+                                     "1 with a WARNING and no CRITICAL, 1 with neither. None was posted one by one.\n"
+                                     "2 programs of other jobs were skipped.")
+    whose, s = status_of(world)
+    assert sorted(whose.values()) == ["skipped (" + NOT_MINE + ")"] * 2 + ["the shop's (by name)"] + ["the shop's (by shape)"] * 2
+    assert s["skipped_today"] == 2
+
+
+def test_with_scope_all_an_unmarked_template_counts_and_nothing_is_skipped(world, tmp_path, monkeypatch):
+    monkeypatch.setattr(inbox, "examine", REAL_EXAMINE)
+    assert inbox.scope() == "all"
+    template(world.known(), tmp_path / "t", [L_TOP, RUN, END], "demo - kitchen")                  # not marked
+    program(world, tmp_path / "p1", "Slab 7", [laid(L_TOP, at=(10.0, 10.0), sinks=[CLOSE_SINK])], "2026-03-02 09:41:07.000")
+    program(world, tmp_path / "p2", "Slab 8", [syn.Piece(syn.rect(10, 10, 33, 21))], "2026-03-02 09:50:00.000")
+    world.beat()
+    out = world.sweep()
+    assert (out["checked"], out["skipped"]) == (2, 0) and world.store.get("state/skipped.json") is None
+    ver = decided(world, "Slab 7")
+    assert [k["template"] for k in ver["links"]] == ["demo - kitchen"] and (ver["mine"], ver["skipped"]) == (None, None)
+    assert status_of(world)[0]["Slab 7"] == "checked (every program is: CNC_SCOPE=all)"
+    monkeypatch.setenv("CNC_SCOPE", "anything else")
+    assert inbox.scope() == "mine"
+
+
+def test_the_people_are_named_as_the_deployment_names_them(monkeypatch):
+    monkeypatch.setenv("TEMPLATER_NAME", "Chris")
+    monkeypatch.setenv("SHOP_NAME", "Sam")
+    assert inbox.why_skipped(True) == "no piece fits a template Chris sent Sam, and the file name names none of Sam's customers"
+    assert inbox.why_skipped(False) == NO_LAYOUT
+    assert inbox.whose(dict(mine="name")) == "Sam's (by name)" and inbox.whose(dict(failed=True)) == "not checked (the check failed)"

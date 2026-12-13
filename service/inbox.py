@@ -16,10 +16,17 @@ in its folder (POST /cnc/heartbeat). This module is everything behind those two 
     courier/<pc>.json                    the courier's state; courier/<pc>.files.json: the folder as it last listed it
     outbox/<id>.json                     every message, for ever; state/outbox.json: the ones not delivered yet
     state/pending.json                   the programs with a version that has no result yet
+    state/skipped.json                   the programs that were skipped as not the shop's job, for 30 days: they are
+                                         looked at again when a template comes in
     state/recent.json                    the last programs checked, for /cnc/status
     state/sweep.json                     which worker is sweeping
     test/...                             all of the above for test uploads (header X-Courier-Test: 1), which read the real
                                          templates and change no real record
+
+Whose job a program is (the setting CNC_SCOPE, `mine` unless it says `all`): the shop's, when an outline of its layout
+fits a template the templater emailed to the shop, or when its file name holds the name of a customer of such a template
+of the last 90 days. Every other program is skipped: its files and its version are kept with the reason, nothing is
+posted, and no checklist changes.
 
 A program is ready when its .mpf is stored and either the courier has said its folder is quiet, or 30 seconds have passed
 since the last file with that name arrived. The sweep (on every heartbeat and every /cnc/watch) runs the CNC checker on
@@ -82,6 +89,8 @@ NOTIFY_TIMEOUT_S = 30
 NOTIFY_SUFFIX = ".n8n.cloud"     # messages, and the checker key with them, go to such a host only (CNC_NOTIFY_HOSTS adds)
 SILENT_MIN = 20                  # the courier was heard today and then not for this long
 MORNING_MIN = 60                 # ... or not at all by this long after the working day began
+NAMED_DAYS = 90                  # a program is told by its name only from the templates that came in within this long
+REDECIDE_DAYS = 30               # a skipped program is looked at again, when a template comes in, for this long
 TELEGRAM_MAX = 3500
 LINES_MAX = 8                    # CRITICAL and WARNING lines in one message
 CHECKS_MAX = 3                   # CHECK lines riding along
@@ -216,6 +225,36 @@ def courier_key_problem() -> str | None:
 
 def post_all() -> bool:
     return os.environ.get("CNC_POST", "").strip().lower() == "all"
+
+
+def scope() -> str:
+    """CNC_SCOPE. `mine` (the default): only the jobs of the templater's emails to the shop are checked and posted, and
+    every other program is skipped. `all`: every program is checked and posted."""
+    return "all" if os.environ.get("CNC_SCOPE", "").strip().lower() == "all" else "mine"
+
+
+def _people() -> tuple:
+    """How the deployment names the templater and the shop (the CNC checker's own words: cnc/words.py)."""
+    return os.environ.get("TEMPLATER_NAME", "the templater"), os.environ.get("SHOP_NAME", "the shop")
+
+
+def why_skipped(layout: bool) -> str:
+    """The one line a skipped version gets."""
+    templater, shop = _people()
+    if not layout:
+        return "no layout, so the pieces cannot be matched"
+    return f"no piece fits a template {templater} sent {shop}, and the file name names none of {shop}'s customers"
+
+
+def whose(row: dict) -> str:
+    """One program of the status in words: the shop's (by shape or by name), skipped (with the reason), or failed."""
+    if row.get("failed"):
+        return "not checked (the check failed)"
+    if row.get("skipped"):
+        return f"skipped ({row['skipped']})"
+    if row.get("mine") in ("shape", "name"):
+        return f"{_people()[1]}'s (by {row['mine']})"
+    return "checked (every program is: CNC_SCOPE=all)"
 
 
 def working_hours() -> dict:
@@ -616,12 +655,21 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
     """Runs the CNC checker on one version: first only for the sizes of the layout's outlines, then, with the few stored
     templates that can fit and what the other programs of those areas cut, for the check itself and its picture.
     The two files are untrusted: they are only ever read by the checker, in its own process, with a time limit.
-    Returns dict(data: the checker's answer, picture: PNG bytes or None, seconds, templates)."""
+
+    With CNC_SCOPE `mine` it also says whose job the program is. Only the templates the templater emailed to the shop are
+    asked for, and the program is the shop's by shape (an outline fits one of them) or by name (its file name holds the
+    name of a customer of such a template of the last 90 days). A program that can be neither stops after the first pass.
+
+    Returns dict(data: the checker's answer, or None when it stopped after the first pass; picture: PNG bytes or None;
+    seconds; templates: how many were given; mine: "shape", "name" or None; skipped: the reason, or None; named: the
+    customer found in the name; shapes and tried: what the index was asked with and what it picked)."""
+    from cnc import link
     t0 = time.monotonic()
     program = store.file(mpf["sha256"], part)
     layout = store.file(dxf["sha256"], part) if dxf else None
     if program is None or (dxf and layout is None):
         raise CheckFailed("a file of this program is not in the store")
+    sorting = scope() == "mine"
     with tempfile.TemporaryDirectory(prefix="cnc-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         (tmp / "in").mkdir()
@@ -633,16 +681,32 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
             Path(files[1]).write_bytes(layout)
         asked = _read(_child([*files, "--shapes"], SHAPES_TIMEOUT_S, tmp))
         t1 = time.monotonic()
-        templates, total = store.candidates(asked.get("shapes") or [], str(asked.get("program") or name))
+        idx = store.index()
+        shapes = asked.get("shapes") or []
+        named = link.customer_in(store.customers(idx, NAMED_DAYS), name) if sorting else None
+        templates, total = store.candidates(shapes, str(asked.get("program") or name), mine=sorting, idx=idx)
+        out = dict(templates=len(templates), named=named, shapes=shapes, tried=[t["source"] for t in templates], mine=None, skipped=None)
+        if sorting and not named and (layout is None or not templates):      # it can be neither: no check
+            t2 = time.monotonic()
+            return dict(out, data=None, picture=None, skipped=why_skipped(layout is not None),
+                        seconds=dict(shapes=round(t1 - t0, 2), templates=round(t2 - t1, 2), check=0.0, total=round(t2 - t0, 2)))
         for k, t in enumerate(templates):
             (tmp / "templates" / f"{k:03d}-{t['source']}.json").write_text(json.dumps(t), encoding="utf-8")
         (tmp / "so-far.json").write_text(json.dumps(so_far(store, part, templates, own)), encoding="utf-8")
         t2 = time.monotonic()
-        data = _read(_child([*files, "--json", "--picture", str(tmp / "sheet.png"), "--templates", str(tmp / "templates"),
-                             "--stored", str(total), "--so-far", str(tmp / "so-far.json")], CHECK_TIMEOUT_S, tmp))
+        args = [*files, "--json", "--picture", str(tmp / "sheet.png"), "--templates", str(tmp / "templates"), "--stored", str(total),
+                "--so-far", str(tmp / "so-far.json")]
+        if named and layout is not None:
+            args += ["--named", named]
+        data = _read(_child(args, CHECK_TIMEOUT_S, tmp))
         picture = (tmp / "sheet.png").read_bytes() if (tmp / "sheet.png").is_file() else None
     t3 = time.monotonic()
-    return dict(data=data, picture=picture, templates=len(templates),
+    if sorting:
+        fits = any(isinstance(p.get("template"), dict) for p in (data.get("pieces") or []) + (data.get("others") or []))
+        out["mine"] = "shape" if fits else "name" if named else None
+        if out["mine"] is None:
+            out["skipped"] = why_skipped(True)
+    return dict(out, data=data, picture=picture,
                 seconds=dict(shapes=round(t1 - t0, 2), templates=round(t2 - t1, 2), check=round(t3 - t2, 2), total=round(t3 - t0, 2)))
 
 
@@ -785,15 +849,94 @@ def _recent(store, part: str, row: dict) -> None:
     store.update(f"{part}state/recent.json", change)
 
 
-def _first_day(store, part: str, slug_pc: str, key: str, counts: dict | None) -> None:
+def _first_day(store, part: str, slug_pc: str, key: str, counts: dict | None, skipped: bool = False) -> None:
     """Notes the result of a program of the first-day batch in the courier's record, for the one summary."""
     def change(old):
         if old is None or old.get("initial_summary"):
             return None
         c = counts or {}
-        old.setdefault("initial_results", {})[key] = dict(critical=int(c.get("CRITICAL", 0)), warning=int(c.get("WARNING", 0)), failed=counts is None)
+        old.setdefault("initial_results", {})[key] = dict(critical=int(c.get("CRITICAL", 0)), warning=int(c.get("WARNING", 0)),
+                                                          failed=counts is None and not skipped, skipped=skipped)
         return old
     store.update(courier_path(part, slug_pc), change)
+
+
+def _note_skipped(store, part: str, pk: str, entry: dict | None) -> None:
+    """Keeps a skipped program on the list of those to look at again when a template comes in (entry: its version, when,
+    why, its name, the sizes of its outlines and the templates that were tried); None takes it off the list."""
+    def change(old):
+        rec = old or dict(schema=SCHEMA, redecided=None, programs={})
+        if entry is None:
+            if pk not in rec["programs"]:
+                return None
+            del rec["programs"][pk]
+        else:
+            rec["programs"][pk] = entry
+        return rec
+    store.update(f"{part}state/skipped.json", change)
+
+
+def redecide(store, part: str) -> int:
+    """A template came in after the program: the programs skipped in the last 30 days are looked at again. One whose
+    name now names a customer, or for whose outlines the index now picks a template that was not tried, goes back among
+    the programs waiting for a check, and is then handled as a new program. Once per template change: the list keeps
+    the change it has seen. Returns how many went back."""
+    from cnc import link
+    changed = (store.get("state/templates.json") or {}).get("changed") or ""
+    path = f"{part}state/skipped.json"
+    listed = store.get(path)
+    if not listed or not listed.get("programs") or (listed.get("redecided") or "") >= changed:
+        return 0
+    idx = store.index()
+    customers = store.customers(idx, NAMED_DAYS)
+    since = (store.utc() - timedelta(days=REDECIDE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    back = []
+    for pk, e in sorted(listed["programs"].items()):
+        if str(e.get("at") or "") < since:
+            continue
+        name = str(e.get("name") or "")
+        picked = store.picked(idx, e.get("shapes") or [], name, mine=True) if e.get("layout") else []
+        if not (link.customer_in(customers, name) or {sha[:12] for sha in picked} - set(e.get("tried") or [])):
+            continue
+        hold = {}
+
+        def again(old, e=e, hold=hold):
+            hold.clear()
+            if old is None:
+                return None
+            mpf, _, _, v, _ = current(old)
+            ver = (old.get("versions") or {}).get(v) or {}
+            if mpf is None or v != e.get("version") or not ver.get("skipped"):
+                return None                          # a newer version is there, or it is being decided already
+            hold["entry"] = dict(pc=pk.split("/", 1)[0], key=pk.split("/", 1)[1], version=v, last_arrival=old["last_arrival"],
+                                 mtime=mpf.get("mtime") or mpf["at"], initial=False)
+            if old.get("decided") is None and ver.get("late"):
+                return None                          # put back before: only the waiting list may still lack it
+            old["decided"] = None
+            ver["late"] = True                       # not of the first-day batch any more
+            return old
+        store.update(f"{part}programs/{pk}.json", again)
+        if hold.get("entry"):
+            def wait(old, entry=hold["entry"]):
+                pend = old or dict(schema=SCHEMA, programs={})
+                if pend["programs"].get(pk) == entry:
+                    return None
+                pend["programs"][pk] = entry
+                return pend
+            store.update(f"{part}state/pending.json", wait)
+            back.append(pk)
+
+    def seen(old):
+        if old is None:
+            return None
+        old["redecided"] = max(str(old.get("redecided") or ""), changed)
+        old["programs"] = {pk: e for pk, e in old["programs"].items() if str(e.get("at") or "") >= since}
+        return old
+    store.update(path, seen)
+    if back:
+        store.events([dict(what="skipped programs looked at again", programs=len(back))], part)
+        log.info("cnc sweep: %d skipped program(s) looked at again after a template came in", len(back))
+    return len(back)
 
 
 def tick(store, part: str, pk: str, version: str, data: dict, before: set) -> list:
@@ -839,12 +982,15 @@ def tick(store, part: str, pk: str, version: str, data: dict, before: set) -> li
 
 def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     """The run for one program that is waiting: claim its newest version, check it (unless it was checked before), keep
-    the result, tick off its pieces, decide what to post, and note it all. A failure is kept on the version; after three
-    the shop gets one message. Returns what happened: "checked", "failed", "claimed" or "nothing"."""
+    the result, tick off its pieces, decide what to post, and note it all. A program that is not the shop's job
+    (CNC_SCOPE `mine`) is skipped: its version gets the reason, nothing is posted and no checklist changes. A failure is
+    kept on the version; after three the shop gets one message. Returns what happened: "checked", "skipped", "failed",
+    "claimed" or "nothing"."""
     path = f"{part}programs/{pk}.json"
     slug_pc, key = pk.split("/", 1)
     st = {}
     now = store.now()
+    everything = scope() == "all"
 
     def claim(old):
         st.clear()
@@ -862,9 +1008,11 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         arrived = max(a["at"] for a in (mpf, dxf) if a)
         ver = old["versions"].setdefault(v, dict(mpf=mpf["sha256"], dxf=dxf["sha256"] if dxf else None, asd=asd["sha256"] if asd else None,
                                                  arrived=arrived, mtime=mpf.get("mtime"), initial=first_day, tries=0, error=None, result=None))
+        first_day = first_day and not ver.get("late")    # looked at again after a template came in: as a new program
         ver.update(arrived=arrived, initial=first_day, started=now)
-        if ver.get("failed"):                        # it failed before, and another version was decided since: from the start
-            ver.update(tries=0, failed=False, error=None)
+        if ver.get("failed") or ver.get("skipped") or (ver.get("result") and not (everything or ver.get("mine"))):
+            # it failed or was skipped before and is decided again, or it was checked when nothing was sorted: from the start
+            ver.update(tries=0, failed=False, error=None, skipped=None, result=None)
         if ver.get("result"):
             st["go"] = "decide"                      # these two files were checked before: only what to post is decided
         elif ver["tries"] >= TRIES:
@@ -886,23 +1034,32 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     n = int(rec.get("decisions") or 0) + 1
     mid = f"p-{slug_pc}-{key}-{v}-{n}"
     t0 = time.monotonic()
+    note = None                                      # what the list of skipped programs keeps of this one
     try:
         if go == "give up":
             raise CheckFailed("the check stopped three times before it gave a result")
         if go == "check":
             got = examine(store, part, name, st["mpf"], st["dxf"], pk)
-            data = got["data"]
-            kept = dict(result=f"{part}results/{pk}/{v}.json", report=store.put_file(str(data.get("report") or "").encode("utf-8"), part)[0],
-                        picture=store.put_file(got["picture"], part)[0] if got["picture"] else None, seconds=got["seconds"],
-                        templates=got["templates"])
-            store.b.write(kept["result"], js._dump(data))
+            data = got.get("data")
+            verdict = dict(mine=got.get("mine"), skipped=got.get("skipped"), named=got.get("named"))
+            kept = dict(result=None, report=None, picture=None, seconds=got.get("seconds"), templates=got.get("templates"))
+            if data is not None:
+                kept.update(result=f"{part}results/{pk}/{v}.json", report=store.put_file(str(data.get("report") or "").encode("utf-8"), part)[0],
+                            picture=store.put_file(got["picture"], part)[0] if got.get("picture") else None)
+                store.b.write(kept["result"], js._dump(data))
+            if verdict["skipped"]:
+                note = dict(version=v, reason=verdict["skipped"], name=name, layout=st["dxf"] is not None,
+                            shapes=got.get("shapes") or [], tried=got.get("tried") or [])
         else:
             data = store.get(ver["result"])
             if data is None:
                 raise CheckFailed("the result of this version is not in the store")
             kept = {k: ver.get(k) for k in ("result", "report", "picture", "seconds", "templates")}
+            verdict = {k: ver.get(k) for k in ("mine", "skipped", "named")}
+        data = data or {}
+        skipped = verdict["skipped"]
         rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
-        post = what_to_post(rec.get("posted"), rows, first_day)
+        post = None if skipped else what_to_post(rec.get("posted"), rows, first_day)
         if post is not None:
             files = []
             if post[0] in ("problems", "again"):
@@ -912,8 +1069,10 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
                 files.append(dict(kind="report", sha256=kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
                                   caption=f"Full report (CNC check {_short(data.get('version') or '', 12)})"))
             queue(store, part, mid, "program", program_text(name, data, post, rows), files)
-        paths = tick(store, part, pk, v, data, set(rec.get("areas") or []))
-        counts = {lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
+        # a skipped program is in no checklist: it is taken out of any it was in
+        paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
+        counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
+                  if data.get("counts") else None)
         lost = {}
 
         def close(old):
@@ -924,11 +1083,12 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
                 return None
             checked = store.now()
             ver = old["versions"][v]
-            ver.update(checked=checked, by=f"cnc-check {_short(data.get('version') or '', 12)}", sent=(data.get("program") or {}).get("sent"),
-                       counts=counts, findings=rows, areas=[a.get("line") for a in data.get("areas") or []], record=data.get("record"),
+            ver.update(checked=checked, by=f"cnc-check {_short(data.get('version') or '', 12)}" if data else None,
+                       sent=(data.get("program") or {}).get("sent"), counts=counts, findings=rows,
+                       areas=[a.get("line") for a in data.get("areas") or []], record=data.get("record"),
                        links=[dict(label=p.get("label"), **{k: p["template"].get(k) for k in ("template", "piece", "kind", "turn", "flipped", "fit")})
                               for p in data.get("pieces") or [] if isinstance(p.get("template"), dict)],
-                       error=None, failed=False, message=mid if post else None, **kept)
+                       error=None, failed=False, message=mid if post else None, **verdict, **kept)
             old.update(decided=v, decisions=n, claim=None, areas=paths)
             if post is not None:
                 old["posted"] = dict(version=v, at=checked, message=mid, kind=post[0], findings=post[1])
@@ -943,21 +1103,25 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         return _failed(store, part, pk, who, v, name, n, mid, first_day, _short(words, 300), done, type(exc).__name__)
     ver = rec["versions"][v]
     _unpend(store, part, pk, v)
+    _note_skipped(store, part, pk, dict(note, at=ver["checked"]) if note else None)
     waited = (_t(ver["checked"]) - _t(ver["arrived"])).total_seconds() if _t(ver.get("arrived")) else None
     _recent(store, part, dict(at=ver["checked"], pc=slug_pc, key=key, program=name, version=v, n=n, counts=counts, first_day=first_day,
                               failed=False, message=mid if post else None, posted=post[0] if post else None, arrived=ver.get("arrived"),
-                              started=ver.get("started"), seconds=kept.get("seconds"), templates=kept.get("templates")))
+                              started=ver.get("started"), seconds=kept.get("seconds"), templates=kept.get("templates"), **verdict))
     if first_day:
-        _first_day(store, part, slug_pc, key, counts)
-    store.events([dict(what="program checked", pc=slug_pc, program=key, version=v, by=ver["by"], counts=counts, mpf=ver["mpf"], dxf=ver["dxf"],
-                       again=go == "decide", message=mid if post else None, seconds=kept.get("seconds"))], part)
-    done["checked"] += 1
+        _first_day(store, part, slug_pc, key, counts, bool(skipped))
+    store.events([dict(what="program skipped" if skipped else "program checked", pc=slug_pc, program=key, version=v, by=ver["by"], counts=counts,
+                       mpf=ver["mpf"], dxf=ver["dxf"], again=go == "decide", message=mid if post else None, seconds=kept.get("seconds"),
+                       **verdict)], part)
+    done["skipped" if skipped else "checked"] += 1
     done["queued"] += 1 if post else 0
-    log.info("cnc check: %.1f s%s, %d template(s) given, %d CRITICAL %d WARNING %d CHECK, %s%s", time.monotonic() - t0,
-             f" (check {kept['seconds']['check']} s)" if go == "check" and kept.get("seconds") else " (checked before)" if go == "decide" else "",
-             kept.get("templates") or 0, counts["CRITICAL"], counts["WARNING"], counts["CHECK"],
+    secs = kept.get("seconds") or {}
+    how = (" (checked before)" if go == "decide" else f" (check {secs.get('check')} s)" if data else " (after the first pass)")
+    c = counts or {}
+    log.info("cnc check: %s%.1f s%s, %d template(s) given, %d CRITICAL %d WARNING %d CHECK, %s%s", "skipped, " if skipped else "",
+             time.monotonic() - t0, how, kept.get("templates") or 0, c.get("CRITICAL", 0), c.get("WARNING", 0), c.get("CHECK", 0),
              f"message: {post[0]}" if post else "no message", f", {waited:.0f} s after its last file" if waited is not None else "")
-    return "checked"
+    return "skipped" if skipped else "checked"
 
 
 def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind) -> str:
@@ -1019,13 +1183,16 @@ def _couriers(store, part: str) -> list:
 
 def summaries(store, part: str) -> None:
     """The first-day batch: when the courier has said it is through and none of its programs waits for a check, one
-    summary instead of a message per program."""
+    summary instead of a message per program. It counts the shop's programs, and says in one line how many programs of
+    other jobs were skipped."""
     waiting = {e["pc"] for e in ((store.get(f"{part}state/pending.json") or {}).get("programs") or {}).values() if e.get("initial")}
     for rec in _couriers(store, part):
         if not rec.get("initial_done") or rec.get("initial_summary") or rec["slug"] in waiting:
             continue
-        res = list((rec.get("initial_results") or {}).values())
-        if res:
+        every = list((rec.get("initial_results") or {}).values())
+        res = [r for r in every if not r.get("skipped")]
+        others = len(every) - len(res)
+        if every:
             failed = sum(1 for r in res if r.get("failed"))
             critical = sum(1 for r in res if r.get("critical"))
             warning = sum(1 for r in res if r.get("warning") and not r.get("critical"))
@@ -1033,7 +1200,8 @@ def summaries(store, part: str) -> None:
             queue(store, part, f"courier-{rec['slug']}-initial", "summary",
                   f"{TITLE} · the first day on {_e(rec['pc'])}\n{checked} program{'' if checked == 1 else 's'} of the last 30 days "
                   f"checked: {critical} with a CRITICAL, {warning} with a WARNING and no CRITICAL, {checked - critical - warning} with neither."
-                  + (f" {failed} could not be checked." if failed else "") + " None was posted one by one.")
+                  + (f" {failed} could not be checked." if failed else "") + " None was posted one by one."
+                  + (f"\n{others} program{' of other jobs was' if others == 1 else 's of other jobs were'} skipped." if others else ""))
 
         def change(old):
             if old is None or old.get("initial_summary"):
@@ -1125,7 +1293,7 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
     """Checks every ready version that has no result, oldest first, and sends what waits in the outbox; with `watching`
     also looks for a silent courier. Running it twice, or in two workers at once, gives the same result as once."""
     who = who or _who()
-    done = dict(ran=False, checked=0, failed=0, queued=0, sent=0, not_sent=0)
+    done = dict(ran=False, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0)
     t0 = time.monotonic()
     if not _sweep_lock(store, who, "take", watching)[0]:
         return done
@@ -1136,6 +1304,8 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
         while True:
             ran = 0
             for part in PARTS:
+                if scope() == "mine":
+                    redecide(store, part)            # a template came in: the skipped programs it could belong to wait again
                 entries = (store.get(f"{part}state/pending.json") or {}).get("programs") or {}
                 couriers, ready = {}, []
                 for pk, e in entries.items():
@@ -1168,9 +1338,9 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
         if stopping.is_set() or sys.exc_info()[0] is not None:
             _sweep_lock(store, who, "done")
             _sweep_lock(store, who, "done")              # twice: once may only have taken the "once more" away
-        if done["checked"] or done["failed"] or done["sent"] or done["not_sent"]:
-            log.info("cnc sweep: %d checked, %d failed, %d message(s) queued, %d sent, %d not sent, %.1f s", done["checked"], done["failed"],
-                     done["queued"], done["sent"], done["not_sent"], time.monotonic() - t0)
+        if done["checked"] or done["skipped"] or done["failed"] or done["sent"] or done["not_sent"]:
+            log.info("cnc sweep: %d checked, %d skipped, %d failed, %d message(s) queued, %d sent, %d not sent, %.1f s", done["checked"],
+                     done["skipped"], done["failed"], done["queued"], done["sent"], done["not_sent"], time.monotonic() - t0)
     return done
 
 
@@ -1211,12 +1381,14 @@ def _loop() -> None:
 # /cnc/status
 # ---------------------------------------------------------------------------------------------------------------------
 def status(store) -> dict:
-    """The courier's state, the last 20 programs with their counts by level, what is waiting for its check, and the
-    messages not delivered: for the shop, and for finding faults. The test part of the store is under "test"."""
+    """The courier's state, the last 20 programs with whose job each is and its counts by level, how many were skipped
+    today, what is waiting for its check, and the messages not delivered: for the shop, and for finding faults. The test
+    part of the store is under "test"."""
     url, why = notify_address()
     hours = working_hours()
+    today = local(store, hours).date()
     out = dict(settings=dict(courier_key=courier_key_problem() or "set", notify="set" if url else why, post="all" if post_all() else "problems",
-                             hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"]),
+                             scope=scope(), hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"]),
                sweep={k: v for k, v in (store.get("state/sweep.json") or {}).items() if k in ("by", "at", "beat", "wanted")}, now=store.now())
     for part in PARTS:
         couriers = []
@@ -1232,8 +1404,11 @@ def status(store) -> dict:
             msg = store.get(f"{part}outbox/{mid}.json")
             if msg is not None and not msg.get("delivered"):
                 outbox.append({k: msg.get(k) for k in ("id", "kind", "created", "tries", "last_try", "last_error", "gave_up")})
-        block = dict(couriers=couriers, programs=((store.get(f"{part}state/recent.json") or {}).get("programs") or [])[:20],
-                     waiting=waiting, outbox=outbox)
+        skipped = ((store.get(f"{part}state/skipped.json") or {}).get("programs") or {}).values()
+        here = lambda text: _t(text).astimezone(hours["tz"]).date() if _t(text) and hours["tz"] is not None else None      # noqa: E731
+        block = dict(couriers=couriers,
+                     programs=[dict(p, whose=whose(p)) for p in ((store.get(f"{part}state/recent.json") or {}).get("programs") or [])[:20]],
+                     skipped_today=sum(1 for e in skipped if here(e.get("at")) == today), waiting=waiting, outbox=outbox)
         if part:
             out["test"] = block
         else:

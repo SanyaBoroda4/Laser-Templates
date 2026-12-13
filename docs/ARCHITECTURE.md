@@ -263,9 +263,10 @@ The template check and the CNC check do not send each other messages. Each write
 | Path | What it is |
 |---|---|
 | `files/<sha256>` | the bytes of every DXF received |
-| `templates/<sha256>.json` | one per DXF: `sha256`, `size`, `names` (every name it arrived under), `job` (customer, area, type), `emails` (subject, thread, message, date of each email it came in), `received` and `received_from` (the email's date, or the time of the first storing), `stored`, `by` and `checked` (which checker made the reading, and when), `counts`, `findings` (the CRITICAL, WARNING and CHECK ones), and `facts` (see [The facts of a template](#the-facts-of-a-template)) |
+| `templates/<sha256>.json` | one per DXF: `mine`, `mine_by` and `mine_since` when it came in an email the templater sent the shop (the CNC check counts only those: see [Whose job a program is](#whose-job-a-program-is)); `sha256`, `size`, `names` (every name it arrived under), `job` (customer, area, type), `emails` (subject, thread, message, date of each email it came in), `received` and `received_from` (the email's date, or the time of the first storing), `stored`, `by` and `checked` (which checker made the reading, and when), `counts`, `findings` (the CRITICAL, WARNING and CHECK ones), and `facts` (see [The facts of a template](#the-facts-of-a-template)) |
 | `areas/<customer>/<area>.json` | the templates of that area, newest first, each with `current`: the newest is the current one. An older one is kept. The CNC inbox adds `programs` (what each program holds of these templates) and `stand` (the checklist as of the last program checked) |
-| `index/pieces.json` | one line per template piece and black outline: its template, its customer, its area in square inches (`sq_in`), its `size`. The link reads it first and opens only the templates that can fit. It can be made again from the records at any time |
+| `index/pieces.json` | `pieces`: one line per template piece and black outline: its template, its customer, its area in square inches (`sq_in`), its `size`, `mine`. The link reads it first and opens only the templates that can fit. `templates`: one line per template: its job, its customer, when it came in, `mine` (a program is told by its name from these). It can be made again from the records at any time |
+| `state/templates.json` | when a template record was last written: the CNC inbox then looks again at the programs it skipped |
 | `events/<date>.jsonl` | the event log |
 
 `programs/`, `results/`, `courier/`, `outbox/`, `state/` and `test/` belong to the CNC inbox: see [The CNC inbox](#the-cnc-inbox).
@@ -348,7 +349,7 @@ About once a minute, and right after every batch of uploads. JSON:
 ### `POST /cnc/watch` and `GET /cnc/status` (checker key)
 
 - **`/cnc/watch`** is called by the automation on a schedule. It starts the sweep and the courier watch (below) and answers at once: `{"ok": true, "started": true}`.
-- **`/cnc/status`**, for the shop and for finding faults: `settings` (whether the courier key and the notify address are usable, the posting mode, the hours), `sweep` (which worker is sweeping), `couriers` (each one's state), `programs` (the last 20 checked, with their counts by level, their times and the message they got), `waiting` (programs with a version that has no result yet), `outbox` (messages not delivered: tries, last error, whether it was given up); and the same four for the test uploads under `test`.
+- **`/cnc/status`**, for the shop and for finding faults: `settings` (whether the courier key and the notify address are usable, the posting mode, the hours), `sweep` (which worker is sweeping), `couriers` (each one's state), `programs` (the last 20 decided: `whose` says "the shop's (by shape)", "the shop's (by name)" or "skipped (the reason)", then their counts by level, their times and the message they got), `skipped_today` (how many programs of other jobs were skipped today: the place to look when a job of the shop's seems to have been passed over), `waiting` (programs with a version that has no result yet), `outbox` (messages not delivered: tries, last error, whether it was given up); and the same five for the test uploads under `test`.
 
 ### Test uploads
 
@@ -360,12 +361,27 @@ A request with `X-Courier-Test: 1` goes into its own part of the job record (`te
 - **Ready** when its `.mpf` is stored and either the courier has said the folder is quiet (`settled`) since its last file arrived, or 30 seconds have passed since then. The `.dxf` with the same name is used when it is there. (The two times are kept to the microsecond: a file that arrives in the same second as an earlier "quiet" is not covered by it.)
 - A `.dxf` that arrives after its version was checked makes a new version, which is checked again. A `.dxf` or `.asd` with no `.mpf` is stored and not checked.
 
+### Whose job a program is
+
+The CNC programmer programs the jobs of every project manager, and the courier sends every file that lands in the saw's folder. The check is for one manager's jobs: the ones whose templates the templater emailed to the shop (2026-12-13: "those which are not sent … to me should be skipped as for now"). Only the service can tell whose job a program is, because it has to read the layout to know its pieces. So the courier keeps sending everything, and the service decides.
+
+- **A template counts when it came in an email the templater sent the shop.** Its record carries the mark `mine`, set by the route that stored it: every route of this service carries only those emails, so each marks what it stores. A template stored any other way does not count. The mark is never taken away.
+- **A program is the shop's** when either is true:
+  1. **By shape:** at least one outline of its layout (a piece, or a shape kept for later) fits a template that counts. This is the link of the CNC check, unchanged, asked only among the templates that count.
+  2. **By name:** its file name holds the customer's name of a template that counts and that came in within the last 90 days. The name's words must stand in the same order and next to each other; case, punctuation and underscores do not count ("jane roe" is in "3012 Jane_Roe kitchen 2", and not in "Jane and Roe"). This catches a piece the CNC programmer split at a seam or changed, so that it no longer fits the drawing. The report then says so in a CHECK (T4): "No piece of this program fits the templater's drawing exactly. It is taken as the shop's job by its name (customer …)."
+- A program with pieces of two jobs, one of them the shop's, is the shop's. It is one slab and one cut, so the whole program is checked and posted. The message names only the shop's areas, because only its templates were asked for.
+- **Every other program is skipped.** No message, ever, also not among the first-day programs. No change to any area's checklist. Its files and its version are kept as for any program, and the version gets one line with the reason: "no piece fits a template the templater sent the shop, and the file name names none of the shop's customers", or "no layout, so the pieces cannot be matched".
+- **It is skipped as early as the check allows.** When the index picks no template that counts and the name names no customer, the run stops after the first pass (the sizes of the outlines: about a second). When templates were picked and none fits, the full check has run: its result is kept in the version, and never posted.
+- **A `.mpf` with no layout yet:** by name it is the shop's and gets the program-only check; otherwise it is skipped with "no layout". When its `.dxf` arrives, the new version is decided again.
+- **A template that comes in after the program.** The templater's email normally comes long before the program, but not always. Every skipped program stays on a list for 30 days, with the sizes of its outlines and the templates that were tried (`state/skipped.json`). When a template record is written (`state/templates.json` keeps when), the next sweep looks the list over, without running the checker: a program whose name now names a customer, or for whose outlines the index now picks a template that was not tried, goes back among the programs waiting. It is then checked and handled as a new program: a message if it has a CRITICAL or a WARNING, also when it came with the first-day batch. Once per template change, and never twice for the same version.
+- **`CNC_SCOPE`:** `mine` (the default) as above; `all` checks and posts every program, with every stored template, marked or not.
+
 ### The run
 
 For a ready version that has no result yet:
 
 1. **Claim it** in the program's record (a conditional write), so two workers never check the same version. A claim older than 5 minutes can be taken over.
-2. **The CNC checker, in its own process, with a time limit.** First `--shapes` (30 s): the sizes of the layout's outlines. With those the job record's index picks the few templates that can fit (`Store.candidates`), and the records of the areas they belong to give what the other programs cut. Then the check itself with `--templates`, `--stored` and `--so-far`, and its picture (120 s). The two files are untrusted and are never read in the service's own process.
+2. **The CNC checker, in its own process, with a time limit.** First `--shapes` (30 s): the sizes of the layout's outlines. With those the job record's index picks the few templates that can fit (`Store.candidates`; with `CNC_SCOPE` `mine` only among the templates that count), and the records of the areas they belong to give what the other programs cut. A program that can be nobody's of the shop's stops here. Then the check itself with `--templates`, `--stored` and `--so-far`, and its picture (120 s). The two files are untrusted and are never read in the service's own process.
 3. **The result goes into the program's record:** the version (both SHA-256, the arrival time, the send time from the program's header), the counts, the CRITICAL, WARNING and CHECK findings, the links to template pieces, the checker's whole answer (`results/…`), the report and the picture (as files).
 4. **The linked pieces are ticked off in each area's record** (`areas/<customer>/<area>.json`): `programs` gets what this program holds of the area's templates, `stand` the checklist as the check wrote it (done, not programmed yet, cut twice). The next check reads "what has been cut so far" from there.
 5. **What to post is decided** (below), put in the outbox and sent.
@@ -383,7 +399,8 @@ Runs on every heartbeat and on every `/cnc/watch`, in the worker that got the re
 
 - **A program with at least one CRITICAL or WARNING:** one message. Its CHECK lines ride along (three at most). A program with only CHECK, NOTE and INFO findings posts nothing.
 - **Saved again:** a message only if its CRITICAL and WARNING findings differ from the last message about this program. It says what is fixed, what is still there and what is new (a finding is "still there" when the same sentence is there, or one of the same rule on the same piece). When a program that had a message becomes clean: one line, "… is clean now".
-- **The files of the first day** (`initial`): checked, never posted one by one. When the batch is through, one summary: how many programs were checked, how many with a CRITICAL, with a WARNING, with neither, and how many could not be checked.
+- **Only the shop's programs** (above). A skipped program posts nothing.
+- **The files of the first day** (`initial`): checked, never posted one by one. When the batch is through, one summary: how many of the shop's programs were checked, how many with a CRITICAL, with a WARNING, with neither, how many could not be checked, and in a last line "N programs of other jobs were skipped."
 - **`CNC_POST=all`** posts a line for clean programs too. The default is `problems`.
 - Nothing goes to the CNC programmer, the operator or the templater: only to the shop's chat.
 
@@ -426,7 +443,8 @@ The automation (n8n) posts, and holds the bot's token, as for the templates.
 | `areas/<customer>/<area>.json` | the template check's record, plus `programs` and `stand` |
 | `courier/<pc>.json`, `courier/<pc>.files.json` | the courier's state; the folder as it last listed it |
 | `outbox/<id>.json`, `state/outbox.json` | every message, for ever; the ones not delivered yet |
-| `state/pending.json`, `state/recent.json`, `state/sweep.json` | programs with a version that has no result; the last 50 checked; which worker is sweeping |
+| `state/pending.json`, `state/recent.json`, `state/sweep.json` | programs with a version that has no result; the last 50 decided; which worker is sweeping |
+| `state/skipped.json` | the programs skipped in the last 30 days: version, when, why, name, the sizes of the outlines, the templates tried |
 | `test/…` | all of the above for test uploads |
 
 ### Settings
@@ -437,7 +455,8 @@ The automation (n8n) posts, and holds the bot's token, as for the templates.
 | `CNC_NOTIFY_URL`, `CNC_NOTIFY_HOSTS` | where messages are posted; more allowed hosts, separated by commas |
 | `CNC_POST` | `problems` (default) or `all` |
 | `CNC_HOURS`, `CNC_TZ` | the working hours and the time zone of the courier watch |
-| `CNC_PROGRAMMER_NAME`, `TEMPLATER_NAME` | how reports and messages name the two people |
+| `CNC_SCOPE` | `mine` (default): only the jobs of the templater's emails to the shop; `all`: every program |
+| `CNC_PROGRAMMER_NAME`, `TEMPLATER_NAME`, `SHOP_NAME` | how reports, messages and the status name the CNC programmer, the templater and the shop |
 
 **Logs:** counts, sizes and timings (`cnc/files: .mpf, 12 kB, new, 0.31 s`; `cnc check: 5.2 s, 1 template(s) given, 2 CRITICAL …`). Never a file name, a customer's name or file contents.
 
@@ -470,7 +489,7 @@ A second check beside the template check: the files the CNC programmer sends to 
 
 ```
 python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
-                        [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>]
+                        [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
 python cnc/cnc_check.py <program.mpf> [<layout.dxf>] --shapes
 python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--templates ...] [--so-far <json>]
 ```
@@ -479,6 +498,7 @@ python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--templates ...
 - A folder: every program in it, each with the layout of the same file name; layouts with no program are listed and not checked. With `--templates` the programs are checked in the order they were sent, each knowing what the ones before it cut.
 - `--templates`: the stored templates, each as JSON: the facts the template checker writes (below), or its whole `--json` output, or a record `{"facts": ..., "received": "<when it came in>", "source": ...}`. Without it the report says that no templates were given, and A1 and A9 do not run.
 - `--shapes`: no check. Prints `{"program", "sent", "shapes": [[square inches, long side, short side, a plain strip?], ...]}`: what a store of many templates is asked with, to find the few worth giving to `--templates`. `--stored <n>`: how many templates that store holds in all, so the report counts the whole store and reads the same as when every template is given.
+- `--named <customer>`: the caller holds this program to be a job of this customer, by its file name. When no outline of the layout fits a template, the report says so in a CHECK (T4). The service gives it; the command by itself never guesses whose job a program is.
 - `--so-far`: what has been cut so far: a JSON list of the `record` blocks of the programs checked before. In Python: `cnc_check.check(program, layout, templates=[...], so_far=[...])`.
 - It runs in its own process, as the template checker does (`python -I`). Both files are untrusted input and are only ever read as text. The CAM's own drawing is never read.
 - `CNC_VERSION` sits at the top of `cnc/cnc_check.py`; the report's first line shows it.

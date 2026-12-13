@@ -28,12 +28,17 @@ What is stored:
                                       and in the event of its first storing)
     templates/<sha256>.json           one per DXF: the names it arrived under, the job, the emails it came in, when it
                                       was received, the checker's version, the counts and the CRITICAL, WARNING and
-                                      CHECK findings, and the facts of the template (checker/template_check.py: facts)
+                                      CHECK findings, and the facts of the template (checker/template_check.py: facts).
+                                      `mine`: it came in an email the templater sent the shop, so the CNC check counts
+                                      it (set by the route that stored it, never taken away)
     areas/<customer>/<area>.json      the templates of that area, newest first; the newest is the current one. An
                                       older one is kept
     index/pieces.json                 one line per template piece and black outline: its area in square inches, its
                                       size, its template. The link reads it first and opens only the templates that
-                                      can fit. It can be made again from the records at any time (rebuild_index)
+                                      can fit. Also one line per template (`templates`: its job, its customer, when it
+                                      came in, `mine`). It can be made again from the records at any time (rebuild_index)
+    state/templates.json              when a template record was last written: the CNC inbox then looks again at the
+                                      programs it skipped
     events/<date>.jsonl               the event log
     programs/, courier/, outbox/, state/    the CNC side (service/cnc.py), which also adds `programs` and `stand` to
                                       the area records: the checklist of each area
@@ -50,7 +55,7 @@ import os
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -283,9 +288,30 @@ def index_rows(record: dict) -> list:
         for s in shapes:
             size = s.get("size") or [0.0, 0.0]
             rows.append(dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
-                             piece=s.get("id"), kind="black outline" if black else s.get("kind"), black=black,
+                             piece=s.get("id"), kind="black outline" if black else s.get("kind"), black=black, mine=bool(record.get("mine")),
                              sq_in=round(float(s.get("area") or 0.0), 3), size=[round(float(size[0]), 4), round(float(size[1]), 4)]))
     return rows
+
+
+def template_row(record: dict) -> dict:
+    """The line of the index for the template itself: also a template with no piece has one."""
+    job = record.get("job") or {}
+    return dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
+                mine=bool(record.get("mine")))
+
+
+def _put_in_index(idx: dict | None, records: list) -> dict:
+    """The index with the lines of these template records put in place of their old ones."""
+    rec = idx or dict(schema=SCHEMA, pieces=[])
+    shas = {r["sha256"] for r in records}
+    rows = [x for x in rec.get("pieces") or [] if x["template"] not in shas]
+    for r in records:
+        rows += index_rows(r)
+    rec["pieces"] = sorted(rows, key=_index_order)
+    if "templates" in rec or idx is None:            # an index from before these lines existed gets them when it is rebuilt
+        lines = [x for x in rec.get("templates") or [] if x["template"] not in shas] + [template_row(r) for r in records]
+        rec["templates"] = sorted(lines, key=lambda x: (str(x.get("customer") or ""), str(x.get("job") or ""), x["template"]))
+    return rec
 
 
 def _index_order(row) -> tuple:
@@ -394,10 +420,12 @@ class Store:
         self.b.read("index/pieces.json")
 
     # ---- what the template check writes
-    def store_templates(self, items: list, email: dict | None, by: str, route: str = "") -> dict:
+    def store_templates(self, items: list, email: dict | None, by: str, route: str = "", mark: bool = False) -> dict:
         """Stores the drawings of one request. items: dict(name, data, result) per DXF, `result` the checker's own data
         for it (with its `facts`), or None when the checker could not read it: then only the file is kept.
         email: subject, thread_id, message_id, received_at. by: who made the reading ("template-check 0.32").
+        mark: these drawings came in an email the templater sent the shop: their records get `mine`, and the CNC check
+        counts them. A route that cannot say so leaves it out, and a mark once set stays.
         Returns the counts. Running it again with the same input changes nothing."""
         t0 = time.monotonic()
         now = self.now()
@@ -449,6 +477,8 @@ class Store:
                 if any(rec.get(k) != v for k, v in reading.items()):
                     rec.update(copy.deepcopy(reading))
                     rec["checked"] = now
+                if mark and not rec.get("mine"):
+                    rec.update(mine=True, mine_by=route or by, mine_since=now)
                 return rec
             rec, written = self.update(f"templates/{sha}.json", change)
             out["templates"] += 1
@@ -473,16 +503,11 @@ class Store:
             if written:
                 events.append(dict(what="area record changed", area=f"{key[0]}/{key[1]}", templates=len(mine)))
         if records:
-            def change(old):
-                rec = old or dict(schema=SCHEMA, pieces=[])
-                rows = [x for x in rec["pieces"] if x["template"] not in {r["sha256"] for r in records}]
-                for r in records:
-                    rows += index_rows(r)
-                rec["pieces"] = sorted(rows, key=_index_order)
-                return rec
-            idx, written = self.update("index/pieces.json", change)
+            idx, written = self.update("index/pieces.json", lambda old: _put_in_index(old, records))
             if written:
                 events.append(dict(what="index changed", pieces=len(idx["pieces"])))
+        if out["new"] or out["changed"]:             # the CNC inbox looks again at the programs it skipped
+            self.b.write("state/templates.json", _dump(dict(schema=SCHEMA, changed=self.stamp())))
         self.events(events)
         out["seconds"] = round(time.monotonic() - t0, 2)
         return out
@@ -498,30 +523,65 @@ class Store:
 
     def rebuild_index(self) -> dict:
         """Makes the index again from the template records. Returns it."""
-        rows = []
-        for rec in self.templates():
-            rows += index_rows(rec)
-        new = dict(schema=SCHEMA, pieces=sorted(rows, key=_index_order))
+        new = _put_in_index(None, self.templates())
         idx, written = self.update("index/pieces.json", lambda old: new)
         if written:
-            self.events([dict(what="index rebuilt", pieces=len(new["pieces"]))])
+            self.events([dict(what="index rebuilt", pieces=len(new["pieces"]), templates=len(new["templates"]))])
+            self.b.write("state/templates.json", _dump(dict(schema=SCHEMA, changed=self.stamp())))
         return idx
 
-    def candidates(self, shapes: list, program: str) -> tuple:
-        """The stored templates a layout's outlines could be pieces of, for the link: it reads the index and opens only
-        those. shapes: (square inches, long side, short side, a plain strip?) per outline. Returns (what
-        cnc_check.check takes as `templates`: dict(facts, received, source) each, by the name of their job; how many
-        templates are stored in all, also those with no piece in the index)."""
+    def mark_all(self, note: str) -> int:
+        """Marks every stored template as one the CNC check counts (`mine`), and makes the index again. For the
+        templates that were stored before the mark existed, when every way into the store carried only the templater's
+        emails to the shop. Returns how many it marked; a second run marks none and changes nothing."""
+        n = 0
+        for path in self.b.names("templates/"):
+            def change(old):
+                if old is None or old.get("mine"):
+                    return None
+                old.update(mine=True, mine_by=note, mine_since=self.now())
+                return old
+            _, written = self.update(path, change)
+            n += 1 if written else 0
+        if n:
+            self.events([dict(what="templates marked", templates=n, by=note)])
+        self.rebuild_index()
+        return n
+
+    def index(self) -> dict:
+        return self.get("index/pieces.json") or {}
+
+    def customers(self, idx: dict, days: int, mine: bool = True) -> list:
+        """The customers of the templates that came in within the last `days` (of those the CNC check counts, with
+        `mine`): for telling a program by its name. From the index's line per template."""
+        since = (self.utc() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return sorted({str(t["customer"]) for t in idx.get("templates") or []
+                       if t.get("customer") and (t.get("mine") or not mine) and str(t.get("received") or "") >= since})
+
+    def picked(self, idx: dict, shapes: list, program: str, mine: bool = False) -> list:
+        """Which templates the index picks for a layout's outlines (their SHA-256, in order); with `mine` only among
+        the templates the CNC check counts."""
         from cnc import link
-        idx = self.get("index/pieces.json") or {}
-        rows = [r for r in idx.get("pieces") or [] if isinstance(r, dict) and r.get("template")]
+        rows = [r for r in idx.get("pieces") or [] if isinstance(r, dict) and r.get("template") and (r.get("mine") or not mine)]
+        return sorted(link.pick(rows, shapes, program))
+
+    def candidates(self, shapes: list, program: str, mine: bool = False, idx: dict | None = None) -> tuple:
+        """The stored templates a layout's outlines could be pieces of, for the link: it reads the index and opens only
+        those. shapes: (square inches, long side, short side, a plain strip?) per outline. mine: only the templates
+        the CNC check counts. Returns (what cnc_check.check takes as `templates`: dict(facts, received, source) each,
+        by the name of their job; how many templates are stored in all, or how many of them count)."""
+        idx = self.index() if idx is None else idx
         out = []
-        for sha in sorted(link.pick(rows, shapes, program)):
+        for sha in self.picked(idx, shapes, program, mine):
             rec = self.get(f"templates/{sha}.json")
             if rec is not None and isinstance(rec.get("facts"), dict):
                 name = str((rec["facts"].get("job") or {}).get("name") or "")
                 out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12])))
-        return [t for _, t in sorted(out, key=lambda x: x[0])], len(self.b.names("templates/"))
+        if mine:
+            total = sum(1 for t in idx.get("templates") or [] if t.get("mine"))
+        else:
+            total = len(self.b.names("templates/"))
+        return [t for _, t in sorted(out, key=lambda x: x[0])], total
 
     def templates_for(self, shapes: list, program: str) -> list:
         """The first half of candidates(): the templates alone."""

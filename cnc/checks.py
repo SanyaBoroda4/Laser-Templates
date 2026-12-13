@@ -34,7 +34,7 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "P7": "Feeds", "P8": "Unknown lines", "C1": "Blade slot", "C2": "Waterjet start", "C3": "Waterjet side",
           "C5": "Outside the slab", "C6": "Blade line", "S1": "Order", "S2": "Waterjet start", "S3": "Order", "S5": "Order",
           "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over",
-          "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area",
+          "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
           "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius"}
 
 
@@ -64,6 +64,7 @@ class Job:
     thickness: float
     store: object = None         # template.Store: the stored templates, or None when none were given to the check
     so_far: list = field(default_factory=list)           # what has been cut so far: the records of earlier programs
+    named: str | None = None     # the customer whose name the caller found in the program's file name (T4)
     record: dict | None = None   # this program's own record (areas.record), made by the checks
     areas: list = field(default_factory=list)            # where each area of this program stands (areas.stand)
     sinks: list = field(default_factory=list)            # A1: what was measured at each sink, for the picture

@@ -359,6 +359,26 @@ def named(customer: str, program: str) -> bool:
     return bool(words) and all(w in have for w in words) and any(len(w) >= 3 and not w.isdigit() for w in words)
 
 
+def _words(text) -> list:
+    return re.findall(r"[^\W_]+", str(text).casefold())
+
+
+def in_name(customer: str, program: str) -> bool:
+    """A program's file name holds the customer's name: its words in the same order and next to each other. Case,
+    punctuation and underscores do not count ("jane roe" is in "3012 Jane_Roe kitchen 2", and not in "Jane and Roe").
+    A name with no word of three letters or more names nobody."""
+    want, have = _words(customer), _words(program)
+    if not want or not any(len(w) >= 3 and not w.isdigit() for w in want):
+        return False
+    return any(have[k:k + len(want)] == want for k in range(len(have) - len(want) + 1))
+
+
+def customer_in(customers, program: str) -> str | None:
+    """The customer, of these, whose name a program's file name holds; of several the longest name."""
+    found = [c for c in customers if in_name(c, program)]
+    return max(found, key=lambda c: (len(_words(c)), len(c), c)) if found else None
+
+
 def _alike(ring, piece) -> bool:
     """A quick look before the fit: the two smallest rectangles and the two lengths round are about the same."""
     mrr = ring.poly.minimum_rotated_rectangle

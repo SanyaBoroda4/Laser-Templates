@@ -8,6 +8,7 @@ from fractions import Fraction
 # (TEMPLATER_NAME is the template checker's own setting).
 TEMPLATER = os.environ.get("TEMPLATER_NAME", "the templater")
 PROGRAMMER = os.environ.get("CNC_PROGRAMMER_NAME", "the CNC programmer")
+SHOP = os.environ.get("SHOP_NAME", "the shop")       # whose jobs the check is for: the one the templater emails
 
 
 def cap(text: str) -> str:
