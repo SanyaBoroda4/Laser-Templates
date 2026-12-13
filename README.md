@@ -45,6 +45,25 @@ The full rulebook, with the reasoning behind each rule and the open questions, i
 
 **Colour legend** of the templates: green = polished edge, red = unfinished edge against a wall (the CNC cut line), yellow = flat polish, appliance edge (a range or other appliance sits against it), blue or black box = sink cabinet, black line inside a top = cabinet line, black line outside a red edge = the wall as measured.
 
+## The CNC check
+
+A second check, for the next stage: the program the CNC programmer sends to the saw (a sawjet: a blade and a waterjet) and the layout saved beside it. It reads both files, works out the order of the cuts, and looks for what would spoil stone or stop the job before anything is cut. All of it is measured by code; there is no AI in it.
+
+| Checks | What they look for |
+|---|---|
+| P1–P8, the program | No thickness, a program that does not end cleanly, a blade cut at the wrong depth, a sideways rapid with the head low, a jet ON without its OFF, unusual feeds, lines the reader does not know |
+| C1–C6, the program against the layout | The round blade's slot on the top face cutting into the next piece (it runs 4.3" past the end of a cut in 1 1/4" stone), a waterjet start or a pierce on a piece, the jet offset to the wrong side, a piece outside the slab, a blade line not half a blade outside its edge |
+| S1–S7, the order of the cuts | A blade cut after the waterjet has started, a run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
+| A2–A8, the shop's own list | A waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs half off the stone |
+
+Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, and a mark at each finding. The rules, the machine's numbers and the results on ten sample programs are in [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md). This is step 1: the checker and its tests. The checks that need the templater's drawing (the sink, tall splashes, the radius on exposed corners) and the route into the service come next.
+
+```bash
+python cnc/cnc_check.py program.mpf layout.dxf                      # the report
+python cnc/cnc_check.py program.mpf layout.dxf --json --picture sheet.png
+python cnc/cnc_check.py folder-of-programs                         # each program with the layout of the same name
+```
+
 ## Run it
 
 ```bash
@@ -82,6 +101,11 @@ The answer holds the findings per drawing, a short Telegram message, the email t
 checker/template_check.py     the checker: reads the DXF, runs R0–R8, prints the report
 checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems, pictures for the email
 checker/evidence_corners.py   the older corner-check picture (the image above; the service no longer sends it)
+cnc/cnc_check.py              the CNC check: reads a saw program and its layout, prints the report (--json, --picture)
+cnc/mpf.py, cnc/layout.py     its readers: the program, and the layout (a tolerant DXF reader)
+cnc/sequence.py, cnc/checks.py   the order of the cuts, and the checks P, C, S and A
+cnc/machine.py, cnc/limits.py    the machine's numbers, and the shop's figures
+cnc/report.py, cnc/picture.py    the report and the data; the sheet
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
 service/review.py             AI review: runs the job reader and the reviewer; code checks both answers
 service/reader.py             AI review, part 1: the job reader (photos, drawing pictures, the note)
@@ -92,7 +116,10 @@ tests/synthetic.py            made-up drawings used by the tests
 tests/test_checker.py         checker tests
 tests/test_service.py         service tests
 tests/test_review.py          AI review tests (fake API client, no network)
+tests/cnc_synthetic.py        made-up saw programs and layouts: a small CAM for the tests
+tests/test_cnc.py             CNC check tests
 docs/RULEBOOK.md              rules, reasoning, open questions
+docs/CNC-RULEBOOK.md          the CNC check's rules, the machine's numbers, results on the sample programs
 docs/ARCHITECTURE.md          how the agent runs
 ```
 

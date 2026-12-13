@@ -1,0 +1,217 @@
+"""The report of a CNC check: as text for people and as data for the programs that read it.
+
+The same files always give the same report, byte for byte: no clock time and no folder path in it (the time the
+program was sent is the program's own header).
+"""
+from __future__ import annotations
+
+from cnc.checks import LEVELS
+from cnc.words import both, clean, dec, inch, listing, plural, point, size
+
+KIND_WORD = {"blade": "blade", "miter": "miter", "pierce": "pierce", "jet": "waterjet"}
+STARTS = {"slot": "starts in a slot already cut", "pierce": "starts at its pierce", "stone": "STARTS IN SOLID STONE"}
+
+
+def counts(findings) -> dict:
+    return {lv: sum(1 for f in findings if f.level == lv) for lv in LEVELS}
+
+
+def step_counts(st) -> dict:
+    return {k: sum(1 for s in st.steps if s.kind == k) for k in ("blade", "miter", "pierce", "jet")}
+
+
+def summary_line(findings) -> str:
+    c = counts(findings)
+    return ", ".join(f"{c[lv]} {lv}" for lv in LEVELS)
+
+
+def text(res) -> str:
+    """The text report."""
+    prog, lay, st, m = res["prog"], res["lay"], res["st"], res["machine"]
+    F = res["findings"]
+    t = res["thickness"]
+    out = [f"CNC check v{res['version']}", f"Program: {clean(prog.name, 120)}"]
+    h = prog.header
+    bits = [f"sent {prog.sent}" if prog.sent else None, f"created {clean(h['CREATED'], 20)}" if h.get("CREATED") else None,
+            f"path time {clean(prog.path_time, 12)} min" if prog.path_time else None, f"{prog.lines} lines"]
+    out.append("  " + " · ".join(b for b in bits if b))
+    post = [clean(prog.post, 40) if prog.post else "no post named", clean(h.get("Park Industries Post Version", ""), 20),
+            ("toolbar " + clean(h["PI TOOLBARS VERSION"], 20)) if h.get("PI TOOLBARS VERSION") else "",
+            ("CAM " + clean(h["ACAM VERSION"], 24)) if h.get("ACAM VERSION") else ""]
+    out.append("  Posted with " + ", ".join(p for p in [" ".join(x for x in post[:2] if x)] + post[2:] if p))
+    if h.get("FILE") and h["FILE"].strip() != prog.name:
+        out.append(f"  The program's own header names it: {clean(h['FILE'], 120)}")
+    out.append(f"  Thickness: {both(t)}" + ("" if prog.thickness is not None else " (not given in the program: the usual thickness was taken)"))
+    if lay is None:
+        out.append("Layout: none with this program's name")
+    else:
+        out.append(f"Layout: {clean(res['layout_file'], 120)}")
+        if lay.slab is not None:
+            b = lay.slab.bounds
+            how = "scanned outline" if lay.slab_source == "scan" else "drawn on the piece layers"
+            out.append(f"  Slab: {size(b[2] - b[0], b[3] - b[1])}, {how}" + (", by hand" if lay.drawn_by_hand() else "")
+                       + (f" · slab ID {clean(lay.slab_id, 30)}" if lay.slab_id else ""))
+        else:
+            out.append("  Slab: no slab outline in the layout")
+        if lay.notes:
+            out.append("  Notes in the layout: " + "; ".join(f'"{clean(s, 60)}"' + (f" ×{n}" if n > 1 else "") for s, n in lay.notes))
+    out.append(f"Machine: blade {inch(2 * m.blade_radius)} across and {dec(m.blade_kerf)} thick; its slot runs {both(m.reach_top(t))} past each end of a "
+               f"cut on the top face and {both(m.reach_through())} where it is through the stone; waterjet {dec(m.jet_kerf)} wide")
+    if res["overridden"]:
+        out.append("  Not the usual machine numbers: " + ", ".join(f"{k} = {getattr(m, k)}" for k in res["overridden"]))
+    out += ["", f"RESULT: {summary_line(F)}", ""]
+
+    # ---- the pieces and cut-outs, and the step that frees each
+    pieces, cutouts = st.pieces, st.cutouts
+    out.append(f"PIECES AND CUT-OUTS ({plural(len(pieces), 'piece')}, {plural(len(cutouts), 'cut-out')})")
+    if not pieces:
+        out.append("  none: " + ("no layout" if lay is None else "no outline of the layout is cut by this program"))
+    width = max((len(size(*r.outline.size)) for r in pieces + cutouts), default=0)
+    for r in pieces:
+        out.append(_ring_line(r, width))
+        for c in [c for c in cutouts if c.parent is r]:
+            out.append(_ring_line(c, width))
+    for r in st.no_cuts:
+        out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label")
+    for r in st.layout_only:
+        out.append(f"  not cut by this program: a shape of {size(*r.outline.size)}, labelled \"For Layout Only\"")
+
+    # ---- every step, in machine order
+    sc = step_counts(st)
+    out += ["", f"STEPS ({len(st.steps)}: {sc['blade']} blade, {sc['miter']} miter, {sc['pierce']} pierce, {sc['jet']} waterjet)"]
+    wide = (max((len(_span(s)) for s in st.steps), default=0), max((len(both(s.length)) for s in st.steps if s.kind != "pierce"), default=0))
+    for s in st.steps:
+        out.append(_step_line(s, *wide))
+
+    # ---- the findings by level, then the INFO lines
+    out += ["", "FINDINGS"]
+    shown = [f for f in F if f.level != "INFO"]
+    if not shown:
+        out.append("  nothing at CRITICAL, WARNING, CHECK or NOTE")
+    for lv in LEVELS[:-1]:
+        mine = [f for f in F if f.level == lv]
+        if not mine:
+            continue
+        out.append(lv)
+        for f in mine:
+            out.append(f"  {f.id} [{f.rule}] {f.title}")
+            out += [f"       {ln}" for ln in f.lines]
+    info = [f for f in F if f.level == "INFO"]
+    out += ["", "INFO"]
+    out += [f"  [{f.rule}] {f.title}" for f in info] or ["  none"]
+    return "\n".join(out) + "\n"
+
+
+def _ring_line(r, width) -> str:
+    what = f"{r.label:<4}{size(*r.outline.size):<{width}}"
+    if r.kind == "cut-out":
+        what += f"  cut-out of {r.parent.label}"
+    if r.outline.part:
+        what += f"  ({clean(r.outline.part, 16)} in the layout)"
+    if r.freed_at is not None:
+        free = f"cut free at step {r.freed_at}"
+    elif r.touched:
+        free = f"NOT cut free: {both(r.left)} of its outline not cut through"
+    else:
+        free = "no cuts"
+    return f"  {what}  {free}"
+
+
+def _span(s) -> str:
+    return point(s.start) if s.kind == "pierce" else f"{point(s.start)} -> {point(s.end)}"
+
+
+def _step_line(s, w_span=0, w_len=0) -> str:
+    kind = KIND_WORD[s.kind] + (f" {dec(s.angle)}°" if s.kind == "miter" else "")
+    txt = f"  {s.n:>3}  {kind:<12} {_span(s):<{w_span}}"
+    if s.kind == "pierce":
+        return f"{txt}  {'':<{w_len}}  " + (f"for step {s.pierce}" if s.pierce else "for no run")
+    txt += f"  {both(s.length):<{w_len}}  on " + (", ".join(s.labels) if s.labels else "no outline")
+    if s.is_blade and s.where:
+        txt += f"  · {s.where}"
+    if s.kind == "jet":
+        txt += f"  · {STARTS[s.starts_in]}"
+    if s.frees:
+        txt += "  · frees " + listing(r.label for r in s.frees if r.label)
+    return txt
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# as data
+# ---------------------------------------------------------------------------------------------------------------------
+def _pt(p, nd=4):
+    return None if p is None else [round(float(p[0]), nd), round(float(p[1]), nd)]
+
+
+def _path(pts, nd=4):
+    return [[round(float(x), nd), round(float(y), nd)] for x, y in pts]
+
+
+def _outline(o) -> dict:
+    b = o.poly.bounds
+    return dict(width=round(o.size[0], 4), height=round(o.size[1], 4), area=round(o.poly.area, 3), bounds=[round(v, 4) for v in b],
+                at=_pt(o.at), outline=_path(o.poly.exterior.coords), edges=[e.as_dict() for e in o.edges], closed_for_check=o.closed_for_check,
+                part=o.part)
+
+
+def _num(v):
+    """A number for JSON: a plain float or int, rounded, never NaN."""
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_num(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _num(x) for k, x in v.items()}
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return int(f) if f == int(f) and abs(f) < 1e9 and isinstance(v, int) else round(f, 5)
+
+
+def to_dict(res) -> dict:
+    """The same report as data: what the service and the link to the templates read."""
+    prog, lay, st, m = res["prog"], res["lay"], res["st"], res["machine"]
+    F = res["findings"]
+    h = prog.header
+    program = dict(name=prog.name, file=res["program_file"], header_name=h.get("FILE"), sent=prog.sent, created=h.get("CREATED"),
+                   path_time=prog.path_time, post=prog.post, post_version=h.get("Park Industries Post Version"),
+                   toolbar_version=h.get("PI TOOLBARS VERSION"), cam_version=h.get("ACAM VERSION"), model=h.get("MODEL"),
+                   thickness=res["thickness"], thickness_given=prog.thickness is not None, lines=prog.lines,
+                   unknown_lines=[dict(line=n, text=clean(raw, 120), why=why) for n, raw, why in prog.unknown])
+    layout = None
+    if lay is not None:
+        slab = None
+        if lay.slab is not None:
+            b = lay.slab.bounds
+            slab = dict(source=lay.slab_source, width=round(b[2] - b[0], 4), height=round(b[3] - b[1], 4), bounds=[round(v, 4) for v in b],
+                        outline=_path(lay.slab.exterior.coords), drawn_by_hand=lay.drawn_by_hand(), id=lay.slab_id)
+        layout = dict(file=res["layout_file"], slab=slab, slab_problem=lay.slab_problem, notes=[dict(text=s, count=n) for s, n in lay.notes],
+                      pierce_marks=len(lay.pierce_marks), lines=len(lay.segs), problem=lay.problem)
+    from dataclasses import fields
+    machine = {f.name: getattr(m, f.name) for f in fields(m)}
+    machine.update(overridden=list(res["overridden"]), reach_top=round(m.reach_top(res["thickness"]), 4), reach_through=round(m.reach_through(), 4))
+    pieces = [dict(label=r.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps),
+                   cutouts=[c.label for c in st.cutouts if c.parent is r], **_outline(r.outline)) for r in st.pieces]
+    cutouts = [dict(label=r.label, piece=r.parent.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
+               for r in st.cutouts]
+    others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), **_outline(r.outline))
+              for r in st.no_cuts + st.layout_only]
+    steps = []
+    for s in st.steps:
+        d = dict(n=s.n, kind=s.kind, line=s.op.line, start=_pt(s.start), end=_pt(s.end), length=round(s.length, 4), on=s.labels,
+                 frees=[r.label for r in s.frees if r.label], path=_path(s.pts))
+        if s.is_blade:
+            d.update(where=s.where, depth=s.depth, feed=s.op.feed, angle=s.angle, half_slot=round(s.half, 4), reach_top=round(s.reach_top, 4),
+                     reach_through=round(s.reach_through, 4))
+        elif s.kind == "jet":
+            d.update(starts_in=s.starts_in, pierce=s.pierce, comp=sorted({mv.comp for mv in s.op.moves}))
+        else:
+            d.update(run=s.pierce)
+        steps.append(d)
+    findings = [dict(id=f.id, rule=f.rule, topic=f.topic, level=f.level, piece=f.piece, step=f.step, title=f.title, lines=list(f.lines),
+                     numbers=_num(f.numbers), at=_pt(f.at)) for f in F]
+    return dict(version=res["version"], program=program, layout=layout, machine=machine, pieces=pieces, cutouts=cutouts, others=others,
+                steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, report=text(res))

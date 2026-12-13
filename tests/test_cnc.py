@@ -1,0 +1,866 @@
+"""Tests of the CNC check, on made-up programs and layouts (tests/cnc_synthetic.py). No real file, no network.
+
+Each finding is tested with a planted mistake and its clean twin: the made-up jobs are clean as they come (the first
+test), so a finding in a test below is there because of what that test changed.
+"""
+import json
+import math
+import os
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+
+import cnc_synthetic as syn  # noqa: E402
+from cnc import checks, cnc_check, layout, limits, machine, mpf, report, sequence, words  # noqa: E402
+
+FLAGGED = ("CRITICAL", "WARNING", "CHECK")
+CMD = os.path.join(ROOT, "cnc", "cnc_check.py")
+
+
+@pytest.fixture(autouse=True)
+def _loud(monkeypatch):
+    """A check that fails must fail the test, not turn into a NOTE."""
+    monkeypatch.setenv("CNC_DEBUG", "1")
+    monkeypatch.delenv("CNC_MACHINE", raising=False)
+
+
+def run(tmp_path, job, ops=None, **kw):
+    prog, lay = syn.write(str(tmp_path), job, ops=ops, **kw)
+    return cnc_check.check(prog, lay)
+
+
+def found(res, rule, level=None):
+    return [f for f in res["findings"] if f.rule == rule and (level is None or f.level == level)]
+
+
+def flagged(res):
+    return [f for f in res["findings"] if f.level in FLAGGED]
+
+
+def rules(res, *levels):
+    return sorted({f.rule for f in res["findings"] if f.level in (levels or FLAGGED)})
+
+
+def blade(ops, piece=0, edge=0, cutout=None):
+    return next(o for o in ops if o["kind"] in ("blade", "miter") and o["piece"] == piece and o["edge"] == edge and o["cutout"] == cutout)
+
+
+def jets(ops, piece=0, cutout=None):
+    return [o for o in ops if o["kind"] == "jet" and o["piece"] == piece and o["cutout"] == cutout]
+
+
+def shift(op, dx, dy):
+    op["a"], op["b"] = (op["a"][0] + dx, op["a"][1] + dy), (op["b"][0] + dx, op["b"][1] + dy)
+
+
+def lengthen(op, by):
+    u = syn.unit(op["a"], op["b"])
+    op["b"] = (op["b"][0] + u[0] * by, op["b"][1] + u[1] * by)
+
+
+def start_at(run_op, point):
+    """Moves where a waterjet run starts (and its lead-in with it)."""
+    run_op["start"] = point
+    run_op["path"][0] = ("line", point, run_op["path"][0][2])
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the made-up jobs are clean
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("key", sorted(syn.JOBS))
+def test_every_made_up_job_is_clean(tmp_path, key):
+    res = run(tmp_path, syn.JOBS[key]())
+    assert flagged(res) == [], [f.title for f in flagged(res)]
+    assert all(r.freed_at for r in res["st"].pieces + res["st"].cutouts)          # everything is cut free
+    assert all(s.starts_in in ("slot", "pierce") for s in res["st"].steps if s.kind == "jet")
+
+
+def test_the_version_stands_in_the_docstring_and_on_the_first_line(tmp_path):
+    assert cnc_check.__doc__.startswith(f"CNC check v{cnc_check.CNC_VERSION}:")
+    res = run(tmp_path, syn.vanity())
+    assert report.text(res).splitlines()[0] == f"CNC check v{cnc_check.CNC_VERSION}"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# reading the program
+# ---------------------------------------------------------------------------------------------------------------------
+def test_the_program_is_read_step_by_step(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    res = run(tmp_path, job, ops)
+    prog = res["prog"]
+    assert [o.kind for o in prog.ops] == [o["kind"] for o in ops]
+    assert prog.thickness == 1.25 and prog.sent == "2026-01-05 09:30:00" and prog.post == "PI-SaberJet_V2"
+    assert prog.unknown == [] and prog.jet_problems == [] and prog.tail == list(mpf.END)
+    first = prog.ops[0]
+    assert first.depth == -0.125 and first.feed == 110.0 and first.plunge_feed == 10.0
+    assert first.start == pytest.approx(ops[0]["a"]) and first.end == pytest.approx(ops[0]["b"])
+    run_op = next(o for o in prog.ops if o.kind == "jet")
+    assert {m.comp for m in run_op.moves} == {"G41", "G40"} and any(m.kind == "arc" for m in run_op.moves)
+
+
+def test_a_line_the_reader_does_not_know_is_a_note_and_reading_goes_on(tmp_path):
+    job = syn.vanity()
+
+    def plant(body):
+        k = body.index("T2 D1")
+        return body[:5] + ["G17"] + body[5:k] + ["SJ17_COMPACT_CUT(1.0,2.0,3.0)"] + body[k:]
+    res = run(tmp_path, job, edit_program=plant)
+    note = found(res, "P8", "NOTE")
+    assert len(note) == 1 and len(res["prog"].unknown) == 2
+    assert "2 lines" in note[0].title and any("SJ17_COMPACT_CUT" in ln for ln in note[0].lines)
+    assert len(res["st"].steps) == len(syn.plan(job)) and flagged(res) == []      # everything else was still read
+
+
+def test_a_plunge_with_no_cut_after_it_is_a_note(tmp_path):
+    job = syn.vanity()
+
+    def plant(body):
+        k = next(i for i, ln in enumerate(body) if "F = 110.0" in ln)
+        return body[:k] + body[k + 1:]
+    res = run(tmp_path, job, edit_program=plant)
+    assert any("comes straight back up" in f.title for f in found(res, "P8", "NOTE"))
+    assert found(res, "S6", "WARNING")                                           # and the edge it should have cut is not cut
+
+
+def test_bytes_that_are_not_ascii_do_not_stop_the_reader(tmp_path):
+    job = syn.vanity()
+    prog_path, lay_path = syn.write(str(tmp_path), job)
+    with open(prog_path, "rb") as fh:
+        data = fh.read()
+    with open(prog_path, "wb") as fh:
+        fh.write(data.replace(b"G4 0.015;MODEL: SaberJet", b"G4 0.015;MODEL: SaberJet 45\xb0 \xff"))
+    res = cnc_check.check(prog_path, lay_path)
+    assert flagged(res) == [] and len(res["st"].steps) == 14
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# P: the program alone
+# ---------------------------------------------------------------------------------------------------------------------
+def test_p1_no_thickness_is_a_warning_and_the_usual_one_is_taken(tmp_path):
+    res = run(tmp_path, syn.vanity(), thickness=False)
+    assert [f.rule for f in flagged(res)] == ["P1"] and found(res, "P1", "WARNING")
+    assert res["thickness"] == limits.USUAL_THICKNESS and "not given in the program" in report.text(res)
+
+
+def test_p1_two_thicknesses_in_one_program_is_a_warning(tmp_path):
+    job = syn.mitered()
+
+    def plant(body):
+        return [ln.replace(",1.25,45.5,", ",0.75,45.5,") for ln in body]
+    res = run(tmp_path, job, edit_program=plant)
+    assert any("more than one thickness" in f.title for f in found(res, "P1", "WARNING"))
+
+
+def test_p2_another_post_version_is_a_note(tmp_path):
+    res = run(tmp_path, syn.vanity(), post_version="1.0.14.0")
+    note = found(res, "P2", "NOTE")
+    assert len(note) == 1 and "1.0.14.0" in note[0].title and flagged(res) == []
+
+
+def test_p3_a_program_that_does_not_end_with_m30_is_a_warning(tmp_path):
+    res = run(tmp_path, syn.vanity(), edit_program=lambda body: body[:-1])
+    assert [f.rule for f in flagged(res)] == ["P3"]
+
+
+def test_p4_a_blade_cut_at_another_depth_is_a_warning(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops[2]["depth"] = -0.25
+    res = run(tmp_path, job, ops)
+    w = found(res, "P4", "WARNING")
+    assert len(w) == 1 and w[0].step == 3 and "Z-0.25" in w[0].title
+
+
+def test_p5_a_sideways_rapid_with_the_head_low_is_critical(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops[1]["rapid_z"] = 0.5                          # the move to the second cut's start, at Z0.5
+    res = run(tmp_path, job, ops)
+    c = found(res, "P5", "CRITICAL")
+    assert len(c) == 1 and "Z0.5" in c[0].title and c[0].at is not None
+    ops[1]["rapid_z"] = 1.75                         # half an inch over the slab: fine
+    assert not found(run(tmp_path, job, ops), "P5")
+
+
+def test_p6_a_jet_on_without_its_off_is_critical(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    jets(ops, cutout=0)[0]["off"] = False
+    res = run(tmp_path, job, ops)
+    assert any("not switched off" in f.title for f in found(res, "P6", "CRITICAL"))
+
+
+def test_p6_a_run_with_no_jet_on_is_critical(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    jets(ops, cutout=0)[0]["on"] = False
+    res = run(tmp_path, job, ops)
+    assert any("with the waterjet off" in f.title for f in found(res, "P6", "CRITICAL"))
+    assert found(res, "S6", "WARNING")               # what that run should have cut is not cut
+
+
+def test_p7_an_unusual_feed_is_a_note(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops[0]["feed"] = 90.0
+    res = run(tmp_path, job, ops, rpm=1500)
+    note = found(res, "P7", "NOTE")
+    assert len(note) == 1 and "blade feed 90" in note[0].title and any("1500" in ln for ln in note[0].lines + [note[0].title])
+    assert flagged(res) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# C: the program against the layout
+# ---------------------------------------------------------------------------------------------------------------------
+def test_c1_a_blade_pushed_on_into_a_corner_cuts_into_the_piece(tmp_path):
+    job = syn.kitchen_l()
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=3), 4.0)                # the cut down the inside of the upright leg, on toward the inside corner
+    res = run(tmp_path, job, ops)
+    c = found(res, "C1", "CRITICAL")
+    assert len(c) == 1 and c[0].piece == "A" and "past the end of the cut" in c[0].title
+    assert 3.0 < c[0].numbers["into"] < 4.5 and c[0].at is not None
+
+
+def test_c1_and_c6_a_blade_line_moved_onto_the_piece(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    shift(blade(ops, edge=2), 0.0, -0.135)           # the back edge's blade line, one blade onto the piece
+    res = run(tmp_path, job, ops)
+    c = found(res, "C1", "CRITICAL")
+    assert len(c) == 1 and "along the cut itself" in c[0].title
+    w = found(res, "C6", "WARNING")
+    assert len(w) == 1 and "inside the edge" in w[0].title and "too small" in w[0].title
+    assert w[0].numbers["off"] == pytest.approx(-0.135, abs=1e-6)
+
+
+def test_c1_a_slot_into_stone_kept_for_later_is_a_warning(tmp_path):
+    job = syn.with_kept()
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=0), 6.0)                # the front edge's cut, on toward the shape that is not cut
+    res = run(tmp_path, job, ops)
+    w = found(res, "C1", "WARNING")
+    assert len(w) == 1 and "does not cut" in w[0].title and not found(res, "C1", "CRITICAL")
+
+
+def test_c1_reports_the_least_room(tmp_path):
+    res = run(tmp_path, syn.kitchen_l())
+    info = found(res, "C1", "INFO")
+    assert len(info) == 1 and 0.25 <= info[0].numbers["ahead"] < 0.35           # the made-up CAM keeps 1/4" too
+
+
+def test_c2_a_waterjet_start_moved_onto_the_piece(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    start_at(jets(ops)[0], (20.0, 12.0))             # a corner run, started in the middle of the top
+    res = run(tmp_path, job, ops)
+    c = found(res, "C2", "CRITICAL")
+    assert len(c) == 1 and c[0].piece == "A" and "starts on piece A" in c[0].title
+    assert found(res, "S2", "CRITICAL")              # and it starts in solid stone
+
+
+def test_c2_a_pierce_on_the_piece(tmp_path):
+    job = syn.backsplash()
+    ops = syn.plan(job)
+    pierce = next(o for o in ops if o["kind"] == "pierce" and o["cutout"] == 0)
+    pierce["at"] = (20.0, 20.0)
+    start_at(jets(ops, cutout=0)[0], (20.0, 20.0))
+    res = run(tmp_path, job, ops)
+    c = found(res, "C2", "CRITICAL")
+    assert len(c) == 2 and any("the pierce is on piece A" in f.title for f in c)
+
+
+def test_c3_the_offset_side_flipped(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    jets(ops, cutout=0)[0]["comp"] = "G42"           # a sink run: the drop is on the left of its travel
+    res = run(tmp_path, job, ops)
+    c = found(res, "C3", "CRITICAL")
+    assert len(c) == 1 and "G42 where it should be G41" in c[0].title and c[0].numbers["stretches"] >= 1
+
+
+def test_c5_a_piece_past_the_slab_outline(tmp_path):
+    res = run(tmp_path, syn.vanity(at=(-3.0, 8.0)))
+    c = found(res, "C5", "CRITICAL")
+    assert {f.piece for f in c} == {"A", "B"}
+    assert all(2.8 < f.numbers["outside"] < 3.1 for f in c)
+
+
+def test_c6_a_blade_line_too_far_out(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    shift(blade(ops, edge=2), 0.0, 0.05)
+    res = run(tmp_path, job, ops)
+    w = found(res, "C6", "WARNING")
+    assert len(w) == 1 and "too big" in w[0].title and w[0].numbers["off"] == pytest.approx(0.05, abs=1e-6)
+    assert not found(res, "C1", "CRITICAL")
+    shift(blade(ops, edge=2), 0.0, -0.045)           # 0.005 out: within the tolerance
+    assert not found(run(tmp_path, job, ops), "C6", "WARNING")
+
+
+def test_c6_a_miter_cut_runs_further_out(tmp_path):
+    res = run(tmp_path, syn.mitered())
+    step = next(s for s in res["st"].steps if s.kind == "miter")
+    assert step.half == pytest.approx(0.135 / 2 / math.cos(math.radians(45.5))) and step.reach_top == pytest.approx(5.045, abs=0.002)
+    assert not found(res, "C6", "WARNING")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# S: the order of the cuts
+# ---------------------------------------------------------------------------------------------------------------------
+def test_the_steps_say_what_they_work_on_and_what_they_free(tmp_path):
+    res = run(tmp_path, syn.vanity())
+    st = res["st"]
+    assert [s.n for s in st.steps] == list(range(1, 15))
+    assert {r.label: r.freed_at for r in st.pieces + st.cutouts} == {"A": 14, "A1": 12, "B": 10}
+    assert st.steps[0].labels == ["A"] and st.steps[4].labels == ["A1"]
+    assert all(s.starts_in == "slot" and s.start_through for s in st.steps if s.kind == "jet")
+    assert st.steps[0].reach_top == pytest.approx(4.318, abs=0.001) and st.steps[0].reach_through == pytest.approx(1.361, abs=0.001)
+
+
+def test_s1_a_blade_cut_moved_behind_the_waterjet(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    last_blade = max(i for i, o in enumerate(ops) if o["kind"] == "blade")
+    ops.append(ops.pop(last_blade))
+    res = run(tmp_path, job, ops)
+    w = found(res, "S1", "WARNING")
+    assert len(w) == 1 and w[0].step == 14 and w[0].numbers["first_jet"] == 10
+
+
+def test_s2_a_pierce_deleted(tmp_path):
+    job = syn.backsplash()
+    ops = [o for o in syn.plan(job) if not (o["kind"] == "pierce" and o["cutout"] == 0)]
+    res = run(tmp_path, job, ops)
+    c = found(res, "S2", "CRITICAL")
+    assert len(c) == 1 and c[0].piece == "A1" and "solid stone" in c[0].title
+    assert any("S2 reports the missing pierce" in f.title for f in found(res, "A2", "INFO"))
+
+
+def test_s3_the_sink_runs_moved_to_the_end(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    sink = jets(ops, cutout=0)
+    ops = [o for o in ops if o not in sink] + sink
+    res = run(tmp_path, job, ops)
+    c = found(res, "S3", "CHECK")
+    assert len(c) == 1 and c[0].piece == "A" and c[0].numbers["piece_free"] == 12 and c[0].numbers["cutouts"] == {"A1": 14}
+    assert [f.rule for f in flagged(res)] == ["S3"]
+
+
+def test_s3_cut_outs_cut_after_the_blade_has_freed_the_piece(tmp_path):
+    res = run(tmp_path, syn.backsplash(corner=0))
+    c = found(res, "S3", "CHECK")
+    assert len(c) == 1 and "3 cut-outs of piece A" in c[0].title
+    assert found(res, "S5", "NOTE")
+
+
+def test_s5_a_piece_cut_free_by_the_blade_is_a_note(tmp_path):
+    res = run(tmp_path, syn.vanity())
+    note = found(res, "S5", "NOTE")
+    assert len(note) == 1 and note[0].piece == "B" and note[0].step == 10 and "before the waterjet starts" in note[0].title
+
+
+def test_s6_a_waterjet_run_deleted(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops.remove(jets(ops)[0])                         # a corner of the top
+    res = run(tmp_path, job, ops)
+    w = found(res, "S6", "WARNING")
+    assert len(w) == 1 and w[0].piece == "A" and w[0].numbers["places"] == 1
+    assert 0.15 < w[0].numbers["left"] < math.pi / 8 + 0.01                        # what the blade's slots leave of a 1/4" corner
+    assert res["st"].by_label("A").freed_at is None
+
+
+def test_s6_a_blade_cut_deleted(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops.remove(blade(ops, edge=3))                   # the left end of the top
+    res = run(tmp_path, job, ops)
+    w = found(res, "S6", "WARNING")
+    assert len(w) == 1 and w[0].piece == "A" and 19.0 < w[0].numbers["left"] < 22.0
+    assert found(res, "S2", "CRITICAL")              # and the corner run has no slot to start in
+
+
+def test_s7_an_outline_with_no_cuts_and_no_label_is_a_check(tmp_path):
+    res = run(tmp_path, syn.with_kept(label=None))
+    c = found(res, "S7", "CHECK")
+    assert len(c) == 1 and '40" × 20"' in c[0].title and [f.rule for f in flagged(res)] == ["S7"]
+    labelled = run(tmp_path, syn.with_kept())
+    assert not flagged(labelled) and any("For Layout Only" in f.title for f in found(labelled, "S7", "INFO"))
+
+
+def test_s7_a_cut_out_with_no_cuts_is_a_check(tmp_path):
+    job = syn.vanity()
+    ops = [o for o in syn.plan(job) if o["cutout"] is None]
+    res = run(tmp_path, job, ops)
+    c = found(res, "S7", "CHECK")
+    assert len(c) == 1 and c[0].piece == "A1"
+
+
+def test_pieces_are_named_by_size_and_equal_ones_by_place(tmp_path):
+    st = run(tmp_path, syn.strips())["st"]
+    assert [(r.label, r.poly.bounds[0]) for r in st.pieces] == [("A", 20.0), ("B", 26.7)]
+    st = run(tmp_path, syn.vanity())["st"]
+    assert [(r.label, round(r.poly.area)) for r in st.pieces] == [("A", 1320), ("B", 240)]
+    assert [(r.label, r.parent.label) for r in st.cutouts] == [("A1", "A")]
+    assert sequence.letter(0) == "A" and sequence.letter(25) == "Z" and sequence.letter(26) == "AA"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A: the shop's checks that need only these two files
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a2_an_outlet_run_started_on_its_edge(tmp_path):
+    res = run(tmp_path, syn.backsplash(pierce=0.04))
+    w = found(res, "A2", "WARNING")
+    assert {f.piece for f in w} == {"A1", "A3"}                                  # the two outlets; the round hole starts at its centre
+    assert all(f.numbers["distance"] == pytest.approx(0.04, abs=0.005) for f in w)
+    clean = run(tmp_path, syn.backsplash())
+    assert len(found(clean, "A2", "INFO")) == 3 and not found(clean, "A2", "WARNING")
+    assert all(f.numbers["distance"] == pytest.approx(1.2, abs=0.01) for f in found(clean, "A2", "INFO") if f.piece != "A2")
+
+
+def test_a2_a_small_hole_is_started_at_its_centre(tmp_path):
+    job = syn.backsplash()
+    ops = syn.plan(job)
+    pierce = next(o for o in ops if o["kind"] == "pierce" and o["cutout"] == 2)
+    off = (pierce["at"][0] + 0.25, pierce["at"][1])
+    pierce["at"] = off
+    start_at(jets(ops, cutout=2)[0], off)
+    res = run(tmp_path, job, ops)
+    w = found(res, "A2", "WARNING")
+    assert len(w) == 1 and w[0].piece == "A2" and "off its centre" in w[0].title
+
+
+@pytest.mark.parametrize("gap, length, jet_edge, want", [
+    (0.135, 40.0, False, None),          # exactly one blade apart, one shared cut
+    (0.20, 40.0, False, "CRITICAL"),     # under two blades: the two slots overlap
+    (0.50, 20.0, False, "WARNING"),      # under 5/8" along 12" or more
+    (0.50, 8.0, False, None),            # under 5/8", but only along 8"
+    (0.70, 40.0, False, None),           # 5/8" or more
+    (0.50, 20.0, True, None),            # under 5/8", the waterjet on one of the two edges
+])
+def test_a3_pieces_too_close_for_two_blade_cuts(tmp_path, gap, length, jet_edge, want):
+    res = run(tmp_path, syn.strips(gap=gap, length=length, jet_edge=jet_edge))
+    hits = [f for f in found(res, "A3") if f.level in FLAGGED]
+    assert [f.level for f in hits] == ([want] if want else []), [f.title for f in hits]
+    assert [f.rule for f in flagged(res)] == (["A3"] if want else [])
+    if want:
+        assert hits[0].piece == "A, B" and hits[0].numbers["gap"] == pytest.approx(gap, abs=0.002)
+        assert hits[0].numbers["side"] == pytest.approx(length, abs=0.01)
+    if gap == 0.135:
+        shared = found(res, "A3", "INFO")
+        assert len(shared) == 1 and "one shared cut" in shared[0].title
+        assert sum(1 for s in res["st"].steps if s.kind == "blade") == 7        # seven cuts for the eight edges
+
+
+def test_a4_a_blade_cut_made_longer_into_a_left_over(tmp_path):
+    job = syn.big_slab()
+    ops = syn.plan(job)
+    clean = run(tmp_path, job, ops)
+    info = found(clean, "A4", "INFO")
+    assert len(info) == 1 and info[0].numbers["width"] >= 36 and info[0].numbers["height"] >= 23 and not flagged(clean)
+    lengthen(blade(ops, edge=1), 30.0)               # the right end of the top, 30" on up the slab
+    res = run(tmp_path, job, ops)
+    w = found(res, "A4", "WARNING")
+    assert len(w) == 1 and w[0].step == 2 and w[0].numbers["into"] > 20
+    assert w[0].numbers["left"][0] < info[0].numbers["width"]                     # what is left is smaller than what could be saved
+    assert [f.rule for f in flagged(res)] == ["A4"]
+
+
+def test_a4_says_when_nothing_worth_saving_is_left(tmp_path):
+    info = found(run(tmp_path, syn.vanity()), "A4", "INFO")
+    assert len(info) == 1 and "Nothing of 36" in info[0].title
+
+
+def test_a7_an_outline_with_a_gap(tmp_path):
+    def plant(drawn):
+        ch, color = drawn[0]                         # the top's outline: its first line stops 0.05" short
+        kind, a, b, k = ch[0]
+        u = syn.unit(a, b)
+        ch[0] = (kind, a, (b[0] - u[0] * 0.05, b[1] - u[1] * 0.05), k)
+        return drawn
+    res = run(tmp_path, syn.vanity(), edit_layout=plant)
+    w = found(res, "A7", "WARNING")
+    assert len(w) == 1 and "open" in w[0].title and w[0].numbers["gap"] == pytest.approx(0.05, abs=1e-6)
+    assert [f.rule for f in flagged(res)] == ["A7"]                              # closed for the checks: the rest still ran
+    assert res["st"].by_label("A").outline.closed_for_check and res["st"].by_label("A").freed_at == 14
+
+
+def test_a7_a_line_that_ends_nowhere(tmp_path):
+    def plant(drawn):
+        ch, color = drawn[0]
+        return drawn + [([("line", ch[2][1], (ch[2][1][0] + 2.0, ch[2][1][1] + 1.0), 0)], color)]
+    res = run(tmp_path, syn.vanity(splash=False), edit_layout=plant)
+    w = found(res, "A7", "WARNING")
+    assert len(w) == 1 and "open end" in w[0].title
+    assert any("No open line" in f.title for f in found(run(tmp_path, syn.vanity()), "A7", "INFO"))
+
+
+@pytest.mark.parametrize("from_edge, want", [(0.17, "CRITICAL"), (0.42, "WARNING"), (0.60, None)])
+def test_a8_a_top_laid_close_to_the_edge_of_the_slab(tmp_path, from_edge, want):
+    res = run(tmp_path, syn.vanity(at=(13.0, from_edge)))
+    hits = [f for f in found(res, "A8") if f.level in FLAGGED]
+    assert [f.level for f in hits] == ([want] if want else [])
+    if want:
+        f = hits[0]
+        assert f.step == 1 and f.piece == "A" and "bottom edge of the slab" in f.title
+        assert f.numbers["piece_gap"] == pytest.approx(from_edge, abs=0.001)
+        assert f.numbers["least_stone"] == pytest.approx(from_edge - 0.135, abs=0.001)
+        assert f.numbers["along"] == pytest.approx(59.5, abs=0.2) and f.numbers["off_slab"] == 0
+        assert not found(res, "A8", "NOTE")          # a scanned outline: no word about a hand-drawn one
+    else:
+        assert any("closest piece edge" in f.title for f in found(res, "A8", "INFO"))
+
+
+def test_a8_a_blade_half_off_the_slab_and_a_hand_drawn_outline(tmp_path):
+    job = syn.vanity(splash=False, at=(13.0, 0.10), slab=syn.rect(0, 0, 86, 37), slab_kind="drawn")
+    res = run(tmp_path, job)
+    c = found(res, "A8", "CRITICAL")
+    assert len(c) == 1 and "part of the blade is off the slab" in c[0].title and c[0].numbers["off_slab"] > 50
+    assert c[0].numbers["least_stone"] == pytest.approx(-0.035, abs=0.001)
+    assert len(found(res, "A8", "NOTE")) == 1 and res["lay"].slab_source == "drawn" and res["lay"].drawn_by_hand()
+
+
+def test_a8_and_a4_say_so_when_there_is_no_slab_outline(tmp_path):
+    res = run(tmp_path, syn.vanity(slab_kind="none"))
+    assert res["lay"].slab is None and not flagged(res)
+    assert any("cannot be checked" in f.title for f in found(res, "A8", "INFO"))
+    assert any("cannot be measured" in f.title for f in found(res, "A4", "INFO"))
+
+
+def test_a_wrong_thickness_is_not_caught_here(tmp_path):
+    """0.75 in the program of a 1 1/4" job: these two files cannot show it (it needs the job's material)."""
+    job = syn.vanity()
+    ops = syn.plan(job)                              # programmed for 1 1/4"
+    job.thickness = 0.75
+    res = run(tmp_path, job, ops)
+    assert res["thickness"] == 0.75 and flagged(res) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# reading the layout
+# ---------------------------------------------------------------------------------------------------------------------
+def dxf(*ents):
+    lines = ["  0", "SECTION", "  2", "ENTITIES"]
+    for e in ents:
+        lines += [str(x) for x in e]
+    return "\r\n".join(lines + ["  0", "ENDSEC", "  0", "EOF"]) + "\r\n"
+
+
+def square(layer, x, y, size, color=3):
+    pts = syn.rect(x, y, size, size)
+    return [["  0", "LINE", " 62", color, "  8", layer, " 21", b[1], " 11", b[0], " 20", a[1], " 10", a[0]] for a, b in zip(pts, pts[1:] + pts[:1])]
+
+
+def test_the_layout_reader_takes_the_codes_in_any_order_and_layers_in_any_case():
+    lay = layout.parse(dxf(*square("aps_geometry", 5, 5, 10), *square("EdgeOfSlab", 0, 0, 30.3, color=8)))
+    assert len(lay.outlines) == 1 and lay.outlines[0].size == pytest.approx((10, 10)) and lay.slab_source == "scan"
+    assert lay.slab.bounds == pytest.approx((0, 0, 30.3, 30.3)) and not lay.loose_ends
+
+
+def test_a_polyline_with_a_rounded_corner_is_read():
+    b = math.tan(math.radians(90) / 4)
+    poly = ["  0", "LWPOLYLINE", "  8", "0", " 90", 5, " 70", 1, " 10", 0, " 20", 0, " 10", 9, " 20", 0, " 42", b, " 10", 10, " 20", 1,
+            " 10", 10, " 20", 6, " 10", 0, " 20", 6]
+    lay = layout.parse(dxf(poly))
+    assert len(lay.outlines) == 1
+    o = lay.outlines[0]
+    assert o.poly.area == pytest.approx(60 - (1 - math.pi / 4), abs=0.01)
+    assert sorted(e.kind for e in o.edges) == ["arc", "line", "line", "line", "line"]
+    arc = next(e for e in o.edges if e.kind == "arc")
+    assert arc.r == pytest.approx(1.0) and arc.centre == pytest.approx((9.0, 1.0))
+
+
+def test_an_old_style_polyline_and_a_circle_are_read():
+    old = [["  0", "POLYLINE", "  8", "0", " 70", 1]] + [["  0", "VERTEX", "  8", "0", " 10", x, " 20", y] for x, y in syn.rect(5, 5, 20, 10)] \
+        + [["  0", "SEQEND"]]
+    hole = ["  0", "CIRCLE", "  8", "0", " 10", 15, " 20", 10, " 40", 1.5]
+    lay = layout.parse(dxf(*old, hole))
+    assert len(lay.outlines) == 1 and len(lay.outlines[0].cutouts) == 1 and lay.slab is None
+    assert lay.outlines[0].cutouts[0].poly.area == pytest.approx(math.pi * 1.5 ** 2, rel=0.01)
+    assert lay.outlines[0].solid.area == pytest.approx(200 - math.pi * 1.5 ** 2, rel=0.01)
+
+
+def test_a_shape_the_reader_does_not_draw_is_counted_not_guessed(tmp_path):
+    spline = ["  0", "SPLINE", "  8", "0", " 10", 1, " 20", 1]
+    lay = layout.parse(dxf(*square("0", 5, 5, 10), spline))
+    assert dict(lay.unknown) == {("SPLINE", "0"): 1} and len(lay.outlines) == 1
+    job = syn.vanity()
+    prog_path, lay_path = syn.write(str(tmp_path), job)
+    with open(lay_path, "r", encoding="latin-1", newline="") as fh:
+        text = fh.read()
+    with open(lay_path, "w", encoding="latin-1", newline="") as fh:
+        fh.write(text.replace("  0\r\nENDSEC", "  0\r\nSPLINE\r\n  8\r\n0\r\n  0\r\nENDSEC"))
+    res = cnc_check.check(prog_path, lay_path)
+    assert any("does not draw" in f.title for f in found(res, "LAYOUT", "NOTE")) and flagged(res) == []
+
+
+def test_a_layout_that_breaks_off_is_read_as_far_as_it_goes():
+    text = dxf(*square("0", 5, 5, 10)).replace("  0\r\nENDSEC", "this is not a group code\r\nat all\r\n  0\r\nENDSEC")
+    lay = layout.parse(text)
+    assert lay.problem and "could not be read past line" in lay.problem and len(lay.outlines) == 1
+
+
+def test_the_slab_drawn_on_the_piece_layers_is_the_outline_that_holds_the_others():
+    lay = layout.parse(dxf(*square("APS_GEOMETRY", 0, 0, 40), *square("APS_GEOMETRY", 5, 5, 10), *square("APS_GEOMETRY", 20, 5, 10)))
+    assert lay.slab_source == "drawn" and lay.slab.area == pytest.approx(1600) and len(lay.pieces) == 2 and lay.drawn_by_hand()
+    # one outline holding another, away from 0,0: a piece with a cut-out, not a slab
+    lay = layout.parse(dxf(*square("APS_GEOMETRY", 3, 3, 40), *square("APS_GEOMETRY", 8, 8, 10)))
+    assert lay.slab is None and len(lay.pieces) == 1 and len(lay.pieces[0].cutouts) == 1 and "0,0" in lay.slab_problem
+    # three deep, anywhere: slab, piece, cut-out
+    lay = layout.parse(dxf(*square("0", 3, 3, 40), *square("0", 8, 8, 20), *square("0", 12, 12, 5)))
+    assert lay.slab_source == "drawn" and len(lay.pieces) == 1 and len(lay.pieces[0].cutouts) == 1
+
+
+def test_texts_of_the_layout(tmp_path):
+    job = syn.with_kept()
+    job.notes = [('Move Slab 2" --->', 20.0, -8.0)]
+    res = run(tmp_path, job)
+    lay = res["lay"]
+    assert lay.slab_id == "9000001" and dict(lay.notes) == {"For Layout Only": 1, 'Move Slab 2" --->': 1}
+    assert [o.kind for o in lay.outlines] == ["piece", "layout only", "piece"] and lay.outlines[0].part == "Part1"
+    assert 'Notes in the layout: "For Layout Only"; "Move Slab 2\\" --->"'.replace("\\", "") in report.text(res)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the machine's numbers
+# ---------------------------------------------------------------------------------------------------------------------
+def test_the_machine_numbers():
+    m = machine.DEFAULT
+    assert m.blade_line == 0.0675 and m.jet_line == 0.04
+    assert m.reach_top(1.25) == pytest.approx(4.318, abs=0.001) and m.reach_through() == pytest.approx(1.361, abs=0.001)
+    assert m.stop_short(1.25) == pytest.approx(4.568, abs=0.001) and m.stop_short(1.181) == pytest.approx(4.469, abs=0.001)
+    assert m.half_slot(45.5) == pytest.approx(0.0963, abs=0.0001) and m.reach_top(1.25, angle=45.5) == pytest.approx(5.045, abs=0.001)
+
+
+def test_a_bigger_blade_from_the_machine_file_reaches_the_next_piece(tmp_path):
+    job = syn.kitchen_l()
+    prog_path, lay_path = syn.write(str(tmp_path), job)
+    numbers = tmp_path / "machine.json"
+    numbers.write_text(json.dumps({"blade_radius": 9.0}), encoding="utf-8")
+    res = cnc_check.check(prog_path, lay_path, str(numbers))
+    assert res["overridden"] == ["blade_radius"] and found(res, "C1", "CRITICAL")
+    assert "Not the usual machine numbers: blade_radius = 9.0" in report.text(res)
+    assert not found(cnc_check.check(prog_path, lay_path), "C1", "CRITICAL")
+
+
+@pytest.mark.parametrize("content", ['{"blade_diameter": 16}', '{"blade_radius": "big"}', '[7.5]', '{"blade_radius": 0}'])
+def test_a_machine_file_the_checker_cannot_take_is_refused(tmp_path, content):
+    numbers = tmp_path / "machine.json"
+    numbers.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        machine.load(str(numbers))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the report, the data and the command
+# ---------------------------------------------------------------------------------------------------------------------
+def test_lengths_are_written_as_fractions_with_the_decimal_beside():
+    assert words.inch(0.0795) == '5/64"' and words.inch(0.066) == '1/16"' and words.inch(44.52) == '44 1/2"'
+    assert words.inch(0.999) == '1"' and words.inch(1.04) == '1 1/16"' and words.inch(0) == '0"' and words.inch(-0.0675) == '-1/16"'
+    assert words.both(0.0795) == '5/64" (0.0795)' and words.both(8.953) == '8 15/16" (8.953)' and words.both(43.0) == '43" (43)'
+    assert words.size(91.547, 22.46) == '91 9/16" × 22 7/16"'
+    assert words.clean("a\tb\x00c" + "x" * 100, 20) == "a b c" + "x" * 14 + "…"
+
+
+def test_the_same_files_give_the_same_report_and_no_folder_in_it(tmp_path):
+    job = syn.kitchen_l()
+    prog_path, lay_path = syn.write(str(tmp_path), job)
+    one, two = cnc_check.check(prog_path, lay_path), cnc_check.check(prog_path, lay_path)
+    text = report.text(one)
+    assert text == report.text(two)
+    assert json.dumps(report.to_dict(one), sort_keys=True) == json.dumps(report.to_dict(two), sort_keys=True)
+    assert str(tmp_path) not in text and tmp_path.name not in text and os.path.basename(lay_path) in text
+    for part in ("PIECES AND CUT-OUTS (1 piece, 1 cut-out)", "STEPS (18: 10 blade, 0 miter, 0 pierce, 8 waterjet)", "FINDINGS",
+                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 4 INFO",
+                 "cut free at step 18", "sent 2026-01-05 09:30:00", 'Thickness: 1 1/4" (1.25)'):
+        assert part in text, part
+
+
+def test_the_data_holds_what_the_next_steps_need(tmp_path):
+    job = syn.vanity(at=(13.0, 0.17))
+    res = run(tmp_path, job)
+    d = json.loads(json.dumps(report.to_dict(res)))                               # it is plain JSON
+    assert d["version"] == cnc_check.CNC_VERSION and d["report"] == report.text(res)
+    assert d["counts"]["CRITICAL"] == 1 and d["step_counts"] == {"blade": 10, "miter": 0, "pierce": 0, "jet": 4}
+    assert d["program"]["thickness"] == 1.25 and d["program"]["sent"] == "2026-01-05 09:30:00" and d["program"]["file"].endswith(".mpf")
+    assert d["layout"]["slab"]["source"] == "scan" and d["layout"]["slab"]["id"] == "9000001"
+    assert [p["label"] for p in d["pieces"]] == ["A", "B"] and d["pieces"][0]["cutouts"] == ["A1"] and d["cutouts"][0]["piece"] == "A"
+    top = d["pieces"][0]
+    assert top["freed_at"] == 14 and len(top["edges"]) == 6 and sum(e["kind"] == "arc" for e in top["edges"]) == 2
+    assert {"kind", "layer", "color", "p0", "p1"} <= set(top["edges"][0]) and len(top["outline"]) > 6
+    assert [s["n"] for s in d["steps"]] == list(range(1, 15)) and d["steps"][0]["on"] == ["A"] and d["steps"][-1]["frees"] == ["A"]
+    assert d["steps"][0]["reach_top"] == pytest.approx(4.318, abs=0.001) and d["steps"][-1]["starts_in"] == "slot"
+    f = d["findings"][0]
+    assert f["id"] == "F1" and f["rule"] == "A8" and f["level"] == "CRITICAL" and f["topic"] == "Slab edge" and f["step"] == 1 and f["piece"] == "A"
+    assert len(f["at"]) == 2 and f["numbers"]["limit"] == 0.25 and f["lines"]
+    assert [x["id"] for x in d["findings"]] == [f"F{k}" for k in range(1, len(d["findings"]) + 1)]
+    assert d["machine"]["blade_radius"] == 7.4685 and d["machine"]["overridden"] == []
+
+
+def test_a_program_with_no_layout_is_still_checked(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops.append(ops.pop(0))                           # the first blade cut moved behind the waterjet
+    prog_path, _ = syn.write(str(tmp_path), job, ops, layout=False)
+    res = cnc_check.check(prog_path)
+    assert res["lay"] is None and found(res, "S1", "WARNING")
+    note = found(res, "LAYOUT", "NOTE")
+    assert len(note) == 1 and "No layout with this program's name" in note[0].title
+    assert "Layout: none with this program's name" in report.text(res) and len(res["st"].steps) == 14
+    assert not [f for f in res["findings"] if f.rule[0] in "CA"]
+
+
+def test_the_command_prints_the_report_or_the_data(tmp_path):
+    job = syn.vanity()
+    prog_path, lay_path = syn.write(str(tmp_path), job)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == report.text(cnc_check.check(prog_path, lay_path))
+    done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 4}
+    done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "missing.mpf")], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
+    assert done.returncode == 1 and "No such program: missing.mpf" in done.stderr and str(tmp_path) not in done.stderr
+
+
+def test_a_folder_pairs_programs_and_layouts_by_name(tmp_path, capsys):
+    syn.write(str(tmp_path), syn.vanity(name="made-up one"))
+    syn.write(str(tmp_path), syn.strips(name="made-up two"), layout=False)
+    prog_path, _ = syn.write(str(tmp_path), syn.mitered(name="made-up alone"))
+    os.remove(prog_path)                             # a layout with no program
+    progs, alone = cnc_check.pairs(str(tmp_path))
+    assert [(os.path.basename(p), l and os.path.basename(l)) for p, l in progs] == [("made-up one.mpf", "made-up one.dxf"), ("made-up two.mpf", None)]
+    assert [os.path.basename(p) for p in alone] == ["made-up alone.dxf"]
+    assert cnc_check.main([str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "2 programs checked." in out and "Layouts with no program (listed, not checked): made-up alone.dxf" in out
+    assert out.count("CNC check v") == 2 and "Layout: none with this program's name" in out
+    assert cnc_check.main([str(tmp_path), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["programs"]) == 2 and data["layouts_without_program"] == ["made-up alone.dxf"]
+
+
+def test_a_check_that_fails_says_so_and_the_others_still_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("CNC_DEBUG")
+    monkeypatch.setattr(checks, "WITH_LAYOUT", (("C1", lambda job: 1 / 0),) + tuple(checks.WITH_LAYOUT[1:]))
+    res = run(tmp_path, syn.vanity(at=(13.0, 0.17)))
+    note = [f for f in found(res, "C1", "NOTE") if "could not run" in f.title]
+    assert len(note) == 1 and "ZeroDivisionError" in note[0].title and found(res, "A8", "CRITICAL")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the picture
+# ---------------------------------------------------------------------------------------------------------------------
+PLANTED = dict(
+    slab_edge=lambda: (syn.vanity(at=(13.0, 0.17)), None),
+    too_close=lambda: (syn.strips(gap=0.20), None),
+    no_label=lambda: (syn.with_kept(label=None), None),
+)
+
+
+def _planted_not_free():
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops.remove(blade(ops, edge=3))
+    return job, ops
+
+
+PLANTED["not_free"] = _planted_not_free
+
+
+@pytest.mark.parametrize("key", sorted(syn.JOBS) + sorted(PLANTED))
+def test_the_sheet_crops_nothing_and_puts_no_text_on_a_line(tmp_path, key):
+    from cnc import picture
+    import matplotlib.pyplot as plt
+    job, ops = PLANTED[key]() if key in PLANTED else (syn.JOBS[key](), None)
+    res = run(tmp_path, job, ops)
+    fig, ax, lay = picture.draw(res)
+    try:
+        assert picture.mk.cut_count(ax) == 0                                     # nothing runs past the picture's edge
+        clashes = picture.mk.text_clashes(ax)
+        assert clashes == [], [(t.get_text(), kind) for t, kind, _ in clashes]   # no text on a line or on another text
+        assert lay.crowd["forced"] == 0                                          # every text found a free place
+        shown = {t.get_text() for t in ax.texts}
+        assert {str(s.n) for s in res["st"].steps} <= shown                      # each step has its number
+        assert {f.id for f in res["findings"] if f.level in FLAGGED and f.at is not None} <= shown    # each finding its mark
+        assert all(any(t.startswith(f"{r.label}  ") for t in shown) for r in res["st"].pieces + res["st"].cutouts)
+    finally:
+        plt.close(fig)
+
+
+def test_the_sheet_is_a_png_of_the_template_sheets_size_and_always_the_same(tmp_path):
+    from cnc import picture
+    from PIL import Image
+    res = run(tmp_path, syn.vanity(at=(13.0, 0.42)))
+    one, two = tmp_path / "one.png", tmp_path / "two.png"
+    info = picture.sheet(res, str(one))
+    picture.sheet(res, str(two))
+    assert info == dict(png="one.png", cut=0, forced=0)
+    assert one.read_bytes() == two.read_bytes()
+    with Image.open(one) as im:
+        assert im.size == (3900, 2250)
+
+
+def test_the_command_draws_the_sheet(tmp_path):
+    prog_path, lay_path = syn.write(str(tmp_path), syn.backsplash())
+    png = tmp_path / "sheet.png"
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json", "--picture", str(png)], capture_output=True, text=True,
+                          encoding="utf-8", env=env, timeout=180)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout)["picture"] == dict(png="sheet.png", cut=0, forced=0) and png.stat().st_size > 20000
+
+
+def test_a_layout_with_far_too_many_lines_is_not_worked_out(monkeypatch):
+    monkeypatch.setattr(layout, "MAX_LINES", 6)
+    lay = layout.parse(dxf(*square("0", 5, 5, 10), *square("0", 20, 5, 10)))
+    assert lay.outlines == [] and "too many" in lay.problem
+
+
+def test_a_layout_with_far_too_many_outlines_or_open_ends_is_cut_short(monkeypatch):
+    monkeypatch.setattr(layout, "MAX_OUTLINES", 2)
+    lay = layout.parse(dxf(*square("0", 5, 5, 10), *square("0", 20, 5, 10), *square("0", 35, 5, 10)))
+    assert lay.outlines == [] and "too many to check" in lay.problem
+    monkeypatch.setattr(layout, "MAX_LOOSE", 3)
+    stubs = [["  0", "LINE", "  8", "0", " 10", x, " 20", 0, " 11", x, " 21", 5] for x in range(0, 30, 3)]
+    lay = layout.parse(dxf(*stubs))
+    assert len(lay.loose_ends) == 3 and lay.loose_more == 17
+
+
+def test_the_nearest_other_end_is_found_however_far(tmp_path):
+    lay = layout.parse(dxf(["  0", "LINE", "  8", "0", " 10", 0, " 20", 0, " 11", 10, " 21", 0],
+                           ["  0", "LINE", "  8", "0", " 10", 40, " 20", 0, " 11", 50, " 21", 0]))
+    gaps = sorted(round(e["gap"], 6) for e in lay.loose_ends)
+    assert gaps == [10.0, 10.0, 10.0, 10.0] and not any(e["on_line"] for e in lay.loose_ends)
+
+
+def test_lines_that_cross_all_over_are_not_worked_out(tmp_path):
+    hatch = [["  0", "LINE", "  8", "0", " 10", 0, " 20", k, " 11", 40, " 21", k] for k in range(1, 31)] \
+        + [["  0", "LINE", "  8", "0", " 10", k, " 20", 0, " 11", k, " 21", 40] for k in range(1, 31)]
+    lay = layout.parse(dxf(*hatch))
+    assert lay.outlines == [] and "cross each other all over" in lay.problem
+    # a seam drawn across a piece is two crossings, not a mess
+    seam = ["  0", "LINE", "  8", "0", " 10", 10, " 20", 3, " 11", 10, " 21", 17]
+    lay = layout.parse(dxf(*square("0", 5, 5, 10), seam))
+    assert lay.problem is None and len(lay.outlines) >= 1
+
+
+def test_a_program_with_far_too_many_cuts_is_refused(tmp_path, monkeypatch, capsys):
+    prog_path, lay_path = syn.write(str(tmp_path), syn.vanity())
+    monkeypatch.setattr(limits, "MAX_STEPS", 5)
+    with pytest.raises(ValueError, match="14 cuts"):
+        cnc_check.check(prog_path, lay_path)
+    assert cnc_check.main([prog_path, lay_path]) == 1
+    assert "Not checked: the program has 14 cuts" in capsys.readouterr().err
+    assert cnc_check.main([str(tmp_path)]) == 1
+    assert "Not checked: made-up vanity.mpf: the program has 14 cuts" in capsys.readouterr().out

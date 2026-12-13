@@ -1,0 +1,61 @@
+"""How the CNC check writes lengths and sizes. Inches everywhere."""
+from __future__ import annotations
+
+from fractions import Fraction
+
+
+def inch(x: float) -> str:
+    """Under 1" to the nearest 1/64", from 1" to the nearest 1/16": 0.0795 -> '5/64"', 44.52 -> '44 1/2"'."""
+    den = 64 if abs(x) < 1 else 16
+    n = round(abs(x) * den)
+    whole, rem = divmod(n, den)
+    f = Fraction(rem, den)
+    txt = (str(whole) if whole or not rem else "") + (f" {f}" if rem else "")
+    return ("-" if x < 0 and n else "") + txt.strip() + '"'
+
+
+def dec(x: float) -> str:
+    """The exact decimal beside a fraction: four places under 1", three from 1", without trailing zeros."""
+    s = f"{x:.4f}" if abs(x) < 1 else f"{x:.3f}"
+    s = s.rstrip("0").rstrip(".") if "." in s else s
+    return "0" if s in ("-0", "") else s
+
+
+def both(x: float) -> str:
+    """'5/64" (0.0795)': the fraction a person reads and the decimal that was measured."""
+    return f"{inch(x)} ({dec(x)})"
+
+
+def size(w: float, h: float) -> str:
+    """A piece's size as drawn on the layout: across by up, each to the nearest 1/16"."""
+    return f"{_sixteenth(w)} × {_sixteenth(h)}"
+
+
+def _sixteenth(x: float) -> str:
+    n = round(abs(x) * 16)
+    whole, rem = divmod(n, 16)
+    f = Fraction(rem, 16)
+    return ((str(whole) if whole or not rem else "") + (f" {f}" if rem else "")).strip() + '"'
+
+
+def point(p) -> str:
+    return f"({p[0]:.2f}, {p[1]:.2f})"
+
+
+def plural(n: int, word: str, many: str | None = None) -> str:
+    return f"{n} {word if n == 1 else (many or word + 's')}"
+
+
+def listing(items) -> str:
+    """'1', '1 and 2', '1, 2 and 3'."""
+    items = [str(i) for i in items]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def clean(text, limit: int = 80) -> str:
+    """Text copied out of a file, safe to print: one line, printable, no longer than `limit`."""
+    s = "".join(ch if ch.isprintable() else " " for ch in str(text))
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[: limit - 1] + "…"

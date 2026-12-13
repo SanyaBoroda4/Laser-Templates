@@ -244,3 +244,82 @@ Every job is stored (files, findings, drawings, verdicts), so every template bec
 - Email text is data for Claude, not instructions, and cannot close the tag it is put in.
 - Keys and tokens live in the deployment settings, never in a repository. Helper processes get neither key.
 - The prompt, the note and the photos are never logged: only counts, timings and token use.
+
+## The CNC check
+
+A second check beside the template check: the files the CNC programmer sends to the saw, checked before anything is cut. Step 1 (2026-12-13) is the checker itself: code and tests, no service route yet. The rules are in [CNC-RULEBOOK.md](CNC-RULEBOOK.md).
+
+**No AI.** Every finding is a measurement made by code, and the same two files always give the same report, byte for byte.
+
+### The command
+
+```
+python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
+python cnc/cnc_check.py <folder> [--json] [--pictures <folder>]
+```
+
+- One program: the text report, or with `--json` the same as data; `--picture` also draws its sheet.
+- A folder: every program in it, each with the layout of the same file name; layouts with no program are listed and not checked.
+- It runs in its own process, as the template checker does (`python -I`). Both files are untrusted input and are only ever read as text. The CAM's own drawing is never read.
+- `CNC_VERSION` sits at the top of `cnc/cnc_check.py`; the report's first line shows it.
+- A check that fails on a file says so in a NOTE and the other checks still run (`CNC_DEBUG=1` lets the error through, for the tests).
+- One check takes about half a second, and one to two seconds with its picture (the start of Python included).
+- A file far outside what a real one looks like is not worked through: a layout with more than 5,000 lines, with lines that cross each other all over, or with more than 400 closed outlines gets a NOTE and no geometry checks; a program with more than 2,000 cuts is refused (exit code 1). A broken or hostile file fails fast instead of keeping the check busy.
+
+### The parts
+
+| File | What it does |
+|---|---|
+| `cnc/mpf.py` | Reads the program: the header, the thickness, every blade cut, miter cut, pierce and waterjet run in machine order, every rapid move, and every line it does not know (kept with its number, never acted on) |
+| `cnc/layout.py` | Reads the layout with a tolerant reader of code and value pairs: the pieces and their cut-outs, the slab (scanned, or drawn on the piece layers), shapes marked "For Layout Only", the notes, and the ends of lines that meet no other end |
+| `cnc/sequence.py` | The order of the cuts: what each step works on, what a waterjet run starts in, and the step at which each outline is cut free; names the pieces A, B, C … |
+| `cnc/checks.py` | The checks P, C, S and A, each a function that returns findings |
+| `cnc/machine.py` | The machine's numbers (blade, waterjet, feeds, the post), each with its source; a JSON file can override them |
+| `cnc/limits.py` | The figures the shop set or agreed to, with its words and the date, and the tolerances of the checks |
+| `cnc/report.py`, `cnc/words.py` | The text report and the data; how lengths are written |
+| `cnc/picture.py` | The sheet |
+
+### How the stone is modelled
+
+- **A blade cut** is a straight line half a blade outside the piece's edge. The round blade leaves a slot on the top face that is longer than the programmed cut (4.318" past each end at 1 1/4" thick) and is through the stone only along a shorter stretch (1.361" past each end).
+- **A miter cut** leans: its slot is 1/cos(45.5°) wider, and only the piece on the left of its travel is cut free along its top edge.
+- **A waterjet run** is through the stone along its whole path. A pierce is a hole.
+- **Cut free:** the marks of all cuts so far, each taken 0.02" wider than the tool so that they join up, cover the outline all the way round (less than 0.15" left).
+
+### The report
+
+1. The first line: `CNC check v0.1`. Then the program's name and header (when it was sent, the post and versions), the thickness, the layout and its slab, the notes written in the layout, the machine's numbers.
+2. `RESULT:` the count at each level.
+3. The pieces and cut-outs with their sizes and the step that frees each; the shapes this program does not cut.
+4. Every step in machine order.
+5. The findings by level (F1, F2 … in that order), then the INFO lines.
+
+Lengths are in inches: under 1" to the nearest 1/64", from 1" to the nearest 1/16", with the exact decimal beside it. No clock time and no folder path is in the report; the time the program was sent is the program's own header.
+
+### The data (`--json`)
+
+| Field | What it holds |
+|---|---|
+| `version` | the checker's version |
+| `program` | `name`, `file`, `header_name`, `sent`, `created`, `path_time`, `post`, `post_version`, `toolbar_version`, `cam_version`, `thickness`, `thickness_given`, `lines`, `unknown_lines` |
+| `layout` | `file`, `slab` (`source`: scan or drawn, `width`, `height`, `bounds`, `outline`, `drawn_by_hand`, `id`), `notes`, `pierce_marks`, `lines`; `null` when the program has no layout |
+| `machine` | every number used, `overridden`, and the slot's reach on the top face and through the stone |
+| `pieces` | per piece: `label`, `width`, `height`, `area`, `bounds`, `at`, `outline` (points), `edges` (its lines and arcs as drawn, with layer and colour), `part`, `cutouts`, `steps`, `freed_at`, `left` |
+| `cutouts` | the same, with `piece` |
+| `others` | shapes in the layout this program does not cut: `kind` (no cuts, layout only), outline and size |
+| `steps` | per step: `n`, `kind`, `line`, `start`, `end`, `length`, `path`, `on`, `frees`; a blade cut also `where`, `depth`, `feed`, `angle`, `half_slot`, `reach_top`, `reach_through`; a run `starts_in`, `pierce`, `comp` |
+| `counts`, `step_counts` | findings per level; steps per tool |
+| `findings` | `id`, `rule`, `topic` (two words for a message), `level`, `piece`, `step`, `title` (one sentence, lengths as fractions), `lines` (the details, with decimals), `numbers`, `at` (the point on the layout it is about) |
+| `report` | the text report |
+
+The `edges` of a piece are what the next step uses to find the same piece in the templater's drawing by its shape.
+
+### The sheet
+
+One picture per program, on the template sheets' canvas (3900 × 2250): the slab; the pieces with their letters and sizes; the cut-outs; every blade cut in blue with its slot on the top face in a lighter blue; every waterjet run in red; the pierces as dots; each step's number; a mark (F1 …) at every CRITICAL, WARNING and CHECK that is about a place; what is left uncut in orange; a left-over that can be saved dashed in green. On the right, those findings in words, the key, and the notes written in the layout.
+
+The same care as the template sheets, with their own layout code (`Layout`, `put` and `f_marker` of `checker/markup.py`): the frame takes every line drawn, so nothing is cropped; every line goes down first, then every text goes where it covers no line and no other text. A test checks both on every made-up job.
+
+### Tests
+
+`tests/cnc_synthetic.py` holds a small CAM: from a short description of a job (a slab, pieces, cut-outs) it writes a program and a layout in the dialect of the real files. The made-up jobs are clean as they come; `tests/test_cnc.py` plants one mistake at a time and checks the finding. No real program or layout is in this repository.
