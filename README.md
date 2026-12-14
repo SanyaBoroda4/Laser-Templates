@@ -63,7 +63,7 @@ Each program gets a report and one sheet: every cut numbered in machine order, t
 
 The link needs no second reading of a template: the template checker writes the facts of each drawing in its own run (`--facts`), and the CNC check reads only those. An area often takes several programs, because its pieces do not fit on one slab: the check keeps a checklist of each template (which program cuts which piece, what is not programmed yet) from the records of the programs before.
 
-The service checks each program as it arrives: a small courier on the saw's PC uploads each file the moment the CNC programmer saves it (the courier itself is the next step; its two routes are in place), the service checks the program when it is complete (in a process of its own, with the few stored templates that can fit and what earlier programs of the same area cut), and the shop gets a chat message with the picture and the report when there is a mistake or a warning, about half a minute after the save. A program saved again gets a message only when something changed: what is fixed, what is still there, what is new. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "The CNC inbox".
+The service checks each program as it arrives: a small courier on the saw's PC uploads each file the moment the CNC programmer saves it (`courier/`: a PowerShell script started by Windows Task Scheduler, which only ever reads that folder), the service checks the program when it is complete (in a process of its own, with the few stored templates that can fit and what earlier programs of the same area cut), and the shop gets a chat message with the picture and the report when there is a mistake or a warning, about half a minute after the save. A program saved again gets a message only when something changed: what is fixed, what is still there, what is new. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "The CNC inbox".
 
 ```bash
 python cnc/cnc_check.py program.mpf layout.dxf                      # the report
@@ -120,6 +120,7 @@ cnc/report.py, cnc/picture.py    the report and the data; the sheet
 service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
 service/store.py              the job record: what the template check and the CNC check leave for each other (a folder, or blob storage)
 service/inbox.py              the CNC inbox: files from the saw's PC, the check when a program is complete, the message to the shop
+courier/                      the file courier for the saw's PC (Windows PowerShell 5.1): courier.ps1, install, status, uninstall
 service/review.py             AI review: runs the job reader and the reviewer; code checks both answers
 service/reader.py             AI review, part 1: the job reader (photos, drawing pictures, the note)
 service/review_rules.md       the rulebook, condensed, for the reviewer

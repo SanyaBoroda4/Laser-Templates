@@ -5,3 +5,6 @@
 *.pdf binary
 # git archive writes the commit hash into this file, so a deployed copy can say which commit it is
 service/build.txt export-subst
+# the courier is for the PC that runs the saw: it is no part of the deployed service; its launchers keep Windows line ends
+courier/** export-ignore
+*.cmd text eol=crlf

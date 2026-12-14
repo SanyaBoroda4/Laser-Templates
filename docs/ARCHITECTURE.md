@@ -460,6 +460,48 @@ The automation (n8n) posts, and holds the bot's token, as for the templates.
 
 **Logs:** counts, sizes and timings (`cnc/files: .mpf, 12 kB, new, 0.31 s`; `cnc check: 5.2 s, 1 template(s) given, 2 CRITICAL …`). Never a file name, a customer's name or file contents.
 
+## The courier
+
+The other end of the CNC inbox: a small program on the PC that runs the saw (`courier/`, 2026-12-13). It watches the folder the CNC programmer's files are saved in and uploads every new or changed `.mpf`, `.dxf` and `.asd` to `POST /cnc/files`, and says what it sees with `POST /cnc/heartbeat`. It sends every file: only the service can tell whose job a program is.
+
+It is a Windows PowerShell 5.1 script started by Windows Task Scheduler. Windows 10 has both, so nothing is installed on the saw's PC: one folder and one scheduled task. Nothing in the scripts names a shop, an address, a folder or a key: those come from `site.json` and from the two questions the installer asks.
+
+**The rules it never breaks** (it runs on the PC that runs the saw):
+
+1. **It only reads.** It never writes, renames, moves or deletes anything in the watched folder, and opens files with full sharing (read, write and delete allowed to others), so it can never block the program that saves them.
+2. **Outbound HTTPS only,** to the one address in `site.json`. No port is opened. TLS 1.2 or newer, the certificate checked as Windows checks it, the PC's proxy settings used, a redirect never followed.
+3. **It stays out of the way:** below-normal priority, a small and steady memory, no window, no sound. Under a signed-in user the task starts it through the console host with no window (`conhost.exe --headless`; on a Windows 10 older than 1809 through the script host, hidden), because a PC whose default terminal is Windows Terminal ignores `-WindowStyle Hidden` and would open a window. A test fails if a console or terminal window appears.
+4. **It changes nothing else:** no update by itself, no download, no other program started. Its ledger, its state and its log lie in its own `data` folder.
+5. **The key** is asked for at install with a hidden prompt and stored encrypted with Windows' data protection, in a file only the account that runs the courier and administrators can read. Never in a log, on a command line or in the task's definition.
+6. **One copy at a time:** a second start ends at once.
+7. **Only administrators can change its folder.** The task may run as the system account, so a script any user could edit would hand that user the PC. The installer sets the folder's rights and its owner, and checks them.
+8. **The service cannot make it read anything else.** A name in `resend` is looked up in the courier's own list of the watched folder; it is never used as a path.
+
+**What it does.**
+
+| | |
+|---|---|
+| Noticing a file | Windows' file notices wake it within a second; the plain listing of the folder is the truth: every 10 s on the PC's own disk, every 5 s on a network folder, every second while something is waiting, at once when the notices report an error. A listing that takes over 2 s is made less often, and the heartbeat says so |
+| Sending a file | when its size and change time have stayed the same for 2 s and it can be opened: read once, SHA-256, upload, the receipt's SHA-256 compared, then the ledger. Over 20 MB: skipped and named in the heartbeat. Empty: sent when it has content |
+| The same bytes saved again | the ledger is updated, nothing is sent |
+| The ledger | per file its size, change time, SHA-256 and when it was sent; written to a temporary file and then put in place. A ledger that cannot be read is put aside and a new one started |
+| The service or the internet down | it keeps trying, with waits that grow from 5 s to 5 min; today's work first, the oldest change first. Nothing is dropped |
+| The heartbeat | every 60 s, and at once with `settled` when a batch of uploads is through. Files named in the answer's `resend` are sent again |
+| The first day | the files changed in the last 30 days (the newest 400, the oldest first, one a second) are sent marked `initial`; older files are only noted. Then `initial_done` |
+| Its log | one text file a day, 14 days kept: times, counts, errors. Never the key, never file contents |
+
+**Which account runs it.** The folder on the PC's own disk: the system account, from the moment Windows starts. The folder on another computer: the signed-in user, from sign-in (the system account usually cannot open a network folder); a mapped drive letter is turned into its network path. The installer finds out by trying the folder under the account (a one-off scheduled task that lists it) and says in one sentence what it chose and why.
+
+**Install, status, uninstall.**
+
+- `install.cmd` (as administrator): asks for the folder and the key; tries the folder, the service and the key (with a request the service refuses for its missing file name, so the key is judged and nothing is stored); puts its files in place, sets the rights, stores the key; creates one scheduled task (start as above, start again within a minute if it stops, and every five minutes start it when it is not running); starts it and waits until the service has accepted the first heartbeat. Every step prints one plain line. A failure says what to do and takes back what was done; an install over an earlier one that fails leaves the earlier one as it was, and running.
+- It never works around a policy: a PC that forbids scripts by policy gets one line saying so, and nothing is changed.
+- `install.cmd TEST` is a rehearsal: its own task name and folder, and every request marked as a test upload, so it can be tried against the live service without touching real records.
+- `status.cmd`: is the task running, when the service last accepted a heartbeat, how many files are waiting, the last 20 log lines. It only reads.
+- `uninstall.cmd`: stops and removes the task. It deletes nothing else.
+
+**Tests** (`tests/test_courier.py`, Windows only): the real script under Windows PowerShell 5.1 against a temporary folder and a small web server on the same PC that plays the service. A new file arrives once, whole; a file written over five seconds; a file held open by another program; a program that writes to, renames and deletes the files while the courier reads them is never blocked; a save by temporary file and rename; the same content again; names in any language; the service down for a minute, answering 500 and 422; the courier killed in the middle of an upload; a broken ledger; `resend` with names that are paths; the first day with 500 files; a second copy; the key in no log, no command line and no task definition; the folder's rights; the installer from start to finish as a signed-in user, with its two demands for administrator rights taken out of a copy; and 30 minutes with 300 files and a service that fails now and then (only with `COURIER_SOAK=1`). After every test the watched folder is compared with what the test put there. The install as the system account cannot be tried without administrator rights: that is rehearsed by hand with `install.cmd TEST`.
+
 ## Failure handling
 
 - A file the checker cannot read is still reported: which file, what failed, a link to the email.

@@ -1,0 +1,5 @@
+{
+  "service": "https://checker.example",
+  "task": "File Courier",
+  "install_dir": "C:\\File-Courier"
+}
