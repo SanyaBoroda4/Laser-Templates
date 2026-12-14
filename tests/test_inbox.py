@@ -1640,3 +1640,34 @@ def test_the_files_come_home_under_their_own_names(world, tmp_path, monkeypatch)
     assert named.lay_out(record)["written"] == 0 and (home / "Old 00" / "a note of mine.txt").exists()
     # a name from another PC is one plain name here, and never a device's
     assert [named.plain(x) for x in ("Job A", "..\\..\\Job B", "CON", "nul.one", "", None)] == ["Job A", "Job B", "_CON", "_nul.one", None, None]
+
+
+def test_a_fault_in_a_request_costs_the_days_own_work_nothing(world, monkeypatch, caplog):
+    shelf = Shelf(world.known()).old(2)
+    shelf.put("Lost.mpf", b"lost", "2026-03-01T14:00:00Z").sent["Lost.mpf"] = sha(b"lost")
+    shelf.beat()
+    req = ask(world)
+
+    def broken(*args, **kw):
+        raise KeyError("made up")
+    real = {name: getattr(inbox, name) for name in ("_hand_out", "_asked", "_asked_result", "_request_summary")}
+    for name in real:
+        monkeypatch.setattr(inbox, name, broken)
+    world.tick(minutes=1)
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+        assert shelf.beat() == ["Lost.mpf"]                                  # the heartbeat is answered, the lost file is still asked for
+        world.findings[sha(b"today")] = [EDGE_1]
+        assert world.upload("Today.mpf", b"today").status_code == 200       # an upload is taken
+        world.beat()
+        world.store.update("courier/saw-pc.json", lambda old: dict(old, summaries_due=[req["id"]]))
+        assert world.sweep()["checked"] == 1                                 # the sweep checks, and the message goes out
+    assert [m["text"].splitlines()[0] for m in world.sent] == ["<b>CNC check (beta)</b> · Today"]
+    assert world.client.get("/cnc/status", headers={"X-Api-Key": KEY}).status_code == 200
+    said = [r.getMessage() for r in caplog.records if "request" in r.getMessage()]
+    assert any("left alone (KeyError)" in line for line in said) and any("summary" in line and "KeyError" in line for line in said)
+    assert not any("Lost" in line or "Today" in line or "made up" in line for line in said)      # no name and no content in the log
+    # with the fault gone the request goes on where it was
+    for name, fn in real.items():
+        monkeypatch.setattr(inbox, name, fn)
+    world.tick(minutes=1)
+    assert shelf.beat()[1:] == ["Old 00.dxf", "Old 00.mpf", "Old 01.dxf", "Old 01.mpf"]

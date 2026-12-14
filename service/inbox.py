@@ -544,7 +544,13 @@ def take_file(store, part: str, pc: str, name: str, data: bytes, mtime: str | No
             store.update(courier_path(part, slug_pc), told)
         raise Refused(429, f"more than {MAX_UPLOADS_A_DAY} uploads from this PC today")
     sha, new = store.put_file(data, part)
-    asked = _asked(store, part, slug_pc, seen.get("asked"), name, len(data), mtime)      # an older file the shop asked for
+    try:
+        asked = _asked(store, part, slug_pc, seen.get("asked"), name, len(data), mtime)  # an older file the shop asked for
+    except js.StoreError:
+        raise                                        # the job record cannot be read: the courier sends the file again
+    except Exception as exc:                         # a fault in a request must never cost an upload
+        log.warning("cnc file: not looked up among the requested ones (%s)", type(exc).__name__)
+        asked = None
     note = {}
 
     def arrive(old):
@@ -637,7 +643,10 @@ def heartbeat(store, part: str, body: dict) -> dict:
         store.b.write(files_path, js._dump(dict(schema=SCHEMA, at=now, digest=digest, files=rows, verified=sorted(have))))
     older = []
     if old.get("request"):                           # the shop asked for older files: the next names, after the lost ones
-        older = [n for n in _hand_out(store, part, slug_pc, old, rows, raw, body, have, today) if n not in resend]
+        try:
+            older = [n for n in _hand_out(store, part, slug_pc, old, rows, raw, body, have, today) if n not in resend]
+        except Exception as exc:                     # a fault in a request must never cost the day's own work its heartbeat
+            log.warning("cnc heartbeat: the request for older files was left alone (%s)", type(exc).__name__)
         resend = resend + older
     said = {}
 
@@ -937,6 +946,15 @@ def _asked_result(store, part: str, slug_pc: str, rid: str, key: str, counts: di
                                                   failed=counts is None and not skipped, skipped=skipped)
         return old
     store.update(request_path(part, slug_pc, rid), change)
+
+
+def _note_asked(store, part: str, slug_pc: str, rid: str, key: str, counts: dict | None, skipped: bool = False) -> None:
+    """_asked_result, for the run: a result that cannot be noted is missing in the summary's counts, and costs nothing
+    else."""
+    try:
+        _asked_result(store, part, slug_pc, rid, key, counts, skipped)
+    except Exception as exc:
+        log.warning("cnc check: its result was not noted in the request for older files (%s)", type(exc).__name__)
 
 
 def request_state(req: dict) -> dict:
@@ -1490,7 +1508,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     if first_day:
         _first_day(store, part, slug_pc, key, counts, bool(skipped))
     elif asked:
-        _asked_result(store, part, slug_pc, asked, key, counts, bool(skipped))
+        _note_asked(store, part, slug_pc, asked, key, counts, bool(skipped))
     store.events([dict(what="program skipped" if skipped else "program checked", pc=slug_pc, program=key, version=v, by=ver["by"], counts=counts,
                        mpf=ver["mpf"], dxf=ver["dxf"], again=go == "decide", message=mid if post else None, seconds=kept.get("seconds"),
                        **verdict)], part)
@@ -1548,7 +1566,7 @@ def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind,
         if first_day:
             _first_day(store, part, slug_pc, key, None)
         elif asked:
-            _asked_result(store, part, slug_pc, asked, key, None)
+            _note_asked(store, part, slug_pc, asked, key, None)
         events.append(dict(what="program check given up", pc=slug_pc, program=key, version=v))
     store.events(events, part)
     return "failed"
@@ -1576,7 +1594,10 @@ def summaries(store, part: str) -> None:
     couriers = _couriers(store, part)
     for rec in couriers:
         for rid in list(rec.get("summaries_due") or []):     # a request for older files that is through
-            _request_summary(store, part, rec, rid, pending)
+            try:
+                _request_summary(store, part, rec, rid, pending)
+            except Exception as exc:                 # tried again by the next sweep; the other messages go out all the same
+                log.warning("cnc sweep: the summary of a request for older files was not made (%s)", type(exc).__name__)
     for rec in couriers:
         if not rec.get("initial_done") or rec.get("initial_summary") or rec["slug"] in waiting:
             continue
@@ -1819,11 +1840,15 @@ def status(store) -> dict:
         for rec in _couriers(store, part):
             first = rec.get("initial_results") or {}
             rid = rec.get("request") or next(iter(rec.get("asked") or []), None)      # the open request, or the last one
-            req = store.get(request_path(part, rec["slug"], rid)) if rid else None
+            try:
+                req = store.get(request_path(part, rec["slug"], rid)) if rid else None
+                state = request_state(req) if req else None
+            except Exception:                        # a request that cannot be read is not shown; the rest of the status is
+                state = None
             couriers.append({**{k: rec.get(k) for k in ("pc", "version", "folder", "first_heard", "heard", "files", "sent", "waiting", "last_error",
                                                         "settled", "settled_at", "initial_done", "initial_summary", "uploads", "alert")},
                              "missing": (rec.get("listing") or {}).get("missing", 0), "first_day_programs": len(first),
-                             "request": request_state(req) if req else None})
+                             "request": state})
         pend = (store.get(f"{part}state/pending.json") or {}).get("programs") or {}
         waiting = [dict(program=pk, last_arrival=e.get("last_arrival"), first_day=bool(e.get("initial"))) for pk, e in sorted(pend.items())]
         outbox = []
