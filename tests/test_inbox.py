@@ -1324,3 +1324,319 @@ def test_the_people_are_named_as_the_deployment_names_them(monkeypatch):
     assert inbox.why_skipped(True) == "no piece fits a template Chris sent Sam, and the file name names none of Sam's customers"
     assert inbox.why_skipped(False) == NO_LAYOUT
     assert inbox.whose(dict(mine="name")) == "Sam's (by name)" and inbox.whose(dict(failed=True)) == "not checked (the check failed)"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# older files on request: the shop asks, the service hands the names out slowly, what arrives is checked quietly
+# ---------------------------------------------------------------------------------------------------------------------
+ISO = "%Y-%m-%dT%H:%M:%SZ"
+OCT_1 = datetime(2025, 10, 1, 14, 0, 0, tzinfo=timezone.utc)
+
+
+class Shelf:
+    """The courier's folder and its ledger, as far as the service sees them: what is in the folder (name -> bytes and
+    change time) and what the courier has sent. `beat` lists it all, as the courier does; `send` uploads names."""
+
+    def __init__(self, world):
+        self.w, self.files, self.sent, self.sizes = world, {}, {}, {}
+
+    def put(self, name, data, mtime, size=None):
+        self.files[name] = (data, mtime if isinstance(mtime, str) else mtime.strftime(ISO))
+        if size is not None:
+            self.sizes[name] = size                  # a size the listing claims (a file too big to make up)
+        return self
+
+    def old(self, count, exts=(".mpf", ".dxf"), first=OCT_1, stem="Old"):
+        """`count` programs, one saved a day from the first of October 2025: long before the courier's first day."""
+        for k in range(count):
+            for ext in exts:
+                self.put(f"{stem} {k:02d}{ext}", f"{stem} {k} {ext}".encode(), first + timedelta(days=k))
+        return self
+
+    def rows(self):
+        return [dict(name=n, size=self.sizes.get(n, len(d)), mtime=m, sha256=self.sent.get(n), sent=self.sent.get(n) == sha(d))
+                for n, (d, m) in sorted(self.files.items())]
+
+    def send(self, names, **kw):
+        for n in names:
+            d, m = self.files[n]
+            assert self.w.upload(n, d, mtime=m, **kw).status_code == 200, n
+            self.sent[n] = sha(d)
+
+    def beat(self, **kw):
+        kw.setdefault("initial_done", True)
+        r = self.w.beat(files=self.rows(), **kw)
+        assert r.status_code == 200, r.text
+        return r.json()["resend"]
+
+
+def request_of(world, pc=PC, part=""):
+    rec = world.store.get(f"{part}courier/{js.slug(pc)}.json")
+    rid = rec.get("request") or (rec.get("asked") or [None])[0]
+    return world.store.get(inbox.request_path(part, js.slug(pc), rid)) if rid else None
+
+
+def states(world):
+    out = {}
+    for name, f in request_of(world)["files"].items():
+        out.setdefault(f["state"], []).append(name)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def ask(world, first="2025-10-01", last="2025-12-31", **kw):
+    plan = inbox.plan_request(world.store, "", None, first, last, **kw)
+    assert plan["problem"] is None, plan["problem"]
+    return inbox.open_request(world.store, "", plan, "a test")
+
+
+def test_asked_for_names_go_out_thirty_a_minute_after_the_lost_files_and_never_before_the_first_day_is_through(world):
+    shelf = Shelf(world.known()).old(40)                                     # 80 files of 40 programs
+    shelf.put("Lost.mpf", b"lost", "2026-03-01T14:00:00Z").sent["Lost.mpf"] = sha(b"lost")       # the store lost this one
+    assert shelf.beat() == ["Lost.mpf"]
+    req = ask(world)
+    assert len(req["files"]) == 80 and world.store.get("courier/saw-pc.json")["request"] == req["id"]
+    # a courier that is still sending its first-day files gets no asked-for name yet
+    world.tick(minutes=1)
+    assert shelf.beat(initial_done=False) == ["Lost.mpf"]
+    assert request_of(world)["held"] == "the courier's first-day files are not through yet"
+    # then: the lost file first, and the oldest 15 programs, each with both its files
+    world.tick(minutes=1)
+    first = shelf.beat()
+    assert first[0] == "Lost.mpf" and first[1:] == [f"Old {k:02d}{ext}" for k in range(15) for ext in (".dxf", ".mpf")]
+    assert request_of(world)["held"] is None
+    # the next heartbeat comes too soon (the courier says "quiet" right after a batch): nothing more is handed out
+    shelf.send(first)
+    world.tick(seconds=20)
+    assert shelf.beat() == [] and len(states(world)["arrived"]) == 30
+    assert world.sweep()["checked"] == 16 and world.sent == []                # 15 of them and the lost one: not a word in the chat
+    world.tick(seconds=40)
+    second = shelf.beat()
+    assert second == [f"Old {k:02d}{ext}" for k in range(15, 30) for ext in (".dxf", ".mpf")]
+    # a courier still busy with them is given nothing on top: never more than 30 on their way
+    world.tick(minutes=1)
+    shelf.send(second[:10])
+    assert shelf.beat(settled=False) == [f"Old {k:02d}{ext}" for k in range(30, 35) for ext in (".dxf", ".mpf")]
+    shelf.send(second[10:] + [f"Old {k:02d}{ext}" for k in range(30, 35) for ext in (".dxf", ".mpf")])
+    world.tick(minutes=1)
+    last = shelf.beat()
+    assert last == [f"Old {k:02d}{ext}" for k in range(35, 40) for ext in (".dxf", ".mpf")]
+    shelf.send(last)
+    world.tick(seconds=30)
+    assert shelf.beat() == []
+    req = request_of(world)
+    assert req["closed"] == world.store.now() and req["how"] == "done" and states(world) == {"arrived": sorted(req["files"])}
+    assert world.store.get("courier/saw-pc.json")["request"] is None
+    events = [json.loads(ln)["what"] for ln in world.store.b.read("events/2026-03-02.jsonl")[0].decode().splitlines()]
+    assert events.count("older files handed out") == 4 and events.count("older files asked for") == 1
+
+
+def test_a_request_leaves_room_under_the_days_limit_of_uploads(world, monkeypatch):
+    shelf = Shelf(world.known()).old(10)
+    shelf.beat()
+    ask(world)
+    monkeypatch.setattr(inbox, "MAX_UPLOADS_A_DAY", 14)
+    monkeypatch.setattr(inbox, "DAY_RESERVE", 4)                             # 10 uploads a day are the request's at most
+    world.tick(minutes=1)
+    first = shelf.beat()
+    assert len(first) == 10
+    shelf.send(first)
+    world.tick(minutes=1)
+    assert shelf.beat() == [] and request_of(world)["held"] == "the day's limit of uploads is near: it goes on tomorrow"
+    world.tick(minutes=24 * 60)
+    assert len(shelf.beat()) == 10                                           # the next day
+
+
+def test_a_changed_or_vanished_file_is_dropped_and_three_misses_give_a_name_up(world):
+    shelf = Shelf(world.known())
+    for name in ("Arrives", "Vanishes", "Changes", "Never comes"):
+        shelf.put(name + ".mpf", name.encode(), OCT_1)
+    shelf.beat()
+    ask(world)
+    del shelf.files["Vanishes.mpf"]                                          # deleted or renamed on the saw's PC
+    world.findings[sha(b"saved again")] = [SINK_W]
+    shelf.put("Changes.mpf", b"saved again", world.store.now())              # saved again: a new file, the day's own work
+    world.tick(minutes=1)
+    assert shelf.beat(settled=False) == ["Arrives.mpf", "Never comes.mpf"]
+    assert states(world) == {"dropped": ["Changes.mpf", "Vanishes.mpf"], "waiting": ["Arrives.mpf", "Never comes.mpf"]}
+    assert {n: f.get("why") for n, f in request_of(world)["files"].items() if f["state"] == "dropped"} == {"Changes.mpf": "changed", "Vanishes.mpf": "gone"}
+    shelf.send(["Arrives.mpf", "Changes.mpf"])
+    world.tick(seconds=20)
+    assert shelf.beat() == []                                                # quiet, and one name did not come: the first miss
+    world.sweep()
+    assert [m["text"].splitlines()[0] for m in world.sent] == ["<b>CNC check (beta)</b> · Changes"]      # the changed one, as any new program
+    world.tick(minutes=1)
+    assert shelf.beat(settled=False) == ["Never comes.mpf"]                  # handed out a second time
+    # while the courier is busy a name counts as on its way for ten minutes
+    world.tick(minutes=5)
+    assert shelf.beat(settled=False) == [] and request_of(world)["files"]["Never comes.mpf"]["handed"] == 2
+    world.tick(minutes=5)
+    assert shelf.beat(settled=False) == ["Never comes.mpf"]                  # the second miss, and the third time out
+    world.tick(minutes=1)
+    assert shelf.beat() == []                                                # the third miss: given up
+    req = request_of(world)
+    assert states(world) == {"arrived": ["Arrives.mpf"], "dropped": ["Changes.mpf", "Vanishes.mpf"], "gave up": ["Never comes.mpf"]}
+    assert req["closed"] and req["how"] == "done"
+    world.sweep()
+    assert world.sent[-1]["kind"] == "summary" and world.sent[-1]["text"] == (
+        "<b>CNC check (beta)</b> · older files from SAW-PC\n1 file changed 2025-10-01 to 2025-12-31 received. 1 program checked: "
+        "0 with a CRITICAL, 0 with a WARNING and no CRITICAL, 1 with neither.\n1 file changed meanwhile and came the usual way.\n"
+        "2 files could not be sent: Never comes.mpf, Vanishes.mpf")
+    world.sweep()
+    assert len(world.sent) == 2                                              # once
+
+
+def test_what_was_asked_for_is_checked_quietly_and_summed_up_in_one_message(world, monkeypatch):
+    monkeypatch.delenv("CNC_SCOPE")                                          # the shop's jobs only, as it runs
+    shelf = Shelf(world.known()).old(6, exts=(".mpf", ".dxf", ".asd"))
+    verdicts = (("shape", [EDGE_1, SINK_W]), ("name", [SINK_W]), ("shape", []), ("skipped", []), ("skipped", []), ("shape", [EDGE_1]))
+    for k, (verdict, findings) in enumerate(verdicts):
+        data = shelf.files[f"Old {k:02d}.mpf"][0]
+        world.findings[sha(data)], world.verdicts[sha(data)] = findings, verdict
+    world.crash.add(sha(shelf.files["Old 05.mpf"][0]))                       # one of them cannot be checked
+    shelf.beat()
+    req = ask(world, last="2025-10-31")
+    world.tick(minutes=1)
+    names = shelf.beat()
+    assert len(names) == 18
+    shelf.send(names)
+    rows = world.program("Old 00")["files"]
+    assert all(rows[ext][-1]["asked"] == req["id"] and rows[ext][-1]["initial"] is False for ext in (".mpf", ".dxf", ".asd"))
+    world.tick(seconds=30)
+    shelf.beat()
+    assert request_of(world)["closed"]                                       # every file is there
+    for _ in range(3):                                                       # the failing check is tried three times
+        world.sweep()
+    assert [m["kind"] for m in world.sent] == ["summary"]
+    assert world.sent[0]["text"] == (
+        "<b>CNC check (beta)</b> · older files from SAW-PC\n18 files changed 2025-10-01 to 2025-10-31 received. 3 programs checked: "
+        "1 with a CRITICAL, 1 with a WARNING and no CRITICAL, 1 with neither. 1 could not be checked.\n2 programs of other jobs were skipped.")
+    assert tags(world.sent[0]["text"]) == {"<b>", "</b>"} and world.sent[0]["pictures"] == [] and world.sent[0]["report"] is None
+    ver = decided(world, "Old 00")
+    assert ver["asked"] == req["id"] and ver["initial"] is False and ver["counts"]["CRITICAL"] == 1 and ver["message"] is None
+    req = request_of(world)
+    assert req["summary"] and sorted(r["skipped"] for r in req["results"].values()) == [False] * 4 + [True] * 2
+    # the status shows the request, also when it is through
+    whose, s = status_of(world)
+    state = s["couriers"][0]["request"]
+    assert {k: state[k] for k in ("files", "arrived", "waiting", "handed", "dropped", "gave_up", "programs", "how", "first", "last")} == dict(
+        files=18, arrived=18, waiting=0, handed=0, dropped=0, gave_up=0, programs=6, how="done", first="2025-10-01", last="2025-10-31")
+    assert whose["Old 00"] == "the shop's (by shape)" and whose["Old 03"] == "skipped (" + NOT_MINE + ")"
+    # one of them saved again today is the day's own work: no message was ever sent about it, so its mistake is posted in full
+    world.tick(minutes=5)
+    shelf.put("Old 01.mpf", b"old 1, saved again", world.store.now())
+    world.findings[sha(b"old 1, saved again")], world.verdicts[sha(b"old 1, saved again")] = [SINK_W], "name"
+    shelf.send(["Old 01.mpf"])
+    shelf.beat()
+    world.sweep()
+    assert world.sent[-1]["kind"] == "program" and world.sent[-1]["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Old 01"
+    assert "asked" not in decided(world, "Old 01") and len(world.sent) == 2
+
+
+def test_what_the_record_holds_is_not_asked_for_and_a_dry_run_writes_nothing(world):
+    shelf = Shelf(world.known())
+    for ext in (".mpf", ".dxf", ".asd"):
+        shelf.put("Held" + ext, b"held " + ext.encode(), OCT_1)
+    shelf.send(sorted(shelf.files), initial=True)                            # these came on the courier's first day
+    shelf.put("Half.mpf", b"half", OCT_1 + timedelta(days=1)).put("Half.dxf", b"its layout", OCT_1 + timedelta(days=1))
+    shelf.send(["Half.mpf"])
+    del shelf.sent["Half.mpf"]                                               # ... and the courier's own list was lost since
+    shelf.put("Wanted.mpf", b"wanted", OCT_1 + timedelta(days=2)).put("Wanted.dxf", b"layout", OCT_1 + timedelta(days=40))
+    shelf.put("Today.mpf", b"today", MONDAY_10 + timedelta(minutes=1))       # saved since the courier is there: it sends that itself
+    shelf.put("Empty.mpf", b"", OCT_1 + timedelta(days=3)).put("Huge.asd", b"x", OCT_1 + timedelta(days=3), size=inbox.MAX_FILE_BYTES + 1)
+    shelf.put("Elsewhere.mpf", b"elsewhere", "2025-07-01T14:00:00Z")         # outside the range
+    world.tick(minutes=2)
+    shelf.beat()
+    before = world.store.b.names("")
+    plan = inbox.plan_request(world.store, "", None, "2025-10-01", "2025-10-31")
+    # a program with one file in the range is asked for whole: its layout was saved in November
+    assert [f["name"] for f in plan["files"]] == ["Half.dxf", "Wanted.mpf", "Wanted.dxf"]
+    assert (plan["programs"], plan["bytes"], plan["oldest"], plan["newest"]) == (2, 22, "2025-10-02T14:00:00Z", "2025-11-10T14:00:00Z")
+    assert (plan["held"], plan["later"], plan["cannot"], plan["problem"]) == (4, 0, ["Empty.mpf", "Huge.asd"], None)
+    assert world.store.b.names("") == before and world.store.get("courier/saw-pc.json")["request"] is None       # nothing was written
+    # up to today: what was saved since the courier's first heartbeat is left to the courier
+    assert inbox.plan_request(world.store, "", PC, "2025-10-01")["later"] == 1
+    # a word of the name
+    assert [f["name"] for f in inbox.plan_request(world.store, "", None, "2025-10-01", "2025-10-31", "WANT")["files"]] == ["Wanted.mpf", "Wanted.dxf"]
+    assert inbox.plan_request(world.store, "", None, "2025-01-01", "2025-01-31")["problem"].startswith("there is nothing to ask for")
+    # what cannot be asked
+    for bad in (dict(first="yesterday"), dict(first="2025-10-02", last="2025-10-01"), dict(first="2025-10-01", pc="OTHER-PC")):
+        with pytest.raises(inbox.Refused):
+            inbox.plan_request(world.store, "", bad.pop("pc", None), bad["first"], bad.get("last"))
+    with pytest.raises(inbox.Refused):
+        inbox.plan_request(world.store, "test/", None, "2025-10-01")                                              # no courier there
+
+
+def test_one_request_at_a_time_and_cancel_closes_it(world, monkeypatch):
+    shelf = Shelf(world.known()).old(3)
+    shelf.beat(initial_done=False)
+    early = inbox.plan_request(world.store, "", None, "2025-10-01", "2025-10-31")
+    assert early["problem"] == "the courier is still sending its first-day files: ask again when they are through"
+    with pytest.raises(inbox.Refused) as refused:
+        inbox.open_request(world.store, "", early, "a test")
+    assert refused.value.status == 409 and world.store.b.names("requests/") == []
+    world.tick(minutes=1)
+    shelf.beat()
+    monkeypatch.setattr(inbox, "MAX_ASKED", 5)
+    assert inbox.plan_request(world.store, "", None, "2025-10-01", "2025-10-31")["problem"] == (
+        "6 files are more than the 5 one request may hold: ask for a shorter range")
+    monkeypatch.setattr(inbox, "MAX_ASKED", 2000)
+    one, two = (inbox.plan_request(world.store, "", None, "2025-10-01", "2025-10-31") for _ in range(2))
+    first = inbox.open_request(world.store, "", one, "a test")
+    with pytest.raises(inbox.Refused):                                       # planned before the other was opened
+        inbox.open_request(world.store, "", two, "a test")
+    assert world.store.get("courier/saw-pc.json")["request"] == first["id"]
+    assert sorted(r.get("how") or "open" for r in map(world.store.get, world.store.b.names("requests/"))) == ["not opened", "open"]
+    assert inbox.plan_request(world.store, "", None, "2025-10-01", "2025-10-31")["problem"].startswith("a request for this courier is open already")
+    # cancel: the names that were not handed out yet are never handed out; what is on its way still arrives, quietly
+    world.tick(minutes=1)
+    monkeypatch.setattr(inbox, "HAND_OUT", 2)
+    names = shelf.beat()
+    assert names == ["Old 00.dxf", "Old 00.mpf"]
+    done = inbox.cancel_request(world.store, "", None, "a test")
+    assert done["how"] == "cancelled" and done["closed"] and inbox.cancel_request(world.store, "", None, "a test") is None
+    assert states(world) == {"cancelled": sorted(done["files"])} and world.store.get("courier/saw-pc.json")["request"] is None
+    world.findings[sha(shelf.files["Old 00.mpf"][0])] = [EDGE_1]
+    shelf.send(names)
+    world.tick(minutes=1)
+    assert shelf.beat() == []
+    world.sweep()
+    assert world.sent == [] and decided(world, "Old 00")["asked"] == first["id"]     # checked, no message; nothing had arrived: no summary
+    # and the next request can be opened: it asks for what is still missing
+    again = ask(world, last="2025-10-31")
+    assert sorted(again["files"]) == ["Old 01.dxf", "Old 01.mpf", "Old 02.dxf", "Old 02.mpf"]
+    assert world.store.get("courier/saw-pc.json")["asked"] == [again["id"], first["id"]]
+
+
+def test_the_files_come_home_under_their_own_names(world, tmp_path, monkeypatch):
+    from service import named
+    monkeypatch.delenv("CNC_SCOPE")
+    shelf = Shelf(world.known()).old(3, exts=(".mpf", ".dxf", ".asd"))
+    for k, verdict in enumerate(("shape", "skipped", "shape")):
+        data = shelf.files[f"Old {k:02d}.mpf"][0]
+        world.findings[sha(data)], world.verdicts[sha(data)] = [SINK_W] if k == 0 else [], verdict
+    shelf.put("Layout only.dxf", b"no program", OCT_1)
+    shelf.beat()
+    ask(world)
+    world.tick(minutes=1)
+    shelf.send(shelf.beat())
+    world.tick(seconds=30)
+    shelf.beat()
+    world.sweep()
+    record = tmp_path / "record"                                             # a copy of the job record in a folder: here the record itself
+    out = named.lay_out(record)
+    home = record / "named" / "saw-pc"
+    assert (out["programs"], out["files"], out["written"], out["missing"], out["failed"], out["checked"], out["pcs"]) == (4, 10, 14, 0, 0, 2, ["saw-pc"])
+    for name, (data, _) in shelf.files.items():                              # every file, those of the other jobs too
+        assert (home / os.path.splitext(name)[0] / name).read_bytes() == data
+    assert (home / "Old 00" / "CNC report.txt").read_text(encoding="utf-8").startswith("CNC check v0.2\nProgram: Old 00")
+    assert (home / "Old 00" / "CNC check.png").read_bytes() == PNG and not (home / "Old 01" / "CNC report.txt").exists()
+    rows = [ln.split("\t") for ln in (home / "_programs.tsv").read_text(encoding="utf-8").splitlines()]
+    assert rows[0] == list(named.HEAD) and [r[1] for r in rows[1:]] == ["Layout only", "Old 00", "Old 01", "Old 02"]
+    assert rows[1][2:4] == ["dxf", "no program: not checked"]
+    assert rows[2] == ["2025-10-01T14:00:00Z", "Old 00", "mpf dxf asd", "the shop's (by shape)", "0", "1", "0", "asked for"]
+    assert rows[3][3] == "skipped (" + NOT_MINE + ")" and rows[3][7] == "asked for"
+    # again: nothing is written a second time, and nothing is ever deleted
+    (home / "Old 00" / "a note of mine.txt").write_text("kept")
+    assert named.lay_out(record)["written"] == 0 and (home / "Old 00" / "a note of mine.txt").exists()
+    # a name from another PC is one plain name here, and never a device's
+    assert [named.plain(x) for x in ("Job A", "..\\..\\Job B", "CON", "nul.one", "", None)] == ["Job A", "Job B", "_CON", "_nul.one", None, None]

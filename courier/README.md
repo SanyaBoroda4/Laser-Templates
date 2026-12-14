@@ -24,9 +24,9 @@ Nothing in these scripts names a shop, an address, a folder or a key. Those come
 - **The same bytes saved again** (a new time, the same SHA-256): the ledger is updated and nothing is sent.
 - **The ledger** (`data\ledger.json`): per file its size, change time, SHA-256 and when it was sent. Written to a temporary file and then put in place, so a power cut cannot leave half a ledger. A ledger that cannot be read is put aside and a new one is started: sending a file twice does no harm.
 - **When the service or the internet is down:** it keeps trying, with waits that grow from 5 seconds to 5 minutes, today's work first and the oldest change first. Nothing is dropped.
-- **The heartbeat:** every 60 seconds, and at once with `settled` when a batch of uploads is through. It lists what the courier sees in the folder. Files the answer names in `resend` are sent again.
+- **The heartbeat:** every 60 seconds, and at once with `settled` when a batch of uploads is through. It lists what the courier sees in the folder. Files the answer names in `resend` are sent again: one the service has lost, or an older one the shop asked for.
 - **Starting up:** it lists the folder and sends whatever changed while it was off.
-- **The first day:** the files changed in the last 30 days (the newest 400 at most, the oldest first, one a second) are sent marked `initial`; older files are only noted in the ledger. Then the heartbeat says `initial_done`.
+- **The first day:** the files changed in the last 30 days (the newest 400 at most, the oldest first, one a second) are sent marked `initial`; older files are only noted in the ledger. Then the heartbeat says `initial_done`. An older file is sent when it is saved again, or when the service names it in `resend` (the shop can ask for older files from its own PC: `docs/ARCHITECTURE.md`, "Older files on request").
 - **Its log** (`data\logs`, one text file a day, 14 days kept): times, counts, errors. Never the key, never file contents.
 
 ## Which account runs it

@@ -343,7 +343,7 @@ About once a minute, and right after every batch of uploads. JSON:
 - `files`: what the courier sees in its folder; `sent` marks the ones its ledger says it has uploaded. Up to 20,000 files, 8 MB.
 - `settled`: the folder is quiet and everything is sent. `initial_done`: the first-day batch is through.
 - The service stores it as the courier's state and starts the sweep. It answers within 5 seconds and does not wait for the sweep: `{"ok": true, "resend": [names], "test": false}`.
-- `resend`: the names (as the courier sent them) of files it lists as sent that the store does not hold. The courier sends those again, so the two sides cannot drift apart silently. A file found once is asked of the store again once a day, not on every heartbeat.
+- `resend`: the names (as the courier sent them) of files it lists as sent that the store does not hold. The courier sends those again, so the two sides cannot drift apart silently. While the shop has a request for older files open, the next names of that request follow (below, "Older files on request"). A file found once is asked of the store again once a day, not on every heartbeat.
 - The first heartbeat ever from a PC puts "Courier online on …: watching …, N files" in the outbox.
 
 ### `POST /cnc/watch` and `GET /cnc/status` (checker key)
@@ -426,6 +426,19 @@ The automation (n8n) posts, and holds the bot's token, as for the templates.
 - **Delivered** means the webhook answered 200 after its last node. Not delivered: the message stays in the outbox and is tried again by later sweeps, five times at most, 1, 5, 30 and 120 minutes apart; after that it is given up and `/cnc/status` shows it. `CNC_NOTIFY_URL` not set or refused: the messages wait, no try is used up, and `/cnc/status` says why.
 - A message is claimed before it is sent, and every message has an id that is the same when its run is repeated, so a message is put in the outbox once and sent once. The one exception: a worker that dies between the webhook's 200 and the note of it sends that message a second time.
 
+### Older files on request
+
+By itself the courier sends only what was saved in the 30 days before its first day (the newest 400 files); older files are only noted. The shop can ask for older ones without a trip to the saw's PC, and without any change there: the courier already sends again any file of its folder that a heartbeat's answer names.
+
+- **Asking** is done from the shop's own PC, by a tool that signs in to the job record as the shop (no key) and calls `plan_request` and `open_request` in `service/inbox.py`. The plan is made from the courier's last listing of its folder: every program with a file last changed in a range of days (the shop's time zone), optionally with a text in its name, and of each such program all its files. Left out: what the job record holds already (the same SHA-256, or the same name, size and change time), what was saved since the courier's first heartbeat (the courier sends that by itself), and what it can never send (empty, or over 20 MB). Without a go-ahead the tool only prints the plan and writes nothing.
+- **One request per courier at a time,** 2,000 files at most, and none while the courier's first-day files are still on their way. The request is one record, `requests/<pc>/<id>.json`: who asked, when, the range, and each name with its size and change time. The courier's record points at the open one. `cancel_request` closes it.
+- **The names go out slowly.** On a heartbeat, after the names of lost files, the answer's `resend` gets the next requested names: 30 at most, one such answer a minute at most (about one file every 2 seconds), never more than 30 on their way, the oldest program first and a program's files together. Nothing is handed out while the courier says its first-day files are not through, or when the day's own work could run into the day's limit of uploads (300 are kept free; the request goes on the next day).
+- **What becomes of a name:** *arrived* (the courier lists it as sent and the store holds it); *dropped* (no longer in the folder, or its size or change time is not what it was: a changed file is a new file and goes the normal way); *given up* (handed out three times and not arrived: each time the courier said afterwards that it was through, or ten minutes passed). When no name is waiting the request is closed.
+- **What arrives is checked quietly.** An upload whose name, size and change time are those of one of the PC's last three requests is marked `asked` on its arrival. A version whose program or layout is so marked, and whose other file is not the day's own work, is checked like any other (the shop's job, or skipped) but posts nothing: no message per program and no failure message, also when it is looked at again later. One of these programs saved again today is the day's own work and is posted as usual.
+- **One summary** when the request is closed and none of its programs waits for its check: "older files from PC: N files changed A to B received. P programs checked: X with a CRITICAL, Y with a WARNING and no CRITICAL, Z with neither." Then, only if any: how many programs of other jobs were skipped, how many files changed meanwhile and came the usual way, and how many could not be sent, with five names at most. A request cancelled before anything arrived gets no message.
+- **The status** (`/cnc/status`) shows each courier's open or last request: asked, arrived, waiting, on their way, dropped, given up.
+- **Bringing them home:** `service/named.py` (`lay_out`) writes, beside a copy of the job record in a folder, every program's newest files under their own names, with the report and the sheet of its last check and one list of all programs. It reads only that folder and deletes nothing.
+
 ### The courier watch
 
 - **Online:** the first heartbeat ever from a PC.
@@ -442,6 +455,7 @@ The automation (n8n) posts, and holds the bot's token, as for the templates.
 | `results/<pc>/<program>/<version>.json` | the checker's whole answer for one version |
 | `areas/<customer>/<area>.json` | the template check's record, plus `programs` and `stand` |
 | `courier/<pc>.json`, `courier/<pc>.files.json` | the courier's state; the folder as it last listed it |
+| `requests/<pc>/<id>.json` | a request for older files: who asked, when, the range, each name with its size and change time and what became of it, and the results of the programs it brought |
 | `outbox/<id>.json`, `state/outbox.json` | every message, for ever; the ones not delivered yet |
 | `state/pending.json`, `state/recent.json`, `state/sweep.json` | programs with a version that has no result; the last 50 decided; which worker is sweeping |
 | `state/skipped.json` | the programs skipped in the last 30 days: version, when, why, name, the sizes of the outlines, the templates tried |
@@ -486,8 +500,8 @@ It is a Windows PowerShell 5.1 script started by Windows Task Scheduler. Windows
 | The same bytes saved again | the ledger is updated, nothing is sent |
 | The ledger | per file its size, change time, SHA-256 and when it was sent; written to a temporary file and then put in place. A ledger that cannot be read is put aside and a new one started |
 | The service or the internet down | it keeps trying, with waits that grow from 5 s to 5 min; today's work first, the oldest change first. Nothing is dropped |
-| The heartbeat | every 60 s, and at once with `settled` when a batch of uploads is through. Files named in the answer's `resend` are sent again |
-| The first day | the files changed in the last 30 days (the newest 400, the oldest first, one a second) are sent marked `initial`; older files are only noted. Then `initial_done` |
+| The heartbeat | every 60 s, and at once with `settled` when a batch of uploads is through. Files named in the answer's `resend` are sent again: one the service lost, or an older one the shop asked for |
+| The first day | the files changed in the last 30 days (the newest 400, the oldest first, one a second) are sent marked `initial`; older files are only noted (and sent when the service names them: "Older files on request"). Then `initial_done` |
 | Its log | one text file a day, 14 days kept: times, counts, errors. Never the key, never file contents |
 
 **Which account runs it.** The folder on the PC's own disk: the system account, from the moment Windows starts. The folder on another computer: the signed-in user, from sign-in (the system account usually cannot open a network folder); a mapped drive letter is turned into its network path. The installer finds out by trying the folder under the account (a one-off scheduled task that lists it) and says in one sentence what it chose and why.

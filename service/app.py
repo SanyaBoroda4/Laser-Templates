@@ -955,7 +955,8 @@ async def cnc_heartbeat(request: Request):
     """What the courier sees, about once a minute and right after every batch of uploads. JSON: {"pc", "version",
     "folder", "files": [{"name", "size", "mtime", "sha256", "sent"}], "waiting", "last_error", "settled",
     "initial_done"}. Answers at once with {"ok": true, "resend": [names]}: the files it lists as sent that the job
-    record does not hold. The sweep starts right after the answer, in this worker."""
+    record does not hold and, while the shop has a request for older files open, the next 30 names of that request at
+    most. The sweep starts right after the answer, in this worker."""
     err = _courier_gate(request)
     if err:
         return err

@@ -356,7 +356,8 @@ def test_the_same_content_saved_again_is_not_sent_and_changed_content_is(courier
     c.put("Demo.mpf", b"version two")
     assert wait_for(lambda: len(service.uploads) == 2, 20)
     assert [u["sha256"] for u in service.uploads] == [sha(b"version one"), sha(b"version two")]
-    assert c.ledger()["files"]["demo.mpf"]["ticks"] != ticks
+    # (the courier writes its ledger after the service's receipt: a moment after the service has the file)
+    assert wait_for(lambda: c.ledger()["files"]["demo.mpf"]["ticks"] != ticks, 10)
     # an empty file is not sent, and is sent when it has content; a file over 20 MB is skipped and named
     c.put("Empty.dxf", b"")
     c.put("Huge.asd", b"x" * (20 * 1024 * 1024 + 1))
@@ -575,6 +576,40 @@ def test_of_the_first_day_at_most_the_newest_are_sent_one_at_a_time(courier, ser
     assert min(gaps) >= 0.9                               # one a second
     time.sleep(5)
     assert len(service.uploads) == 5
+
+
+def test_an_older_file_that_was_only_noted_is_sent_when_the_service_asks_for_it(courier, service):
+    """The shop asks for older files: the service names them in a heartbeat's answer, as it does for a file it lost.
+    The courier needs nothing new for that. It looks each name up in its own list of the folder and sends the file,
+    also one it had only noted on its first day."""
+    c = courier(initial_gap_s=0.02, heartbeat_s=3)
+    now = time.time()
+    c.put("Recent.mpf", b"recent", mtime=now - 3600)
+    for k in range(4):
+        c.put(f"Old {k}.mpf", b"old program %d" % k, mtime=now - (40 + k) * 86400)
+    c.put("Old 0.dxf", b"its layout", mtime=now - 40 * 86400)
+    c.put("Old 0.asd", b"its drawing", mtime=now - 40 * 86400)
+    c.start()
+    assert wait_for(lambda: len(service.uploads) == 1 and service.last_beat()["initial_done"] is True and service.last_beat()["settled"], 40)
+    listed = {f["name"]: f for f in service.last_beat()["files"]}
+    assert len(listed) == 7 and all(f["sent"] is False and f["sha256"] is None for n, f in listed.items() if n != "Recent.mpf")
+    service.resend = ["Old 0.mpf", "Old 0.dxf", "Old 0.asd", "Old 3.mpf"]
+    assert wait_for(lambda: len(service.uploads) == 5, 30)
+    asked = {u["name"]: u for u in service.uploads[1:]}
+    assert sorted(asked) == ["Old 0.asd", "Old 0.dxf", "Old 0.mpf", "Old 3.mpf"]
+    for name, u in asked.items():
+        # as the service tells an asked-for file: not of the first day, the file's own bytes, and the size and change time it was listed with
+        assert u["initial"] is False and u["sha256"] == sha(c.expected[name])
+        assert (u["size"], u["mtime"]) == (listed[name]["size"], listed[name]["mtime"])
+    assert wait_for(lambda: service.last_beat()["settled"] and sum(f["sent"] for f in service.last_beat()["files"]) == 5, 20)
+    after = {f["name"]: f for f in service.last_beat()["files"]}
+    assert all(after[n]["sha256"] == sha(c.expected[n]) for n in asked)       # the heartbeat says so: this is how the service knows it arrived
+    assert sorted(n for n, f in after.items() if not f["sent"]) == ["Old 1.mpf", "Old 2.mpf"]
+    time.sleep(6)
+    assert len(service.uploads) == 5                      # the other old files stay where they are
+    assert "the service asked for 4 file(s) again" in c.log()
+    ledger = c.ledger()["files"]
+    assert ledger["old 0.mpf"]["note"] is None and ledger["old 0.mpf"]["sent"] and ledger["old 1.mpf"]["note"] == "seen"
 
 
 def test_a_test_courier_marks_every_request(courier, service):

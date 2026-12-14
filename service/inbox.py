@@ -14,6 +14,8 @@ in its folder (POST /cnc/heartbeat). This module is everything behind those two 
                                          each program holds of its templates) and `stand` (the checklist as of the last
                                          program): what has been cut so far is read from here
     courier/<pc>.json                    the courier's state; courier/<pc>.files.json: the folder as it last listed it
+    requests/<pc>/<id>.json              a request of the shop for older files of that folder: each name with its size and
+                                         change time, what became of it, and the results of the programs it brought
     outbox/<id>.json                     every message, for ever; state/outbox.json: the ones not delivered yet
     state/pending.json                   the programs with a version that has no result yet
     state/skipped.json                   the programs that were skipped as not the shop's job, for 30 days: they are
@@ -32,6 +34,12 @@ A program is ready when its .mpf is stored and either the courier has said its f
 since the last file with that name arrived. The sweep (on every heartbeat and every /cnc/watch) runs the CNC checker on
 every ready version that has no result, in a process of its own, and sends what is in the outbox. It gives the same
 result however often it runs, and two workers never run it at once.
+
+Older files on request: the courier sends by itself only what was saved in the 30 days before its first day. The shop
+can ask for older ones (plan_request, open_request: one request per courier at a time, written into the job record by a
+tool on the shop's own PC). The courier needs no change for it: it already sends again any file of its folder that a
+heartbeat's answer names. The service hands the requested names out slowly, checks what arrives quietly, and posts one
+summary when the request is through.
 
 Messages go to an n8n webhook (CNC_NOTIFY_URL), which holds the bot's token and posts to the chat. Nothing here logs a
 file name, a customer's name or file contents: the log has counts, sizes and timings.
@@ -74,6 +82,14 @@ MAX_BEAT_BYTES = 8 * MB
 MAX_LISTED = 20000               # files in one heartbeat
 MAX_RESEND = 200                 # names asked for again in one answer
 MAX_UPLOADS_A_DAY = 3000         # from one PC: a courier in a loop is stopped, and the shop is told once
+MAX_ASKED = 2000                 # files in one request for older files
+HAND_OUT = 30                    # requested names in one heartbeat's answer ...
+HAND_EVERY_S = 50                # ... and one such answer a minute at most: about one file every 2 seconds
+HAND_TRIES = 3                   # a name handed out this often without arriving is given up
+MISS_AFTER_S = 600               # handed out and not arrived after this long is a miss, also while the courier is busy
+MISS_MIN_S = 5                   # ... and a courier that says "quiet" is believed only this long after the names went out
+DAY_RESERVE = 300                # uploads of the day's limit that a request leaves for the day's own work
+KEPT_ASKED = 3                   # the latest requests of a PC whose names still mark an arrival as asked for
 MIN_KEY = 32                     # characters of the courier key
 READY_AFTER_S = 30               # a program is ready this long after its last file, when the courier has not said "quiet"
 CLAIM_S = 300                    # a claim older than this can be taken over (a run, a sweep, a message being sent)
@@ -200,12 +216,26 @@ def current(rec: dict) -> tuple:
     return mpf, dxf, asd, version_id(mpf["sha256"], dxf["sha256"] if dxf else None), first_day
 
 
+def asked_by(mpf: dict | None, dxf: dict | None, first_day: bool) -> str | None:
+    """The request for older files a version belongs to: its program or its layout arrived because the shop asked for
+    it, and neither of the two is the day's own work. Such a version is checked quietly, as the first-day batch is.
+    None for every other version."""
+    parts = [a for a in (mpf, dxf) if a]
+    if mpf is None or first_day or not all(a.get("initial") or a.get("asked") for a in parts):
+        return None
+    return max((a["asked"] for a in parts if a.get("asked")), default=None)
+
+
 def area_path(part: str, customer, area) -> str:
     return f"{part}areas/{js.slug(customer)}/{js.slug(area)}.json"
 
 
 def courier_path(part: str, slug_pc: str) -> str:
     return f"{part}courier/{slug_pc}.json"
+
+
+def request_path(part: str, slug_pc: str, rid: str) -> str:
+    return f"{part}requests/{slug_pc}/{rid}.json"
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -449,7 +479,35 @@ def _new_courier(pc: str, slug_pc: str) -> dict:
     return dict(schema=SCHEMA, pc=pc, slug=slug_pc, first_heard=None, heard=None, version=None, folder=None, files=0, sent=0,
                 waiting=0, last_error=None, settled=False, settled_at=None, initial_done=False, initial_results={},
                 initial_summary=None, uploads=dict(date=None, count=0, told=None), listing=dict(digest=None, date=None, missing=0),
-                alert=None)
+                alert=None, request=None, asked=[], summaries_due=[])
+
+
+_ASKED = {}                      # (part, pc, request) -> {name: (size, change time)}: what a request asked for never changes
+_ASKED_LOCK = threading.Lock()
+
+
+def _asked(store, part: str, slug_pc: str, rids, name: str, size: int, mtime: str | None) -> str | None:
+    """The request this upload answers: the PC's latest requests for older files are looked through for a file of this
+    name that is still as it was when it was asked for (the same size and change time). Anything else is the day's own
+    work: None."""
+    if mtime is None:
+        return None
+    for rid in rids or []:
+        key = (part, slug_pc, rid)
+        with _ASKED_LOCK:
+            names = _ASKED.get(key)
+        if names is None:
+            req = store.get(request_path(part, slug_pc, rid))
+            if req is None:
+                continue
+            names = {n: (f.get("size"), f.get("mtime")) for n, f in (req.get("files") or {}).items()}
+            with _ASKED_LOCK:
+                if len(_ASKED) >= 16:
+                    _ASKED.clear()
+                _ASKED[key] = names
+        if names.get(name) == (size, mtime):
+            return rid
+    return None
 
 
 def take_file(store, part: str, pc: str, name: str, data: bytes, mtime: str | None, initial: bool) -> dict:
@@ -467,7 +525,7 @@ def take_file(store, part: str, pc: str, name: str, data: bytes, mtime: str | No
         up = dict(rec.get("uploads") or {})
         if up.get("date") != today:
             up = dict(date=today, count=0, told=None)
-        seen.update(over=up["count"] >= MAX_UPLOADS_A_DAY, told=up.get("told") == today)
+        seen.update(over=up["count"] >= MAX_UPLOADS_A_DAY, told=up.get("told") == today, asked=list(rec.get("asked") or []))
         if not seen["over"]:
             up["count"] += 1
         rec["uploads"] = up
@@ -486,6 +544,7 @@ def take_file(store, part: str, pc: str, name: str, data: bytes, mtime: str | No
             store.update(courier_path(part, slug_pc), told)
         raise Refused(429, f"more than {MAX_UPLOADS_A_DAY} uploads from this PC today")
     sha, new = store.put_file(data, part)
+    asked = _asked(store, part, slug_pc, seen.get("asked"), name, len(data), mtime)      # an older file the shop asked for
     note = {}
 
     def arrive(old):
@@ -495,16 +554,19 @@ def take_file(store, part: str, pc: str, name: str, data: bytes, mtime: str | No
         rows = rec["files"].setdefault(ext, [])
         note["arrival"] = not (rows and rows[-1]["sha256"] == sha)
         if note["arrival"]:
-            rows.append(dict(sha256=sha, size=len(data), name=name, mtime=mtime, at=now, initial=bool(initial)))
+            rows.append(dict(sha256=sha, size=len(data), name=name, mtime=mtime, at=now, initial=bool(initial),
+                             **({"asked": asked} if asked else {})))
             del rows[:-KEPT_ARRIVALS]
             rec["last_arrival"] = stamp
         note["rec"] = rec
         return rec
     store.update(f"{part}programs/{pk}.json", arrive)
     rec = note["rec"]
-    mpf, _, _, v, first_day = current(rec)
+    mpf, dxf, _, v, first_day = current(rec)
     if mpf is not None and rec.get("decided") != v:      # a version with no result: it waits for its check
-        entry = dict(pc=slug_pc, key=key, version=v, last_arrival=rec["last_arrival"], mtime=mpf.get("mtime") or mpf["at"], initial=first_day)
+        rid = asked_by(mpf, dxf, first_day)
+        entry = dict(pc=slug_pc, key=key, version=v, last_arrival=rec["last_arrival"], mtime=mpf.get("mtime") or mpf["at"], initial=first_day,
+                     **({"asked": rid} if rid else {}))
 
         def wait(old):
             pend = old or dict(schema=SCHEMA, programs={})
@@ -561,7 +623,7 @@ def heartbeat(store, part: str, body: dict) -> dict:
     path = courier_path(part, slug_pc)
     old = store.get(path) or {}
     was = old.get("listing") or {}
-    resend, missing = [], int(was.get("missing") or 0)
+    resend, missing, have = [], int(was.get("missing") or 0), None
     if was.get("digest") != digest or was.get("date") != today or missing:
         # which of the files it calls sent does the store hold? Those found before are asked for again once a day only.
         files_path = f"{part}courier/{slug_pc}.files.json"
@@ -573,6 +635,10 @@ def heartbeat(store, part: str, body: dict) -> dict:
         resend = [raw[r["name"]] for r in rows if r["sent"] and r["sha256"] in lost][:MAX_RESEND]
         missing = len(lost)
         store.b.write(files_path, js._dump(dict(schema=SCHEMA, at=now, digest=digest, files=rows, verified=sorted(have))))
+    older = []
+    if old.get("request"):                           # the shop asked for older files: the next names, after the lost ones
+        older = [n for n in _hand_out(store, part, slug_pc, old, rows, raw, body, have, today) if n not in resend]
+        resend = resend + older
     said = {}
 
     def change(old):
@@ -602,10 +668,319 @@ def heartbeat(store, part: str, body: dict) -> dict:
     if said.get("back") and not part:
         queue(store, part, f"courier-{slug_pc}-back-{said['back']}", "courier", f"The courier on {_e(pc)} is back.")
         events.append(dict(what="courier back", pc=slug_pc))
-    if resend:
-        events.append(dict(what="files asked for again", pc=slug_pc, files=len(resend)))
+    if len(resend) > len(older):
+        events.append(dict(what="files asked for again", pc=slug_pc, files=len(resend) - len(older)))
+    if older:
+        events.append(dict(what="older files handed out", pc=slug_pc, request=old["request"], files=len(older)))
     store.events(events, part)
-    return dict(resend=resend, files=len(rows), settled=rec["settled"], seconds=round(time.monotonic() - t0, 2))
+    return dict(resend=resend, older=len(older), files=len(rows), settled=rec["settled"], seconds=round(time.monotonic() - t0, 2))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# older files on request
+# ---------------------------------------------------------------------------------------------------------------------
+def _stem(name: str) -> str:
+    return os.path.splitext(name)[0].casefold()
+
+
+def _pick_courier(store, part: str, pc: str | None) -> dict:
+    """The courier a request is for: the one named, or the only one there is."""
+    couriers = _couriers(store, part)
+    if pc:
+        found = [c for c in couriers if c.get("slug") == js.slug(pc)]
+        if not found:
+            raise Refused(404, f"no courier on a PC named {pc} has been heard from")
+        return found[0]
+    if not couriers:
+        raise Refused(404, "no courier has been heard from yet")
+    if len(couriers) > 1:
+        raise Refused(400, "more than one courier is known: name the PC (" + ", ".join(sorted(str(c.get("pc")) for c in couriers)) + ")")
+    return couriers[0]
+
+
+def plan_request(store, part: str, pc: str | None, first: str, last: str | None = None, text: str | None = None) -> dict:
+    """What a request for older files would ask a courier for. Writes nothing.
+
+    From the courier's last listing of its folder: every program with a file last changed from the day `first` to the
+    day `last` (both in the shop's time zone, `last` today when not given) and, when `text` is given, with it in the
+    name; of each such program all its files (.mpf, .dxf, .asd). Left out: what the job record holds already (the same
+    SHA-256, or the same name, size and change time), what was saved since the courier's first heartbeat (the courier
+    sends that by itself), and what it can never send (empty, or over 20 MB).
+
+    Returns a dict: `files` (name, size, mtime: the oldest first), `programs`, `bytes`, `oldest`, `newest`, the counts
+    of what was left out, and `problem`: None, or in plain words why this cannot be opened as a request."""
+    from datetime import date as _date, time as _time
+    rec = _pick_courier(store, part, pc)
+    slug_pc = rec["slug"]
+    hours = working_hours()
+    tz = hours["tz"] or timezone.utc
+    try:
+        d0 = _date.fromisoformat(str(first))
+        d1 = _date.fromisoformat(str(last)) if last else local(store, hours).date()
+    except ValueError:
+        raise Refused(400, "a day is written as YYYY-MM-DD") from None
+    if d1 < d0:
+        raise Refused(400, "the last day is before the first")
+    iso = lambda d: datetime.combine(d, _time.min, tz).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")     # noqa: E731
+    start, end = iso(d0), iso(d1 + timedelta(days=1))
+    listing = store.get(f"{part}courier/{slug_pc}.files.json") or {}
+    rows = [r for r in listing.get("files") or [] if isinstance(r, dict) and isinstance(r.get("name"), str)]
+    needle = " ".join(str(text or "").casefold().split())
+    by_stem = {}
+    for r in rows:
+        by_stem.setdefault(_stem(r["name"]), []).append(r)
+    wanted = [r for stem, group in by_stem.items()
+              if any(r.get("mtime") and start <= r["mtime"] < end and (not needle or needle in " ".join(r["name"].casefold().split())) for r in group)
+              for r in group]
+    first_heard = rec.get("first_heard") or ""
+    shas = {r["sha256"] for r in wanted if r.get("sent") and r.get("sha256")}
+    have = store.have(shas, part) if shas else set()
+    there = set(store.b.names(f"{part}programs/{slug_pc}/"))
+    arrived = {}                                     # by program: the (name, size, change time) of every arrival it has
+    files, held, later, unknown, cannot = [], 0, 0, 0, []
+    for r in sorted(wanted, key=lambda r: (r.get("mtime") or "", r["name"].casefold(), r["name"])):
+        name, size, mtime = r["name"], r.get("size"), r.get("mtime")
+        if not isinstance(size, int) or not mtime:
+            unknown += 1
+            continue
+        key = program_key(os.path.splitext(name)[0])
+        if key not in arrived:
+            path = f"{part}programs/{slug_pc}/{key}.json"
+            prog = store.get(path) if path in there else None
+            arrived[key] = {(a.get("name"), a.get("size"), a.get("mtime")) for group in ((prog or {}).get("files") or {}).values() for a in group}
+        if (r.get("sent") and r.get("sha256") in have) or (name, size, mtime) in arrived[key]:
+            held += 1
+        elif first_heard and mtime >= first_heard:
+            later += 1
+        elif size == 0 or size > MAX_FILE_BYTES:
+            cannot.append(name)
+        else:
+            files.append(dict(name=name, size=size, mtime=mtime))
+    up = rec.get("uploads") or {}
+    today = local(store, hours).date().isoformat()
+    plan = dict(pc=rec.get("pc"), slug=slug_pc, part=part, first=d0.isoformat(), last=d1.isoformat(), name=needle or None, zone=hours["zone"],
+                listed=len(rows), listing_at=listing.get("at"), heard=rec.get("heard"), first_heard=rec.get("first_heard"),
+                initial_done=bool(rec.get("initial_done")), open=rec.get("request"), files=files,
+                programs=len({_stem(f["name"]) for f in files}), bytes=sum(f["size"] for f in files),
+                oldest=files[0]["mtime"] if files else None, newest=files[-1]["mtime"] if files else None,
+                held=held, later=later, unknown=unknown, cannot=cannot,
+                uploads_today=int(up.get("count") or 0) if up.get("date") == today else 0, problem=None)
+    if not rows:
+        plan["problem"] = "the courier has not listed its folder yet"
+    elif plan["open"]:
+        plan["problem"] = "a request for this courier is open already: wait until it is through, or cancel it"
+    elif not plan["initial_done"]:
+        plan["problem"] = "the courier is still sending its first-day files: ask again when they are through"
+    elif not files:
+        plan["problem"] = "there is nothing to ask for: no file of that range is missing in the job record"
+    elif len(files) > MAX_ASKED:
+        plan["problem"] = f"{len(files):,} files are more than the {MAX_ASKED:,} one request may hold: ask for a shorter range"
+    return plan
+
+
+def open_request(store, part: str, plan: dict, by: str) -> dict:
+    """Writes a plan (plan_request) into the job record as the courier's one open request. Raises Refused(409) when the
+    plan has a problem, or when another request was opened meanwhile. Returns the request's record."""
+    if plan.get("problem"):
+        raise Refused(409, plan["problem"])
+    now = store.now()
+    rid = f"{now.replace('-', '').replace(':', '')}-{secrets.token_hex(3)}"
+    slug_pc = plan["slug"]
+    req = dict(schema=SCHEMA, id=rid, pc=plan["pc"], slug=slug_pc, by=_short(by, 100), asked=now, name=plan["name"], zone=plan["zone"],
+               files={f["name"]: dict(size=f["size"], mtime=f["mtime"], state="waiting", handed=0, missed=0, last=None) for f in plan["files"]},
+               handed_at=None, held=None, closed=None, how=None, results={}, summary=None, **{"from": plan["first"], "to": plan["last"]})
+    path = request_path(part, slug_pc, rid)
+    if not store.put_new(path, req):
+        raise js.StoreError("a request with this id is there already")
+    took = {}
+
+    def claim(old):
+        took.clear()
+        if old is None or old.get("request"):
+            return None
+        old["request"] = rid
+        old["asked"] = ([rid] + [r for r in old.get("asked") or [] if r != rid])[:KEPT_ASKED]
+        took["it"] = True
+        return old
+    store.update(courier_path(part, slug_pc), claim)
+    if not took:
+        def void(old):
+            if old is None or old.get("closed"):
+                return None
+            old.update(closed=now, how="not opened")
+            return old
+        store.update(path, void)
+        raise Refused(409, "a request for this courier is open already: wait until it is through, or cancel it")
+    store.events([dict(what="older files asked for", pc=slug_pc, request=rid, files=len(req["files"]))], part)
+    return req
+
+
+def _request_closed(store, part: str, slug_pc: str, rid: str) -> None:
+    """A request is through: the courier is free for the next one, and the sweep owes the shop its summary."""
+    def change(old):
+        if old is None:
+            return None
+        if old.get("request") == rid:
+            old["request"] = None
+        due = old.setdefault("summaries_due", [])
+        if rid not in due:
+            due.append(rid)
+        return old
+    store.update(courier_path(part, slug_pc), change)
+
+
+def cancel_request(store, part: str, pc: str | None, by: str) -> dict | None:
+    """Closes the courier's open request: no further name is handed out. What is on its way still arrives and is still
+    checked quietly. Returns the request's record, or None when none was open."""
+    rec = _pick_courier(store, part, pc)
+    rid = rec.get("request")
+    if not rid:
+        return None
+    now = store.now()
+
+    def change(old):
+        if old is None or old.get("closed"):
+            return None
+        for f in old["files"].values():
+            if f["state"] == "waiting":
+                f.update(state="cancelled", at=now)
+        old.update(closed=now, how="cancelled", cancelled_by=_short(by, 100), held=None)
+        return old
+    req, _ = store.update(request_path(part, rec["slug"], rid), change)
+    _request_closed(store, part, rec["slug"], rid)
+    store.events([dict(what="request for older files cancelled", pc=rec["slug"], request=rid)], part)
+    return req
+
+
+def _hand_out(store, part: str, slug_pc: str, courier: dict, rows: list, raw: dict, body: dict, have: set | None, today: str) -> list:
+    """A heartbeat of a courier with an open request for older files. Looks at each name that is still waiting:
+    arrived (the courier lists it as sent and the store holds it), dropped (no longer in the folder, or its size or
+    change time is not what it was: a changed file is a new file and goes the normal way), still on its way, or missed
+    (it was handed out, and the courier has said since that it is through, or ten minutes have passed). A name missed
+    three times is given up. Then hands out the next names, the oldest program first and a program's
+    files together: 30 at most, one such answer a minute at most, never before the courier's first-day files are
+    through, and never so many that the day's own work could run into the day's limit of uploads. When no name is
+    waiting any more the request is closed. Returns the names for this answer, as the courier listed them."""
+    rid = courier["request"]
+    path = request_path(part, slug_pc, rid)
+    req = store.get(path)
+    if req is None or req.get("closed"):
+        _request_closed(store, part, slug_pc, rid)
+        return []
+    by_name = {r["name"]: r for r in rows}
+    if have is None:                                 # the folder is as it was at the last heartbeat: asked for the few that matter
+        shas = {by_name[n]["sha256"] for n, f in req["files"].items() if f["state"] == "waiting" and n in by_name and by_name[n]["sent"]}
+        have = store.have(shas, part) if shas else set()
+    first_done, settled, now = body.get("initial_done") is True, body.get("settled") is True, store.now()
+    up = courier.get("uploads") or {}
+    left_today = MAX_UPLOADS_A_DAY - DAY_RESERVE - (int(up.get("count") or 0) if up.get("date") == today else 0)
+    out = {}
+
+    def change(old):
+        out.clear()
+        out.update(names=[], closed=False)
+        if old is None or old.get("closed"):
+            out["closed"] = True
+            return None
+        flying, ready = 0, {}
+        for name, f in old["files"].items():
+            if f["state"] != "waiting":
+                continue
+            row = by_name.get(name)
+            if row is None:
+                f.update(state="dropped", why="gone", at=now)
+            elif (row["size"], row["mtime"]) != (f["size"], f["mtime"]):
+                f.update(state="dropped", why="changed", at=now)
+            elif row["sent"] and row["sha256"] in have:
+                f.update(state="arrived", at=now)
+            else:
+                out_since = _age(store, f["last"]) if f["handed"] > f["missed"] else 0.0
+                if out_since >= MISS_AFTER_S or (settled and out_since >= MISS_MIN_S):
+                    f["missed"] = f["handed"]        # handed out, the courier is through (or ten minutes passed), and it did not come
+                if f["handed"] > f["missed"]:
+                    flying += 1                      # handed out, and the courier may still be sending it
+                elif f["handed"] >= HAND_TRIES:
+                    f.update(state="gave up", at=now)
+                else:
+                    ready.setdefault(_stem(name), []).append(name)
+        if not any(f["state"] == "waiting" for f in old["files"].values()):
+            old.update(closed=now, how="done", held=None)
+            out["closed"] = True
+            return old
+        room = min(HAND_OUT, left_today) - flying
+        old["held"] = (None if not ready else "the courier's first-day files are not through yet" if not first_done
+                       else "the day's limit of uploads is near: it goes on tomorrow" if left_today - flying <= 0 else None)
+        if ready and first_done and room > 0 and (old.get("handed_at") is None or _age(store, old["handed_at"]) >= HAND_EVERY_S):
+            for stem in sorted(ready, key=lambda s: (min(old["files"][n]["mtime"] for n in ready[s]), s)):
+                names = sorted(ready[stem])
+                if len(out["names"]) + len(names) > room:
+                    break
+                for n in names:
+                    old["files"][n].update(handed=old["files"][n]["handed"] + 1, last=now)
+                out["names"] += names
+            if out["names"]:
+                old["handed_at"] = now
+        return old
+    store.update(path, change)
+    if out["closed"]:
+        _request_closed(store, part, slug_pc, rid)
+    return [raw[n] for n in out["names"] if n in raw]
+
+
+def _asked_result(store, part: str, slug_pc: str, rid: str, key: str, counts: dict | None, skipped: bool = False) -> None:
+    """Notes the result of a program that an asked-for file brought in the request's record, for the one summary."""
+    def change(old):
+        if old is None or old.get("summary"):
+            return None
+        c = counts or {}
+        old.setdefault("results", {})[key] = dict(critical=int(c.get("CRITICAL", 0)), warning=int(c.get("WARNING", 0)),
+                                                  failed=counts is None and not skipped, skipped=skipped)
+        return old
+    store.update(request_path(part, slug_pc, rid), change)
+
+
+def request_state(req: dict) -> dict:
+    """A request in numbers, for the status: asked, arrived, waiting (and how many of those are on their way), dropped,
+    given up."""
+    files = list((req.get("files") or {}).values())
+    count = lambda state: sum(1 for f in files if f.get("state") == state)      # noqa: E731
+    return dict(id=req.get("id"), asked=req.get("asked"), by=req.get("by"), first=req.get("from"), last=req.get("to"), name=req.get("name"),
+                files=len(files), arrived=count("arrived"), waiting=count("waiting"),
+                handed=sum(1 for f in files if f.get("state") == "waiting" and f.get("handed")), dropped=count("dropped"),
+                gave_up=count("gave up"), cancelled=count("cancelled"), handed_at=req.get("handed_at"), held=req.get("held"),
+                closed=req.get("closed"), how=req.get("how"), summary=req.get("summary"), programs=len(req.get("results") or {}))
+
+
+def request_text(req: dict) -> str:
+    """The one message about a request that is through, as Telegram HTML."""
+    s = lambda n: "" if n == 1 else "s"                                         # noqa: E731
+    files = req.get("files") or {}
+    got = sum(1 for f in files.values() if f["state"] == "arrived")
+    every = list((req.get("results") or {}).values())
+    res = [r for r in every if not r.get("skipped")]
+    others = len(every) - len(res)
+    failed = sum(1 for r in res if r.get("failed"))
+    critical = sum(1 for r in res if r.get("critical"))
+    warning = sum(1 for r in res if r.get("warning") and not r.get("critical"))
+    checked = len(res) - failed
+    lost = sorted((n for n, f in files.items() if f["state"] == "gave up" or (f["state"] == "dropped" and f.get("why") == "gone")),
+                  key=lambda n: (n.casefold(), n))
+    changed = sum(1 for f in files.values() if f["state"] == "dropped" and f.get("why") == "changed")
+    cancelled = req.get("how") == "cancelled"
+    text = (f"{TITLE} · older files from {_e(req.get('pc'))}" + (" (the request was cancelled)" if cancelled else "") + "\n"
+            f"{got} file{s(got)} changed {_e(req.get('from'))} to {_e(req.get('to'))}"
+            + (f" with “{_e(_short(req['name'], 60))}” in the name" if req.get("name") else "")
+            + (f" received, of {len(files)} asked for." if cancelled else " received.")
+            + f" {checked} program{s(checked)} checked: {critical} with a CRITICAL, {warning} with a WARNING and no CRITICAL, "
+            f"{checked - critical - warning} with neither." + (f" {failed} could not be checked." if failed else ""))
+    if others:
+        text += f"\n{others} program{' of other jobs was' if others == 1 else 's of other jobs were'} skipped."
+    if changed:
+        text += f"\n{changed} file{s(changed)} changed meanwhile and came the usual way."
+    if lost:
+        text += (f"\n{len(lost)} file{s(len(lost))} could not be sent: " + ", ".join(_e(_short(n, 80)) for n in lost[:5])
+                 + (f" and {len(lost) - 5} more" if len(lost) > 5 else ""))
+    return text
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -744,7 +1119,8 @@ def compare(last: list, now: list) -> tuple:
 
 def what_to_post(posted: dict | None, rows: list, first_day: bool) -> tuple | None:
     """Part 5: a message for a program with a CRITICAL or a WARNING; for one saved again only when those differ from the
-    last message about it; "clean now" when they are gone; nothing for the files of the first day."""
+    last message about it; "clean now" when they are gone; nothing for the files of the first day, nor for an older
+    file the shop asked for (`first_day` is true for both)."""
     problems = [r for r in rows if r["level"] in ("CRITICAL", "WARNING")]
     last = (posted or {}).get("findings") or []
     if first_day:
@@ -998,6 +1374,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         if old is None:
             return None
         mpf, dxf, asd, v, first_day = current(old)
+        asked = asked_by(mpf, dxf, first_day)        # an older file the shop asked for: quiet, whatever comes later
         st["version"] = v
         if mpf is None or old.get("decided") == v:
             return None
@@ -1009,7 +1386,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         ver = old["versions"].setdefault(v, dict(mpf=mpf["sha256"], dxf=dxf["sha256"] if dxf else None, asd=asd["sha256"] if asd else None,
                                                  arrived=arrived, mtime=mpf.get("mtime"), initial=first_day, tries=0, error=None, result=None))
         first_day = first_day and not ver.get("late")    # looked at again after a template came in: as a new program
-        ver.update(arrived=arrived, initial=first_day, started=now)
+        ver.update(arrived=arrived, initial=first_day, started=now, **({"asked": asked} if asked else {}))
         if ver.get("failed") or ver.get("skipped") or (ver.get("result") and not (everything or ver.get("mine"))):
             # it failed or was skipped before and is decided again, or it was checked when nothing was sorted: from the start
             ver.update(tries=0, failed=False, error=None, skipped=None, result=None)
@@ -1021,7 +1398,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
             ver["tries"] += 1
             st["go"] = "check"
         old["claim"] = dict(version=v, by=who, at=now)
-        st.update(mpf=mpf, dxf=dxf, first_day=first_day)
+        st.update(mpf=mpf, dxf=dxf, first_day=first_day, asked=asked)
         return old
     rec, _ = store.update(path, claim)
     go, v = st["go"], st.get("version")
@@ -1030,7 +1407,8 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         return go
     if go == "claimed":
         return go
-    ver, name, first_day = rec["versions"][v], rec["name"], st["first_day"]
+    ver, name, first_day, asked = rec["versions"][v], rec["name"], st["first_day"], st.get("asked")
+    quiet = first_day or bool(asked)                 # of the first-day batch or asked for: no message of its own
     n = int(rec.get("decisions") or 0) + 1
     mid = f"p-{slug_pc}-{key}-{v}-{n}"
     t0 = time.monotonic()
@@ -1059,7 +1437,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         data = data or {}
         skipped = verdict["skipped"]
         rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
-        post = None if skipped else what_to_post(rec.get("posted"), rows, first_day)
+        post = None if skipped else what_to_post(rec.get("posted"), rows, quiet)
         if post is not None:
             files = []
             if post[0] in ("problems", "again"):
@@ -1100,16 +1478,19 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
             return "claimed"
     except Exception as exc:                         # steps 2 to 5: kept on the version, tried again by the next sweep
         words = str(exc) if isinstance(exc, (CheckFailed, js.StoreError)) else f"the check failed ({type(exc).__name__})"
-        return _failed(store, part, pk, who, v, name, n, mid, first_day, _short(words, 300), done, type(exc).__name__)
+        return _failed(store, part, pk, who, v, name, n, mid, first_day, _short(words, 300), done, type(exc).__name__, asked)
     ver = rec["versions"][v]
     _unpend(store, part, pk, v)
     _note_skipped(store, part, pk, dict(note, at=ver["checked"]) if note else None)
     waited = (_t(ver["checked"]) - _t(ver["arrived"])).total_seconds() if _t(ver.get("arrived")) else None
     _recent(store, part, dict(at=ver["checked"], pc=slug_pc, key=key, program=name, version=v, n=n, counts=counts, first_day=first_day,
                               failed=False, message=mid if post else None, posted=post[0] if post else None, arrived=ver.get("arrived"),
-                              started=ver.get("started"), seconds=kept.get("seconds"), templates=kept.get("templates"), **verdict))
+                              started=ver.get("started"), seconds=kept.get("seconds"), templates=kept.get("templates"), **verdict,
+                              **({"asked": asked} if asked else {})))
     if first_day:
         _first_day(store, part, slug_pc, key, counts, bool(skipped))
+    elif asked:
+        _asked_result(store, part, slug_pc, asked, key, counts, bool(skipped))
     store.events([dict(what="program skipped" if skipped else "program checked", pc=slug_pc, program=key, version=v, by=ver["by"], counts=counts,
                        mpf=ver["mpf"], dxf=ver["dxf"], again=go == "decide", message=mid if post else None, seconds=kept.get("seconds"),
                        **verdict)], part)
@@ -1124,9 +1505,11 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     return "skipped" if skipped else "checked"
 
 
-def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind) -> str:
+def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind, asked=None) -> str:
     """A run that gave no result: the reason is kept on the version. After three, the shop gets one message and the
-    version is closed, so the next sweep leaves it alone."""
+    version is closed, so the next sweep leaves it alone. (A program of the first-day batch, or one the shop asked for,
+    gets no message of its own: it is counted in that batch's summary.)"""
+    quiet = first_day or bool(asked)
     path = f"{part}programs/{pk}.json"
     slug_pc, key = pk.split("/", 1)
     final = {}
@@ -1146,7 +1529,7 @@ def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind)
     log.warning("cnc check: failed (%s), try %s", kind, final.get("tries", "?"))
     events = [dict(what="program check failed", pc=slug_pc, program=key, version=v, why=words, tries=final.get("tries"))]
     if final.get("it"):
-        if not first_day:
+        if not quiet:
             queue(store, part, f"{mid}-failed", "failed",
                   f"{TITLE} · {_e(_short(name, 150))}\n✗ <b>The check of this program failed</b> ({final['tries']} tries): {_e(words)} "
                   "It was not checked.")
@@ -1160,9 +1543,12 @@ def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind)
         store.update(path, close)
         _unpend(store, part, pk, v)
         _recent(store, part, dict(at=store.now(), pc=slug_pc, key=key, program=name, version=v, n=n, counts=None, first_day=first_day,
-                                  failed=True, error=words, message=None if first_day else f"{mid}-failed", posted=None if first_day else "failed"))
+                                  failed=True, error=words, message=None if quiet else f"{mid}-failed", posted=None if quiet else "failed",
+                                  **({"asked": asked} if asked else {})))
         if first_day:
             _first_day(store, part, slug_pc, key, None)
+        elif asked:
+            _asked_result(store, part, slug_pc, asked, key, None)
         events.append(dict(what="program check given up", pc=slug_pc, program=key, version=v))
     store.events(events, part)
     return "failed"
@@ -1185,8 +1571,13 @@ def summaries(store, part: str) -> None:
     """The first-day batch: when the courier has said it is through and none of its programs waits for a check, one
     summary instead of a message per program. It counts the shop's programs, and says in one line how many programs of
     other jobs were skipped."""
-    waiting = {e["pc"] for e in ((store.get(f"{part}state/pending.json") or {}).get("programs") or {}).values() if e.get("initial")}
-    for rec in _couriers(store, part):
+    pending = list(((store.get(f"{part}state/pending.json") or {}).get("programs") or {}).values())
+    waiting = {e["pc"] for e in pending if e.get("initial")}
+    couriers = _couriers(store, part)
+    for rec in couriers:
+        for rid in list(rec.get("summaries_due") or []):     # a request for older files that is through
+            _request_summary(store, part, rec, rid, pending)
+    for rec in couriers:
         if not rec.get("initial_done") or rec.get("initial_summary") or rec["slug"] in waiting:
             continue
         every = list((rec.get("initial_results") or {}).values())
@@ -1209,6 +1600,38 @@ def summaries(store, part: str) -> None:
             old["initial_summary"] = store.now()
             return old
         store.update(courier_path(part, rec["slug"]), change)
+
+
+def _request_summary(store, part: str, courier: dict, rid: str, pending: list) -> None:
+    """One message for a request for older files that is closed, once none of the programs it brought waits for its
+    check. A request that was cancelled before anything arrived gets none."""
+    slug_pc = courier["slug"]
+    if any(e.get("asked") == rid and e.get("pc") == slug_pc for e in pending):
+        return
+    path = request_path(part, slug_pc, rid)
+    req = store.get(path)
+    if req is not None and not req.get("closed"):
+        return
+    if req is not None and not req.get("summary"):
+        if req.get("how") != "not opened" and (req.get("how") != "cancelled" or any(f["state"] == "arrived" for f in req["files"].values())):
+            queue(store, part, f"request-{slug_pc}-{rid}", "summary", request_text(req))
+
+        def mark(old):
+            if old is None or old.get("summary"):
+                return None
+            old["summary"] = store.now()
+            return old
+        store.update(path, mark)
+        state = request_state(req)
+        store.events([dict(what="request for older files through", pc=slug_pc, request=rid, how=req.get("how"),
+                           **{k: state[k] for k in ("files", "arrived", "dropped", "gave_up", "cancelled", "programs")})], part)
+
+    def clear(old):
+        if old is None or rid not in (old.get("summaries_due") or []):
+            return None
+        old["summaries_due"] = [r for r in old["summaries_due"] if r != rid]
+        return old
+    store.update(courier_path(part, slug_pc), clear)
 
 
 def watch(store) -> None:
@@ -1381,9 +1804,10 @@ def _loop() -> None:
 # /cnc/status
 # ---------------------------------------------------------------------------------------------------------------------
 def status(store) -> dict:
-    """The courier's state, the last 20 programs with whose job each is and its counts by level, how many were skipped
-    today, what is waiting for its check, and the messages not delivered: for the shop, and for finding faults. The test
-    part of the store is under "test"."""
+    """The courier's state (with its open or last request for older files: asked, arrived, waiting, dropped, given
+    up), the last 20 programs with whose job each is and its counts by level, how many were skipped today, what is
+    waiting for its check, and the messages not delivered: for the shop, and for finding faults. The test part of the
+    store is under "test"."""
     url, why = notify_address()
     hours = working_hours()
     today = local(store, hours).date()
@@ -1394,9 +1818,12 @@ def status(store) -> dict:
         couriers = []
         for rec in _couriers(store, part):
             first = rec.get("initial_results") or {}
+            rid = rec.get("request") or next(iter(rec.get("asked") or []), None)      # the open request, or the last one
+            req = store.get(request_path(part, rec["slug"], rid)) if rid else None
             couriers.append({**{k: rec.get(k) for k in ("pc", "version", "folder", "first_heard", "heard", "files", "sent", "waiting", "last_error",
                                                         "settled", "settled_at", "initial_done", "initial_summary", "uploads", "alert")},
-                             "missing": (rec.get("listing") or {}).get("missing", 0), "first_day_programs": len(first)})
+                             "missing": (rec.get("listing") or {}).get("missing", 0), "first_day_programs": len(first),
+                             "request": request_state(req) if req else None})
         pend = (store.get(f"{part}state/pending.json") or {}).get("programs") or {}
         waiting = [dict(program=pk, last_arrival=e.get("last_arrival"), first_day=bool(e.get("initial"))) for pk, e in sorted(pend.items())]
         outbox = []
