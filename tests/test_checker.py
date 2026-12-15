@@ -744,28 +744,32 @@ def test_range_opening_against_the_standard_range_width(tmp_path, gap, width, na
 
 
 # R8: fireplace jobs (the shop, 2026-12-09)
-def test_a_hearth_has_no_radius_or_gap_check_and_gets_its_flat_edge_and_bevel(tmp_path):
-    """Each end 1 1/2" flat (yellow) at the back, then 12" bevel (green); square corners."""
+def test_a_hearth_has_no_radius_or_gap_check_and_gets_its_flat_edge_and_eased_polish(tmp_path):
+    """Each end 1 1/2" flat (yellow) at the back, then 12" green; square corners. No word of the templater's about the
+    edge: green is the eased, polished edge, as everywhere (Task 47)."""
     res = tc.run(synthetic.hearth(str(tmp_path)))
     assert res["job"]["type"] == "fireplace" and res["job"]["found"] == "file name"
     assert not [f for f in res["findings"] if f.rule in ("R4", "R6") and f.severity != "INFO"], titles(res["findings"])
     assert not [f for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")], titles(res["findings"])
     assert {c["verdict"] for c in res["corners"]} == {"not judged"} and res["gaps"] == []
     (fe,) = res["fireplace"]
-    assert fe["flat"] == pytest.approx(3.0) and fe["bevel"] == pytest.approx(84.0)
+    assert fe["flat"] == pytest.approx(3.0) and fe["eased"] == pytest.approx(84.0) and fe["profiled"] == 0 and fe["profile"] is None
     assert sorted((f["edge"], f["length"], f["corner"]) for f in fe["flats"]) == [("left end", 1.5, "back"), ("right end", 1.5, "back")]
     assert all(x["marked"] for f in fe["flats"] for x in f["into"])             # the templater's ticks at the changes
-    assert fe["short"] == 'Hearth 60": flat 1 1/2" at the back of each end; bevel 84" (left end 12", front 60", right end 12")'
-    assert [p.label for p in res["pieces"]] == ['60" hearth'] and fe["kind"] == "hearth" and fe["polish"] == 0
+    assert fe["short"] == 'Hearth 60": flat 1 1/2" at the back of each end; polish (eased) 84" (left end 12", front 60", right end 12")'
+    assert [p.label for p in res["pieces"]] == ['60" hearth'] and fe["kind"] == "hearth" and fe["polish"] == pytest.approx(84.0)
+    assert fe["heading"] == "Flat edge and polish"
     rows = tc.to_dict(res)["checklist"]
-    assert {"row": "Bevel", "value": '84"'} in rows and {"row": "Flat edge", "value": '1 1/2" each end'} in rows
+    assert {"row": "Polish", "value": 'eased 84"'} in rows and {"row": "Flat edge", "value": '1 1/2" each end'} in rows
+    assert not [r for r in rows if r["row"] == "Edge profile"]
     (r8,) = [f for f in res["findings"] if f.rule == "R8" and f.piece != "job"]
-    assert r8.title == 'flat edge 3", bevel 84"'
-    assert ('Right end: flat 1 1/2" (1.500) from the corner at the back, then bevel 12" (12.000). '
+    assert r8.title == 'flat edge 3", polish (eased) 84"'
+    assert ('Right end: flat 1 1/2" (1.500) from the corner at the back, then polish (eased) 12" (12.000). '
             'A black line marks the change.') in r8.lines
     r5 = [ln for f in res["findings"] if f.rule == "R5" for ln in f.lines]
     assert 'Yellow (flat edge): 1 1/2" = 1.50 in, made of 1 1/2" straight.' in r5
-    assert 'Green (bevel): 84" = 84.00 in, made of 12" straight + 60" straight + 12" straight.' in r5
+    assert 'Green (eased and polished): 84" = 84.00 in, made of 12" straight + 60" straight + 12" straight.' in r5
+    assert "bevel" not in tc.report(res).lower()                              # nothing says bevel, nothing assumes one
 
 
 def test_a_surround_has_no_radius_or_gap_check_and_nothing_about_cabinet_lines(tmp_path):
@@ -779,13 +783,13 @@ def test_a_surround_has_no_radius_or_gap_check_and_nothing_about_cabinet_lines(t
     assert fe["surround"] and fe["outside"] == pytest.approx(130.0) and fe["opening"] == pytest.approx(94.0)
     # green on a surround is the plain polished edge: edge profiles are only done on a hearth (the shop, 2026-12-11)
     assert fe["short"] == 'Surround 50": polish 224" (130" outside, 94" round the opening)'
-    assert fe["bevel"] == 0 and fe["flat"] == 0 and fe["flats"] == [] and fe["polish"] == pytest.approx(224.0)
+    assert fe["profiled"] == 0 and fe["flat"] == 0 and fe["flats"] == [] and fe["polish"] == pytest.approx(224.0)
     assert [p.label for p in res["pieces"]] == ['50" surround'] and fe["how"] == "the file is named for the surround"
     (r8,) = [f for f in res["findings"] if f.rule == "R8" and f.piece != "job"]
     assert r8.title == 'polish 224"' and r8.piece == '50" surround'
     assert 'Green (polish): 130" = 130.00 in' in " ".join(ln for f in res["findings"] if f.rule == "R5" for ln in f.lines)
     rows = tc.to_dict(res)["checklist"]
-    assert {"row": "Polish", "value": '224"'} in rows and not [r for r in rows if r["row"] in ("Bevel", "Flat edge")]
+    assert {"row": "Polish", "value": '224"'} in rows and not [r for r in rows if r["row"] in ("Edge profile", "Flat edge")]
 
 
 def test_a_file_with_no_area_name_is_a_fireplace_job_when_the_email_says_so(tmp_path):
@@ -1067,7 +1071,7 @@ def test_in_a_fireplace_file_the_u_is_the_surround_and_the_other_piece_the_heart
     res = tc.run(path)
     by = {fe["kind"]: fe for fe in res["fireplace"]}
     assert sorted(by) == ["hearth", "surround"]
-    assert by["surround"]["polish"] > 0 and by["surround"]["bevel"] == 0 and by["hearth"]["bevel"] == pytest.approx(92.0)
+    assert by["surround"]["polish"] > 0 and by["surround"]["profiled"] == 0 and by["hearth"]["eased"] == pytest.approx(92.0)
     assert by["hearth"]["how"] == "taken as the hearth: it is not shaped like a surround, and nothing names it"
     assert [p.label for p in res["pieces"]] == ['50" surround', '60" hearth']
     assert "hearth: taken as the hearth: it is not shaped like a surround" in tc.report(res)
@@ -1075,7 +1079,7 @@ def test_in_a_fireplace_file_the_u_is_the_surround_and_the_other_piece_the_heart
     assert [p.fp_how for p in res["pieces"]][1] == "the email names the hearth, and it is the only piece that is not a surround"
     res = tc.run(synthetic.fireplace_set(str(tmp_path), label="SURROUND", name="demo - fireplace 2"))
     assert [(p.fp, p.fp_how) for p in res["pieces"]][1] == ("surround", "the drawing calls it the surround")
-    assert all(fe["bevel"] == 0 for fe in res["fireplace"])
+    assert all(fe["profiled"] == 0 for fe in res["fireplace"])
 
 
 # ---------------------------------------------------------------------------- R0: an outline that does not close (Task 22)
@@ -1537,3 +1541,66 @@ def test_each_outlet_of_a_full_height_splash_has_its_place(tmp_path):
     (r3,) = [f for f in res["findings"] if f.rule == "R3" and "outlet" in f.title]
     assert r3.lines[1:] == ['Outlet 1 (2 1/2" × 4"): its centre 7 1/2" (7.500) from the left end, its bottom 6 7/8" (6.875) above the counter.',
                             'Outlet 2 (2 1/2" × 4"): its centre 43" (43.000) from the left end, its bottom 6 7/8" (6.875) above the counter.']
+
+
+# ---------------------------------------------------------------------------- Task 47: a profile only where the templater names one
+def hearth_with(tmp_path, note=None, name="demo - hearth"):
+    """synthetic.hearth, with a note written on the drawing when given."""
+    import ezdxf
+    path = synthetic.hearth(str(tmp_path), name=name)
+    if note:
+        d = ezdxf.readfile(path)
+        d.modelspace().add_text(note, dxfattribs=dict(layer="0", height=1.0, insert=(20.0, -6.0)))
+        d.saveas(path)
+    return path
+
+
+def test_a_hearth_with_no_word_about_its_edge_is_eased_polish(tmp_path):
+    res = tc.run(hearth_with(tmp_path), "Thanks.", "Demo hearth")
+    (fe,) = res["fireplace"]
+    assert fe["profile"] is None and fe["eased"] == pytest.approx(84.0) and fe["profiled"] == 0
+    assert "bevel" not in (tc.report(res) + json.dumps(tc.to_dict(res)["checklist"])).lower()
+
+
+@pytest.mark.parametrize("where", ["email", "subject", "note"])
+def test_a_profile_the_templater_names_is_shown_with_his_words(tmp_path, where):
+    words = "3/8 bevel on the hearth"
+    res = tc.run(hearth_with(tmp_path, note=words if where == "note" else None),
+                 words if where == "email" else "Thanks.", words if where == "subject" else "Demo hearth")
+    (fe,) = res["fireplace"]
+    assert fe["profiled"] == pytest.approx(84.0) and fe["eased"] == 0 and fe["profile"]["size"] == pytest.approx(0.375)
+    src = {"email": "email", "subject": "email subject", "note": "note on the drawing"}[where]
+    (r8,) = [f for f in res["findings"] if f.rule == "R8" and f.piece != "job"]
+    assert r8.title == 'flat edge 3", 3/8" bevel 84"' and r8.severity == "INFO"
+    assert f'The profile as the templater named it: bevel 3/8" (the templater\'s {src}: "3/8 bevel on the hearth").' in r8.lines
+    assert fe["short"].endswith(f'3/8" bevel 84" (left end 12", front 60", right end 12") (the templater\'s {src}: "3/8 bevel on the hearth")')
+    rows = tc.to_dict(res)["checklist"]
+    assert {"row": "Edge profile", "value": f'3/8" bevel 84" (your {src}: "3/8 bevel on the hearth")'} in rows
+    assert not [r for r in rows if r["row"] == "Polish"]
+
+
+def test_words_that_leave_the_profile_open_make_a_check_with_them(tmp_path):
+    res = tc.run(hearth_with(tmp_path), "awaiting confirmation on beveled edge profile.", "Demo hearth")
+    (fe,) = res["fireplace"]
+    assert fe["profiled"] == 0 and fe["eased"] == pytest.approx(84.0) and fe["profile"]["open"]
+    (c,) = [f for f in res["findings"] if f.severity == "CHECK"]
+    assert c.rule == "R8" and c.title == 'edge profile left open: the templater\'s email: "awaiting confirmation on beveled edge profile."'
+    assert c.email["row"] == "Edge profile" and "**bevel** or eased?" in c.email["note"]
+    assert not [r for r in tc.to_dict(res)["checklist"] if r["row"] == "Edge profile"]          # no tick: a question
+    # named on the drawing and left open in the email (Job P in the rulebook): shown with his note, and asked
+    os.makedirs(str(tmp_path / "m"))
+    res = tc.run(hearth_with(tmp_path / "m", note="bevel 3/8 - green area only"), "awaiting confirmation on beveled edge profile.", "x")
+    (fe,) = res["fireplace"]
+    assert fe["profiled"] == pytest.approx(84.0) and [f.severity for f in res["findings"] if f.rule == "R8" and f.piece != "job"] == ["INFO", "CHECK"]
+
+
+def test_the_profile_words(tmp_path):
+    data = lambda *notes: dict(texts=[dict(text=n, plain=n) for n in notes])                     # noqa: E731
+    assert tc.hearth_profile(data("61 3/16", "20 3/4")) is None
+    assert tc.hearth_profile(data(), "We want an eased edge.") is None                          # eased is no profile
+    assert tc.hearth_profile(data(), "Bullnose all round")["name"] == "bullnose"
+    assert tc.hearth_profile(data(), "Ogee edge on the hearth")["name"] == "ogee"
+    assert tc.hearth_profile(data(), "1/4\" chamfered front")["size"] == pytest.approx(0.25)
+    assert tc.hearth_profile(data(), "mitered apron")["name"] == "mitered"
+    assert tc.hearth_profile(data(), "the bevelled front, TBD")["open"] is True
+    assert tc.hearth_profile(data(), "a beveler came")["name"] is None if tc.hearth_profile(data(), "a beveler came") else True    # not a whole word

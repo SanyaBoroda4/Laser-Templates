@@ -15,7 +15,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 |---|---|
 | Green | Exposed edge, eased and polished. A green sink cut-out is a polished (undermount) cut-out. |
 | Red | Unfinished edge against a wall or panel. A red cut-out is unpolished: a cooktop when it is large, a drop-in sink when smaller; a red sink cut-out is a drop-in sink; a very small red cut-out is an outlet. A straight red line across a top is a seam. |
-| Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). A notch edged yellow on its sides is where a slide-in range goes. On a hearth yellow is the flat edge and green the bevel. |
+| Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). A notch edged yellow on its sides is where a slide-in range goes. On a hearth yellow is the flat edge and green the eased, polished edge (a profile only where the templater names one). |
 | Blue or black closed box inside a top | Sink cabinet box, where the sink goes. A box with a cooktop cut-out inside is the cooktop's cabinet. |
 | Black line inside a green edge | Cabinet line: where the cabinets stand under the top. |
 | Black line outside a red edge | The wall as measured. |
@@ -32,7 +32,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 - **A raised bar** is a narrow top on a half wall (a knee wall or pony wall), higher than the counter, usually between the kitchen and the next room, with stools on the far side. No cabinet stands under it, so it has no cabinet line. The drawing may show the knee wall inside it (two black lines close together) or beside it (a black outline). A photo of the half wall shows it best.
 - **A seating overhang** (a top that runs well past its cabinet line, for stools) is by design. Describe it; never question it.
 - **A peninsula** is a top whose end turns an outside corner at both ends; an island touches no wall (no red edge).
-- **Fireplace jobs:** the hearth is the flat piece on the floor in front of the firebox; the surround is shaped like an upside-down U round the firebox opening and always stands on the hearth; a mantel is the shelf above. Edge profiles (a bevel) are only ever on a hearth, never on a surround. Never ask where a surround's legs stand or whether it gets a profile.
+- **Fireplace jobs:** the hearth is the flat piece on the floor in front of the firebox; the surround is shaped like an upside-down U round the firebox opening and always stands on the hearth; a mantel is the shelf above. Edge profiles (a bevel) are only ever on a hearth, never on a surround, and on a hearth only where the templater names one in the email or a note on the drawing: never assume one from the green colour. Never ask where a surround's legs stand or whether it gets a profile.
 - **A yellow edge** has an appliance against it and gets a flat polish (the shop, 2026-12-12). Never ask about it.
 - **A red edge runs to its end:** the wall or panel runs the full depth (the shop, 2026-12-12). Never ask whether it stops short.
 - **Black lines left open** (wall or cabinet lines that do not meet) are how the templater draws: he copies them with an offset for the final lines. They are not a question. Where the outline itself is open at an overhang, the list of pieces says so.

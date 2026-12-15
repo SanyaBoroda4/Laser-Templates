@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.35, beta).
+Laser-Templates: countertop template checker (v0.36, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.35"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.36"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -611,7 +611,7 @@ class Finding:
 # the rows of the email's checklist, in order (the shop, 2026-12-10: "We need very short beatiful note that will look like
 # table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it")
 EMAIL_ROWS = ("Size", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
-              "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Bevel", "Drawing")
+              "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Drawing")
 
 
 def mail(row, note, edge=None, many=None, label=True):
@@ -4342,8 +4342,10 @@ def black_return_line(r):
             + f" The wall (red) runs {inch(r['red'])} before it. Ask {TEMPLATER} whether it is polished.")
 
 
-def rule_polish(data, pieces, findings, returns=(), fireplace=False):
-    """R5. On a fireplace job (R8) yellow is the flat edge and green the bevel, and a loop drawn inside is the opening."""
+def rule_polish(data, pieces, findings, returns=(), fireplace=False, profile=None):
+    """R5. On a fireplace job (R8) yellow on the hearth is the flat edge, its green the eased and polished edge unless the
+    templater names a profile (Task 47), and a loop drawn inside is the opening."""
+    named = profile is not None and profile.get("name") and profile.get("source")
     maps, job_total, cut_total = [], 0.0, 0.0
     for p in pieces:
         mine = [r for r in returns if r["_piece"] is p]
@@ -4370,13 +4372,13 @@ def rule_polish(data, pieces, findings, returns=(), fireplace=False):
             if fireplace and p.fp != "hearth":         # a surround, a mantel: plain polish (R8, 2026-12-11)
                 what = "polish"
             elif fireplace:
-                what = "bevel" if r["color"] == "green" else "flat edge"
+                what = (profile_text(profile, short=True) if named else "eased and polished") if r["color"] == "green" else "flat edge"
             else:
                 what = "eased and polished" if r["color"] == "green" else "flat polished"
             made = " + ".join(f"{inch(q['length'])} straight" if q["kind"] == "straight" else f"{inch(q['r'], 16)} radius corner" for q in r["parts"])
             lines.append(f"{r['color'].capitalize()} ({what}): {inch(r['length'])} = {r['length']:.2f} in, made of {made}.")
         if cuts and fireplace:
-            lines.append(f"Opening drawn inside this piece: {inch(cuts)} of {'bevel' if p.fp == 'hearth' else 'polish'} round it "
+            lines.append(f"Opening drawn inside this piece: {inch(cuts)} of {profile_text(profile, short=True) if p.fp == 'hearth' and named else 'polish'} round it "
                          f"({cuts:.2f} in), not counted in the edge total.")
         elif cuts:
             lines.append(f"Sink cut-out drawn on this top: {inch(cuts)} of polished cut line ({cuts:.2f} in), not counted in the edge total.")
@@ -4395,6 +4397,74 @@ def rule_polish(data, pieces, findings, returns=(), fireplace=False):
 FIREPLACE_PIECES = ("hearth", "mantel", "surround", "firebox", "fireplace")   # what a piece is called, from the area name
 FP_NAMED = ("hearth", "surround", "mantel")      # what a fireplace piece can be (fireplace_kinds)
 FP_LABEL_NEAR = 3.0                              # in, the drawing's own word for a piece stands inside it or this close
+
+
+# R8 (Task 47, the shop, 2026-12-15: "Agent should not treat hearth with bevel edge by default. Green line is eased edge
+# by default unless [the templater] mentioned something different"): a profile only where the templater names one
+PROFILE_WORDS = re.compile(r"\b(bevel(?:l?ed|l?ing|s)?|bull[\s-]?nosed?|ogee|du[\s-]?pont|coved?|chamfer(?:ed|s)?|mit(?:er|re)(?:ed|d|s)?)\b", re.I)
+PROFILE_OPEN = re.compile(r"\b(?:await\w*|pending|to be (?:confirmed|decided)|tb[cd]|not (?:yet )?(?:confirmed|decided|sure)|"
+                          r"unconfirmed|waiting|maybe|possibly|might)\b|\?", re.I)
+PROFILE_SIZE = re.compile(r"(\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)\s*(?:\"|''|in(?:ch(?:es)?)?\b)?", re.I)
+PROFILE_NAMES = (("bevel", "bevel"), ("bull", "bullnose"), ("ogee", "ogee"), ("du", "dupont"), ("cove", "cove"), ("chamfer", "chamfer"),
+                 ("mit", "mitered"))
+PROFILE_SOURCES = {"note": "note on the drawing", "email": "email", "subject": "email subject"}
+
+
+def _profile_size(sent, m):
+    """The size given with a profile word ('3/8 bevel', 'bevel 3/8', '3/8 in bevel'), in inches, or None."""
+    best = None
+    for s in PROFILE_SIZE.finditer(sent):
+        gap = m.start() - s.end() if s.end() <= m.start() else s.start() - m.end()
+        if 0 <= gap <= 8 and (best is None or gap < best[0]):
+            best = (gap, s.group(1))
+    if best is None:
+        return None
+    try:
+        v = float(sum(Fraction(x) for x in best[1].split()))
+    except (ValueError, ZeroDivisionError):
+        return None
+    return v if 0 < v <= 2.0 else None                   # a profile is small: a bigger number is something else's
+
+
+def hearth_profile(data, subject=None, email_text=None):
+    """R8 (Task 47): the edge profile the templater names for a hearth, or None (its green edge is then the eased,
+    polished edge, as green is everywhere). Where he may name one, in this order: a note on the drawing, the email's
+    text, its subject. A profile word counts as a whole word (bevel, bullnose, ogee, dupont, cove, chamfer, mitered, and
+    their usual spellings), with its size when given; his words, word for word, go with it. A sentence that leaves it
+    open ("awaiting confirmation", "TBD", a question) makes it open: a CHECK with his words, never a ✓.
+    Returns dict(name, size, source, quote, open, open_source, open_quote): name None when only open words name one."""
+    sources = [("note", t.get("plain") or t["text"]) for t in data.get("texts", [])] + [("email", email_text or ""), ("subject", subject or "")]
+    found = opened = None
+    for src, text in sources:
+        for sent in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+            m = PROFILE_WORDS.search(sent)
+            if not m:
+                continue
+            q = " ".join(sent.split())
+            if PROFILE_OPEN.search(sent):
+                opened = opened or dict(source=src, quote=q, name=_profile_name(m.group(1)))
+            elif found is None:
+                found = dict(name=_profile_name(m.group(1)), size=_profile_size(sent, m), source=src, quote=q)
+    if found is None and opened is None:
+        return None
+    out = dict(found or dict(name=None, size=None, source=None, quote=None))
+    out.update(open=opened is not None, open_source=opened["source"] if opened else None, open_quote=opened["quote"] if opened else None,
+               open_name=opened["name"] if opened else None)
+    return out
+
+
+def _profile_name(word):
+    low = word.lower()
+    return next(name for start, name in PROFILE_NAMES if low.startswith(start))
+
+
+def profile_text(prof, whose=None, short=False):
+    """'3/8" bevel' (short) or 'bevel 3/8" (Pat's note on the drawing: "bevel 3/8 - green area only")'."""
+    size = f'{inch(prof["size"])} ' if prof.get("size") else ""
+    if short:
+        return f"{size}{prof['name']}"
+    who = whose or whose_words()
+    return f'{prof["name"]}{" " + inch(prof["size"]) if prof.get("size") else ""} ({who} {PROFILE_SOURCES[prof["source"]]}: "{prof["quote"]}")'
 
 
 def fireplace_kinds(data, pieces, job, subject=None, email_text=None):
@@ -4461,16 +4531,17 @@ def flat_text(flats):
     return ", ".join(out)
 
 
-def fireplace_edges(data, pieces, job):
-    """R8: on the hearth yellow is the flat edge and green the bevel; on any other fireplace piece (a surround, a mantel)
-    green is the plain polished edge (the shop, 2026-12-11), and so is yellow: no flat, no bevel. One dict per piece:
-    on the hearth every flat (yellow) stretch with where it is and how long; along one straight edge where flat turns
-    into bevel, the flat length from the corner and the bevel after it, and the point (a tick on the picture); the bevel
-    by edge. On a surround the polish (or the hearth's bevel) outside and round the opening. The totals; and `short`,
-    the line for the post."""
+def fireplace_edges(data, pieces, job, profile=None):
+    """R8: on the hearth yellow is the flat edge and green the eased, polished edge, as green is everywhere, unless the
+    templater names a profile (Task 47: hearth_profile); on any other fireplace piece (a surround, a mantel) green is the
+    plain polished edge (the shop, 2026-12-11), and so is yellow: no flat. One dict per piece: on the hearth every flat
+    (yellow) stretch with where it is and how long; along one straight edge where flat turns into green, the flat length
+    from the corner and the green after it, and the point (a tick on the picture); the green by edge. On a surround the
+    polish outside and round the opening. The totals; `heading` and `short`, the post's line."""
     bridged = {s.handle for path in data.get("bridged", []) for s in path}
     ends = [q for s in data["segs"] if s.layer == OUTLINE_LAYER and s.color == "black" and s.kind == "LINE"
             and s.handle not in bridged for q in (s.p0, s.p1)]
+    named = profile is not None and bool(profile.get("name")) and bool(profile.get("source"))
 
     def straight_on(a, b):                        # b carries straight on from a, meeting it at one point
         return dist(a.p1, b.p0) <= JOIN_TOL and angle_between(a.end_dir, b.start_dir) < 10
@@ -4482,27 +4553,27 @@ def fireplace_edges(data, pieces, job):
         surround = surround_shape(p) or bool(p.inner_loops)
         hearth = p.fp == "hearth"
         names, right = fireplace_names(p, surround)
-        flats, bevels = [], []
+        flats, greens = [], []
         for i, sd in enumerate(sides if hearth else []):
             if sd.color == "green":
-                bevels.append(dict(edge=names[id(sd)], length=sd.length, side=sd))
+                greens.append(dict(edge=names[id(sd)], length=sd.length, side=sd))
             if sd.color != "yellow":
                 continue
             prev, nxt = sides[i - 1], sides[(i + 1) % n]
             into, corner = [], None
             for nb, pt, on in ((prev, sd.p0, straight_on(prev, sd)), (nxt, sd.p1, straight_on(sd, nxt))):
                 if on and nb.color == "green":
-                    into.append(dict(bevel=nb.length, point=pt, marked=any(dist(q, pt) <= WALL_END_MARK for q in ends)))
+                    into.append(dict(green=nb.length, point=pt, marked=any(dist(q, pt) <= WALL_END_MARK for q in ends)))
                 elif not on and nb is not sd:
                     corner = names[id(nb)]       # the edge round the corner from this one
             flats.append(dict(edge=names[id(sd)], length=sd.length, corner=corner, into=into, side=sd))
-        bevels.sort(key=lambda b: dot(b["side"].middle, right))      # left to right, as seen from the front
+        greens.sort(key=lambda b: dot(b["side"].middle, right))      # left to right, as seen from the front
         inner = [s for lp in p.inner_loops for s in lp["segs"]]
-        finish = ("green",) if hearth else POLISHED              # the bevel on the hearth, else the polish
+        finish = ("green",) if hearth else POLISHED              # the green on the hearth, else every polished edge
         flat = sum((s.length for s in p.segs + inner if s.color == "yellow"), 0.0) if hearth else 0.0
         edged = sum((s.length for s in p.segs + inner if s.color in finish), 0.0)
         if surround:
-            bevels = []                           # a surround: outside and round the opening, below
+            greens = []                           # a surround: outside and round the opening, below
         outside = opening = None
         if surround:
             if inner:
@@ -4513,19 +4584,25 @@ def fireplace_edges(data, pieces, job):
             outside = edged - opening
         size = p.label.rsplit(" ", 1)[0]
         name = f"{p.fp.capitalize()} {size}"
-        what = "bevel" if hearth else "polish"
+        prof = hearth and named
+        what = profile_text(profile, short=True) if prof else "polish (eased)" if hearth else "polish"
         if edged <= 1e-6:
-            btxt = f"no {what}"
+            btxt = "no polished edge" if not prof else f"no {what}"
         elif surround:
             btxt = f"{what} {inch(edged)} ({inch(outside)} outside, {inch(opening)} round the opening)"
         else:
-            btxt = f"{what} {inch(edged)} (" + ", ".join(f"{b['edge']} {inch(b['length'])}" for b in bevels) + ")" if bevels \
+            btxt = f"{what} {inch(edged)} (" + ", ".join(f"{b['edge']} {inch(b['length'])}" for b in greens) + ")" if len(greens) > 1 \
                 else f"{what} {inch(edged)}"
+        if prof:
+            btxt += f" ({profile_text(profile).split(' (', 1)[1]}"             # his words, and where they are
+        heading = ("Flat edge and " + (profile["name"] if prof else "polish")) if hearth and flats else \
+                  ("Edge profile" if prof else "Polish")
         out.append(dict(piece=p.label, name=name, kind=p.fp, how=p.fp_how, hearth=hearth, flat=flat,
-                        bevel=edged if hearth else 0.0, polish=0.0 if hearth else edged, outside=outside, opening=opening,
-                        flats=flats, bevels=bevels, surround=surround, _piece=p,
-                        short=f"{name}: " + ((f"flat {flat_text(flats)}" if flats else "no flat edge") + "; " if hearth else "")
-                        + btxt))
+                        profiled=edged if prof else 0.0, eased=edged if hearth and not prof else 0.0,
+                        polish=0.0 if prof else edged, outside=outside, opening=opening,
+                        flats=flats, greens=greens, surround=surround, profile=profile if hearth and profile else None, _piece=p,
+                        heading=heading,
+                        short=f"{name}: " + (f"flat {flat_text(flats)}; " if hearth and flats else "") + btxt))
     return out
 
 
@@ -4535,12 +4612,14 @@ def fireplace_how(job):
     return FOUND.get(job.get("found"), "type not known")
 
 
-def rule_fireplace(job, edges, findings):
-    """R8 findings: how the job was told to be a fireplace, and for every piece its flat edge and bevel (information)."""
+def rule_fireplace(job, edges, findings, profile=None):
+    """R8 findings: how the job was told to be a fireplace, and for every piece its flat edge and its green edge, the
+    eased polish or the profile the templater names (information); a profile his words leave open: a CHECK (Task 47)."""
     findings.append(Finding("R8", "INFO", "job", f"fireplace job, {fireplace_how(job)}", [
         "On a fireplace job there are no radius checks (R6), no installation gap (R4) and no range opening (R7), and "
-        "the overhang, wall and sink rules (R1-R3) are off. On the hearth yellow is the flat edge and green the bevel; "
-        "on a surround or a mantel green is the plain polished edge: edge profiles are only done on a hearth (R8)."]))
+        "the overhang, wall and sink rules (R1-R3) are off. On a hearth yellow is the flat edge and green the eased, "
+        "polished edge, as everywhere, unless the templater names an edge profile; on a surround or a mantel green is the "
+        "plain polished edge (R8)."]))
     for fe in edges:
         lines = [f"{fe['name']}: {fe['how']}."]
         if not fe["hearth"]:
@@ -4552,39 +4631,65 @@ def rule_fireplace(job, edges, findings):
             findings.append(Finding("R8", "INFO", fe["piece"], f"polish {inch(pol)}" if pol > 1e-6 else "no polished edge", lines,
                                     at=centre(fe["_piece"])))
             continue
+        prof = fe["profiled"] > 1e-6 or (fe["profile"] is not None and fe["profile"].get("name") and fe["profile"].get("source"))
+        green = profile_text(fe["profile"], short=True) if prof else "polish (eased)"
         for f in fe["flats"]:
             head, L = f["edge"][0].upper() + f["edge"][1:], f"{inch(f['length'])} ({f['length']:.3f})"
             marks = " A black line marks the change." if any(x["marked"] for x in f["into"]) else ""
             if len(f["into"]) == 1:
-                b = f["into"][0]["bevel"]
+                b = f["into"][0]["green"]
                 at = f" from the corner at the {f['corner']}" if f["corner"] else ""
-                lines.append(f"{head}: flat {L}{at}, then bevel {inch(b)} ({b:.3f}).{marks}")
+                lines.append(f"{head}: flat {L}{at}, then {green} {inch(b)} ({b:.3f}).{marks}")
             elif len(f["into"]) == 2:
-                b0, b1 = (x["bevel"] for x in f["into"])
-                lines.append(f"{head}: flat {L} between bevel {inch(b0)} ({b0:.3f}) and bevel {inch(b1)} ({b1:.3f}).{marks}")
+                b0, b1 = (x["green"] for x in f["into"])
+                lines.append(f"{head}: flat {L} between {green} {inch(b0)} ({b0:.3f}) and {green} {inch(b1)} ({b1:.3f}).{marks}")
             else:
                 lines.append(f"{head}: flat {L}, the whole edge.")
-        if not fe["flats"]:
-            lines.append("No flat (yellow) edge.")
-        if fe["surround"] and fe["bevel"] > 1e-6:
-            lines.append(f"Bevel outside {inch(fe['outside'])} ({fe['outside']:.3f}), round the opening "
+        edged = fe["profiled"] if prof else fe["eased"]
+        if fe["surround"] and edged > 1e-6:
+            lines.append(f"{green[:1].upper() + green[1:]} outside {inch(fe['outside'])} ({fe['outside']:.3f}), round the opening "
                          f"{inch(fe['opening'])} ({fe['opening']:.3f}).")
-        elif fe["bevels"]:
-            lines.append("Bevel by edge: " + ", ".join(f"{b['edge']} {inch(b['length'])} ({b['length']:.3f})" for b in fe["bevels"]) + ".")
+        elif len(fe["greens"]) > 1:
+            lines.append(f"{green[:1].upper() + green[1:]} by edge: "
+                         + ", ".join(f"{b['edge']} {inch(b['length'])} ({b['length']:.3f})" for b in fe["greens"]) + ".")
         lines.append("In all: " + (f"flat {inch(fe['flat'])} ({fe['flat']:.3f}), " if fe["flat"] > 1e-6 else "")
-                     + f"bevel {inch(fe['bevel'])} ({fe['bevel']:.3f}).")
-        title = (f"flat edge {inch(fe['flat'])}" if fe["flat"] > 1e-6 else "no flat edge") + f", bevel {inch(fe['bevel'])}"
+                     + f"{green} {inch(edged)} ({edged:.3f}).")
+        if prof:
+            lines.append(f"The profile as {TEMPLATER} named it: {profile_text(fe['profile'])}.")
+        title = (f"flat edge {inch(fe['flat'])}, " if fe["flat"] > 1e-6 else "") + f"{green} {inch(edged)}"
         findings.append(Finding("R8", "INFO", fe["piece"], title, lines, at=centre(fe["_piece"])))
+        p = fe["profile"]
+        if p is not None and p.get("open"):          # his words leave the profile open: asked, with his words
+            src = PROFILE_SOURCES[p["open_source"]]
+            ask = p["name"] or p.get("open_name") or "a profile"
+            findings.append(Finding("R8", "CHECK", fe["piece"], f'edge profile left open: {whose_words()} {src}: "{p["open_quote"]}"', [
+                f"{fe['name']}: the green edge, {inch(edged)}, is " + (f"shown as {profile_text(p)}" if prof else "read as the eased, polished edge")
+                + f", but the {src} leaves the profile open. Ask: {ask}, or the plain eased edge?"], at=centre(fe["_piece"]),
+                email=mail("Edge profile", f'"{_short_quote(p["open_quote"])}": **{ask}** or eased?', label=False)))
+
+
+def whose_words():
+    """The templater's name with 's when the deployment gives it (TEMPLATER_NAME), else "the templater's"."""
+    return f"{TEMPLATER}'s" if TEMPLATER != "the templater" else "the templater's"
+
+
+def _short_quote(q, n=60):
+    q = " ".join(str(q).split())
+    return q if len(q) <= n else q[: n - 1] + "…"
 
 
 def fireplace_json(fe):
     def num(v):
         return None if v is None else round(v, 3)
-    return dict(piece=fe["piece"], name=fe["name"], kind=fe["kind"], told=fe["how"], flat=num(fe["flat"]), bevel=num(fe["bevel"]),
-                polish=num(fe["polish"]), outside=num(fe["outside"]), opening=num(fe["opening"]),
+    p = fe["profile"]
+    return dict(piece=fe["piece"], name=fe["name"], kind=fe["kind"], told=fe["how"], flat=num(fe["flat"]),
+                profiled=num(fe["profiled"]), eased=num(fe["eased"]), polish=num(fe["polish"]), outside=num(fe["outside"]),
+                opening=num(fe["opening"]),
+                profile=None if p is None else dict(name=p.get("name"), size=num(p.get("size")), source=p.get("source"), quote=p.get("quote"),
+                                                    open=bool(p.get("open")), open_source=p.get("open_source"), open_quote=p.get("open_quote")),
                 flats=[dict(edge=f["edge"], length=num(f["length"]), corner=f["corner"],
-                            bevel_after=[num(x["bevel"]) for x in f["into"]]) for f in fe["flats"]],
-                bevels=[dict(edge=b["edge"], length=num(b["length"])) for b in fe["bevels"]], short=fe["short"])
+                            green_after=[num(x["green"]) for x in f["into"]]) for f in fe["flats"]],
+                greens=[dict(edge=b["edge"], length=num(b["length"])) for b in fe["greens"]], heading=fe["heading"], short=fe["short"])
 
 
 # ----------------------------------------------------------------------------
@@ -4801,6 +4906,7 @@ def run(path, email_text=None, subject=None, crm=None):
         for p in pieces:
             p.kind = "top"                # R8: a fireplace job has no splash; a narrow piece is a fireplace piece too
         fireplace_kinds(data, pieces, job, subject, email_text)      # R8: the hearth, the surround (2026-12-11)
+    profile = hearth_profile(data, subject, email_text) if fireplace else None     # R8: only one the templater names (Task 47)
     if tall:
         mark_tall(pieces)                 # R9: every piece but a plain strip is a full-height splash
     dims = read_dims(data, pieces)
@@ -4861,13 +4967,13 @@ def run(path, email_text=None, subject=None, crm=None):
     else:
         gaps = measure_gaps(pieces)
         rule_gaps(pieces, gaps, findings)
-    polish = rule_polish(data, pieces, findings, returns, fireplace)
+    polish = rule_polish(data, pieces, findings, returns, fireplace, profile)
     corners = rule_corners(data, pieces, findings, fireplace, tall)
     ranges = [] if no_cab else range_openings(pieces)             # R8: on a fireplace job yellow is the flat edge
     rule_ranges(ranges, findings)
-    fp_edges = fireplace_edges(data, pieces, job) if fireplace else []
+    fp_edges = fireplace_edges(data, pieces, job, profile) if fireplace else []
     if fireplace:
-        rule_fireplace(job, fp_edges, findings)
+        rule_fireplace(job, fp_edges, findings, profile)
     talls = tall_splashes(pieces, gaps, returns) if tall else []
     if tall:
         rule_tall(job, talls, findings)
@@ -5124,7 +5230,8 @@ def report(res):
          if res["polish"]["cutouts"] else ""))
     P("")
     if fireplace:
-        P("FIREPLACE EDGES (R8)   hearth: yellow = flat edge, green = bevel, along the edge; surround, mantel: green = polish")
+        P("FIREPLACE EDGES (R8)   hearth: yellow = flat edge, green = eased polish (or the profile the templater names); "
+          "surround, mantel: green = polish")
         if not res.get("fireplace"):
             P("  nothing measured: no closed piece")
         for fe in res.get("fireplace", []):
@@ -5134,16 +5241,22 @@ def report(res):
                     P(f"  {fe['piece']:14s} polish outside {fe['outside']:.3f}, round the opening {fe['opening']:.3f}")
                 P(f"  {fe['piece']:14s} in all: polish {fe['polish']:.3f}")
                 continue
+            green = profile_text(fe["profile"], short=True) if fe["profiled"] > 1e-6 else "eased"
             for f in fe["flats"]:
-                after = ", then bevel " + " / ".join(f"{x['bevel']:.3f}" for x in f["into"]) if f["into"] else ""
+                after = f", then {green} " + " / ".join(f"{x['green']:.3f}" for x in f["into"]) if f["into"] else ""
                 at = f" from the corner at the {f['corner']}" if f["corner"] and len(f["into"]) == 1 else ""
                 P(f"  {fe['piece']:14s} {f['edge']:14s} flat {f['length']:.3f}{at}{after}"
                   + ("; marked" if any(x["marked"] for x in f["into"]) else ""))
+            edged = fe["profiled"] + fe["eased"]
             if fe["surround"]:
-                P(f"  {fe['piece']:14s} bevel outside {fe['outside']:.3f}, round the opening {fe['opening']:.3f}")
+                P(f"  {fe['piece']:14s} {green} outside {fe['outside']:.3f}, round the opening {fe['opening']:.3f}")
             else:
-                P(f"  {fe['piece']:14s} bevel by edge: " + ", ".join(f"{b['edge']} {b['length']:.3f}" for b in fe["bevels"]))
-            P(f"  {fe['piece']:14s} in all: flat {fe['flat']:.3f}, bevel {fe['bevel']:.3f}")
+                P(f"  {fe['piece']:14s} {green} by edge: " + ", ".join(f"{b['edge']} {b['length']:.3f}" for b in fe["greens"]))
+            P(f"  {fe['piece']:14s} in all: flat {fe['flat']:.3f}, {green} {edged:.3f}")
+            if fe["profile"] is not None and fe["profiled"] > 1e-6:
+                P(f"  {fe['piece']:14s} as named: {profile_text(fe['profile'])}")
+            if fe["profile"] is not None and fe["profile"].get("open"):
+                P(f"  {fe['piece']:14s} left open by the {PROFILE_SOURCES[fe['profile']['open_source']]}: \"{fe['profile']['open_quote']}\"")
         P("")
     P("POLISH WHERE THE WALL ENDS   (depth = from the wall end to the edge the polish wraps onto)")
     if not res["returns"]:
@@ -5250,13 +5363,16 @@ def checklist(res):
     else:
         row("Wall gap", once(inch(g["fine"]) for g in res.get("gaps", []) if g.get("fine")).replace(", ", " and "))
     row("Polish", "; ".join([t["polish_words"] for t in res.get("talls", []) if t["polish_words"] != "none"]
-                            + [inch(fe["polish"]) for fe in res.get("fireplace", []) if fe["polish"] > 1e-6]))   # a surround (R8)
+                            + [("eased " if fe["hearth"] else "") + inch(fe["polish"])                  # a hearth: eased (Task 47)
+                               for fe in res.get("fireplace", []) if fe["polish"] > 1e-6]))
     heights = [inch(x["height"]) for x in res.get("splashes", [])]
     row("Splashes", ", ".join(f"{heights.count(h)} × {h}" for h in dict.fromkeys(heights)))
     fp = res.get("fireplace", [])
     flats = [inch(f["length"]) for fe in fp for f in fe["flats"]]
     row("Flat edge", f"{flats[0]} each end" if len(flats) == 2 and flats[0] == flats[1] else once(flats))
-    row("Bevel", "; ".join(inch(fe["bevel"]) for fe in fp if fe["bevel"]))
+    row("Edge profile", "; ".join(f"{profile_text(fe['profile'], short=True)} {inch(fe['profiled'])} "            # only one the templater
+                                  f"({profile_text(fe['profile'], whose='your').split(' (', 1)[1]}"       # names (Task 47)
+                                  for fe in fp if fe["profiled"] > 1e-6 and not fe["profile"].get("open")))
     return out
 
 

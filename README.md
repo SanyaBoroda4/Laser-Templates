@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C111-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C118-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **65 of 71** emails found in the shop's CRM | each templater's email matched to its Moraware job by name and address, read only (replayed over the stored emails; live once switched on) |
-| **1,111** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,118** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,111 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,118 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -175,7 +175,7 @@ The colours of a template: green is a polished edge, red an unfinished edge agai
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it (R5a); a black stretch in that place is asked about. |
 | R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet and on a red cut-out (a cooktop or drop-in sink): there is never a radius there. |
 | R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front, with the standard range width it is for; asked about when they differ by 1/8" or more. |
-| R8 Fireplace jobs | A hearth, surround or mantel, told from the area name, the email or the shape of a surround. No radius checks, no cabinet lines, no installation gap. Yellow is the flat edge and green the bevel: each flat stretch and where it turns into bevel. |
+| R8 Fireplace jobs | A hearth, surround or mantel, told from the area name, the email or the shape of a surround. No radius checks, no cabinet lines, no installation gap. On the hearth yellow is the flat edge and green the eased polish: an edge profile (a bevel) only where the templater names one, shown with his own words, and a question when his words leave it open. |
 | R9 Full-height splashes | A tall splash instead of tile, told from the area name, the email subject or its shape (outlets, 8" or more tall). No radius checks, no cabinet line or sink; its bottom edge stands on the counter. A bottom line drawn a little past the corners is read between the edges, an outlet is never a piece, and the height is the one over most of its length. Every other red edge gets its gap: one with no black wall line, or on its wall line with no gap, is a warning that asks the templater whether he allowed 1/16" or 1/8". The post and the email give its size, every gap, every polish and each outlet's place; the pictures show the templater's black lines just outside the edges. |
 
 <img src="docs/img/corner-check-demo.png" alt="The corner check on a made-up drawing" width="70%">
@@ -222,7 +222,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,111 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,118 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

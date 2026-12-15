@@ -117,7 +117,7 @@ ROW_TOPICS = {
                rf"polish(?:ed|ing)?{_NEAR}(?:open|not closed|gap|panel|missing line)"),          # left open (Task 27)
     "Splashes": (rf"splash(?:es)?{_NEAR}(?:height|tall|high)", rf"(?:height|how tall|how high){_NEAR}splash"),
     "Flat edge": (r"flat (?:edge|stretch|polish)",),
-    "Bevel": (r"bevel",),
+    "Edge profile": (r"bevel\w*", r"bull-?nose", r"ogee", r"edge profile", r"profile"),
     "Drawing": (rf"(?:outline|drawing)s?{_NEAR}(?:open|not closed|gaps?)", r"close (?:it|them|the outlines?)"),
 }
 ROW_TOPICS = {row: [re.compile(rf"\b{p}\b", re.I) for p in phrases] for row, phrases in ROW_TOPICS.items()}
@@ -149,6 +149,11 @@ NEVER_ASK = (
                               rf"|(?:wall|cabinet) lines?{_NEAR}(?:not closed|(?:do|does) not meet|(?:don't|doesn't) meet|not join)"),
 )
 NEVER_ASK = tuple((name, re.compile(rf"\b(?:{p})\b", re.I)) for name, p in NEVER_ASK)
+# Task 47 (the shop, 2026-12-15: "Green line is eased edge by default unless [the templater] mentioned something
+# different"): a question about a hearth's edge profile, dropped when a hearth of the email has no word of his about it
+# (the plain eased edge); when his words leave it open the check asks (an Edge profile row), and the AI may too
+HEARTH_PROFILE = re.compile(rf"\b(?:hearth{_NEAR}(?:bevel\w*|profile|bull-?nose|ogee|eased)|(?:bevel\w*|profile|bull-?nose|ogee){_NEAR}hearth"
+                            rf"|green (?:edge|line)s?{_NEAR}bevel\w*)\b", re.I)
 # why a question was dropped, by the start of its reason in `rejected`: counted in the log and the test emails' footer
 DROP_KINDS = (("repeats a checklist row: it names", "names a finding"), ("repeats a checklist row", "repeats a row"),
               ("asks whether something clears", "casing"), ("questions a seating overhang", "seating"),
@@ -849,6 +854,7 @@ def check(raw: dict, files: list[dict], photos: list[dict]) -> dict:
     ids = {x["id"] for f in files for x in f.get("findings") or []}
     labels = {x["label"] for f in files for x in f.get("findings") or [] if x.get("label")}
     seats = _seats(files)
+    plain_hearth = any(fe.get("kind") == "hearth" and not fe.get("profile") for f in files for fe in f.get("fireplace_edges") or [])
     rows = {"Sink" if r["row"] == "Sinks" else r["row"]                 # the rows the email shows, after the verdicts
             for drawing in email_rows(files, {n["ref"]: n for n in findings}).values() for r in drawing}
 
@@ -859,6 +865,9 @@ def check(raw: dict, files: list[dict], photos: list[dict]) -> dict:
         named += [lab for lab in LABEL_REF.findall(q) if lab in labels and lab not in named]
         if named:
             return "repeats a checklist row: it names " + ", ".join(dict.fromkeys(named))
+        if plain_hearth and HEARTH_PROFILE.search(q):
+            return ("asks about the profile of a hearth's green edge: it is the eased edge unless the templater names one "
+                    "(the shop, 2026-12-15)")
         return never_asked(q, seats) or repeated_row(q, rows)
 
     return dict(job_reading=job_reading, summary=summary or None, findings=findings, photo_notes=photo_notes,

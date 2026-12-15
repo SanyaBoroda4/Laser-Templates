@@ -474,17 +474,17 @@ def test_version_is_in_the_docstring():
     assert f"(v{tc.VERSION}, beta)" in tc.__doc__
 
 
-def test_a_fireplace_post_has_the_flat_edge_and_bevel_and_no_splash_line(client, tmp_path):
+def test_a_fireplace_post_has_the_flat_edge_and_the_eased_polish_and_no_splash_line(client, tmp_path):
     """No area name in the file name: the subject alone (no email text) tells a fireplace job (R8)."""
     path = synthetic.hearth(str(tmp_path), name="demo")
     body = post(client, upload(path), subject="Demo - fireplace").json()
     (f,) = body["files"]
     assert f["job"]["type"] == "fireplace" and f["job"]["type_from"] == "email subject"
     assert f["counts"]["CRITICAL"] == f["counts"]["WARNING"] == f["counts"]["CHECK"] == 0, f["findings"]
-    assert f["fireplace_edges"][0]["flat"] == 3.0 and f["fireplace_edges"][0]["bevel"] == 84.0
+    assert f["fireplace_edges"][0]["flat"] == 3.0 and f["fireplace_edges"][0]["eased"] == 84.0
     lines = body["telegram_html"].splitlines()
-    assert ('<b>Flat edge and bevel:</b> Hearth 60": flat 1 1/2" at the back of each end; '
-            'bevel 84" (left end 12", front 60", right end 12")') in lines
+    assert ('<b>Flat edge and polish:</b> Hearth 60": flat 1 1/2" at the back of each end; '
+            'polish (eased) 84" (left end 12", front 60", right end 12")') in lines
     surround = post(client, upload(synthetic.surround(str(tmp_path))), subject="Demo - surround").json()
     assert ('<b>Polish:</b> Surround 50": polish 224" (130" outside, 94" round the opening)'
             in surround["telegram_html"].splitlines())

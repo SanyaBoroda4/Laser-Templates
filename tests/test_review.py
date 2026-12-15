@@ -1062,3 +1062,15 @@ def test_never_ask_whether_a_wall_runs_to_the_end_about_levelling_a_yellow_edge_
     assert "whether a wall or panel runs the full depth of an end" in rules and "black lines the templater left open" in rules
     guide = reader.GUIDE_FILE.read_text(encoding="utf-8")
     assert "levelling the cabinets after the template; a yellow edge; black lines left open" in guide
+
+
+# ---------------------------------------------------------------------------- Task 47: a plain hearth edge is never asked about
+def test_the_ai_never_asks_whether_a_plain_green_hearth_edge_is_beveled():
+    q = "Is the hearth's front edge beveled, or eased?"
+    plain = dict(one_file(), fireplace_edges=[dict(kind="hearth", profile=None)])
+    out = review.check(answer(questions_for_templater=[q, "Which side is the dishwasher on?"]), [plain], [])
+    assert out["questions"] == ["Which side is the dishwasher on?"]
+    assert any("eased edge unless the templater names one" in str(r) for r in out["rejected"])
+    # his words leave it open: the AI may ask (the check asks too)
+    open_ = dict(one_file(), fireplace_edges=[dict(kind="hearth", profile=dict(name=None, open=True))])
+    assert review.check(answer(questions_for_templater=[q]), [open_], [])["questions"] == [q]

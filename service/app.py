@@ -616,8 +616,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
                           + (f" (AI lowered {lowered})" if lowered else "")))
         for n in f.get("notes") or []:                      # word for word, whatever the numbers say
             body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
-        for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; the bevel on a hearth only
-            what = "Flat edge and bevel" if fe.get("kind", "hearth") == "hearth" else "Polish"
+        for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; a profile only where the
+            what = fe.get("heading") or "Polish"             # templater names one (Task 47)
             body.append(_Keep(f"<b>{what}:</b> {_e(_short(fe['short'], 300))}"))
         for t in f.get("tall_splashes") or []:              # R9: one block per full-height splash (Task 45): its size, the gaps
             block = t.get("block") or [t["short"]]          # to the wall, the polish, its outlets

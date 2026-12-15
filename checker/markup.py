@@ -155,7 +155,7 @@ EMAIL_KEY = (("overhang", OH, "overhang past the cabinet line"), ("off", OFF_LIN
              ("polished", EDGE["green"], "polish: its length, along the edge"), ("outlet", TEXT, "outlets: size, centre from the left end"),
              ("polish", POL, "polish where the wall ends"),
              ("black", BLK, "drawn black: polished or not?"), ("ring", SEV["CRITICAL"], "red ring: corner with no radius"),
-             ("radius", NOTE, 'R 1/4" = corner radius'), ("flat", FLAT, "flat edge; tick: where the bevel starts"),
+             ("radius", NOTE, 'R 1/4" = corner radius'), ("flat", FLAT, "flat edge; tick: where the green edge starts"),
              ("splash", TEXT, "number across a splash: its height"), ("dw", TEXT, "DW = dishwasher"),
              ("sinkcab", SINK, "sink cabinet: width × depth"), ("free", SINK, "free space from the sink to each panel"),
              ("reveal", SINK, "sink: the reveal and lip used"), ("setback", SET, "setback: cut-out to the front edge and to the wall"),
@@ -1552,8 +1552,8 @@ def markup_sheet(res, out_png):
     fireplace = job["type"] == "fireplace"
     hearths = [fe for fe in res.get("fireplace", []) if fe.get("hearth")]
     others = [fe for fe in res.get("fireplace", []) if not fe.get("hearth")]
-    edges = ("green = polish" if others and not hearths else "hearth: yellow = flat edge, green = bevel; surround: green = polish"
-             if others else "yellow = flat edge, green = bevel")          # the bevel on a hearth only (R8, 2026-12-11)
+    edges = ("green = polish" if others and not hearths else "hearth: yellow = flat edge, green = eased polish; surround: green = polish"
+             if others else "yellow = flat edge, green = eased polish")   # a profile only where the templater names one (Task 47)
     jt = tc.type_text(job) or "not known"
     fig.text(0.01, 0.962, f"{job['name']}  —  template check {tc.VERSION}", fontsize=24, weight="bold", va="center", color=TEXT)
     fig.text(0.01, 0.927, f"type: {jt}   ·   {counts['CRITICAL']} critical   ·   {counts['WARNING']} warnings   ·   "
@@ -1584,7 +1584,7 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
            (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
            (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
     if fireplace:                                    # flats=False: no hearth, so no flat edge and no bevel (R8)
-        key = [(FLAT, "flat edge (yellow): its length; tick: where the bevel (green) starts")] if flats else []
+        key = [(FLAT, "flat edge (yellow): its length; tick: where the green edge starts")] if flats else []
         key += [(POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?")]
     if radii:
         key.append((NOTE, 'R 1/4" = corner radius'))
