@@ -258,6 +258,10 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - "As for now": the service has a switch (`CNC_SCOPE`) that checks every program again without new code.
 - The command itself checks whatever it is given. Whose job a program is belongs to the service: see ARCHITECTURE.md, "Whose job a program is".
 
+## The pictures for the chat
+
+Since Task 44 (2026-12-15: "I love to get pictures with details - not only text") every message about a program carries, after its text, pictures made for a phone: the slab with a mark at every CRITICAL and WARNING (a green tick where a problem of the last message is fixed), then a close-up of each CRITICAL and WARNING that has a place, six at most, CRITICAL first, each zoomed to its place with what the check measured drawn in, under the report's own sentence. They are drawn from the check's data alone and never measure: every number on them is a finding's own. Which picture each rule gets: [ARCHITECTURE.md](ARCHITECTURE.md#the-pictures-for-the-chat).
+
 ## What these files cannot show
 
 - **A wrong thickness.** A program that says 3/4" for a 1 1/4" job reads as a correct program for 3/4" stone. Catching it needs the job's material.

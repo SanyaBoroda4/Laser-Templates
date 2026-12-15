@@ -495,7 +495,7 @@ def _a9_way(r, m, way):
                              [(f"{cap(T)} drew {_radius(drew)}, it is gone in {poss(P)} file." if drew >= rmin else
                                f"{cap(T)} drew it square and {P} did not add one."),
                               f"It is {why} of {tp.name} of \"{t.name}\"."],
-                             piece=r.label, numbers=dict(drawn=drew, radius=got["radius"], stone=c.get("stone")), at=V))
+                             piece=r.label, numbers=dict(drawn=drew, radius=got["radius"], stone=c.get("stone"), least=rmin), at=V))
             marks.append(dict(at=V, text="square", ok=False))
         else:
             good.append(f"{_radius(got['radius'])} {c.get('stone')}" + ("" if drew >= rmin else f", added by {P}"))

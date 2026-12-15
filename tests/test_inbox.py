@@ -5,6 +5,7 @@ The job record is a folder, n8n a stand-in, the clock one the test sets. For mos
 too (its answer is made up from what the test says the program holds); the last tests send made-up jobs through the real
 one. Nothing here touches Azure, n8n or Telegram.
 """
+import base64
 import hashlib
 import json
 import logging
@@ -68,6 +69,7 @@ class World:
         self.sent, self.down, self.kicks = [], False, []
         self.findings, self.crash, self.calls, self.slow = {}, set(), [], 0.0
         self.verdicts = {}                           # by the program's bytes: what the stand-in checker says of whose job it is
+        self.asked_photos, self.photos_back = [], None   # what the pictures for the chat were asked for; what the stand-in draws
         self.sent_times = {}                         # by the program's bytes: the send time in its header, when not today's
 
     def tick(self, seconds=0, minutes=0):
@@ -102,6 +104,11 @@ class World:
         return dict(data=answer(name, self.findings.get(mpf["sha256"], []), layout=dxf is not None, **({"sent": sent} if sent else {})),
                     picture=PNG, templates=0,
                     seconds=seconds, **(dict(mine=verdict, skipped=None, named=None) if verdict else {}))
+
+    def photos(self, data, ask):
+        """A stand-in for the drawing of the pictures for the chat (Task 44): nothing, unless a test says what."""
+        self.asked_photos.append(ask)
+        return self.photos_back(data, ask) if self.photos_back else dict(photos=[], failed=[])
 
     def upload(self, name, data, pc=PC, key=COURIER, test=False, initial=False, mtime=None, claimed=None, headers=None, content=None):
         h = {"X-Courier-PC": pc, "X-File-Name": quote(name), "X-File-Sha256": claimed or sha(data),
@@ -151,6 +158,7 @@ def world(tmp_path, monkeypatch):
     w.store._clock = lambda: w.now
     monkeypatch.setattr(inbox, "NOTIFY", w.notify)
     monkeypatch.setattr(inbox, "examine", w.examine)
+    monkeypatch.setattr(inbox, "PHOTOS", w.photos)
     monkeypatch.setattr(inbox, "kick", lambda watching=False: w.kicks.append(watching))
     inbox.stopping.clear()
     return w
@@ -1875,3 +1883,137 @@ def test_the_service_runs_an_open_one_off_when_it_starts(world):
     world.store.put_new(inbox.LATE_REQUEST, dict(schema=1, id="t", since="2026-02-20", by="a test", asked=world.store.now()))
     svc._warm_store()
     assert world.kicks == [False]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the pictures for the chat (Task 44): photos after the text, before the files
+# ---------------------------------------------------------------------------------------------------------------------
+SLAB_PNG, F1_PNG = b"\x89PNG\r\n\x1a\n the slab, made up", b"\x89PNG\r\n\x1a\n a close-up, made up"
+
+
+def placed(f, at=(20.0, 0.5)):
+    return dict(f, at=list(at))
+
+
+def two_photos(data, ask):
+    return dict(photos=[dict(id=None, caption="Demo kitchen: the slab, every problem marked; 1 close-up follows (F1).", png=SLAB_PNG),
+                        dict(id="F1", caption="F1 · Slab edge: " + EDGE_1["title"], png=F1_PNG)], failed=[])
+
+
+def test_a_program_message_carries_its_pictures_as_photos_before_its_files(world):
+    world.photos_back = two_photos
+    saved(world.known(), b"v1", [placed(EDGE_1), SINK_W])
+    (msg,) = world.sent
+    assert [p["name"] for p in msg["photos"]] == ["Demo kitchen - the slab.png", "Demo kitchen - F1.png"]
+    assert [base64.b64decode(p["content_base64"]) for p in msg["photos"]] == [SLAB_PNG, F1_PNG]
+    assert msg["photos"][1]["caption"] == "F1 · Slab edge: " + EDGE_1["title"]
+    # the sheet and the report as before: a workflow that knows no photos posts what it posted before
+    assert [p["name"] for p in msg["pictures"]] == ["Demo kitchen - CNC check.png"] and msg["report"]["name"] == "Demo kitchen - CNC report.txt"
+    (out,) = [m for m in world.messages() if m["kind"] == "program"]
+    assert [f["kind"] for f in out["files"]] == ["photo", "photo", "picture", "report"]
+    (ask,) = world.asked_photos                      # the close-ups of the problems with a place: EDGE_1 has one, SINK_W none
+    assert ask == dict(name="Demo kitchen", kind="problems", show=["F1"], more=1, fixed=[])
+
+
+def test_six_close_ups_at_most_critical_first_and_the_rest_is_counted():
+    rows = [inbox._row(placed(dict(F("CRITICAL" if k in (5, 9) else "WARNING", f"Problem {k}.", step=k), id=f"F{k}"), (k, 1.0)))
+            for k in range(1, 10)]
+    ask = inbox.photo_ask("Demo kitchen", ("problems", rows), None)
+    assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4"] and ask["more"] == 3 and ask["kind"] == "problems"
+
+
+def test_saved_again_close_ups_of_what_is_still_there_and_new_and_a_tick_where_fixed(monkeypatch):
+    monkeypatch.delenv("CNC_POST", raising=False)
+    a = inbox._row(placed(dict(EDGE_1, id="F1"), (100.0, 30.0)))
+    b = inbox._row(placed(dict(EDGE_2, id="F2"), (1.0, 30.0)))
+    c = inbox._row(placed(dict(SINK_W, id="F3"), (40.0, 20.0)))
+    new = inbox._row(placed(dict(F("WARNING", "Pieces A and B are 3/16\" apart.", rule="A3", topic="Pieces too close", piece="A, B"), id="F2"), (50.0, 40.0)))
+    post = inbox.what_to_post(dict(findings=[a, b, c]), [dict(c, id="F1"), new], False)
+    assert post[0] == "again"
+    ask = inbox.photo_ask("Demo kitchen", post, dict(findings=[a, b, c]))
+    assert ask["show"] == ["F1", "F2"] and ask["more"] == 0
+    assert ask["fixed"] == [dict(at=[100.0, 30.0], topic="Slab edge"), dict(at=[1.0, 30.0], topic="Slab edge")]
+    gone = inbox.photo_ask("Demo kitchen", ("clean now", []), dict(findings=[a, c]))
+    assert gone["show"] == [] and [x["at"] for x in gone["fixed"]] == [[100.0, 30.0], [40.0, 20.0]]
+    assert inbox.photo_ask("Demo kitchen", ("clean", []), None) == dict(name="Demo kitchen", kind="clean", show=[], more=0, fixed=[])
+
+
+def test_a_clean_program_asks_for_the_overview_alone(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
+    world.photos_back = lambda data, ask: dict(photos=[dict(id=None, caption="Demo kitchen: the slab. Nothing to look at.", png=SLAB_PNG)], failed=[])
+    saved(world.known(), b"v1", [OPEN_C])
+    (msg,) = world.sent
+    assert [p["caption"] for p in msg["photos"]] == ["Demo kitchen: the slab. Nothing to look at."]
+    assert world.asked_photos == [dict(name="Demo kitchen", kind="clean", show=[], more=0, fixed=[])]
+
+
+@pytest.mark.parametrize("how", ["one close-up", "all of them", "the drawer breaks"])
+def test_pictures_that_fail_are_named_in_the_report_and_the_message_still_goes_out(world, how):
+    if how == "one close-up":
+        world.photos_back = lambda data, ask: dict(photos=two_photos(data, ask)["photos"][:1], failed=[dict(id="F1", why="ValueError: made up")])
+        words = "the close-up of F1 (ValueError: made up)"
+    elif how == "all of them":
+        world.photos_back = lambda data, ask: dict(photos=[], failed=[dict(id="all", why="took more than 60 s")])
+        words = "the pictures (took more than 60 s)"
+    else:
+        world.photos_back = lambda data, ask: 1 / 0
+        words = "the pictures (ZeroDivisionError)"
+    saved(world.known(), b"v1", [placed(EDGE_1)])
+    (msg,) = world.sent
+    assert len(msg["photos"]) == (1 if how == "one close-up" else 0) and msg["text"].startswith("<b>CNC check (beta)</b> · Demo kitchen")
+    report = base64.b64decode(msg["report"]["content_base64"]).decode("utf-8")
+    assert report.startswith("CNC check v0.2\nProgram: Demo kitchen\n")
+    assert report.endswith(f"\n\nPictures for the chat not drawn: {words}. The sheet shows every finding.\n")
+    ver = world.program("Demo kitchen")["versions"][world.program("Demo kitchen")["decided"]]
+    assert world.store.file(ver["report"]).decode("utf-8") == "CNC check v0.2\nProgram: Demo kitchen\n"    # the version's own report is kept
+
+
+def test_the_drawing_has_sixty_seconds_and_never_raises(monkeypatch):
+    def slow(*a, **kw):
+        raise inbox.subprocess.TimeoutExpired(a[0], inbox.PHOTOS_TIMEOUT_S)
+    monkeypatch.setattr(inbox.subprocess, "run", slow)
+    assert inbox.draw_photos(dict(findings=[]), dict(show=[])) == dict(photos=[], failed=[dict(id="all", why="took more than 60 s")])
+    monkeypatch.setattr(inbox.subprocess, "run", lambda *a, **kw: 1 / 0)
+    assert inbox.draw_photos(dict(findings=[]), dict(show=[])) == dict(photos=[], failed=[dict(id="all", why="ZeroDivisionError")])
+
+
+def test_photos_keep_the_chat_under_eighteen_posts_a_minute(monkeypatch):
+    now, waits, beats = [0.0], [], []
+    monkeypatch.setattr(inbox, "CLOCK", lambda: now[0])
+
+    def sleep(s):
+        waits.append(s)
+        now[0] += s
+    monkeypatch.setattr(inbox, "SLEEP", sleep)
+    eight = dict(files=[dict(kind="photo")] * 7 + [dict(kind="picture"), dict(kind="report")])           # 10 posts with its text
+    recent = []
+    inbox._pace(recent, eight, lambda: beats.append(1))
+    assert waits == []                                   # the first goes at once
+    recent.append((now[0], inbox._posts(eight)))
+    now[0] += 5.0
+    inbox._pace(recent, eight, lambda: beats.append(1))
+    assert now[0] >= 60.0 and beats and all(w <= 10.0 for w in waits)    # the second waits for the minute, alive all the while
+    plain = dict(files=[dict(kind="picture"), dict(kind="report")])
+    recent[:] = [(now[0], 18)]
+    waits.clear()
+    inbox._pace(recent, plain)
+    assert waits == []                                   # a message with no photos never waits
+
+
+def test_the_real_pictures_of_a_made_up_job_go_with_its_message(world, tmp_path, monkeypatch):
+    monkeypatch.setattr(inbox, "examine", REAL_EXAMINE)
+    monkeypatch.setattr(inbox, "PHOTOS", inbox.draw_photos)
+    template(world.known(), tmp_path / "t", [L_TOP, RUN, END])
+    program(world, tmp_path / "p1", "Demo slab 1", [laid(L_TOP, at=(10.0, 10.0), sinks=[CLOSE_SINK])], "2026-03-02 09:41:07.000")
+    world.beat()
+    assert world.sweep()["checked"] == 1
+    (msg,) = world.sent
+    from PIL import Image
+    import io as _io
+    shots = msg["photos"]
+    assert shots and shots[0]["name"] == "Demo slab 1 - the slab.png" and shots[0]["caption"].startswith("Demo slab 1: the slab, every problem marked")
+    for p in shots:
+        with Image.open(_io.BytesIO(base64.b64decode(p["content_base64"]))) as im:
+            assert im.size[0] == 1080 and im.size[1] >= 1080
+    sink = next(p for p in shots[1:] if "· Sink:" in p["caption"])
+    assert sink["caption"].endswith("from the back wall: under 5 3/4\" (kitchen, a stone splash assumed).")

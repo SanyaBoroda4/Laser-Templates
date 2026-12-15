@@ -265,7 +265,64 @@ def to_dict(res) -> dict:
                      numbers=_num(f.numbers), at=_pt(f.at), **({"advice": f.advice} if getattr(f, "advice", "") else {})) for f in F]
     return dict(version=res["version"], program=program, layout=layout, machine=machine, pieces=pieces, cutouts=cutouts, others=others,
                 steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, templates=templates, areas=job.areas,
-                record=job.record, report=text(res))
+                record=job.record, drawing=drawing(res), report=text(res))
+
+
+def drawing(res) -> dict | None:
+    """What the pictures for the chat draw besides the rest of the data (Task 44, cnc/closeups.py), as the check found
+    it: the two ends of each blade cut's slot on the top face; what is not cut through at the end; the templater's
+    pieces as they lie on the layout, each line with its colour (a piece that fits only turned over also the right way
+    up, laid over it); the sink cabinets; A1's distances at each sink; A9's corners. The pictures never measure: they
+    draw this and the findings' own numbers. A fault here never fails the check (None; with CNC_DEBUG it is raised)."""
+    try:
+        return _drawing(res)
+    except Exception:
+        import os
+        if os.environ.get("CNC_DEBUG"):
+            raise
+        return None
+
+
+def _drawing(res) -> dict:
+    import numpy as np
+
+    from cnc import link
+    from cnc.link import Way
+    from cnc.template import seg_points
+    st, job = res["st"], res["job"]
+    slots = {str(s.n): [_pt(t) for t, _ in s.tips()] for s in st.steps if s.is_blade and s.tips()}
+    uncut = [dict(label=r.label, kind=r.kind, lines=[_path(line) for line in r.uncut]) for r in st.pieces + st.cutouts if r.uncut]
+    pieces, cabinets = [], []
+    for r in st.rings:
+        m = r.match
+        if m is None or m.black or r.kind == "cut-out" or len(m.ways) != 1:
+            continue                     # a piece found in no template, or lying more than one way round: nothing to lay on it
+        segs = [s for s in m.piece.segs if s.get("kind") in ("line", "arc", "circle")]
+        laid = [dict(color=s.get("color"), path=_path(m.way.pts(seg_points(s)))) for s in segs]
+        right = None
+        if m.flipped:                    # the templater's piece the right way up: turned as laid, not turned over, on the same spot
+            w = m.way
+            plain = Way(a=w.a, b=w.b, tx=w.tx, ty=w.ty, flipped=False)
+            pts = [np.asarray(plain.pts(seg_points(s)), float) for s in segs]
+            if pts:
+                every = np.vstack(pts)
+                b = r.poly.bounds
+                shift = ((b[0] + b[2]) / 2 - (every[:, 0].min() + every[:, 0].max()) / 2,
+                         (b[1] + b[3]) / 2 - (every[:, 1].min() + every[:, 1].max()) / 2)
+                right = [dict(color=s.get("color"), path=_path(q + shift)) for s, q in zip(segs, pts)]
+        pieces.append(dict(label=r.label, kind=r.kind, template=m.template.name, piece=m.piece.name, flipped=m.flipped, laid=laid,
+                           right_way_up=right))
+        for _, g in link.placed(m).boxes:
+            if not g.is_empty and g.geom_type == "Polygon":
+                cabinets.append(dict(label=r.label, outline=_path(g.exterior.coords)))
+    from cnc import limits
+    sinks = [dict(label=s.get("label"), room=s.get("room"), wall_limit=s.get("wall_limit"), panel_limit=limits.SINK_PANEL.get(s.get("room")),
+                  allowance=s.get("allowance"),
+                  lines=[dict(what=what, a=_pt(a), b=_pt(b), d=round(float(d), 5)) for what, a, b, d in s.get("lines") or []])
+             for s in job.sinks]
+    corners = [dict(at=_pt(c["at"]), text=c["text"], ok=bool(c["ok"]), inside=(c["inside"].label if c.get("inside") is not None else None))
+               for c in job.corner_marks]
+    return dict(slots=slots, uncut=uncut, templates=pieces, cabinets=cabinets, sinks=sinks, corners=corners)
 
 
 def _link(r) -> dict | None:

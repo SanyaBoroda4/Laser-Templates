@@ -74,6 +74,7 @@ from service.review import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
 CNC = ROOT / "cnc" / "cnc_check.py"
+CLOSEUPS = ROOT / "cnc" / "closeups.py"
 log = logging.getLogger("uvicorn.error")
 
 SCHEMA = 1
@@ -104,7 +105,10 @@ KEPT_VERSIONS = 20               # per program
 KEPT_RECENT = 50
 NOTIFY_TRIES = 5
 NOTIFY_WAITS = (0, 60, 300, 1800, 7200)      # seconds before try 1, 2, ... of one message
-NOTIFY_TIMEOUT_S = 30
+NOTIFY_TIMEOUT_S = 60           # n8n answers after its last node: the text, the photos and the files are all posted by then
+PHOTOS_TIMEOUT_S = 60           # the pictures for the chat (Task 44), drawn in a process of their own
+PHOTOS_MAX = 6                  # close-ups in one message
+TELEGRAM_PER_MINUTE = 18        # Telegram takes about 20 posts a minute into one group; every photo and file is a post
 NOTIFY_SUFFIX = ".n8n.cloud"     # messages, and the checker key with them, go to such a host only (CNC_NOTIFY_HOSTS adds)
 SILENT_MIN = 20                  # the courier was heard today and then not for this long
 MORNING_MIN = 60                 # ... or not at all by this long after the working day began
@@ -402,17 +406,47 @@ NOTIFY = send_to_n8n             # the tests put a stand-in here
 
 
 def _payload(store, part: str, msg: dict) -> dict:
-    pictures, report = [], None
+    """What n8n gets: the text; `photos`, the pictures for the chat (Task 44), each posted as a photo after the text;
+    then the sheet (`pictures`) and the full report as files. A workflow that knows no `photos` posts the rest as before."""
+    photos, pictures, report = [], [], None
     for f in msg.get("files") or []:
         data = store.file(f["sha256"], part)
         if data is None:
             continue
         item = dict(name=f["name"], caption=f.get("caption") or f["name"], content_base64=base64.b64encode(data).decode("ascii"))
-        if f["kind"] == "picture":
+        if f["kind"] == "photo":
+            photos.append(item)
+        elif f["kind"] == "picture":
             pictures.append(item)
         else:
             report = item
-    return dict(id=msg["id"], kind=msg["kind"], test=bool(msg.get("test")), text=msg["text"], pictures=pictures, report=report)
+    return dict(id=msg["id"], kind=msg["kind"], test=bool(msg.get("test")), text=msg["text"], photos=photos, pictures=pictures, report=report)
+
+
+SLEEP = time.sleep               # the tests put stand-ins here
+CLOCK = time.monotonic
+
+
+def _posts(msg: dict) -> int:
+    """How many posts a message makes in the chat: its text, and each of its photos and files."""
+    return 1 + len(msg.get("files") or [])
+
+
+def _pace(recent: list, msg: dict, beat=None) -> None:
+    """A message with photos waits until it keeps the posts of the last minute under TELEGRAM_PER_MINUTE (recent: (when,
+    how many) of the messages sent so far in this round). Telegram refuses more, and a message refused half way is sent
+    again whole."""
+    if not any(f.get("kind") == "photo" for f in msg.get("files") or []):
+        return
+    n = _posts(msg)
+    while True:
+        now = CLOCK()
+        recent[:] = [(t, k) for t, k in recent if now - t < 60.0]
+        if not recent or sum(k for _, k in recent) + n <= TELEGRAM_PER_MINUTE:
+            return
+        if beat is not None:
+            beat()
+        SLEEP(min(10.0, max(0.5, 60.0 - (now - recent[0][0]))))
 
 
 def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
@@ -423,7 +457,7 @@ def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
     if not waiting:
         return
     url, _ = notify_address()
-    gone = []
+    gone, recent = [], []
     for mid in waiting:
         path = f"{part}outbox/{mid}.json"
         msg = store.get(path)
@@ -432,6 +466,7 @@ def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
             continue
         if url is None or msg.get("gave_up"):
             continue
+        _pace(recent, msg, beat)
         st = {}
 
         def claim(old):
@@ -473,6 +508,8 @@ def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
                 old["gave_up"] = old["tries"] >= NOTIFY_TRIES
             return old
         store.update(path, close)
+        if ok:
+            recent.append((CLOCK(), _posts(msg)))
         done["sent" if ok else "not_sent"] += 1
         log.info("cnc message: %s, try %d, %.1f s", "delivered" if ok else "not delivered", msg["tries"], time.monotonic() - t0)
         store.events([dict(what="message delivered" if ok else "message not delivered", message=mid, tries=msg["tries"],
@@ -1126,7 +1163,7 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
 # ---------------------------------------------------------------------------------------------------------------------
 def _row(f: dict) -> dict:
     return dict(level=f.get("level"), rule=f.get("rule"), topic=f.get("topic") or f.get("rule"), piece=f.get("piece") or "",
-                step=f.get("step"), title=str(f.get("title") or ""), advice=str(f.get("advice") or ""))
+                step=f.get("step"), title=str(f.get("title") or ""), advice=str(f.get("advice") or ""), id=f.get("id"), at=f.get("at"))
 
 
 def _same(a: list, b: list) -> bool:
@@ -1243,17 +1280,101 @@ def _line(r: dict, mark: str | None = None, limit: int = 600) -> str:
     return f"{mark or MARK.get(r['level'], '•')} <b>{_e(r['topic'])}</b> · {_e(_short(words, limit))}"
 
 
-def program_files(name: str, data: dict, kept: dict) -> list:
+def program_files(name: str, data: dict, kept: dict, report: str | None = None) -> list:
     """What goes with every message about a program (the shop, 2026-12-15: the report and the picture every time, "not
-    only text"): the sheet and the full report, as files the store already holds."""
+    only text"): the sheet and the full report, as files the store already holds. report: the full report with a note
+    added (a picture for the chat that could not be drawn), in place of the version's own."""
     files = []
     if kept.get("picture"):
         files.append(dict(kind="picture", sha256=kept["picture"], name=plain_name(f"{name} - CNC check", ".png"),
                           caption=_short(f"{name}: the sheet, tap to open full size", 900)))
-    if kept.get("report"):
-        files.append(dict(kind="report", sha256=kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
+    if report or kept.get("report"):
+        files.append(dict(kind="report", sha256=report or kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
                           caption=f"Full report (CNC check {_short(data.get('version') or '', 12)})"))
     return files
+
+
+def photo_ask(name: str, post: tuple, posted: dict | None) -> dict:
+    """What the pictures of one message show (Task 44): a close-up of each CRITICAL and WARNING of the message that has a
+    place, CRITICAL first, PHOTOS_MAX at most (saved again: of those still there and new); a green tick on the overview
+    where a problem of the last message is fixed (and, when it is clean now, where each one was)."""
+    kind = post[0]
+    rows, fixed = [], []
+    if kind == "problems":
+        rows = list(post[1])
+    elif kind in ("again", "same"):
+        fixed, rows = list(post[2]), list(post[3]) + list(post[4])
+    elif kind == "clean now":
+        fixed = list((posted or {}).get("findings") or [])
+    rows.sort(key=lambda r: 0 if r.get("level") == "CRITICAL" else 1)
+    placed = [r["id"] for r in rows if r.get("id") and r.get("at")]
+    show = placed[:PHOTOS_MAX]
+    return dict(name=name, kind=kind, show=show, more=len(rows) - len(show),
+                fixed=[dict(at=r["at"], topic=r.get("topic")) for r in fixed if r.get("at")])
+
+
+def draw_photos(data: dict, ask: dict) -> dict:
+    """The pictures for the chat (cnc/closeups.py), drawn from the check's data in a process of their own, with a time
+    limit. Returns {"photos": [{"id", "caption", "png"}], "failed": [{"id", "why"}]}; never raises: pictures that cannot
+    be drawn are named under "failed", and the message goes out without them."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="cnc-photos-", ignore_cleanup_errors=True) as tmp:
+            tmp = Path(tmp)
+            (tmp / "check.json").write_text(json.dumps(data), encoding="utf-8")
+            (tmp / "ask.json").write_text(json.dumps(ask), encoding="utf-8")
+            cmd = [sys.executable, "-I", str(CLOSEUPS), str(tmp / "check.json"), str(tmp / "out"), "--ask", str(tmp / "ask.json")]
+            try:
+                done = subprocess.run(cmd, capture_output=True, timeout=PHOTOS_TIMEOUT_S, env=child_env(), cwd=tmp)
+            except subprocess.TimeoutExpired:
+                return dict(photos=[], failed=[dict(id="all", why=f"took more than {PHOTOS_TIMEOUT_S} s")])
+            if done.returncode != 0:
+                lines = [ln.strip() for ln in done.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+                return dict(photos=[], failed=[dict(id="all", why=_short(lines[-1] if lines else f"exit {done.returncode}", 200))])
+            got = json.loads(done.stdout)
+            photos = []
+            for p in got.get("photos") or []:
+                f = tmp / "out" / os.path.basename(str(p.get("file") or ""))
+                if f.is_file():
+                    photos.append(dict(id=p.get("id"), caption=str(p.get("caption") or ""), png=f.read_bytes()))
+            return dict(photos=photos, failed=list(got.get("failed") or []))
+    except Exception as exc:                         # nothing here holds a message back
+        return dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
+
+
+PHOTOS = draw_photos             # the tests put a stand-in here
+
+
+def program_photos(store, part: str, mid: str, name: str, data: dict, post: tuple, posted: dict | None) -> tuple:
+    """The pictures of one message, put in the store: ([file], [the words for each picture that failed]). Nothing when
+    the message is already in the outbox (a run done again)."""
+    if store.get(f"{part}outbox/{mid}.json") is not None:
+        return [], []
+    t0 = time.monotonic()
+    try:
+        got = PHOTOS(data, photo_ask(name, post, posted))
+    except Exception as exc:                         # the message goes out without them
+        got = dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
+    files = []
+    for p in got.get("photos") or []:
+        if not p.get("png"):
+            continue
+        what = "the slab" if p.get("id") is None else str(p["id"])
+        files.append(dict(kind="photo", sha256=store.put_file(p["png"], part)[0], name=plain_name(f"{name} - {what}", ".png"),
+                          caption=_short(p.get("caption") or what, 1000)))
+    missed = [f"{'the pictures' if x.get('id') == 'all' else 'the overview' if x.get('id') == 'overview' else 'the close-up of ' + str(x.get('id'))}"
+              f" ({_short(x.get('why') or 'failed', 120)})" for x in got.get("failed") or []]
+    log.info("cnc photos: %d drawn, %d failed, %.1f s", len(files), len(missed), time.monotonic() - t0)
+    return files, missed
+
+
+def noted_report(store, part: str, kept: dict, missed: list) -> str | None:
+    """The full report with a last line naming the pictures for the chat that could not be drawn; None when none failed
+    or there is no report."""
+    old = store.file(kept["report"], part) if missed and kept.get("report") else None
+    if old is None:
+        return None
+    note = "\n\nPictures for the chat not drawn: " + "; ".join(missed) + ". The sheet shows every finding.\n"
+    return store.put_file(old.rstrip(b"\n") + note.encode("utf-8"), part)[0]
 
 
 def program_text(name: str, data: dict, post: tuple, rows: list, late: str | None = None) -> str:
@@ -1546,8 +1667,10 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         late = late_words(store, data, st["mpf"], st["dxf"]) if quiet and not skipped else None    # a CRITICAL is never quiet
         post = None if skipped else what_to_post(rec.get("posted"), rows, quiet, late is not None)
         if post is not None:
+            shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"))
             queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None),
-                  program_files(name, data, kept), event=dict(pk=pk, version=v, name=name, data=data, post=post[0]))
+                  shots + program_files(name, data, kept, noted_report(store, part, kept, missed)),
+                  event=dict(pk=pk, version=v, name=name, data=data, post=post[0]))
         # a skipped program is in no checklist: it is taken out of any it was in
         paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
         counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
@@ -1800,7 +1923,9 @@ def post_late(store, part: str, row: dict, rid: str) -> str | None:
     slug_pc, key = row["pk"].split("/", 1)
     mid = f"p-{slug_pc}-{key}-{v}-late"
     name = rec.get("name") or key
-    queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]), program_files(name, data, ver),
+    shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"))
+    queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]),
+          shots + program_files(name, data, ver, noted_report(store, part, ver, missed)),
           event=dict(pk=row["pk"], version=v, name=name, data=data, post="problems"))
 
     def note(old):

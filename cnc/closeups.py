@@ -1,0 +1,958 @@
+"""The pictures for the chat (Task 44; the shop, 2026-12-15: "I love to get pictures with details - not only text"): the
+program's slab and a close-up of each problem, made for a phone.
+
+    python cnc/closeups.py <check.json> <out folder> [--ask <ask.json>]
+
+<check.json>: the CNC check's data (cnc_check.py --json; the job record keeps it as the version's result), with its
+`drawing` block. The pictures are drawn from it alone: this never reads a program or a layout and never measures. Every
+number on a picture is a finding's own (`numbers`), every mark stands where the check put it (`at`, `drawing`).
+<ask.json>: what to draw. {"name": the program's name, "kind": the message's kind (service/inbox.py: what_to_post),
+"show": ["F1", ...] the close-ups, in this order, "fixed": [{"at": [x, y], "topic": ...}] the problems of the last message
+that are gone (a green tick on the overview), "more": how many problems of the message get no close-up}. Without it:
+every CRITICAL and WARNING with a place, CRITICAL first, six at most.
+
+Prints {"photos": [{"file", "caption", "id"}], "failed": [{"id", "why"}]} as JSON. The overview comes first. A picture
+that fails is left out and named under "failed"; the others are still drawn.
+
+Made for a phone: 1080 px wide (7.2 in at 150 dpi), square or upright; every text 15 pt (31 px) or more, and a third of its
+size clear of every line and every other text: the template pictures' rule and their layout code (checker/markup.py:
+Layout(rel=1/3), put, f_marker; text_clashes and cut_count check a drawn picture). Lines first, then texts; the tints sit
+on their own axes underneath, so a text may stand on a tint but never on a line.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import textwrap
+import time
+from types import SimpleNamespace
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (ROOT, os.path.join(ROOT, "checker")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Circle
+from matplotlib.patches import Polygon as Patch
+from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import box as sbox
+from shapely.ops import nearest_points, unary_union
+
+import markup as mk                                  # the template pictures' layout: Layout, put, f_marker, off, text_clashes
+
+from cnc import picture as pic                       # the sheet's colours, and its way of fitting a label inside a shape
+from cnc.words import TEMPLATER, cap, clean, inch, plural
+
+DPI = 150
+W_IN = 7.2                   # 1080 px
+MIN_PT = 15.0                # 31 px at 150 dpi: no text is smaller (Task 44: "every text 30 px or more")
+REL = 1 / 3                  # every text keeps a third of its size clear of every line and every other text
+TITLE_PT, SUB_PT, TEXT_PT, F_PT = 19.0, 15.0, 15.0, 16.0
+LETTER_PT = (34.0, 28.0, 22.0, 18.0, 15.0)
+SHOWN_MAX = 6                # close-ups in one message ("six at most")
+BUDGET_S = 45.0              # no picture is begun after this long: the service gives the drawing 60 s in all
+SPAN_MIN = 12.0              # in: the least a close-up shows across
+SPAN_SMALL = 6.0             # in: ... when what was measured is a fraction of an inch (a slab edge, two pieces too close)
+TITLE_IN = 0.95              # in: the title over a close-up
+TICK = "#2e7d32"             # a problem of the last message that is fixed
+INTO = "#d62f2f"             # what a slot or a cut does inside a piece
+DIM = "#222222"
+GREY = "#555555"
+SAVE = dict(dpi=DPI, metadata={"Software": None})   # the same drawing gives the same file
+LEVEL_WORD = {"CRITICAL": "critical", "WARNING": "warning"}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# what is drawn: the check's data, as shapes
+# ---------------------------------------------------------------------------------------------------------------------
+def _poly(path):
+    if not path or len(path) < 3:
+        return None
+    g = Polygon(path)
+    if not g.is_valid:
+        g = g.buffer(0)
+    return None if g.is_empty else g
+
+
+def _pt(p):
+    return None if p is None else (float(p[0]), float(p[1]))
+
+
+class Scene:
+    """The check's data as shapes: the slab, the outlines, the cuts, and what the check found."""
+
+    def __init__(self, data: dict):
+        self.data = data
+        lay = data.get("layout") or {}
+        self.slab = _poly((lay.get("slab") or {}).get("outline"))
+        self.pieces = [SimpleNamespace(label=p.get("label") or "", poly=g, at=_pt(p.get("at")))
+                       for p in data.get("pieces") or [] if (g := _poly(p.get("outline"))) is not None]
+        self.cutouts = [SimpleNamespace(label=c.get("label") or "", poly=g, piece=c.get("piece"))
+                        for c in data.get("cutouts") or [] if (g := _poly(c.get("outline"))) is not None]
+        self.others = [SimpleNamespace(kind=o.get("kind"), poly=g) for o in data.get("others") or [] if (g := _poly(o.get("outline"))) is not None]
+        for p in self.pieces:                        # the stone of a piece: its outline without its cut-outs (where its letter may go)
+            holes = [c.poly for c in self.cutouts if c.piece == p.label]
+            p.stone = p.poly.difference(unary_union(holes)) if holes else p.poly
+        self.steps = list(data.get("steps") or [])
+        self.findings = list(data.get("findings") or [])
+        self.drawing = data.get("drawing") or {}
+        self.slots = {str(k): v for k, v in (self.drawing.get("slots") or {}).items()}
+
+    def step(self, n):
+        return next((s for s in self.steps if s.get("n") == n), None)
+
+    def piece(self, label):
+        return next((p for p in self.pieces + self.cutouts if p.label == label), None)
+
+    def extent(self):
+        xs, ys = [], []
+        for g in [self.slab] + [p.poly for p in self.pieces + self.cutouts] + [o.poly for o in self.others]:
+            if g is not None:
+                b = g.bounds
+                xs += [b[0], b[2]]
+                ys += [b[1], b[3]]
+        for s in self.steps:
+            for q in (s.get("path") or []) + (self.slots.get(str(s.get("n"))) or []):
+                if q:
+                    xs.append(q[0])
+                    ys.append(q[1])
+        if not xs:
+            return 0.0, 1.0, 0.0, 1.0
+        return min(xs), max(xs), min(ys), max(ys)
+
+
+def problems(data: dict) -> list:
+    """The CRITICALs and WARNINGs of the check, CRITICAL first, in the report's order."""
+    F = [f for f in data.get("findings") or [] if f.get("level") in LEVEL_WORD]
+    return sorted(F, key=lambda f: (0 if f["level"] == "CRITICAL" else 1))
+
+
+def default_ask(data: dict) -> dict:
+    """Every CRITICAL and WARNING with a place, CRITICAL first, six at most."""
+    P = problems(data)
+    placed = [f["id"] for f in P if f.get("at")]
+    show = placed[:SHOWN_MAX]
+    return dict(name=(data.get("program") or {}).get("name") or "", kind="problems" if P else "clean", show=show, fixed=[],
+                more=len(P) - len(show))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# drawing helpers: every line clipped to the window, so nothing runs past the picture's edge
+# ---------------------------------------------------------------------------------------------------------------------
+def _parts(g, kinds):
+    if g is None or g.is_empty:
+        return []
+    if g.geom_type in kinds:
+        return [g]
+    return [q for q in getattr(g, "geoms", []) for q in _parts(q, kinds)]
+
+
+def _clip(g, win):
+    return g if win is None or g is None else g.intersection(win)
+
+
+def _line(ax, g, win, **kw):
+    for q in _parts(_clip(g, win), ("LineString", "LinearRing")):
+        if q.length > 1e-9:
+            x, y = q.xy
+            ax.plot(list(x), list(y), solid_capstyle="butt", **kw)
+
+
+def _ring(ax, poly, win, **kw):
+    if poly is not None:
+        _line(ax, LineString(poly.exterior.coords), win, **kw)
+
+
+def _fill(ax, g, win, **kw):
+    for q in _parts(_clip(g, win), ("Polygon",)):
+        if q.area > 1e-9:
+            ax.add_patch(Patch(list(q.exterior.coords), closed=True, **kw))
+
+
+def _band(a, b, half):
+    """The strip a blade cut takes, `half` to each side of its line from a to b."""
+    if math.dist(a, b) < 1e-9:
+        return None
+    return LineString([a, b]).buffer(half, cap_style=2, join_style=2)
+
+
+def _unit(a, b):
+    d = math.dist(a, b)
+    return ((b[0] - a[0]) / d, (b[1] - a[1]) / d) if d > 1e-12 else (1.0, 0.0)
+
+
+def _say(ctx, anchor, text, color, near=(), target=None, fs=TEXT_PT, weight="bold", box=False, ec=None, always=False, optional=False):
+    """A text where it covers no line and no other text, near what it is about (markup.put). What it is about is taken
+    within the window, so its leader never runs past the picture's edge."""
+    if ctx.win is not None:
+        inner = ctx.win.buffer(-2.0 / ctx.lay.ppu)
+        if not inner.contains(Point(anchor)):
+            q = nearest_points(inner, Point(anchor))[0]
+            anchor = (q.x, q.y)
+        if target is not None:
+            target = target.intersection(inner)
+            target = None if target.is_empty else target
+    return mk.put(ctx.ax, ctx.lay, anchor, text, color, fs, near=list(near), weight=weight, box=box, ec=ec, lead_color=color,
+                  target=target, always_lead=always, optional=optional)
+
+
+def _beside(ctx, a, b, text, fs=TEXT_PT, weight="bold"):
+    """Spots for a text beside the line from a to b, on either side of its middle, then of its ends."""
+    lay = ctx.lay
+    w, h = lay.measure(text, fs, weight)
+    gap = lay.gap_for(fs) + 3.0 / lay.ppu
+    u = _unit(a, b)
+    n = (-u[1], u[0])
+    out = []
+    for t in (0.5, 0.25, 0.75, 0.0, 1.0):
+        m = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        for k in (1, -1):
+            out.append(mk.off(m, (n[0] * k, n[1] * k), w, h, gap))
+    return out
+
+
+def _round(ctx, at, text, fs=TEXT_PT, weight="bold", d=None):
+    """Spots for a text round a point, the nearest first."""
+    lay = ctx.lay
+    w, h = lay.measure(text, fs, weight)
+    d = (lay.gap_for(fs) + 4.0 / lay.ppu) if d is None else d
+    return [mk.off(at, v, w, h, d) for v in ((0.71, 0.71), (-0.71, 0.71), (0.71, -0.71), (-0.71, -0.71), (1, 0), (-1, 0), (0, 1), (0, -1))]
+
+
+def _dim(ctx, a, b, color=DIM, lw=1.8):
+    """A measured distance: a line from a to b with a short tick across each end (no heads: a short one would vanish
+    under them)."""
+    if math.dist(a, b) < 1e-9:
+        return
+    u = _unit(a, b)
+    n = (-u[1], u[0])
+    t = 6.0 / ctx.lay.ppu
+    _line(ctx.ax, LineString([a, b]), ctx.win, color=color, lw=lw, zorder=8)
+    for p in (a, b):
+        _line(ctx.ax, LineString([(p[0] - n[0] * t, p[1] - n[1] * t), (p[0] + n[0] * t, p[1] + n[1] * t)]), ctx.win, color=color, lw=lw, zorder=8)
+
+
+def _dim_text(ctx, a, b, text, color=DIM):
+    _say(ctx, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), text, color, near=_beside(ctx, a, b, text),
+         target=LineString([a, b]) if math.dist(a, b) > 1e-9 else None)
+    ctx.said.append(text)
+
+
+def _dot(ctx, at, color=DIM, r_pt=5.5):
+    if ctx.win is None or ctx.win.contains(Point(at)):
+        ctx.ax.add_patch(Circle(at, r_pt / ctx.lay.ppu, fc=color, ec="white", lw=1.2, zorder=9))
+
+
+def _hoop(ctx, at, color, r_pt=16.0):
+    """A ring round a place (a corner, a pierce): drawn whole inside the window."""
+    r = r_pt / ctx.lay.ppu
+    c = Point(at).buffer(r, quad_segs=24).exterior
+    _line(ctx.ax, c, ctx.win, color=color, lw=2.2, zorder=8)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# what every picture has: the slab, the outlines, the cuts
+# ---------------------------------------------------------------------------------------------------------------------
+def _base(ctx, thin: bool):
+    """The slab and the outlines (tints underneath), the templater's edges on the pieces found in his drawings (a close-up
+    only), the cuts: thin on the overview; on a close-up each blade cut as wide as its slot, with the slot on the top
+    face past both ends, the waterjet runs, the pierces, and what is left uncut."""
+    sc, bg, ax, win = ctx.sc, ctx.bg, ctx.ax, ctx.win
+    if sc.slab is not None:
+        _fill(bg, sc.slab, win, fc=pic.SLAB_FILL, ec="none", zorder=0)
+    for p in sc.pieces:
+        _fill(bg, p.poly, win, fc=pic.PIECE_FILL, ec="none", zorder=1)
+    for c in sc.cutouts:
+        _fill(bg, c.poly, win, fc=pic.DROP_FILL, ec="none", zorder=2)
+    if sc.slab is not None:
+        _ring(ax, sc.slab, win, color=pic.SLAB_EDGE, lw=1.4 if thin else 2.4, zorder=2)
+    for o in sc.others:
+        _ring(ax, o.poly, win, color=pic.KEPT, lw=1.3, ls=(0, (5, 3)), zorder=2)
+    if not thin:                                     # the templater's edges, laid on the pieces found in his drawings
+        for t in sc.drawing.get("templates") or []:
+            for s in t.get("laid") or []:
+                col = s.get("color")
+                if col in pic.EDGE_BAND and len(s.get("path") or []) >= 2:
+                    _line(ax, LineString(s["path"]), win, color=mk.EDGE[col], lw=4.5, alpha=0.55, zorder=2)
+    for p in sc.pieces + sc.cutouts:
+        _ring(ax, p.poly, win, color=pic.PIECE_EDGE, lw=1.2 if thin else 1.6, zorder=3)
+    for s in sc.steps:
+        path = [tuple(q) for q in s.get("path") or []]
+        kind = s.get("kind")
+        if kind == "pierce":
+            at = _pt(s.get("start"))
+            if at is not None and (win is None or win.contains(Point(at))):
+                ax.add_patch(Circle(at, (2.6 if thin else 4.5) / ctx.lay.ppu, fc=pic.JET, ec="white", lw=0.6, zorder=6))
+            continue
+        if len(path) < 2:
+            continue
+        if kind == "jet":                            # on a close-up dashed: solid red is what a cut does inside a piece
+            _line(ax, LineString(path), win, color=pic.JET, lw=1.1 if thin else 2.0, zorder=5, **({} if thin else {"ls": (0, (4, 2.5))}))
+            continue
+        col = pic.MITER if kind == "miter" else pic.BLADE
+        if thin:
+            _line(ax, LineString(path), win, color=col, lw=1.2, zorder=4)
+            continue
+        half = float(s.get("half_slot") or 0.07)
+        tips = sc.slots.get(str(s.get("n"))) or []
+        wide = 2 * half * ctx.lay.ppu >= 3.0         # as wide as it is; else a line 3 pt wide
+        if len(tips) == 2:                           # the slot on the top face, past both ends of the cut
+            for a, b in ((tips[0], path[0]), (path[-1], tips[1])):
+                g = _band(tuple(a), tuple(b), half) if wide else None
+                if g is not None:
+                    _fill(ax, g, win, fc=pic.SLOT, ec="none", zorder=4)
+                elif not wide and math.dist(a, b) > 1e-9:
+                    _line(ax, LineString([tuple(a), tuple(b)]), win, color=pic.SLOT, lw=3.0, zorder=4)
+        if not wide:
+            _line(ax, LineString(path), win, color=col, lw=3.0, alpha=0.8, zorder=4)
+            continue
+        for a, b in zip(path, path[1:]):
+            g = _band(a, b, half)
+            if g is not None:
+                _fill(ax, g, win, fc=col, ec="none", alpha=0.7, zorder=4)
+    for u in sc.drawing.get("uncut") or []:          # what is left uncut when the program ends
+        for line in u.get("lines") or []:
+            if len(line) >= 2:
+                _line(ax, LineString(line), win, color=pic.UNCUT, lw=3.0 if thin else 5.0, zorder=6)
+
+
+def _letters(ctx, sizes=LETTER_PT, only_inside=False):
+    """Each piece's letter inside it (the part of it in the window), as big as fits; else beside it with a leader."""
+    lay, win = ctx.lay, ctx.win
+    for p in ctx.sc.pieces:
+        if not p.label:
+            continue
+        g = p.stone if win is None else p.stone.intersection(win)
+        g = max(_parts(g, ("Polygon",)), key=lambda q: q.area, default=None)
+        if g is None:
+            continue
+        b = g.bounds
+        spot = pic._inside(lay, g, p.label, sizes, "bold", (b[3] - b[1]) > 1.4 * (b[2] - b[0]))
+        if spot is not None:
+            x, y, rot, fs = spot
+            mk.put(ctx.ax, lay, (x, y), p.label, pic.PIECE_EDGE, fs, near=[(x, y, rot)], weight="bold", rot=rot)
+        elif not only_inside:
+            c = g.representative_point()
+            mk.put(ctx.ax, lay, (c.x, c.y), p.label, pic.PIECE_EDGE, sizes[-1], weight="bold", target=g, lead_color=pic.PIECE_EDGE,
+                   near=[(c.x, b[3] + 14.0 / lay.ppu), (c.x, b[1] - 14.0 / lay.ppu)], optional=win is not None)
+
+
+def _who(sc, label) -> str:
+    """'A' for a piece, 'the kept stone' when the finding names no piece."""
+    return label if label else "the kept stone"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the close-ups, by rule: where to look (the window), the lines that show what was measured, and their texts
+# ---------------------------------------------------------------------------------------------------------------------
+def _n(f, key):
+    v = (f.get("numbers") or {}).get(key)
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _c1(sc, f):
+    """The cut, a dot where the program stops the blade, the slot past it, the part inside the piece in red; from the
+    stop to the piece, the slot's length, how far it runs in."""
+    n = f.get("numbers") or {}
+    start, end = _pt(n.get("start")), _pt(n.get("end"))
+    reach, into, gap = _n(f, "reach"), _n(f, "into"), _n(f, "to_piece")
+    past = n.get("past")
+    who = _who(sc, f.get("piece"))
+    s = sc.step(f.get("step")) or {}
+    half = float(s.get("half_slot") or 0.07)
+    if past in ("end", "start") and start and end and reach is not None and gap is not None:
+        stop = end if past == "end" else start
+        u = _unit(start, end) if past == "end" else _unit(end, start)
+        tip = (stop[0] + u[0] * reach, stop[1] + u[1] * reach)
+        edge = (stop[0] + u[0] * gap, stop[1] + u[1] * gap)
+        back = (stop[0] - u[0] * reach, stop[1] - u[1] * reach)
+        focus = LineString([back, tip]).buffer(max(reach, 2.0))
+
+        def lines(ctx):
+            g = _band(edge, tip, half)
+            if g is not None:
+                _fill(ctx.ax, g, ctx.win, fc=INTO, ec="none", zorder=7)
+            n_ = (-u[1], u[0])
+            k = (half + 16.0 / ctx.lay.ppu)          # the distance to the piece, drawn beside the slot
+            a, b = (stop[0] + n_[0] * k, stop[1] + n_[1] * k), (edge[0] + n_[0] * k, edge[1] + n_[1] * k)
+            ctx.dims = [(a, b)]
+            _dim(ctx, a, b)
+            _dot(ctx, stop)
+
+        def texts(ctx):
+            a, b = ctx.dims[0]
+            _dim_text(ctx, a, b, f"{inch(gap)} to {who}")
+            _say(ctx, stop, "blade stops", DIM, near=_round(ctx, stop, "blade stops", d=10.0 / ctx.lay.ppu), always=False)
+            t = f"slot {inch(reach)}"
+            _say(ctx, ((stop[0] + tip[0]) / 2, (stop[1] + tip[1]) / 2), t, pic.BLADE, near=_beside(ctx, stop, tip, t), target=LineString([stop, tip]))
+            ctx.said.append(t)
+            if into is not None:
+                t = f"slot runs {inch(into)} into {who}"
+                _say(ctx, ((edge[0] + tip[0]) / 2, (edge[1] + tip[1]) / 2), t, INTO, near=_beside(ctx, edge, tip, t), target=LineString([edge, tip]))
+                ctx.said.append(t)
+        return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+    # the cut itself runs in the piece, or both ends of its slot do: the place, and how far
+    at = _pt(f.get("at"))
+    path = [tuple(q) for q in s.get("path") or []] or ([start, end] if start and end else [])
+    focus = (LineString(path).buffer(reach or 4.0) if len(path) >= 2 and LineString(path).length < 40 else Point(at).buffer(6.0))
+
+    def lines(ctx):
+        _hoop(ctx, at, INTO)
+
+    def texts(ctx):
+        t = (f"the slot runs {inch(into)} into {who}" if into is not None else f"the slot runs into {who}")
+        _say(ctx, at, t, INTO, near=_round(ctx, at, t, d=20.0 / ctx.lay.ppu), always=True)
+        ctx.said.append(t)
+        if reach is not None:
+            t = f"slot {inch(reach)} past each end"
+            q = _pt(n.get("end")) or at
+            _say(ctx, q, t, pic.BLADE, near=_round(ctx, q, t), optional=True)
+            ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _a8(sc, f):
+    """The slab edge, the cut, the stone left outside it, the limit."""
+    n = f.get("numbers") or {}
+    at, edge = _pt(f.get("at")), _pt(n.get("edge_at"))
+    gat, gedge = _pt(n.get("gap_at")), _pt(n.get("gap_edge"))
+    least, pgap, limit = _n(f, "least_stone"), _n(f, "piece_gap"), _n(f, "limit")
+    s = sc.step(f.get("step")) or {}
+    half = float(s.get("half_slot") or 0.07)
+    main = [gat, gedge] if f.get("level") == "CRITICAL" and gat and gedge else [at, edge]
+    main = [p for p in main if p] or [at]
+    if len(main) == 2 and math.dist(main[0], main[1]) > 1e-9:  # a point 2" into the slab: the edge sits low in the picture
+        u = _unit(main[1], main[0])
+        main.append((main[0][0] + u[0] * 2.0, main[0][1] + u[1] * 2.0))
+    focus = (LineString(main) if len(main) > 1 else Point(main[0])).buffer(1.2)
+
+    def lines(ctx):
+        ctx.dims = []
+        if at and edge and least is not None and ctx.win.contains(Point(at)):
+            u = _unit(at, edge) if math.dist(at, edge) > 1e-9 else (0.0, 1.0)
+            a = (at[0] + u[0] * half, at[1] + u[1] * half)       # the blade's side toward the slab's edge
+            ctx.dims.append(("stone", a, edge))
+            _dim(ctx, a, edge, color=mk.SEV[f["level"]])
+        if gat and gedge and pgap is not None and math.dist(gat, gedge) > 1e-9 and ctx.win.contains(Point(gat)):
+            ctx.dims.append(("piece", gat, gedge))
+            _dim(ctx, gat, gedge)
+
+    def texts(ctx):
+        who = f.get("piece") or "the piece"
+        for what, a, b in ctx.dims:
+            if what == "stone":
+                t = f"{inch(least)} of stone outside the blade" if least >= 0 else f"the blade is {inch(-least)} off the slab"
+                _dim_text(ctx, a, b, t, color=mk.SEV[f["level"]])
+            else:
+                _dim_text(ctx, a, b, f"{inch(pgap)} from {who} to the slab's edge")
+        if limit is not None:
+            t = f"limit {inch(limit)}"
+            q = ctx.dims[0][2] if ctx.dims else (edge or at)
+            _say(ctx, q, t, GREY, near=_round(ctx, q, t, d=30.0 / ctx.lay.ppu), optional=False)
+            ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts, span=SPAN_SMALL)
+
+
+def _a3(sc, f):
+    """Both pieces, both cuts, the gap at its narrowest and its widest, the limit."""
+    n = f.get("numbers") or {}
+    narrow, wide = n.get("narrow"), n.get("wide")
+    gap, gmax, limit = _n(f, "gap"), _n(f, "gap_max"), _n(f, "limit")
+    at = _pt(f.get("at"))
+    a0 = [_pt(q) for q in narrow] if narrow else None
+    a1 = [_pt(q) for q in wide] if wide else None
+    centre = Point(((a0[0][0] + a0[1][0]) / 2, (a0[0][1] + a0[1][1]) / 2)) if a0 else Point(at)
+    focus = centre.buffer(1.5)
+    if a1 and Point(a1[0]).distance(centre) < 4.0:   # the widest place too, when it is near
+        focus = focus.union(Point(a1[0]).buffer(1.0))
+
+    def lines(ctx):
+        ctx.dims = []
+        if a0:
+            ctx.dims.append(("narrow", a0[0], a0[1]))
+            _dim(ctx, a0[0], a0[1], color=mk.SEV[f["level"]])
+        if a1 and gmax is not None and gmax - (gap or 0) > 0.02 and ctx.win.contains(Point(a1[0])) and ctx.win.contains(Point(a1[1])):
+            ctx.dims.append(("wide", a1[0], a1[1]))
+            _dim(ctx, a1[0], a1[1])
+
+    def texts(ctx):
+        same = gmax is None or gap is None or gmax - gap <= 0.02
+        for what, a, b in ctx.dims:
+            if what == "narrow":
+                _dim_text(ctx, a, b, f"{inch(gap)} apart" if same else f"{inch(gap)} at the narrowest", color=mk.SEV[f["level"]])
+            else:
+                _dim_text(ctx, a, b, f"{inch(gmax)} at the widest")
+        if not same and not any(w == "wide" for w, _, _ in ctx.dims):     # the widest place is out of the picture
+            t = f"widest {inch(gmax)}"
+            q = a0[0] if a0 else at
+            if _say(ctx, q, t, DIM, near=_round(ctx, q, t, d=40.0 / ctx.lay.ppu), optional=True) is not None:
+                ctx.said.append(t)
+        if limit is not None:
+            t = f"limit {inch(limit)}"
+            q = a0[1] if a0 else at
+            _say(ctx, q, t, GREY, near=_round(ctx, q, t, d=40.0 / ctx.lay.ppu))
+            ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts, span=SPAN_SMALL)
+
+
+def _a4(sc, f):
+    """The rectangle that could be saved, the slot that runs into it, both sizes."""
+    n = f.get("numbers") or {}
+    x, y, w, h = (_n(f, k) for k in ("x", "y", "width", "height"))
+    left, left_at = n.get("left"), n.get("left_at")
+    into = _n(f, "into")
+    at = _pt(f.get("at"))
+    rect = Polygon([(x, y), (x + w, y), (x + w, y + h), (x, y + h)]) if None not in (x, y, w, h) else Point(at).buffer(6.0)
+    kept = (Polygon([(left_at[0], left_at[1]), (left_at[0] + left[0], left_at[1]), (left_at[0] + left[0], left_at[1] + left[1]),
+                     (left_at[0], left_at[1] + left[1])]) if left and left_at else None)
+    if kept is not None and kept.symmetric_difference(rect).area < 1.0:
+        kept = None                                  # what is left is the same rectangle: drawn once
+    focus = rect.union(Point(at).buffer(2.0)) if at else rect
+    s = sc.step(f.get("step")) or {}
+    run = [tuple(q) for q in (sc.slots.get(str(f.get("step"))) or [])]
+    path = [tuple(q) for q in s.get("path") or []]
+
+    def lines(ctx):
+        _line(ctx.ax, LineString(rect.exterior.coords), ctx.win, color=pic.LEFTOVER, lw=2.4, ls=(0, (7, 4)), zorder=7)
+        if kept is not None:
+            _line(ctx.ax, LineString(kept.exterior.coords), ctx.win, color=pic.UNCUT, lw=2.0, ls=(0, (2, 3)), zorder=7)
+        if len(run) == 2 and len(path) >= 2:         # the end of the slot on the top face that runs into the left-over
+            ends = [LineString([run[0], path[0]]), LineString([path[-1], run[1]])]
+            g = min(ends, key=lambda e: e.distance(Point(at))) if at else ends[1]
+            _line(ctx.ax, g, ctx.win, color=INTO, lw=3.2, zorder=7)
+        if at:
+            _hoop(ctx, at, INTO, r_pt=13.0)
+
+    def texts(ctx):
+        t = f"could be saved:\n{inch(w)} × {inch(h)}"
+        c = rect.centroid
+        _say(ctx, (c.x, c.y), t, pic.LEFTOVER, near=[(c.x, c.y)] + _round(ctx, (c.x, c.y), t), target=rect)
+        ctx.said.append(t)
+        if at and into is not None:
+            t = f"slot runs {inch(into)}\ninto it"
+            _say(ctx, at, t, INTO, near=_round(ctx, at, t, d=22.0 / ctx.lay.ppu), always=True)
+            ctx.said.append(t)
+        if left:
+            t = f"left with these cuts:\n{inch(left[0])} × {inch(left[1])}"
+            q = (kept.centroid.x, kept.centroid.y) if kept is not None else (c.x, c.y)
+            _say(ctx, q, t, pic.UNCUT, near=_round(ctx, q, t, d=30.0 / ctx.lay.ppu), target=kept)
+            ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _a1(sc, f):
+    """The cut-out, the wall edge and the cabinet panels, each distance with its limit."""
+    n = f.get("numbers") or {}
+    c = sc.piece(f.get("piece"))
+    sink = next((s for s in sc.drawing.get("sinks") or [] if s.get("label") == f.get("piece")), None)
+    at = _pt(f.get("at"))
+    geoms = [c.poly] if c is not None else [Point(at).buffer(8.0)]
+    for ln in (sink or {}).get("lines") or []:
+        geoms.append(LineString([ln["a"], ln["b"]]) if math.dist(ln["a"], ln["b"]) > 1e-9 else Point(ln["a"]))
+    focus = geoms[0]
+    for g in geoms[1:]:
+        focus = focus.union(g)
+    focus = focus.buffer(3.0)
+    panels = sorted(n.get("panels") or [])
+    wall = _n(f, "wall")
+    lim_w = (sink or {}).get("wall_limit")
+    lim_p = (sink or {}).get("panel_limit")
+
+    def lines(ctx):
+        for cab in sc.drawing.get("cabinets") or []:
+            if len(cab.get("outline") or []) >= 3:
+                _line(ctx.ax, LineString(cab["outline"]), ctx.win, color=mk.SINK, lw=1.8, ls=(0, (5, 3)), zorder=3)
+        if c is not None:
+            _ring(ctx.ax, c.poly, ctx.win, color=mk.SEV[f["level"]] if f["level"] in mk.SEV else DIM, lw=2.6, zorder=6)
+        ctx.dims = []
+        for ln in (sink or {}).get("lines") or []:
+            a, b = _pt(ln["a"]), _pt(ln["b"])
+            if math.dist(a, b) > 1e-9:
+                ctx.dims.append((ln["what"], a, b, float(ln["d"])))
+                _dim(ctx, a, b, color=mk.SET)
+
+    def texts(ctx):
+        for what, a, b, d in ctx.dims:
+            if what == "panel":
+                v = min(panels, key=lambda p: abs(p - d)) if panels else d         # the finding's own number
+                t = f"{inch(v)} to the panel" + (f" (limit {inch(lim_p)})" if lim_p else "")
+            else:
+                v = wall if wall is not None else d
+                t = f"{inch(v)} to the wall" + (f" (limit {inch(lim_w)})" if lim_w else "")
+            _dim_text(ctx, a, b, t, color=mk.SET)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _jet(sc, f):
+    """The pierce or the run, the piece edge, the distance inside the piece (C2, A2), or where the run is wrong (C3, S2)."""
+    n = f.get("numbers") or {}
+    at, edge = _pt(f.get("at")), _pt(n.get("edge_at"))
+    rule = f.get("rule")
+    focus = (LineString([at, edge]) if edge and math.dist(at, edge) > 1e-9 else Point(at)).buffer(4.5)
+    s = sc.step(f.get("step")) or {}
+
+    def lines(ctx):
+        path = [tuple(q) for q in s.get("path") or []]
+        if len(path) >= 2:
+            _line(ctx.ax, LineString(path), ctx.win, color=pic.JET, lw=3.2, zorder=7)
+        ctx.dims = []
+        if edge and math.dist(at, edge) > 1e-9:
+            ctx.dims.append((at, edge))
+            _dim(ctx, at, edge, color=mk.SEV[f["level"]])
+        _hoop(ctx, at, mk.SEV[f["level"]], r_pt=12.0)
+        _dot(ctx, at, color=pic.JET)
+
+    def texts(ctx):
+        who = _who(sc, f.get("piece"))
+        if rule == "C2":
+            d = _n(f, "inside")
+            t = f"{inch(d)} inside the edge of {who}"
+        elif rule == "A2":
+            d, lim = _n(f, "distance"), _n(f, "limit")
+            t = f"{inch(d)} from the edge" + (f" (at least {inch(lim)})" if lim is not None else "")
+        elif rule == "C3":
+            t = f"offset onto {who}: {inch(_n(f, 'undersize'))} too small" if _n(f, "undersize") is not None else f"offset onto {who}"
+        else:
+            t = "the run starts in solid stone"
+        if ctx.dims:
+            a, b = ctx.dims[0]
+            _dim_text(ctx, a, b, t, color=mk.SEV[f["level"]])
+        else:
+            _say(ctx, at, t, mk.SEV[f["level"]], near=_round(ctx, at, t, d=22.0 / ctx.lay.ppu), always=True)
+            ctx.said.append(t)
+        start = "pierce" if s.get("kind") == "pierce" else "the run starts here"
+        _say(ctx, at, start, pic.JET, near=_round(ctx, at, start, d=18.0 / ctx.lay.ppu), optional=True)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _s6(sc, f):
+    """The stretch left uncut, marked, with its length."""
+    n = f.get("numbers") or {}
+    at = _pt(f.get("at"))
+    rows = [(float(r[0]), float(r[1]), float(r[2])) for r in n.get("stretches") or [] if len(r) == 3]
+    focus = Point(at).buffer(5.0)
+
+    def lines(ctx):
+        _hoop(ctx, at, pic.UNCUT, r_pt=18.0)
+
+    def texts(ctx):
+        for x, y, L in rows:
+            if ctx.win.contains(Point(x, y)):
+                t = f"{inch(L)} not cut through"
+                _say(ctx, (x, y), t, pic.UNCUT, near=_round(ctx, (x, y), t, d=24.0 / ctx.lay.ppu), always=True)
+                ctx.said.append(t)
+        if not rows:
+            t = f"{inch(_n(f, 'left'))} not cut through" if _n(f, "left") is not None else "not cut through"
+            _say(ctx, at, t, pic.UNCUT, near=_round(ctx, at, t, d=24.0 / ctx.lay.ppu), always=True)
+            ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _a9(sc, f):
+    """The corner, with the radius asked for."""
+    at = _pt(f.get("at"))
+    c = sc.piece(f.get("piece")) if (f.get("numbers") or {}).get("square") is not None else None
+    marks = [_pt(m["at"]) for m in sc.drawing.get("corners") or [] if not m.get("ok") and m.get("text") == "square"
+             and c is not None and c.poly.buffer(0.3).contains(Point(m["at"]))]
+    focus = (c.poly.buffer(2.0) if c is not None else Point(at).buffer(4.0))
+
+    def lines(ctx):
+        for q in marks or [at]:
+            _hoop(ctx, q, mk.SEV["WARNING"], r_pt=14.0)
+
+    def texts(ctx):
+        drawn, least = _n(f, "drawn"), _n(f, "least")
+        if c is not None:
+            t = "square: it needs a radius"
+            for q in marks or [at]:
+                _say(ctx, q, "square", mk.SEV["WARNING"], near=_round(ctx, q, "square", d=20.0 / ctx.lay.ppu), always=True)
+            ctx.said.append("square")
+            m = c.poly.centroid
+            _say(ctx, (m.x, m.y), t, DIM, near=[(m.x, m.y)], optional=True)
+            return
+        if drawn is not None and least is not None and drawn >= least:
+            t = f"square: {TEMPLATER} drew R {inch(drawn)}"
+        elif least is not None:
+            t = f"square: it needs R {inch(least)} at least"
+        else:
+            t = "square: it needs a radius"
+        _say(ctx, at, t, mk.SEV["WARNING"], near=_round(ctx, at, t, d=22.0 / ctx.lay.ppu), always=True)
+        ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _t(sc, f):
+    """The program's piece drawn over the templater's piece (T2: his the right way up)."""
+    label = f.get("piece")
+    p = sc.piece(label)
+    tpl = next((t for t in sc.drawing.get("templates") or [] if t.get("label") == label), None)
+    at = _pt(f.get("at"))
+    focus = p.poly.buffer(3.0) if p is not None else Point(at).buffer(8.0)
+    right = (tpl or {}).get("right_way_up") if f.get("rule") == "T2" else None
+
+    def lines(ctx):
+        for s in (right or (tpl or {}).get("laid") or []):
+            if len(s.get("path") or []) >= 2:
+                col = mk.EDGE.get(s.get("color"), GREY)
+                _line(ctx.ax, LineString(s["path"]), ctx.win, color=col, lw=5.0 if right else 3.0, alpha=0.75, zorder=5)
+        if p is not None:
+            _ring(ctx.ax, p.poly, ctx.win, color=pic.PIECE_EDGE, lw=2.4, zorder=6)
+
+    def texts(ctx):
+        if p is None:
+            return
+        b = p.poly.bounds
+        t = "this program's piece"
+        _say(ctx, (b[0], b[3]), t, pic.PIECE_EDGE, near=[(b[0] + ctx.lay.measure(t, TEXT_PT)[0] / 2, b[3] + 20.0 / ctx.lay.ppu)], target=p.poly)
+        if tpl is not None:
+            t = f"{cap(TEMPLATER)}'s piece" + (", the right way up" if right else "")
+            _say(ctx, (b[2], b[1]), t, mk.EDGE["red"] if right else GREY,
+                 near=[(b[2] - ctx.lay.measure(t, TEXT_PT)[0] / 2, b[1] - 20.0 / ctx.lay.ppu)], optional=False)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _other(sc, f):
+    """Any other finding: its place, with its mark."""
+    at = _pt(f.get("at"))
+    return SimpleNamespace(focus=Point(at).buffer(6.0), lines=lambda ctx: None,
+                           texts=lambda ctx: mk.f_marker(ctx.ax, ctx.lay, 0, SimpleNamespace(at=at, piece="", severity=f["level"]), F_PT, [],
+                                                         at, cross=True, txt=f["id"]))
+
+
+SHOTS = {"C1": _c1, "A8": _a8, "A3": _a3, "A4": _a4, "A1": _a1, "C2": _jet, "C3": _jet, "S2": _jet, "A2": _jet, "S6": _s6, "A9": _a9,
+         "T2": _t, "T3": _t}
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the pictures
+# ---------------------------------------------------------------------------------------------------------------------
+def _title(fig, lines, top_in, height_in):
+    """The title over the drawing: (text, size, colour, bold) each, one under the other, from the top."""
+    y = top_in
+    for text, fs, col, bold in lines:
+        fig.text(0.03, 1 - y / height_in, text, fontsize=fs, color=col, weight="bold" if bold else "normal", va="top", ha="left")
+        y += fs * 1.45 / 72
+
+
+def closeup(data: dict, f: dict):
+    """One close-up: (figure, axes, Layout, the texts with numbers it shows). Raises when the finding has no place."""
+    if not f.get("at"):
+        raise ValueError("the finding has no place")
+    sc = Scene(data)
+    shot = SHOTS.get(f.get("rule"), _other)(sc, f)
+    b = shot.focus.bounds
+    cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+    span = max(b[2] - b[0], b[3] - b[1], getattr(shot, "span", SPAN_MIN))
+    fig = plt.figure(figsize=(W_IN, W_IN), dpi=DPI, facecolor="white")
+    aw, ah = W_IN - 0.3, W_IN - TITLE_IN - 0.15
+    rect = [0.15 / W_IN, 0.15 / W_IN, aw / W_IN, ah / W_IN]
+    bg, ax = fig.add_axes(rect), fig.add_axes(rect)
+    for a in (bg, ax):
+        a.axis("off")
+    ax.patch.set_alpha(0.0)
+    scale = min(aw / span, ah / span)
+    hw, hh = aw / scale / 2, ah / scale / 2
+    for a in (bg, ax):
+        a.set_xlim(cx - hw, cx + hw)
+        a.set_ylim(cy - hh, cy + hh)
+        a.set_aspect("equal")
+    win = sbox(cx - hw, cy - hh, cx + hw, cy + hh)
+    lay = mk.Layout(72 * scale, bounds=(cx - hw, cx + hw, cy - hh, cy + hh), ax=ax, rel=REL)
+    ctx = SimpleNamespace(fig=fig, bg=bg, ax=ax, lay=lay, win=win, sc=sc, f=f, said=[], dims=[])
+    _base(ctx, thin=False)
+    shot.lines(ctx)
+    lay.keepout.append(Point(_pt(f["at"])).buffer(6.0 / lay.ppu))
+    shot.texts(ctx)
+    _letters(ctx, only_inside=True)
+    col = mk.SEV.get(f["level"], DIM)
+    holes = {c.label for c in sc.cutouts}
+    what = ("cut-out" if f.get("piece") in holes else "piece") if f.get("piece") and "," not in f["piece"] else "pieces"
+    where = [LEVEL_WORD.get(f["level"], f["level"].lower())] + ([f"step {f['step']}"] if f.get("step") else []) + \
+            ([f"{what} {f['piece']}"] if f.get("piece") else [])
+    _title(fig, [(f"{f['id']} · {f.get('topic') or f.get('rule')}", TITLE_PT, col, True), (" · ".join(where), SUB_PT, GREY, False)], 0.12, W_IN)
+    return fig, ax, lay, ctx.said
+
+
+def overview(data: dict, ask: dict | None = None):
+    """The slab, the pieces with their letters, the cuts thin, a red mark at every CRITICAL and an orange one at every
+    WARNING, a green tick where a problem of the last message is fixed; the program's name and the counts over it, the
+    marks in words under it. Returns (figure, axes, Layout)."""
+    ask = ask or default_ask(data)
+    sc = Scene(data)
+    P = problems(data)
+    boxed = [f for f in P if f.get("at")]
+    fixed = [x for x in ask.get("fixed") or [] if x.get("at")]
+    minx, maxx, miny, maxy = sc.extent()
+    w, h = max(maxx - minx, 1.0), max(maxy - miny, 1.0)
+    pad = 0.07 * max(w, h)
+    name_lines = textwrap.wrap(clean(ask.get("name") or (data.get("program") or {}).get("name") or "", 90), 40, max_lines=2, placeholder=" …") or [""]
+    rows = [(f["id"], mk.SEV[f["level"]], clean(f"{f.get('topic') or f['rule']}" + (f" · step {f['step']}" if f.get("step") else "")
+                                                 + (f" · {f['piece']}" if f.get("piece") else ""), 44)) for f in boxed[:8]]
+    if len(boxed) > 8:
+        rows.append(("", GREY, f"… and {len(boxed) - 8} more in the full report"))
+    if fixed:
+        rows.append(("✓", TICK, clean("fixed: " + ", ".join(dict.fromkeys(x.get("topic") or "" for x in fixed)), 44)))
+    title_in = 0.2 + len(name_lines) * TITLE_PT * 1.45 / 72 + SUB_PT * 1.45 / 72 + 0.1
+    list_in = (len(rows) * TEXT_PT * 1.75 / 72 + 0.2) if rows else 0.1
+    aw = W_IN - 0.3
+    draw_in = min(max(aw * (h + 2 * pad) / (w + 2 * pad), 2.6), 8.5)
+    H = max(W_IN, title_in + draw_in + list_in + 0.1)
+    draw_in = H - title_in - list_in - 0.1
+    fig = plt.figure(figsize=(W_IN, H), dpi=DPI, facecolor="white")
+    rect = [0.15 / W_IN, (list_in + 0.05) / H, aw / W_IN, draw_in / H]
+    bg, ax = fig.add_axes(rect), fig.add_axes(rect)
+    for a in (bg, ax):
+        a.axis("off")
+    ax.patch.set_alpha(0.0)
+    scale = min(aw / (w + 2 * pad), draw_in / (h + 2 * pad))
+    cx, cy = (minx + maxx) / 2, (miny + maxy) / 2
+    hw, hh = aw / scale / 2, draw_in / scale / 2
+    for a in (bg, ax):
+        a.set_xlim(cx - hw, cx + hw)
+        a.set_ylim(cy - hh, cy + hh)
+        a.set_aspect("equal")
+    lay = mk.Layout(72 * scale, bounds=(cx - hw, cx + hw, cy - hh, cy + hh), ax=ax, rel=REL)
+    ctx = SimpleNamespace(fig=fig, bg=bg, ax=ax, lay=lay, win=None, sc=sc, said=[], dims=[])
+    _base(ctx, thin=True)
+    for f in boxed:
+        lay.keepout.append(Point(_pt(f["at"])).buffer(8.0 / lay.ppu))
+    for x in fixed:
+        lay.keepout.append(Point(_pt(x["at"])).buffer(8.0 / lay.ppu))
+    stone = [SimpleNamespace(label=p.label, poly=p.poly) for p in sc.pieces]
+    for f in boxed:
+        mk.f_marker(ax, lay, 0, SimpleNamespace(at=_pt(f["at"]), piece=f.get("piece") or "", severity=f["level"]), F_PT, stone, (cx, cy),
+                    cross=True, txt=f["id"])
+    for x in fixed:
+        at = _pt(x["at"])
+        mk.put(ax, lay, at, "✓", "white", F_PT, near=_round(ctx, at, "✓", F_PT, d=26.0 / lay.ppu), box=True, ec=TICK, fc=TICK,
+               always_lead=True, lead_color=TICK, lead_lw=1.4)
+    lay.shapes = [(p.poly, p.label) for p in sc.pieces]
+    _letters(ctx)
+    lay.shapes = []
+    kind = ask.get("kind") or ("problems" if P else "clean")
+    c = {lv: sum(1 for f in data.get("findings") or [] if f.get("level") == lv) for lv in ("CRITICAL", "WARNING", "CHECK")}
+    counts = [f"{c['CRITICAL']} critical"] if c["CRITICAL"] else []
+    counts += [plural(c["WARNING"], "warning")] if c["WARNING"] else []
+    counts += [plural(c["CHECK"], "check")] if c["CHECK"] else []
+    if kind == "clean":
+        sub = "nothing to look at" + (f" · {plural(c['CHECK'], 'check')}" if c["CHECK"] else "")
+    elif kind == "clean now":
+        sub = "clean now: ✓ where the problems were"
+    else:
+        sub = ("saved again · " if kind in ("again", "same") else "") + " · ".join(counts)
+    _title(fig, [(t, TITLE_PT, pic.TEXT, True) for t in name_lines] + [(sub, SUB_PT, GREY, False)], 0.12, H)
+    y = list_in - 0.12
+    for tag, col, text in rows:
+        yy = y / H
+        if tag:
+            fig.text(0.03, yy, tag, fontsize=TEXT_PT, weight="bold", color="white", va="top", ha="left",
+                     bbox=dict(boxstyle="round,pad=0.25", fc=col, ec="none"))
+        fig.text(0.03 + 0.62 / W_IN, yy, text, fontsize=TEXT_PT, color=pic.TEXT if tag else col, va="top", ha="left")
+        y -= TEXT_PT * 1.75 / 72
+    return fig, ax, lay
+
+
+def faults(fig, ax, lay) -> list:
+    """What a drawn picture must not have (Task 44), in words: a text on a line or on another text, or nearer to one than a
+    third of its size; a text that found no free place; a line past the picture's edge; a text under MIN_PT; a picture
+    that is not 1080 px wide, or is wider than tall. [] when it is right."""
+    out = [f"{kind}: {t.get_text()!r}" for t, kind, _ in mk.text_clashes(ax, rel=REL)]
+    if lay.crowd["forced"]:
+        out.append(f"{lay.crowd['forced']} text(s) with no free place")
+    if mk.cut_count(ax):
+        out.append(f"{mk.cut_count(ax)} line(s) past the edge")
+    out += [f"small text: {t.get_text()!r} {t.get_fontsize()} pt" for t in list(ax.texts) + list(fig.texts)
+            if t.get_text().strip() and t.get_fontsize() < MIN_PT - 1e-9]
+    w, h = fig.get_size_inches() * DPI
+    if round(w) != 1080 or h < w - 0.5:
+        out.append(f"size {round(w)} x {round(h)} px")
+    return out
+
+
+def _caption(f) -> str:
+    return clean(f"{f['id']} · {f.get('topic') or f['rule']}: {f.get('title') or ''}", 1000)
+
+
+def _overview_caption(data, ask, shown) -> str:
+    name = clean(ask.get("name") or (data.get("program") or {}).get("name") or "", 200)
+    kind = ask.get("kind")
+    if kind == "clean":
+        return clean(f"{name}: the slab. Nothing to look at.", 1000)
+    if kind == "clean now":
+        return clean(f"{name} is clean now: ✓ where the problems of the last message were.", 1000)
+    words = f"{name}: the slab, every problem marked"
+    if shown:
+        ids = [x for x in shown]
+        words += f"; {plural(len(ids), 'close-up')} follow{'s' if len(ids) == 1 else ''} ({', '.join(ids)})"
+    if ask.get("more"):
+        words += f"; … and {ask['more']} more in the full report"
+    if ask.get("fixed"):
+        words += "; ✓ where a problem of the last message is fixed"
+    return clean(words + ".", 1000)
+
+
+def pictures(data: dict, out_dir: str, ask: dict | None = None, clock=time.monotonic) -> dict:
+    """Draws the overview and the close-ups asked for into out_dir. Returns {"photos": [{"file", "caption", "id"}],
+    "failed": [{"id", "why"}]}: a picture that fails, or that there is no time left for, is named there and left out."""
+    t0 = clock()
+    ask = dict(default_ask(data), **(ask or {}))
+    by_id = {f.get("id"): f for f in data.get("findings") or []}
+    os.makedirs(out_dir, exist_ok=True)
+    photos, failed, drawn = [], [], []
+    plans = [("overview", None)] + [(i, by_id.get(i)) for i in ask.get("show") or []]
+    for k, (pid, f) in enumerate(plans):
+        if clock() - t0 > BUDGET_S:
+            failed += [dict(id=p, why="no time left") for p, _ in plans[k:]]
+            break
+        fig = None
+        try:
+            if pid == "overview":
+                fig, ax, lay = overview(data, ask)
+            else:
+                if f is None:
+                    raise ValueError("no such finding")
+                fig, ax, lay, _ = closeup(data, f)
+            name = f"{k:02d}-{pid}.png"
+            fig.savefig(os.path.join(out_dir, name), **SAVE)
+            if pid != "overview":
+                drawn.append(pid)
+            photos.append(dict(file=name, id=None if pid == "overview" else pid, caption=None if pid == "overview" else _caption(f)))
+        except Exception as exc:                     # the others are still drawn
+            failed.append(dict(id=pid, why=f"{type(exc).__name__}: {clean(str(exc), 120)}"))
+        finally:
+            if fig is not None:
+                plt.close(fig)
+    for p in photos:
+        if p["id"] is None:
+            p["caption"] = _overview_caption(data, ask, drawn)
+    return dict(photos=photos, failed=failed)
+
+
+def main(argv) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("check", help="the CNC check's data (--json)")
+    ap.add_argument("out", help="the folder for the pictures")
+    ap.add_argument("--ask", help="what to draw (JSON)")
+    args = ap.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", newline="\n")
+    with open(args.check, encoding="utf-8") as fh:
+        data = json.load(fh)
+    ask = None
+    if args.ask:
+        with open(args.ask, encoding="utf-8") as fh:
+            ask = json.load(fh)
+    print(json.dumps(pictures(data, args.out, ask), ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

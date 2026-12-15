@@ -223,6 +223,22 @@ def _coords(g):
     return list(g.coords)
 
 
+def _to_piece(s, hit, past) -> float | None:
+    """C1, for the picture (Task 44): from where the program stops (or starts) the blade to the part of the piece its
+    slot runs into, along the cut. None when the cut itself runs in the piece or both ends do."""
+    if past not in ("end", "start") or s.dir is None:
+        return None
+    u = s.dir
+    pts = _coords(hit)
+    if not pts:
+        return None
+    if past == "end":
+        d = min((p[0] - s.end[0]) * u[0] + (p[1] - s.end[1]) * u[1] for p in pts)
+    else:
+        d = min((s.start[0] - p[0]) * u[0] + (s.start[1] - p[1]) * u[1] for p in pts)
+    return max(0.0, d)
+
+
 def _blade_stop(reach_top: float) -> float:
     """How far before a piece the blade has to stop so that its slot on the top face ends short of the piece: the slot's
     reach, with SLOT_STOP_CLEAR to spare, rounded up to the next SLOT_STOP_STEP (a slot of 4 5/16": 4 1/2")."""
@@ -279,6 +295,7 @@ def c1(job) -> list:
                                   f"The programmed cut: {point(s.start)} to {point(s.end)}."],
                                  piece=r.label, step=s.n, at=_at(hit),
                                  numbers=dict(into=reach, area=hit.area, reach=s.reach_top, **({"past": past, "stop": stop} if past else {}),
+                                              **({"to_piece": gap} if (gap := _to_piece(s, hit, past)) is not None else {}),
                                               start=list(s.start), end=list(s.end)),
                                  advice=_stop_advice(s, r, past, reach, stop)))
         on = {id(r) for r, _ in s.on} | {id(r.parent) for r, _ in s.on if r.parent is not None}
@@ -334,10 +351,11 @@ def c2(job) -> list:
                 if not g.contains(p) or slots.contains(p):
                     continue
                 d = r.outline.solid.boundary.distance(p)
+                e = nearest_points(r.outline.solid.boundary, p)[0]
                 who = name(r) if r.label else f"{name(r)}, which this program does not cut"
                 F.append(Finding("C2", level, f"Step {s.n}: {what} {'is ' if s.kind == 'pierce' else ''}on {who}, {inch(d)} inside its edge.",
                                  [f"At {point(s.start)}, {both(d)} from the nearest edge of the piece (line {s.op.line})."],
-                                 piece=r.label, step=s.n, numbers=dict(inside=d), at=s.start))
+                                 piece=r.label, step=s.n, numbers=dict(inside=d, edge_at=[e.x, e.y]), at=s.start))
     return F
 
 
@@ -518,7 +536,8 @@ def order(job) -> list:
             F.append(Finding("S6", "WARNING", f"{name(r, True)} is not cut free when the program ends: {inch(r.left)} of its outline "
                              f"{'is' if r.left < 1.5 else 'are'} not cut through, in {plural(len(r.stretches), 'place')}.",
                              lines + ([job.unknown_note.strip()] if job.unknown_note else []),
-                             piece=r.label, numbers=dict(left=r.left, places=len(r.stretches)), at=(r.stretches[0][0] if r.stretches else r.outline.at)))
+                             piece=r.label, numbers=dict(left=r.left, places=len(r.stretches), stretches=[[p[0], p[1], L] for p, L in r.stretches]),
+                             at=(r.stretches[0][0] if r.stretches else r.outline.at)))
     # S7: an outline no cut touches
     for r in st.cutouts:
         if not r.touched:
@@ -554,7 +573,8 @@ def a2(job) -> list:
         started = {"pierce": "at a pierce", "slot": "in a slot already cut", "stone": "in solid stone, with no pierce"}[first.starts_in]
         fact = (f"{name(r, True)} is cut by the waterjet alone. Its first run (step {first.n}) starts {started}, {both(d)} from its edge"
                 + ("" if in_drop is None else ", inside the drop" if in_drop else ", outside the drop") + ".")
-        nums = dict(distance=d, limit=limits.PIERCE_MIN, starts=first.starts_in)
+        e = nearest_points(r.ring, p)[0]
+        nums = dict(distance=d, limit=limits.PIERCE_MIN, starts=first.starts_in, edge_at=[e.x, e.y])
         if first.start_through:
             F.append(Finding("A2", "INFO", fact + " The stone is already cut through there, so nothing is pierced.", piece=r.label, step=first.n,
                              numbers=nums, at=first.start))
@@ -616,7 +636,9 @@ def _facing(e1, e2):
     if min(g_lo, g_hi) > limits.CLOSE_LOOK:
         return None
     q_lo, q_hi = line2.interpolate(line2.project(Point(p_lo))), line2.interpolate(line2.project(Point(p_hi)))
-    return dict(gap=min(g_lo, g_hi), gap_max=max(g_lo, g_hi), side=hi - lo, seg=(p_lo, p_hi), seg2=((q_lo.x, q_lo.y), (q_hi.x, q_hi.y)))
+    ends = sorted([(g_lo, p_lo, (q_lo.x, q_lo.y)), (g_hi, p_hi, (q_hi.x, q_hi.y))], key=lambda e: e[0])
+    return dict(gap=min(g_lo, g_hi), gap_max=max(g_lo, g_hi), side=hi - lo, seg=(p_lo, p_hi), seg2=((q_lo.x, q_lo.y), (q_hi.x, q_hi.y)),
+                narrow=[list(ends[0][1]), list(ends[0][2])], wide=[list(ends[1][1]), list(ends[1][2])])
 
 
 def a3(job) -> list:
@@ -674,8 +696,10 @@ def a3(job) -> list:
                              f"so little stone is left between the two slots.")
                 lines.append(f"One blade is {dec(m.blade_kerf)} wide; two slots need {dec(2 * m.blade_kerf)}. Limit {inch(limits.CLOSE_WARNING)} "
                              f"along {inch(limits.CLOSE_MIN_SIDE)} or more.")
+                narrow = min(bad, key=lambda f: f["gap"])["narrow"]
+                wide = max(bad, key=lambda f: f["gap_max"])["wide"]
                 F.append(Finding("A3", "CRITICAL" if overlap else "WARNING", title, lines, piece=f"{a}, {b}",
-                                 numbers=dict(gap=lo, gap_max=hi, side=side, blade=blade, limit=limits.CLOSE_WARNING),
+                                 numbers=dict(gap=lo, gap_max=hi, side=side, blade=blade, limit=limits.CLOSE_WARNING, narrow=narrow, wide=wide),
                                  at=_mid(_mid(*bad[0]["seg"]), _mid(*bad[0]["seg2"]))))
             for f in rows:
                 if f["verdict"] == "shared":
@@ -757,7 +781,8 @@ def a4(job) -> list:
                              f"With the programmed cuts {left} is left.",
                              [f"The left-over: {dec(w)} × {dec(h)}, {place}. A left-over of {words} or more is worth saving: "
                               "the blade should stop before it and the waterjet finish the cut."],
-                             piece=", ".join(s.labels), step=s.n, numbers=dict(width=w, height=h, x=x, y=y, into=run, left=(list(act[3:5]) if act else None)),
+                             piece=", ".join(s.labels), step=s.n, numbers=dict(width=w, height=h, x=x, y=y, into=run, left=(list(act[3:5]) if act else None),
+                                                                         left_at=(list(act[1:3]) if act else None)),
                              at=_at(g)))
     if not F:
         F.append(Finding("A4", "INFO", f"A left-over of {saved} can be saved ({place}). No blade cut runs into it.",
@@ -926,8 +951,12 @@ def a8(job) -> list:
         if h["off"] >= limits.EDGE_OFF_SAY:
             lines.append(f"Part of the blade is off the slab along {both(h['off'])}.")
         lines.append(f"The blade is {dec(kerf)} thick: with the piece closer than that to the slab's edge it has stone on one side only.")
+        e = nearest_points(slab.exterior, Point(h["at"]))[0]
+        e2 = nearest_points(slab.exterior, Point(gap_at))[0] if gap_at is not None else None
         F.append(Finding("A8", h["level"], title, lines, piece=label or "", step=s.n,
-                         numbers=dict(along=along, least_stone=h["least"], piece_gap=piece_gap, off_slab=h["off"], limit=limit, side=h["side"]),
+                         numbers=dict(along=along, least_stone=h["least"], piece_gap=piece_gap, off_slab=h["off"], limit=limit, side=h["side"],
+                                      edge_at=[e.x, e.y], gap_at=(list(gap_at) if gap_at is not None else None),
+                                      gap_edge=([e2.x, e2.y] if e2 is not None else None)),
                          at=h["at"]))
     if F and lay.drawn_by_hand():
         F.append(Finding("A8", "NOTE", "The slab outline in this layout was drawn by hand (few points, round sizes): the real edge may be closer still.",

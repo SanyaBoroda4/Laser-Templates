@@ -1,0 +1,300 @@
+"""Tests of the pictures for the chat (cnc/closeups.py, Task 44; the shop, 2026-12-15: "I love to get pictures with
+details - not only text"), on made-up programs and layouts. No real file, no network.
+
+Each close-up is drawn from a made-up job with one planted mistake, read back for texts on lines or on other texts (and
+nearer to them than a third of their size), texts with no free place, lines past the edge and texts under 30 px, and
+checked for the finding's own numbers.
+"""
+import base64
+import copy
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+
+import matplotlib.pyplot as plt  # noqa: E402
+
+import cnc_synthetic as syn  # noqa: E402
+import test_cnc as T  # noqa: E402
+import test_cnc_templates as TT  # noqa: E402
+from cnc import closeups, cnc_check, report  # noqa: E402
+from cnc.words import inch  # noqa: E402
+
+CMD = os.path.join(ROOT, "cnc", "closeups.py")
+
+
+@pytest.fixture(autouse=True)
+def _loud(monkeypatch):
+    monkeypatch.setenv("CNC_DEBUG", "1")
+    monkeypatch.delenv("CNC_MACHINE", raising=False)
+    monkeypatch.delenv("TEMPLATER_NAME", raising=False)
+
+
+def data_of(res) -> dict:
+    """The check's data as the job record keeps it: plain JSON."""
+    return json.loads(json.dumps(report.to_dict(res)))
+
+
+def run(tmp_path, job, ops=None):
+    prog, lay = syn.write(str(tmp_path), job, ops=ops)
+    return data_of(cnc_check.check(prog, lay))
+
+
+def the(data, rule, level=None):
+    hits = [f for f in data["findings"] if f["rule"] == rule and f["level"] in ((level,) if level else ("CRITICAL", "WARNING"))]
+    assert hits, [(f["rule"], f["level"]) for f in data["findings"]]
+    return hits[0]
+
+
+def shown(data, f) -> str:
+    """Draws the close-up of f, checks it has no fault, and returns every text on it."""
+    fig, ax, lay, said = closeups.closeup(data, f)
+    try:
+        assert closeups.faults(fig, ax, lay) == []
+        return "\n".join([t.get_text() for t in ax.texts] + [t.get_text() for t in fig.texts])
+    finally:
+        plt.close(fig)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the made-up jobs, one planted mistake each
+# ---------------------------------------------------------------------------------------------------------------------
+def c1_past_the_end(tmp_path):
+    job = syn.kitchen_l()
+    ops = syn.plan(job)
+    T.lengthen(T.blade(ops, edge=3), 4.0)                # the cut down the inside of the upright leg, on toward the inside corner
+    return run(tmp_path, job, ops)
+
+
+def jet_on_the_piece(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    T.start_at(T.jets(ops)[0], (20.0, 12.0))            # a waterjet run started in the middle of the top
+    return run(tmp_path, job, ops)
+
+
+def test_c1_the_cut_the_stop_the_slot_and_how_far_it_runs_into_the_piece(tmp_path):
+    data = c1_past_the_end(tmp_path)
+    f = the(data, "C1", "CRITICAL")
+    n = f["numbers"]
+    assert n["past"] == "end" and n["to_piece"] + n["into"] == pytest.approx(n["reach"], abs=0.02)      # stop, gap and slot agree
+    text = shown(data, f)
+    for words in (f'{inch(n["to_piece"])} to A', f'slot {inch(n["reach"])}', f'slot runs {inch(n["into"])} into A', "blade stops"):
+        assert words in text
+    assert "F1 · Blade slot" in text and "critical · step" in text
+
+
+def test_c1_a_cut_that_itself_runs_in_the_piece(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    T.shift(T.blade(ops, edge=2), 0.0, -0.135)           # the back edge's blade line, one blade onto the piece
+    data = run(tmp_path, job, ops)
+    f = the(data, "C1", "CRITICAL")
+    assert "to_piece" not in f["numbers"]
+    assert f'the slot runs {inch(f["numbers"]["into"])} into A' in shown(data, f)
+    c6 = the(data, "C6", "WARNING")                      # a rule with no close-up of its own: its place, with its mark
+    assert c6["id"] in shown(data, c6)
+
+
+def test_a8_the_slab_edge_the_cut_and_the_limit(tmp_path):
+    data = run(tmp_path, syn.vanity(at=(13.0, 0.17)))
+    f = the(data, "A8", "CRITICAL")
+    n = f["numbers"]
+    assert len(n["edge_at"]) == 2 and len(n["gap_at"]) == 2 and len(n["gap_edge"]) == 2
+    text = shown(data, f)
+    assert f'{inch(n["piece_gap"])} from A to the slab\'s edge' in text and f'limit {inch(n["limit"])}' in text
+
+
+def test_a3_both_pieces_both_cuts_the_gap_and_the_limit(tmp_path):
+    data = run(tmp_path, syn.strips(gap=0.2))
+    f = the(data, "A3", "CRITICAL")
+    n = f["numbers"]
+    assert n["narrow"] and n["wide"]
+    text = shown(data, f)
+    assert f'{inch(n["gap"])} apart' in text and f'limit {inch(n["limit"])}' in text and "A" in text and "B" in text
+
+
+def test_a4_the_left_over_the_slot_that_runs_into_it_and_both_sizes(tmp_path):
+    job = syn.big_slab()
+    ops = syn.plan(job)
+    T.lengthen(T.blade(ops, edge=1), 30.0)               # the right end of the top, 30" on up the slab
+    data = run(tmp_path, job, ops)
+    f = the(data, "A4", "WARNING")
+    n = f["numbers"]
+    text = shown(data, f)
+    assert f'could be saved:\n{inch(n["width"])} × {inch(n["height"])}' in text and f'slot runs {inch(n["into"])}\ninto it' in text
+    assert f'left with these cuts:\n{inch(n["left"][0])} × {inch(n["left"][1])}' in text and len(n["left_at"]) == 2
+
+
+def test_the_waterjet_the_start_the_edge_and_how_far_inside(tmp_path):
+    data = jet_on_the_piece(tmp_path)
+    c2, c3, s2 = the(data, "C2", "CRITICAL"), the(data, "C3", "CRITICAL"), the(data, "S2", "CRITICAL")
+    assert f'{inch(c2["numbers"]["inside"])} inside the edge of A' in shown(data, c2) and len(c2["numbers"]["edge_at"]) == 2
+    assert f'offset onto A: {inch(c3["numbers"]["undersize"])} too small' in shown(data, c3)
+    assert "the run starts in solid stone" in shown(data, s2)
+
+
+def test_a2_an_outlet_started_on_its_edge(tmp_path):
+    data = run(tmp_path, syn.backsplash(pierce=0.04))
+    f = the(data, "A2", "WARNING")
+    n = f["numbers"]
+    assert f'{inch(n["distance"])} from the edge (at least {inch(n["limit"])})' in shown(data, f)
+
+
+def test_s6_the_stretch_left_uncut_with_its_length(tmp_path):
+    job = syn.vanity()
+    ops = syn.plan(job)
+    ops.remove(T.jets(ops)[0])                           # a corner of the top
+    data = run(tmp_path, job, ops)
+    f = the(data, "S6", "WARNING")
+    (x, y, L), = f["numbers"]["stretches"]
+    assert f"{inch(L)} not cut through" in shown(data, f)
+    assert data["drawing"]["uncut"] and data["drawing"]["uncut"][0]["label"] == "A"
+
+
+def test_a1_the_sink_the_panels_and_the_wall_each_with_its_limit(tmp_path):
+    res = TT.kitchen_sink(tmp_path, x=21.9)              # 1.9" to a cabinet panel
+    data = data_of(res)
+    f = the(data, "A1", "WARNING")
+    a, b = sorted(f["numbers"]["panels"])
+    text = shown(data, f)
+    assert f'{inch(a)} to the panel (limit 2")' in text and f'{inch(b)} to the panel (limit 2")' in text
+    assert f'{inch(f["numbers"]["wall"])} to the wall (limit 5 3/4")' in text and "cut-out A1" in text
+    sink = data["drawing"]["sinks"][0]
+    assert sink["label"] == "A1" and sink["panel_limit"] == 2.0 and {ln["what"] for ln in sink["lines"]} == {"panel", "wall"}
+    assert data["drawing"]["cabinets"] and data["drawing"]["templates"][0]["laid"]
+
+
+def test_a9_the_corner_with_the_radius_asked_for(tmp_path):
+    f_ = TT.facts(tmp_path / "t", [TT.L_TOP])
+    res = TT.check(tmp_path, [TT.laid(TT.L_TOP, radius={3: 0.25, 4: 0.5}, sinks=[TT.SINK])], [f_])       # corner 5 lost its radius
+    data = data_of(res)
+    f = the(data, "A9", "WARNING")
+    assert f["numbers"]["least"] > 0
+    assert 'square: the templater drew R 1/4"' in shown(data, f)
+
+
+def test_t2_the_programs_piece_over_the_templaters_the_right_way_up(tmp_path):
+    f_ = TT.facts(tmp_path / "t", [TT.L_TOP])
+    res = TT.check(tmp_path, [TT.laid(TT.L_TOP, mirror=True, sinks=[TT.SINK])], [f_])
+    data = data_of(res)
+    f = the(data, "T2", "CRITICAL")
+    (tpl,) = data["drawing"]["templates"]
+    assert tpl["flipped"] and tpl["right_way_up"] and len(tpl["right_way_up"]) == len(tpl["laid"])
+    text = shown(data, f)
+    assert "this program's piece" in text and "The templater's piece, the right way up" in text
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the overview
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("key", sorted(syn.JOBS) + sorted(T.PLANTED))
+def test_the_overview_marks_every_problem_and_puts_no_text_on_a_line(tmp_path, key):
+    job, ops = T.PLANTED[key]() if key in T.PLANTED else (syn.JOBS[key](), None)
+    data = run(tmp_path, job, ops)
+    fig, ax, lay = closeups.overview(data)
+    try:
+        assert closeups.faults(fig, ax, lay) == []
+        texts = [t.get_text() for t in ax.texts]
+        assert {f["id"] for f in closeups.problems(data) if f.get("at")} <= set(texts)          # a mark at every problem
+        assert {p["label"] for p in data["pieces"]} <= set(texts)                                 # every piece its letter
+        top = [t.get_text() for t in fig.texts]
+        assert top[0] == data["program"]["name"]
+        if not closeups.problems(data):
+            assert top[1].startswith("nothing to look at")
+    finally:
+        plt.close(fig)
+
+
+def test_a_fixed_place_gets_a_green_tick_and_saved_again_says_so(tmp_path):
+    data = c1_past_the_end(tmp_path)
+    ask = dict(closeups.default_ask(data), kind="again", fixed=[dict(at=[30.0, 20.0], topic="Slab edge")])
+    fig, ax, lay = closeups.overview(data, ask)
+    try:
+        assert closeups.faults(fig, ax, lay) == []
+        assert "✓" in [t.get_text() for t in ax.texts]
+        assert [t.get_text() for t in fig.texts][1] == "saved again · 1 critical" and any("fixed: Slab edge" in t.get_text() for t in fig.texts)
+    finally:
+        plt.close(fig)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# what is drawn for a message
+# ---------------------------------------------------------------------------------------------------------------------
+def nine(data) -> dict:
+    """The data of a program with nine problems (the C1 of the made-up kitchen, nine times): 2 CRITICAL, 7 WARNING."""
+    out = copy.deepcopy(data)
+    f = the(out, "C1", "CRITICAL")
+    out["findings"] = [dict(f, id=f"F{k}", level="CRITICAL" if k in (4, 8) else "WARNING") for k in range(1, 10)]
+    return out
+
+
+def test_nine_problems_get_six_close_ups_critical_first_and_the_rest_is_said(tmp_path):
+    data = nine(c1_past_the_end(tmp_path))
+    ask = closeups.default_ask(data)
+    assert ask["show"] == ["F4", "F8", "F1", "F2", "F3", "F5"] and ask["more"] == 3
+    got = closeups.pictures(data, str(tmp_path / "out"), ask)
+    assert got["failed"] == [] and [p["id"] for p in got["photos"]] == [None, "F4", "F8", "F1", "F2", "F3", "F5"]
+    assert got["photos"][0]["caption"].endswith("6 close-ups follow (F4, F8, F1, F2, F3, F5); … and 3 more in the full report.")
+    f4 = got["photos"][1]
+    assert f4["caption"].startswith("F4 · Blade slot: Step ") and len(f4["caption"]) <= 1000
+    from PIL import Image
+    for p in got["photos"]:
+        with Image.open(tmp_path / "out" / p["file"]) as im:
+            assert im.size[0] == 1080 and im.size[1] >= 1080
+
+
+def test_a_clean_program_gets_the_overview_alone(tmp_path):
+    data = run(tmp_path, syn.vanity())
+    got = closeups.pictures(data, str(tmp_path / "out"))
+    assert [p["id"] for p in got["photos"]] == [None] and got["failed"] == []
+    assert got["photos"][0]["caption"] == "made-up vanity: the slab. Nothing to look at."
+
+
+def test_a_close_up_that_fails_is_named_and_the_others_are_drawn(tmp_path, monkeypatch):
+    data = jet_on_the_piece(tmp_path)
+    monkeypatch.setitem(closeups.SHOTS, "C3", lambda sc, f: 1 / 0)
+    got = closeups.pictures(data, str(tmp_path / "out"))
+    assert [p["id"] for p in got["photos"]] == [None, "F1", "F3"]
+    assert got["failed"] == [dict(id="F2", why="ZeroDivisionError: division by zero")]
+
+
+def test_a_finding_with_no_place_gets_no_close_up(tmp_path):
+    job = syn.vanity()
+    data = run(tmp_path, job)
+    p1 = dict(id="F9", rule="P1", topic="Thickness", level="WARNING", piece="", step=None, title="The program does not give the thickness.",
+              lines=[], numbers={}, at=None)
+    data["findings"].append(p1)
+    ask = closeups.default_ask(data)
+    assert ask["show"] == [] and ask["more"] == 1
+    with pytest.raises(ValueError):
+        closeups.closeup(data, p1)
+
+
+def test_the_same_data_gives_the_same_pictures(tmp_path):
+    data = c1_past_the_end(tmp_path)
+    one, two = closeups.pictures(data, str(tmp_path / "one")), closeups.pictures(data, str(tmp_path / "two"))
+    assert one == two
+    for p in one["photos"]:
+        assert (tmp_path / "one" / p["file"]).read_bytes() == (tmp_path / "two" / p["file"]).read_bytes()
+
+
+def test_the_command_draws_into_a_folder_and_prints_what_it_drew(tmp_path):
+    data = c1_past_the_end(tmp_path)
+    (tmp_path / "check.json").write_text(json.dumps(data), encoding="utf-8")
+    (tmp_path / "ask.json").write_text(json.dumps(dict(name="Demo kitchen", kind="problems", show=["F1"], fixed=[], more=0)), encoding="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "check.json"), str(tmp_path / "out"), "--ask", str(tmp_path / "ask.json")],
+                          capture_output=True, text=True, encoding="utf-8", env=env, timeout=180)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert [p["file"] for p in got["photos"]] == ["00-overview.png", "01-F1.png"] and got["failed"] == []
+    assert got["photos"][0]["caption"] == "Demo kitchen: the slab, every problem marked; 1 close-up follows (F1)."
+    assert (tmp_path / "out" / "01-F1.png").read_bytes()[:8] == base64.b64decode("iVBORw0KGgo=")
