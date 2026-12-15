@@ -32,7 +32,7 @@ import time
 
 log = logging.getLogger("moraware")
 
-WINDOW_DAYS = 183              # the shop: "leads and layout that was created within last 4-6 months"
+WINDOW_DAYS = 365              # 12 months (the shop, 2026-12-15); was 183 ("created within last 4-6 months"), and most misses were older
 AFTER_DAYS = 7                 # a job created a few days after the email still counts (entered late)
 FIRST_LIST = "Leads with Layouts"
 OPEN_LISTS = ("Leads with Layouts", "Jobs", "Leads", "Measurement", "Jobs on Holds")

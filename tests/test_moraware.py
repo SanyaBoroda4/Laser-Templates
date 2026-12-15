@@ -47,8 +47,11 @@ JOBS = {j["job_id"]: j for j in [
     job(701, "Two Rooms", "2026-11-25"),
     job(801, "Dana Smithson", "2026-11-05"),
     job(802, "Dana White", "2026-11-06"),
+    job(901, "Lee Vance", "2026-01-15", lst="Jobs"),          # 11 months before DAY
+    job(902, "Kim Hale", "2025-11-01", lst="Jobs"),           # 13 months before DAY
 ]}
-STRONG = {"jane doe": [101], "john roe": [301, 302], "ann poe": [401], "bob loe": [501, 502], "old client": [601], "two rooms": [701]}
+STRONG = {"jane doe": [101], "john roe": [301, 302], "ann poe": [401], "bob loe": [501, 502], "old client": [601], "two rooms": [701],
+          "lee vance": [901], "kim hale": [902]}
 WEAK = {"jane doe": [102], "dana smithon": [801, 802]}      # the bridge says "weak" for a slip in the name, or two like names
 
 
@@ -160,8 +163,34 @@ def test_two_close_candidates_give_no_match_and_say_so(bridge):
 
 def test_an_old_job_only_is_no_match(bridge):
     r = look("Old Client")
-    assert (r["status"], r["why"]) == ("none", "no job created in the 6 months before the email")
+    assert (r["status"], r["why"]) == ("none", "no job created in the 12 months before the email")
     assert [c["name"] for c in r["candidates"]] == ["Old Client"]
+
+
+def test_a_job_created_eleven_months_before_the_email_is_found(bridge):
+    # the window was 6 months until 2026-12-15; the shop widened it to 12, where most of the misses were
+    r = look("Lee Vance")
+    assert (r["status"], r["job_id"], r["created"]) == ("match", 901, "2026-01-15")
+
+
+def test_a_job_created_thirteen_months_before_the_email_is_not(bridge):
+    r = look("Kim Hale")
+    assert (r["status"], r["why"]) == ("none", "no job created in the 12 months before the email")
+    assert not any(c[0] == "details" for c in bridge.calls)
+
+
+@pytest.mark.parametrize("created,found", [
+    ("2025-12-10", True),                      # 365 days before the email: the first day of the window
+    ("2025-12-09", False),                     # 366 days
+    ("2026-12-17", True),                      # 7 days after: entered late, still counts
+    ("2026-12-18", False),                     # 8 days after
+])
+def test_the_window_is_twelve_months_before_the_email_and_seven_days_after(created, found):
+    c = moraware._candidate(1, name="Pat Quill", list="Jobs", created=created)
+    c["by"].add("name")
+    r = moraware.choose([c], DAY)
+    assert (r["status"] == "match") is found
+    assert moraware.WINDOW_DAYS == 365 and moraware.AFTER_DAYS == 7
 
 
 def test_a_weak_answer_counts_when_every_word_of_the_name_fits(bridge):
