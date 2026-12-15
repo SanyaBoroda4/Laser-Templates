@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8c959f"/></marker>
+</defs>
+<rect x="0.5" y="0.5" width="1279" height="719" rx="16" fill="#ffffff" stroke="#d0d7de"/>
+<rect x="24" y="64" width="180" height="92" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="40" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">Gmail</text>
+<text x="40" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">the templater&#x27;s email:</text>
+<text x="40" y="135" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">DXF, PDF, photos, note</text>
+<rect x="24" y="446" width="180" height="92" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="40" y="474" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">Saw&#x27;s PC</text>
+<text x="40" y="498" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">AlphaCAM saves each</text>
+<text x="40" y="517" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">program and its layout</text>
+<rect x="228" y="64" width="180" height="92" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="244" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">n8n</text>
+<text x="244" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">email in,</text>
+<text x="244" y="135" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">the answer out</text>
+<rect x="228" y="446" width="180" height="92" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="244" y="474" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">Courier</text>
+<text x="244" y="498" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">PowerShell, read-only,</text>
+<text x="244" y="517" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">HTTPS out, heartbeat</text>
+<path d="M204,110 L226,110" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M204,492 L226,492" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="440" y="40" width="470" height="168" rx="12" fill="#f6f8fa" stroke="#0969da" stroke-width="1.6"/>
+<rect x="440" y="40" width="470" height="168" rx="12" fill="#0969da" fill-opacity="0.07"/>
+<text x="456" y="68" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#0969da" text-anchor="start">Template agent</text>
+<text x="896" y="67" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="end">per email</text>
+<text x="456" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">17 rules: overhangs, walls, sinks, corners, splashes …</text>
+<rect x="456" y="112" width="104" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="508.0" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">measure</text>
+<text x="508.0" y="144" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<rect x="566" y="112" width="104" height="40" rx="8" fill="#ffffff" stroke="#c15f3c" stroke-width="1.3"/>
+<text x="618.0" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">job reader</text>
+<text x="618.0" y="144" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#c15f3c" text-anchor="middle">Claude</text>
+<rect x="676" y="112" width="104" height="40" rx="8" fill="#ffffff" stroke="#c15f3c" stroke-width="1.3"/>
+<text x="728.0" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">reviewer</text>
+<text x="728.0" y="144" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#c15f3c" text-anchor="middle">Claude</text>
+<rect x="786" y="112" width="104" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="838.0" y="129" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">gate</text>
+<text x="838.0" y="144" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<path d="M560,132 L564,132" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M670,132 L674,132" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<path d="M780,132 L784,132" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="456" y="186" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#59636e" text-anchor="start">checklist and marked-up pictures by email · questions for the templater</text>
+<path d="M408,110 L438,110" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="440" y="420" width="470" height="140" rx="12" fill="#f6f8fa" stroke="#bc4c00" stroke-width="1.6"/>
+<rect x="440" y="420" width="470" height="140" rx="12" fill="#bc4c00" fill-opacity="0.07"/>
+<text x="456" y="448" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#bc4c00" text-anchor="start">CNC agent</text>
+<text x="896" y="447" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="end">CNC inbox · per program</text>
+<text x="456" y="472" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">31 checks, measured by code, no AI</text>
+<rect x="456" y="490" width="104" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="508.0" y="507" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">program</text>
+<text x="508.0" y="522" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<rect x="566" y="490" width="104" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="618.0" y="507" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">layout</text>
+<text x="618.0" y="522" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<rect x="676" y="490" width="104" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="728.0" y="507" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">templates</text>
+<text x="728.0" y="522" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<rect x="786" y="490" width="104" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="838.0" y="507" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">cut order</text>
+<text x="838.0" y="522" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<path d="M408,492 L438,492" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="440" y="262" width="470" height="104" rx="12" fill="#f6f8fa" stroke="#1a7f37" stroke-width="1.6"/>
+<rect x="440" y="262" width="470" height="104" rx="12" fill="#1a7f37" fill-opacity="0.07"/>
+<text x="456" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1a7f37" text-anchor="start">Job record</text>
+<text x="896" y="289" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="end">one place</text>
+<text x="456" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">Azure Blob Storage · files kept under their SHA-256 · a record is</text>
+<text x="456" y="333" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">written only if unchanged since read · managed identity, no keys</text>
+<path d="M675,210 L675,260" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="685" y="240" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="start" font-style="italic">templates, facts</text>
+<path d="M675,418 L675,368" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="685" y="398" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="start" font-style="italic">programs, results, events</text>
+<rect x="962" y="228" width="294" height="214" rx="12" fill="#f6f8fa" stroke="#8250df" stroke-width="1.6"/>
+<rect x="962" y="228" width="294" height="214" rx="12" fill="#8250df" fill-opacity="0.07"/>
+<text x="978" y="256" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#8250df" text-anchor="start">Orchestrator agent</text>
+<text x="978" y="280" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">one event at a time: a finding on</text>
+<text x="978" y="299" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">the shop&#x27;s job</text>
+<rect x="978" y="318" width="128" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="1042.0" y="335" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">4 read-only tools</text>
+<text x="1042.0" y="350" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<rect x="1114" y="318" width="126" height="40" rx="8" fill="#ffffff" stroke="#c15f3c" stroke-width="1.3"/>
+<text x="1177.0" y="335" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">whose · why · ask</text>
+<text x="1177.0" y="350" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#c15f3c" text-anchor="middle">Claude</text>
+<rect x="978" y="368" width="262" height="40" rx="8" fill="#ffffff" stroke="#59636e" stroke-width="1.3"/>
+<text x="1109.0" y="385" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="bold" fill="#1f2328" text-anchor="middle">gate: numbers, finding ids</text>
+<text x="1109.0" y="400" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11" font-weight="normal" fill="#59636e" text-anchor="middle">code</text>
+<text x="978" y="430" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#59636e" text-anchor="start">60 s and 10 cents per event at most</text>
+<path d="M912,314 L960,314" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="936" y="306" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="middle" font-style="italic">reads</text>
+<path d="M912,470 L936,470 L936,420 L960,420" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<text x="914" y="462" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#59636e" text-anchor="start" font-style="italic">events</text>
+<rect x="962" y="64" width="294" height="92" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="978" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">Email to the templater</text>
+<text x="978" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">a short checklist, each finding on</text>
+<text x="978" y="135" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">its picture (test emails for now)</text>
+<path d="M912,110 L960,110" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="962" y="496" width="294" height="92" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="978" y="524" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">Telegram: the shop&#x27;s chat</text>
+<text x="978" y="548" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">each finding, whose it is, why,</text>
+<text x="978" y="567" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">and the question to ask</text>
+<path d="M1109,444 L1109,494" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="440" y="600" width="470" height="84" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+<text x="456" y="628" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">n8n watchdog</text>
+<text x="456" y="652" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">every 30 minutes in work hours: is the courier alive,</text>
+<text x="456" y="671" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">has the saw&#x27;s folder changed? It asks the CNC inbox.</text>
+<path d="M675,598 L675,562" fill="none" stroke="#8c959f" stroke-width="1.6" marker-end="url(#a)"/>
+<rect x="24" y="262" width="384" height="104" rx="12" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1" stroke-dasharray="6 5"/>
+<text x="40" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#1f2328" text-anchor="start">Moraware CRM (next)</text>
+<text x="40" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">the job&#x27;s forms: backsplash, sink, edge,</text>
+<text x="40" y="333" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">material: what the customer ordered,</text>
+<text x="40" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">read only, for the checks</text>
+<path d="M408,314 L438,314" fill="none" stroke="#8c959f" stroke-width="1.6" stroke-dasharray="5 5" marker-end="url(#a)"/>
+<text x="24" y="696" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#59636e" text-anchor="start">Claude: judgment  ·  code: measuring and every gate</text>
+</svg>

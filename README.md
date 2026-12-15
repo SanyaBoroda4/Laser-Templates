@@ -1,93 +1,139 @@
-# Laser-Templates
+<p align="center">
+  <img src="docs/img/hero.png" alt="Laser-Templates: three AI agents that check every countertop job before the stone is cut" width="100%">
+</p>
 
-A checker for countertop templates. A stone shop gets a DXF drawing for every job from its laser templater, and the CNC cuts the stone from that drawing. A mistake in the drawing gets cut into the stone: an overhang left off, a corner with no radius, a wall badly out of square. This project reads each template as soon as it is emailed and reports what it finds before the job goes to the saw.
+<p align="center">
+  <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white">
+  <img alt="Claude Opus 5.5" src="https://img.shields.io/badge/Claude-Opus%205.5-D97757?logo=anthropic&logoColor=white">
+  <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
+  <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
+  <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C036-2ea44f">
+  <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
+</p>
 
-Built for EMG (Eugene's Marble & Granite), Charleston, SC. **Status: beta.** The measuring code works on real templates; the email trigger, the Telegram report and the learning loop are being built.
+**Laser-Templates checks a stone countertop job at every hand-off, before anything is cut.** A laser templater measures the cabinets and walls and emails a drawing; a CNC programmer lays the pieces out on a slab and sends a program to the saw; an operator cuts. A mistake at any step is cut into the stone. Three agents watch the whole path: one checks each template the moment it is emailed, one checks each saw program the moment it is saved, and one reads the whole job's record to say whose a problem is and what to ask them. Built for one shop, EMG (Eugene's Marble & Granite) in Charleston, SC, and running there since December 2026 (beta).
 
-![Corner check on a made-up drawing](docs/img/corner-check-demo.png)
+## At a glance
 
-## How it works
+| | |
+|---|---|
+| **115** templates measured | every drawing in the templater's emails of the last three months, each stored with its facts |
+| **93** saw programs checked | every complete program from the saw's PC: 25 live as the shop's own jobs, all 93 in an offline study |
+| **17 s** from a saved program to the chat | measured when the courier's install was rehearsed: files saved, checked, message in the shop's chat |
+| **26¢** and **40 s** of AI per template email | medians of 12 test emails; two Claude calls, on average 47,000 tokens in and 3,200 out |
+| **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
+| **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
+| **1,036** tests | made-up drawings and programs; no test calls the API or the cloud |
+
+## How the three agents work together
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/architecture-dark.svg">
+  <img alt="The three agents: the template agent and the CNC agent write into one job record; the orchestrator reads it and posts to the shop's chat" src="docs/img/architecture-light.svg" width="100%">
+</picture>
+
+- **Template agent**, once per email. n8n picks up the templater's email (the DXF, a PDF, photos, a note). Code measures every edge of the drawing: the overhang past the cabinet line, the gap to each wall, walls out of square, the sinks, every corner's radius, the splashes. Then two Claude calls: a **job reader** describes the job from the note, the photos and the drawing pictures, and a **reviewer** judges the findings with the shop's rules. A **code gate** checks both answers before anything is used. Out come a short checklist with each finding marked on its picture, for the templater, and a summary for the shop's chat.
+- **CNC agent**, once per program. A small courier on the saw's PC uploads each file the moment the CNC programmer saves it. The agent reads the program and its layout, puts every cut in machine order and runs 31 checks: the round blade's slot running into the next piece, a piece too close to the slab's edge, a waterjet that starts in solid stone, a cut-out finished after its piece is free. It finds each piece in the templater's drawing by its shape alone, so it can check the sink against the cabinet and the wall, the radius at every corner, a piece laid out mirrored. **No AI: every finding is measured.**
+- **Orchestrator agent**, once per finding. Every message of the CNC inbox passes through one place. When a program of the shop's own job has a critical finding or a warning, Claude gets the findings and **four read-only tools** over the job record (the template, the program's check, the area's checklist, the program's history) and answers in a fixed schema: whose it is (the templater, the CNC programmer, the operator, or unclear), why, the question to ask, and how urgent. Code checks the answer (every number must come from a tool or a finding, every finding it cites must exist), and three lines go under the message. Nothing is ever sent to anyone but the shop.
+- **The job record** is how they coordinate. The agents never call each other: each writes what it measured into one store and reads what the others wrote, and every step is logged as an event.
+
+<details>
+<summary>The same diagram as text (Mermaid)</summary>
 
 ```mermaid
 flowchart LR
-    A[New email from the templater<br/>DXF, PDF, photos] --> B[n8n<br/>trigger, files]
-    B --> C[Measure<br/>Python, rules R0–R8]
-    C --> D[Judge<br/>Claude reads email + photos]
-    D --> E[Assemble<br/>code checks every number]
-    E --> F[Telegram group<br/>report + drawings]
-    F -- reply to a finding --> G[(Lessons)]
-    G --> D
+    G[Gmail<br/>the templater's email] --> N[n8n] --> T[Template agent<br/>measure · Claude reader · Claude reviewer · code gate]
+    T --> E[Email to the templater]
+    P[Saw's PC<br/>AlphaCAM program + layout] --> C[Courier<br/>PowerShell] --> K[CNC agent<br/>31 checks, no AI]
+    T --> R[(Job record<br/>Azure Blob Storage)]
+    K --> R
+    R --> O[Orchestrator agent<br/>Claude + read-only tools · code gate]
+    K -- events --> O
+    O --> TG[Telegram<br/>the shop's chat]
+    W[n8n watchdog] --> K
+    M[Moraware CRM<br/>next] -.-> R
 ```
+</details>
 
-**Measuring is code; judgment is Claude.** A DXF is a list of lines with exact coordinates in inches. The checker reads them and does the arithmetic: green edge to black cabinet line is the overhang, wall line to red line is the installation gap, and so on. The same file always gives the same numbers, to a thousandth of an inch.
+## See it work: one real job, start to finish
 
-Claude then reads what code can't: the templater's notes, the job photos, and the lessons the shop has confirmed. It can explain a finding or lower a warning, with the reason shown. It never types a measurement: the report prints the numbers straight from the checker, and code checks Claude's part before anything is posted.
+Job A is a real job from December 2026: a kitchen and two bathroom vanities. Every name, address and note is taken out; the slab ID is real.
 
-## Rules
+**1. The templater's drawing, checked.** The master vanity as the template check marks it up: the 1 1/2" overhang past the cabinet line, a 1/16" installation gap along every wall, both sink cabinets with each sink's distance to the front and the wall, R 1 3/4" at every corner of the cut-outs. The two marks ask for the sink lip, which the templater's email gave (1").
 
-| Rule | What it checks |
+<img src="docs/img/job-a-template.png" alt="The template check's markup of Job A's master vanity" width="100%">
+
+**2. The CNC programmer's layout.** The pieces nested on the slab in AlphaCAM: blade paths cyan, waterjet red, the saw table's zones 1 to 5.
+
+| AlphaCAM | The pieces on the saw's table |
 |---|---|
-| R0 Drawing | Every piece outline closes. A closed black outline outside every piece (a knee wall drawn beside a bar, a wall area) is listed with its size and keeps its own labels. Pieces with no finish colour, and colours outside the legend, are asked about; a black piece between two green edges is read as green. A straight red line across a top is a seam: left out of the outline and listed (asked about when it stops short of the edge); a loose stub under 1/2" is left out and noted. |
-| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard (a cabinet line that drops along part of an edge, at a dishwasher, is still the cabinet line; the step is reported): 1 1/2" on a kitchen's or a vanity's front, 3/4" to 1" on an exposed end; a bar has no set rule, so its overhangs are reported, not judged. On the picture an overhang off its standard is yellow. A polished edge with no cabinet line means the overhang was never added. A short green end inside a front's overhang (a seating overhang carried past a wall) is the end of that overhang, not a missing cabinet line. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled. Any other overhang over 8" is shown as a dimension on the picture and in the post (R1b). |
-| R1r Raised bars | A top no more than 18" deep, polished on every long side, with nothing inside but its knee wall, is a raised bar on a half wall: no cabinet line needed and nothing judged. Confirmed by the knee wall drawn inside it (the overhang past it is reported), a knee wall outline drawn beside it, or a word (raised, bar top, knee wall …); with only the shape it is asked about. |
-| R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle (a top that narrows on purpose) is measured against its own straight line only. Not checked on fireplace jobs. |
-| R3 Sinks | Whose sink (empty cabinet box, library cut-out or a shop sink's name typed in it, or templated on site), whether the lip size is given (if not, the templater is asked by name), cabinet width, overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels; a sink that does not fit, runs past a panel line, or has under 3/4" on a side (the room for the anchors) is reported, with how far to move the cut-out and, under 1/2", a line for the installers: put the sink in the cabinet before the countertop goes on. A red cut-out 21" or more long is a cooktop, and a box round it is the cooktop's cabinet, not a sink cabinet; a smaller one is a drop-in sink (only checked for fitting between the panels). With the lip stated and no sink line drawn, the usual 1/8" reveal is added to the sink's size. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall, for information. |
-| R4 Installation gap | The cut line sits 1/16" or 1/8" inside the measured wall: both are fine, and the gap is written along the edge and in the post. Any other gap is a warning. A red step under 2" at the end of a wall is not judged. |
-| R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it, every time and in the chat post; a black stretch in that place is asked about. |
-| R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet and on a red cut-out (cooktop or drop-in sink): there is never a radius there. One drawn where two red edges meet, or on a cooktop cut-out, is asked about. |
-| R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front, with the standard range width it is for (24", 30", 36", 48", 60"); asked about when they differ by 1/8" or more, a warning when it is 1/16" or more narrower than that width. |
-| R9 Full-height splashes | A tall splash instead of tile: told from the area name ("full height", "fh", "tall splash", "backsplash") or the email subject. No radius checks, no cabinet line or sink; its bottom edge stands on the counter, so it is no wall. Its size and polish in the post. |
-| R8 Fireplace jobs | A hearth, surround or mantel: told from the area name in the file name, or, when there is none, from the email subject or text, or from the shape of a surround (an upside-down U round the opening, red only at the feet), never when the drawing shows a cabinet. No radius checks, nothing about cabinet lines, no installation gap, no range opening. Yellow is the flat edge and green the bevel: each flat stretch, where flat turns into bevel along an edge, and the totals per piece, in the report, on the picture and one line per piece in the post. |
+| <img src="docs/img/job-a-alphacam.png" alt="AlphaCAM with Job A's layout"> | <img src="docs/img/job-a-alphacam-closeup.png" alt="Job A's layout on the saw's table"> |
 
-Notes the templater writes on the drawing (anything that is not a dimension, a piece label or a lip note) are copied word for word into the report and the post. Every splash's height is written on the picture and listed in the post.
+**3. The CNC check's sheet.** The courier sends the program and its layout the moment they are saved. The CNC agent puts the 36 steps in machine order and finds all four pieces in the templater's drawing by shape alone, each within 0.001". Nothing to report: the sinks sit 5 13/16" and 5 15/16" from the back wall (a vanity needs 5"), every corner of the cut-outs has its R 1 3/4", and the 139 3/4" × 52 3/4" left-over is kept for another job.
 
-The full rulebook, with the reasoning behind each rule and the open questions, is in [docs/RULEBOOK.md](docs/RULEBOOK.md). The service design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+<img src="docs/img/job-a-cnc-sheet.png" alt="The CNC check's sheet of Job A's master vanity program" width="100%">
 
-**Colour legend** of the templates: green = polished edge, red = unfinished edge against a wall (the CNC cut line), yellow = flat polish, appliance edge (a range or other appliance sits against it), blue or black box = sink cabinet, black line inside a top = cabinet line, black line outside a red edge = the wall as measured.
+**4. Every cut, in order.** The same program as the agent reads it: 18 blade cuts, 5 pierces and 13 waterjet runs. Each piece turns green when it is cut free.
 
-## The CNC check
+<img src="docs/img/job-a-cuts.gif" alt="Job A's master vanity program, cut by cut" width="100%">
 
-A second check, for the next stage: the program the CNC programmer sends to the saw (a sawjet: a blade and a waterjet) and the layout saved beside it. It reads both files, works out the order of the cuts, and looks for what would spoil stone or stop the job before anything is cut. All of it is measured by code; there is no AI in it.
+**5. When something is off.** The same job's kitchen program had four findings. The L-shaped top was laid 5/64" from the slab's edge, so on steps 1 and 2 part of the blade would run off the stone, and the sink sat 5 3/8" from the back wall.
 
-| Checks | What they look for |
+<img src="docs/img/job-a-kitchen-sheet.png" alt="The CNC check's sheet of Job A's kitchen program, four findings marked" width="100%">
+
+The shop's chat gets the findings in plain words. The orchestrator adds the last three lines: whose it is, why, and the question for the CNC programmer.
+
+<p align="center"><img src="docs/img/job-a-chat.png" alt="The chat message for Job A's kitchen program with the orchestrator's lines" width="500"></p>
+
+<sub>The message as the CNC inbox builds it, with every name taken out. The check ran on December 14 with CNC check 0.2, when the limit behind a kitchen sink was 5 1/2" (it is 5 3/4" with a stone splash since 0.3). The orchestrator's lines are its real answer from a replay over that stored check on December 15: it read the template and the program through its tools, and the replay sent nothing.</sub>
+
+<!-- Photos of the shop: when docs/img/photos/ holds them (see the README there), show them here, e.g.
+<p align="center">
+  <img src="docs/img/photos/saw.png" width="32%"> <img src="docs/img/photos/slabs.png" width="32%"> <img src="docs/img/photos/top.png" width="32%">
+</p>
+-->
+
+## Engineering highlights
+
+- **Code measures, Claude judges, code checks Claude.** Every number comes from geometry in code (`checker/`, `cnc/`), and the same file always gives the same report. Claude reads what code cannot: the templater's note, the photos, the job's story. A gate in code checks every AI answer before it is used: it refuses finding IDs that do not exist and numbers no measurement gave, never lets a critical finding be lowered, and caps the lengths (`service/review.py`, `service/orchestrator.py`).
+- **Three agents, one job record, events.** No agent calls another. The template agent writes each drawing's facts, the CNC agent writes each program and its result, the inbox turns each finding into an event, and the orchestrator reads the whole story through read-only tools (`service/store.py`, `service/inbox.py`, `service/orchestrator.py`).
+- **Replay before a rule ships.** Every rule change is run against 48 real templates and 10 real saw programs, kept in a private repo with their accepted reports, and 20 mistakes planted in real programs must still be caught. A changed report must be explained before the baseline moves.
+- **A store you can run twice.** Files are kept under their SHA-256. A record is written only if nobody changed it since it was read, every handler gives the same result when run twice, and the service signs in with its managed identity: no key and no connection string anywhere.
+- **A courier that cannot hurt the saw's PC.** Windows PowerShell 5.1 under Task Scheduler, with no window on the screen. It only reads the folder, opening files with full sharing, and only sends to one HTTPS address. A heartbeat and an n8n watchdog notice when it stops. A ledger on the PC and the content-addressed store make every upload safe to repeat, and older files come on request at 30 a minute (`courier/`).
+- **Bounded AI.** The orchestrator gets 60 s and 10 cents per event and the review 120 s. A failed or slow AI call never stops the code-only result from going out.
+- **Private by default.** No real drawing or program is in this repo. A privacy scan runs before every commit here, and the logs carry counts, sizes and timings, never a name.
+
+## Tech stack
+
+| Part | Built with |
 |---|---|
-| P1–P8, the program | No thickness, a program that does not end cleanly, a blade cut at the wrong depth, a sideways rapid with the head low, a jet ON without its OFF, unusual feeds, lines the reader does not know |
-| C1–C6, the program against the layout | The round blade's slot on the top face cutting into the next piece (it runs 4.3" past the end of a cut in 1 1/4" stone), a waterjet start or a pierce on a piece, the jet offset to the wrong side, a piece outside the slab, a blade line not half a blade outside its edge |
-| S1–S7, the order of the cuts | A blade cut after the waterjet has started, a run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
-| A2–A8, the shop's own list | A waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs half off the stone |
-| T1–T3, A1, A6, A9, against the templater's drawing | Each piece is found in the stored templates by its shape (file names do not link them). Then: a piece laid out as a mirror image, a sink cut-out too close to a cabinet panel or the back wall, a tall splash cut together with the counters, a square corner where the template check's rule asks for a radius, and a piece that an earlier program already cut |
-
-Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, and a mark at each finding; on a piece found in a template also the colours of the templater's edges, the sink cabinet with the measured distances, and the radius at every corner that needs one. The rules, the machine's numbers and the results on ten sample programs are in [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md). The checker and its tests are here; the route into the service comes next.
-
-**How the two checks work together.** They do not send each other messages. Each writes what it measured into one job record, and reads what the other wrote (`service/store.py`): every template the service checks is kept there with its facts, each file under its SHA-256, each record written only if nobody changed it meanwhile, with an event log of what happened. The store is a folder on one PC or a container in cloud blob storage that the service signs in to with its own identity: no key anywhere. It gets 5 seconds and can never fail a check.
-
-The link needs no second reading of a template: the template checker writes the facts of each drawing in its own run (`--facts`), and the CNC check reads only those. An area often takes several programs, because its pieces do not fit on one slab: the check keeps a checklist of each template (which program cuts which piece, what is not programmed yet) from the records of the programs before.
-
-The service checks each program as it arrives: a small courier on the saw's PC uploads each file the moment the CNC programmer saves it (`courier/`: a PowerShell script started by Windows Task Scheduler, which only ever reads that folder), the service checks the program when it is complete (in a process of its own, with the few stored templates that can fit and what earlier programs of the same area cut), and the shop gets a chat message with the picture and the report when there is a mistake or a warning, about half a minute after the save. A program saved again gets a message only when something changed: what is fixed, what is still there, what is new. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), "The CNC inbox".
-
-```bash
-python cnc/cnc_check.py program.mpf layout.dxf                      # the report
-python cnc/cnc_check.py program.mpf layout.dxf --json --picture sheet.png
-python cnc/cnc_check.py folder-of-programs                         # each program with the layout of the same name
-python checker/template_check.py template.dxf --facts > facts.json  # what the CNC check needs to know of a template
-python cnc/cnc_check.py program.mpf layout.dxf --templates facts.json --so-far cut-so-far.json
-```
+| Measuring | Python 3.12, ezdxf, Shapely |
+| Pictures | Matplotlib (one layout engine keeps every label off every line), Pillow |
+| AI | Claude Opus 5.5 through the Anthropic SDK: structured outputs, strict tool use |
+| Service | FastAPI under gunicorn on Azure App Service (Linux) |
+| Job record | Azure Blob Storage, signed in with a managed identity |
+| Automation | n8n Cloud: the Gmail trigger, Telegram, a schedule as the courier's watchdog |
+| Courier | Windows PowerShell 5.1 and Task Scheduler |
+| Tests | pytest, fake Claude clients, a small CAM that writes made-up saw programs |
 
 ## Run it
 
 ```bash
 pip install -r requirements.txt
+python -m pytest tests                                                  # 1,036 tests; the courier's need Windows
+
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
-python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png (+ out/detail.png)
-python checker/markup.py out --email-pictures "jane doe - kitchen_Exploded View.dxf"   # + out/email-0-1.png …: one per group of tops, its notes on the right
-python -m pytest tests
+python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
+python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" --facts > facts.json
+python cnc/cnc_check.py program.mpf layout.dxf --templates facts.json --picture sheet.png
+python docs/readme_images.py hero                                       # the pictures of this page are drawn by code
 ```
 
-The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf` (a fireplace job also from the email or the shape, R8). The email file may start with a `Subject: …` line; the service writes one. Set `TEMPLATER_NAME` to have reports name the templater. Add `--json` to get the findings as JSON, with the text report inside.
+The job type (vanity, bar, kitchen, fireplace) comes from the area name in the file name, `customer - area_Exploded View.dxf`. `--json` gives the findings as data, with the text report inside. Set `TEMPLATER_NAME` and `CNC_PROGRAMMER_NAME` to have reports name the people.
 
-### The web service, locally
-
-The automation calls the checker over HTTP (`service/app.py`, FastAPI). To run it on your own machine, from the repo root:
+<details>
+<summary>The web service on your own machine</summary>
 
 ```bash
 CHECKER_API_KEY=dev-only-key uvicorn service.app:app --port 8000
@@ -100,45 +146,85 @@ curl -H "X-Api-Key: dev-only-key" \
      http://127.0.0.1:8000/check
 ```
 
-The answer holds the findings per drawing, a short Telegram message, the email to the templater (a short checklist per drawing with its pictures inside; with an `email` block in the request, the whole message for the Gmail API), the full text report, one high-resolution markup picture per drawing (every finding numbered as in the message, overhangs, island sides, sink cabinet sizes and the free space round the sink, polish where the wall ends) and, only when there is a real problem to see up close, one close-up picture. In the cloud it runs under gunicorn: `gunicorn -w 2 -k uvicorn.workers.UvicornWorker -t 180 service.app:app`, with the key in the app settings. The request and response are described in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-service-contract).
+The answer holds the findings per drawing, the chat summary, the email to the templater (a checklist per drawing with its pictures), the full report and one markup picture per drawing. With `ANTHROPIC_API_KEY` set, each email is reviewed by Claude (`claude-opus-5-5` unless `REVIEW_MODEL` says otherwise); without it, the review is off and the summary says so. The CNC inbox (`/cnc/files`, `/cnc/heartbeat`, `/cnc/watch`, `/cnc/status`) and the job record are switched on by settings. The contract, every setting and every route are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+</details>
 
-**AI review.** With `ANTHROPIC_API_KEY` set, the service reviews each email with Claude in three parts (model `claude-opus-5-5` unless `REVIEW_MODEL` says otherwise). A job reader (`service/reader.py`) gets the templater's note, up to six photos and the markup picture of each drawing, and describes the job as a whole: the room, which wall each top runs along, what each top is (a raised bar on a half wall, a counter on cabinets), what the photos show, and what they leave open. A reviewer (`service/review.py`) then judges the checker's findings with the shop's rules, that reading and the checklist rows the templater's email will show: a short summary, a plain-words note on the findings that need one, and at most three questions. Code checks both answers before anything is used. A finding ID that does not exist is dropped, a critical finding is never lowered and nothing is raised, a note with a length the checker did not measure is replaced, so every number in the post still comes from the checker, and a question that repeats what the checklist already says, or asks what the shop never wants asked, is dropped. If the reader fails, a single call does the whole review instead (`REVIEW_MODE=single` always does); if the review fails or takes longer than 120 s, the code-only result goes out with one line saying why. Without a key the review is off and the post says so. Details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-ai-review).
+## Roadmap
+
+- **Moraware lookups** (in progress): find each email's job in the shop's CRM and read its forms (backsplash, sink, edge, material), read-only, so that the sink rule knows whether a stone splash or tile goes behind the sink.
+- **Every manager's jobs**: today only the shop owner's own jobs are checked live; the offline study already checks every program.
+- **Telegram replies as verdicts**: a reply to a finding (right, wrong, already fixed) becomes a lesson that the reviewer and the orchestrator read next time.
+
+## The rules
+
+The colours of a template: green is a polished edge, red an unfinished edge against a wall (the CNC's cut line), yellow a flat polish or an appliance edge, a blue or black box a sink cabinet, a black line inside a top the cabinet line, a black line outside a red edge the wall as measured.
+
+<details>
+<summary><b>The template check: 17 rules, R0 to R9</b></summary>
+
+| Rule | What it checks |
+|---|---|
+| R0 Drawing | Every piece outline closes. A closed black outline outside every piece (a knee wall drawn beside a bar, a wall area) is listed with its size and keeps its own labels. Pieces with no finish colour, and colours outside the legend, are asked about; a black piece between two green edges is read as green. A straight red line across a top is a seam: left out of the outline and listed (asked about when it stops short of the edge); a loose stub under 1/2" is left out and noted. |
+| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard (a cabinet line that drops along part of an edge, at a dishwasher, is still the cabinet line; the step is reported): 1 1/2" on a kitchen's or a vanity's front, 3/4" to 1" on an exposed end; a bar has no set rule, so its overhangs are reported, not judged. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled (R1i). Any other overhang over 8" is shown as a dimension (R1b). |
+| R1r Raised bars | A top no more than 18" deep, polished on every long side, with nothing inside but its knee wall, is a raised bar on a half wall: no cabinet line needed and nothing judged. Confirmed by the knee wall drawn inside it, a knee wall outline drawn beside it, or a word (raised, bar top, knee wall …); with only the shape it is asked about. |
+| R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle is measured against its own straight line only. Not checked on fireplace jobs. |
+| R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip size is given (if not, the templater is asked), the cabinet width, the overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
+| R3w Sink and wall | The back of an undermount sink against the finished wall: 5 3/4" with a stone splash or when it is not known, 4 7/8" with tile, 5" in a vanity, so the faucet and its handle have room. When the photos show bare studs behind a sink, the finished wall is taken 1/2" closer and the templater is asked. |
+| R4 Installation gap | The cut line sits 1/16" or 1/8" inside the measured wall: both are fine, and the gap is written along the edge. Any other gap is a warning. |
+| R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it (R5a); a black stretch in that place is asked about. |
+| R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet and on a red cut-out (a cooktop or drop-in sink): there is never a radius there. |
+| R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front, with the standard range width it is for; asked about when they differ by 1/8" or more. |
+| R8 Fireplace jobs | A hearth, surround or mantel, told from the area name, the email or the shape of a surround. No radius checks, no cabinet lines, no installation gap. Yellow is the flat edge and green the bevel: each flat stretch and where it turns into bevel. |
+| R9 Full-height splashes | A tall splash instead of tile, told from the area name or the email subject. No radius checks, no cabinet line or sink; its bottom edge stands on the counter. Its size and polish in the post. |
+
+<img src="docs/img/corner-check-demo.png" alt="The corner check on a made-up drawing" width="70%">
+
+The full rulebook, with the reasoning behind each rule and the open questions: [docs/RULEBOOK.md](docs/RULEBOOK.md).
+</details>
+
+<details>
+<summary><b>The CNC check: 31 checks, no AI</b></summary>
+
+| Checks | What they look for |
+|---|---|
+| P1–P8, the program | No thickness, a program that does not end cleanly, a blade cut at the wrong depth, a sideways rapid with the head low, a jet ON without its OFF, unusual feeds, lines the reader does not know |
+| C1–C6, the program against the layout | The round blade's slot on the top face cutting into the next piece (it runs 4.3" past the end of a cut in 1 1/4" stone), a waterjet start or a pierce on a piece, the jet offset to the wrong side, a piece outside the slab, a blade line not half a blade outside its edge |
+| S1–S7, the order of the cuts | A blade cut after the waterjet has started, a run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
+| A2–A8, the shop's own list | A waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs off the stone |
+| T1–T4, A1, A6, A9, against the templater's drawing | Each piece found in the stored templates by its shape. Then: a piece laid out as a mirror image, a sink cut-out too close to a cabinet panel or the back wall, a tall splash cut together with the counters, a square corner where the template check asks for a radius, a piece an earlier program already cut, a program taken for the shop's job by its name only |
+
+Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, a mark at each finding, and on a piece found in a template the colours of the templater's edges, the sink cabinet with the measured distances, and the radius at every corner that needs one. The rules, the machine's numbers and the results on ten sample programs: [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md).
+</details>
 
 ## Repository layout
 
+<details>
+<summary>What is where</summary>
+
 ```
-checker/template_check.py     the checker: reads the DXF, runs R0–R8, prints the report
+checker/template_check.py     the template check: reads the DXF, runs R0–R9, prints the report (--json, --facts)
 checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems, pictures for the email
-checker/evidence_corners.py   the older corner-check picture (the image above; the service no longer sends it)
+checker/email_rows.py         the email's checklist rows in words
 cnc/cnc_check.py              the CNC check: reads a saw program and its layout, prints the report (--json, --picture)
 cnc/mpf.py, cnc/layout.py     its readers: the program, and the layout (a tolerant DXF reader)
 cnc/sequence.py, cnc/checks.py   the order of the cuts, and the checks P, C, S and A
-cnc/template.py, cnc/link.py     the facts of the stored templates; the link of each piece to its template by shape
+cnc/template.py, cnc/link.py     the facts of the stored templates; each piece found in its template by shape
 cnc/template_checks.py, cnc/areas.py   the checks against the templater's drawing; one area cut in several programs
-cnc/machine.py, cnc/limits.py    the machine's numbers, and the shop's figures
+cnc/machine.py, cnc/limits.py    the machine's numbers, and the shop's figures, each with its source
 cnc/report.py, cnc/picture.py    the report and the data; the sheet
-service/app.py                web service: POST /check (multipart) or /check-json (base64) with the files, get findings back
-service/store.py              the job record: what the template check and the CNC check leave for each other (a folder, or blob storage)
-service/inbox.py              the CNC inbox: files from the saw's PC, the check when a program is complete, the message to the shop
-courier/                      the file courier for the saw's PC (Windows PowerShell 5.1): courier.ps1, install, status, uninstall
-service/review.py             AI review: runs the job reader and the reviewer; code checks both answers
-service/reader.py             AI review, part 1: the job reader (photos, drawing pictures, the note)
-service/review_rules.md       the rulebook, condensed, for the reviewer
-service/reader_guide.md       how to read the drawings and emails, for the job reader
-service/photos.py             resizes job photos for the review (run in its own process)
-tests/synthetic.py            made-up drawings used by the tests
-tests/test_checker.py         checker tests
-tests/test_service.py         service tests
-tests/test_store.py           job record tests: both backends, two writers at once, a store that fails or is slow
-tests/test_review.py          AI review tests (fake API client, no network)
-tests/cnc_synthetic.py        made-up saw programs and layouts: a small CAM for the tests
-tests/test_cnc.py             CNC check tests
-tests/test_cnc_templates.py   the CNC check against made-up templates: the link, the sink, tall splashes, the radius, the areas
-docs/RULEBOOK.md              rules, reasoning, open questions
-docs/CNC-RULEBOOK.md          the CNC check's rules, the machine's numbers, results on the sample programs
-docs/ARCHITECTURE.md          how the agent runs
+service/app.py                the web service: /check, /check-json, /cnc/templates and the CNC inbox's routes
+service/review.py, service/reader.py   the AI review: the job reader, the reviewer and the gate
+service/orchestrator.py       the orchestrator: every message of the CNC inbox, Claude's turn with read-only tools, its gate
+service/inbox.py              the CNC inbox: files from the saw's PC, the check when a program is complete, the message
+service/store.py              the job record: a folder or Azure Blob Storage behind one interface
+service/sink_wall.py          the sink against the back wall, after the job reader has seen the walls
+service/email_note.py         the email to the templater
+courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
+tests/                        1,036 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
+</details>
 
 ## Data
 
-Real templates are customer data and are not in this repository. The tests use made-up drawings, and the rulebook replaces job names with letters. API keys and bot tokens live in the deployment settings, never in the code.
+Real templates and saw programs are customer data and are not in this repository: the tests use made-up drawings and programs, the rulebooks call jobs Job A, Job B …, and the pictures above were made from copies with every name taken out. API keys and tokens live in the deployment settings, never in the code.
