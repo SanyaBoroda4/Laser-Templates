@@ -1469,3 +1469,71 @@ def test_r4_the_tall_splash_to_come_brings_no_gap_warning(tmp_path):
                                                        lines=[((0, 1.5), (96, 1.5))])],
                                   black=[[(0, 26.5), (96, 26.5), (96, 45), (0, 45)]], name="demo - kitchen"))
     assert not any("full-height splash" in t for _, t in r4_judged(res))
+
+
+# ---------------------------------------------------------------------------- Task 45: full-height splashes read right
+def test_a_bottom_line_drawn_past_both_corners_is_read_up_to_the_edges(tmp_path):
+    """The templater draws a splash's bottom line from wall to wall, 1/16" past its side edges (a T at each corner): the
+    outline closes, the splash is read between its edges, and one NOTE says so."""
+    res = tc.run(synthetic.range_splash(str(tmp_path)))
+    assert not res["open_chains"] and not [f for f in res["findings"] if f.rule == "R0" and f.severity != "NOTE"]
+    (note,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "NOTE"]
+    assert note.title == ('The bottom edge runs 1/16" past the left and right edges (60 1/8" as drawn): the splash is read between '
+                          'its edges, 60".')
+    (p,) = res["pieces"]
+    assert p.tall and p.label == '60" × 17 1/2" splash' and p.bbox[0] == pytest.approx(0.0) and p.bbox[2] == pytest.approx(60.0)
+
+
+def test_a_line_a_quarter_inch_past_the_corner_is_not_read_up_to_it(tmp_path):
+    res = tc.run(synthetic.range_splash(str(tmp_path), past=0.25))
+    assert res["open_chains"] and not res["data"]["tees"]
+    assert any(f.rule == "R0" and f.severity in ("CRITICAL", "WARNING") for f in res["findings"])     # as before: R0
+
+
+def test_an_outlet_is_never_a_piece_also_in_an_outline_that_does_not_close(tmp_path):
+    res = tc.run(synthetic.range_splash(str(tmp_path), past=0.25))
+    assert all("2 1/2" not in p.label for p in res["pieces"])
+    assert sum(1 for o in res["data"]["orphans"] if o["kind"] == "outlet") == 2
+    # an outlet with no piece round it at all: named in the R0 finding, never a piece
+    import ezdxf
+    os.makedirs(str(tmp_path / "lone"))
+    path = synthetic.range_splash(str(tmp_path / "lone"), name="demo - kitchen")
+    d = ezdxf.readfile(path)
+    synthetic._box(d.modelspace(), 80.0, 7.0, 82.5, 11.0, synthetic.R)
+    d.saveas(path)
+    res = tc.run(path)
+    assert [o.get("alone") for o in res["data"]["orphans"]] == [True] and len(res["pieces"]) == 1
+    assert any("An outlet with no piece round it" in ln for f in res["findings"] if f.rule == "R0" for ln in f.lines)
+
+
+def test_a_range_splash_with_outlets_is_a_full_height_splash_17_1_2_tall_not_3_4(tmp_path):
+    """"range splash" names no area the checker knew, and the outlets were taken for a cabinet: the job type was not
+    known and the piece a strip, "110 7/16" x 3/4"" (its notch's depth). Now: a splash job by its area name, its height
+    the one over most of its length."""
+    res = tc.run(synthetic.range_splash(str(tmp_path)))
+    assert (res["job"]["type"], res["job"]["found"]) == ("splash", "area name")
+    (t,) = res["talls"]
+    assert (t["size"], round(t["height"], 3), t["size_long"]) == ('60" × 17 1/2"', 17.5, '60" × 17 1/2"')
+    assert t["block"][1:] == ['Gaps to the wall: 1/8" along the top; right end 3/16" (!)',
+                              'Polish: left end 17 1/2"; top 1 1/2" at the left end, where the wall ends',
+                              'Outlets: 2, 2 × 2 1/2" × 4"; 7" to 11" above the counter; centres from the left end: 12", 48"']
+    assert [(f.rule, f.severity) for f in res["findings"] if f.severity == "WARNING"] == [("R4", "WARNING")]       # the 3/16"
+    steps = [g for g in res["gaps"] if g.get("step")]
+    assert len(steps) == 2 and all(g["side"].chord < 2 for g in steps)            # the notch's sides: not judged
+    # "splsh", the templater's spelling, and by its shape when the file names no area
+    for sub in ("a", "b", "c"):
+        os.makedirs(str(tmp_path / sub))
+    assert tc.run(synthetic.range_splash(str(tmp_path / "a"), name="demo - sink splsh"))["job"]["type"] == "splash"
+    res = tc.run(synthetic.range_splash(str(tmp_path / "b"), name="demo"))
+    assert (res["job"]["type"], res["job"]["found"]) == ("splash", "splash shape")
+    # a 6" splash with an outlet stays a strip (8" or more is a full-height splash)
+    res = tc.run(synthetic.range_splash(str(tmp_path / "c"), height=6.0, notch=(30.0, 0.5), outlets=((12.0, 1.0),), name="demo"))
+    (p,) = res["pieces"]
+    assert not tc.tall_by_shape(p) and res["job"]["type"] is None and not p.tall
+
+
+def test_each_outlet_of_a_full_height_splash_has_its_place(tmp_path):
+    res = tc.run(synthetic.range_splash(str(tmp_path), outlets=((7.5, 6.875), (43.0, 6.875))))
+    (r3,) = [f for f in res["findings"] if f.rule == "R3" and "outlet" in f.title]
+    assert r3.lines[1:] == ['Outlet 1 (2 1/2" × 4"): its centre 7 1/2" (7.500) from the left end, its bottom 6 7/8" (6.875) above the counter.',
+                            'Outlet 2 (2 1/2" × 4"): its centre 43" (43.000) from the left end, its bottom 6 7/8" (6.875) above the counter.']

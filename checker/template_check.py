@@ -137,6 +137,8 @@ BAR_AREA = re.compile(r"\b(?:dry|wet)?[ -]?bars?\b")       # bar, drybar, dry ba
 SPLASH_AREAS = ("splash", "splashes", "backsplash", "backsplashes", "back splash")
 SPLASH_TALL = re.compile(r"\b(?:full[\s-]*height|tall\s+splash(?:es)?|fh)\b")
 SPLASH_ANY = re.compile(r"\b(?:back[\s-]?)?splash(?:es)?\b")
+SPLASH_WORD = re.compile(r"spla?sh")       # Task 45: "splash" or the templater's "splsh" anywhere in an area name
+TALL_MIN = 8.0             # in, R9 (Task 45): a piece with outlets this tall as drawn is a full-height splash, not a strip
 JOB_PRIORITY = ("fireplace", "splash", "bar", "kitchen", "vanity")     # an area name with words of two: the first of these
 NO_CABINET_JOBS = ("fireplace", "splash")
 BRIDGE_MAX_SEGS = 3        # black outline pieces that close a gap in the finish-coloured outline (ASSUMED: left uncoloured by mistake)
@@ -193,6 +195,8 @@ RETURN_MAX = 2.0           # in, a green stretch shorter than this is a polish r
 CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped corner, return) only connects two edges
 CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
 JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
+TEE_MAX = 1 / 8            # in, R0 (Task 45): a line drawn this far past the corner, where another edge ends on it, is read
+                           # up to that edge (the templater's bottom line of a splash runs 1/16" past its side edges)
 GAP_CLOSE_MAX = 2.0        # in, R0: an outline whose free ends are this close is closed with a straight line for the check
 OVERHANG_END_SQUARE = 10.0  # deg, R0: a gap this near square to the end of a front is the end of an overhang (2026-12-12)
 OPEN_GAP_MAX = 60.0        # in, R0: free ends further apart than this are not one gap: each is listed as a loose end
@@ -291,7 +295,8 @@ def read_email(path):
 
 
 FOUND = {"email subject": "from the email subject", "email text": "from the email text",
-         "shape": "from the shape: a surround"}      # how a job type not in the file name was found (R8)
+         "shape": "from the shape: a surround", "area name": "from the area name",
+         "splash shape": "from the shape: a piece with outlets, 8\" or more tall"}      # how a job type was found (R8, R9)
 
 
 def type_text(job):
@@ -316,9 +321,9 @@ def names_fireplace(text):
 
 def cabinet_shown(pieces):
     """The drawing shows a cabinet: a cabinet line, a sink cabinet box, a library cut-out or a red cut-out (a cooktop
-    or a drop-in sink). A fireplace piece has none of them."""
+    or a drop-in sink). A fireplace piece has none of them. An outlet is in a splash or a wall, never a cabinet (Task 45)."""
     return any(p.cabinet_lines or p.sink_cabinets or p.sink_boxes or p.cutouts
-               or any(lp["kind"] in RED_CUTOUTS for lp in p.inner_loops) for p in pieces)
+               or any(lp["kind"] in ("cooktop", "drop-in") for lp in p.inner_loops) for p in pieces)
 
 
 def surround_shape(p):
@@ -390,12 +395,29 @@ def names_splash(subject):
     return bool(SPLASH_ANY.search(low)) and not other
 
 
+def tall_by_shape(p):
+    """R9 (Task 45): a piece with outlets, with no cabinet line, sink or other cut-out, 8" or more tall as drawn, is a
+    full-height splash, whatever the file is called. A 4" or 6" splash stays a strip."""
+    others = [lp for lp in p.inner_loops if lp["kind"] != "outlet"]
+    if not p.outlets or others or p.cabinet_lines or p.sink_boxes or p.sink_cabinets or p.cutouts:
+        return False
+    return upright_size(p)[1] >= TALL_MIN
+
+
 def tell_splash(job, pieces, subject=None):
-    """R9 (2026-12-10): a file whose name gives no known area is a full-height splash when the email subject names one,
-    never when the drawing shows a cabinet (as R8 does for fireplaces). A file named for another area is never changed."""
-    if job["type"] or cabinet_shown(pieces) or not names_splash(subject):
+    """R9 (2026-12-10): a full-height splash job, never when the drawing shows a cabinet (as R8 does for fireplaces):
+    - the area name has "splash" or the templater's "splsh" anywhere in it ("range splash", "sink splsh"; Task 45), also
+      when it names another area too ("kitchen splash");
+    - a file whose name gives no known area: the email subject names one, or a piece is one by its shape (tall_by_shape).
+    A file named for another area is otherwise never changed."""
+    if cabinet_shown(pieces) or job["type"] in ("splash", "fireplace"):
         return
-    job.update(type="splash", found="email subject")
+    if SPLASH_WORD.search((job.get("area") or "").lower()):
+        job.update(type="splash", found="area name")
+    elif not job["type"] and names_splash(subject):
+        job.update(type="splash", found="email subject")
+    elif any(tall_by_shape(p) for p in pieces):
+        job.update(type="splash", found="splash shape")
 
 
 # ----------------------------------------------------------------------------
@@ -678,6 +700,76 @@ def build_loops(segs):
             chain.append(hit[1]) if hit[2] == "end" else chain.insert(0, hit[1])
         loops.append((chain, closed))
     return loops
+
+
+def trim_tees(segs):
+    """R0 (Task 45, 2026-12-15): the templater draws a splash's bottom line from wall to wall and its side edges 1/16" in
+    from its ends, so each side edge ends on the bottom line (a T), not at its end, and the outline does not close. An
+    outline line's free end that lies on another straight outline line, no more than TEE_MAX from that line's own free
+    end, splits that line there: the bit beyond is left out of the outline. Returns (the segments, the trims: one dict
+    per bit left out: handle, drawn (the line's length as drawn), beyond, at)."""
+    segs, trims = list(segs), []
+
+    def joined(pt, skip):
+        return any(k not in skip and (dist(pt, t.p0) <= JOIN_TOL or dist(pt, t.p1) <= JOIN_TOL) for k, t in enumerate(segs))
+    drawn = {}
+    for _ in range(16):
+        hit = None
+        for i, a in enumerate(segs):
+            for pt in (a.p0, a.p1):
+                if joined(pt, {i}):
+                    continue
+                for j, b in enumerate(segs):
+                    if j == i or b.kind != "LINE" or LineString([b.p0, b.p1]).distance(Point(pt)) > JOIN_TOL:
+                        continue
+                    near, far = (b.p0, b.p1) if dist(pt, b.p0) <= dist(pt, b.p1) else (b.p1, b.p0)
+                    beyond = dist(pt, near)
+                    if not JOIN_TOL < beyond <= TEE_MAX or joined(near, {j}):
+                        continue
+                    u = unit(sub(far, near))
+                    q = (near[0] + u[0] * beyond, near[1] + u[1] * beyond)       # the end, exactly on the line
+                    hit = (j, b, near, q, beyond)
+                    break
+                if hit:
+                    break
+            if hit:
+                break
+        if not hit:
+            break
+        j, b, near, q, beyond = hit
+        drawn.setdefault(b.handle, b.length)
+        segs[j] = Seg("LINE", b.layer, b.color, b.handle, q, b.p1) if near == b.p0 else Seg("LINE", b.layer, b.color, b.handle, b.p0, q)
+        trims.append(dict(handle=b.handle, drawn=drawn[b.handle], beyond=beyond, at=q))
+    return segs, trims
+
+
+def tee_note(data, pieces):
+    """R0 (Task 45): one NOTE for the lines drawn past a corner and read up to the edges that meet them, or None."""
+    by = {}
+    for t in data.get("tees", []):
+        by.setdefault(t["handle"], []).append(t)
+    lines = []
+    for h, ts in by.items():
+        drawn = ts[0]["drawn"]
+        read = drawn - sum(t["beyond"] for t in ts)
+        p, k = next(((p, k) for p in pieces for k, sd in enumerate(p.sides) if any(s.handle == h for s in sd.segs)), (None, None))
+        if p is None:
+            lines.append(f"An outline line runs {_and(list(dict.fromkeys(inch(t['beyond']) for t in ts)))} past the edge that meets it "
+                         f"({inch(drawn)} as drawn): read up to that edge, {inch(read)}.")
+            continue
+        sd, n = p.sides[k], len(p.sides)
+        meet = []
+        for t in sorted(ts, key=lambda t: (t["at"][0], t["at"][1])):          # left to right
+            nb = p.sides[(k - 1) % n] if dist(t["at"], sd.p0) <= dist(t["at"], sd.p1) else p.sides[(k + 1) % n]
+            meet.append(nb.name)
+        what = "splash" if p.kind == "splash" or p.tall else "top"
+        lines.append(f"The {sd.name} runs {_and(list(dict.fromkeys(inch(t['beyond']) for t in ts)))} past the {join_names(meet)} "
+                     f"({inch(drawn)} as drawn): the {what} is read between its edges, {inch(read)}.")
+    if not lines:
+        return None
+    first = data["tees"][0]["at"]
+    return Finding("R0", "NOTE", "drawing", lines[0] if len(lines) == 1 else f"{len(lines)} outline lines drawn past a corner, read up to it",
+                   [] if len(lines) == 1 else lines, at=first)
 
 
 def bridge_gaps(loops, blacks):
@@ -1079,6 +1171,7 @@ def build_pieces(data):
     outline = [s for s in ext if s.color in OUTLINE_COLORS and s.kind != "CIRCLE"]
     circles = [s for s in ext if s.color in OUTLINE_COLORS and s.kind == "CIRCLE"]
     blacks0 = [s for s in ext if s.color == "black" and s.kind in ("LINE", "ARC")]
+    outline, data["tees"] = trim_tees(outline)    # R0: a line drawn past a corner, read up to the edge that ends on it
     outline0 = outline
     outline, loops, data["bridged"], data["seams"], data["stubs"] = find_seams(outline0, blacks0)
     gaps = close_gaps(loops) if not all(ok for _, ok in loops) else []
@@ -1111,11 +1204,13 @@ def build_pieces(data):
             continue
         pt = poly.representative_point()
         boxed = any(b.area > poly.area and b.buffer(0.5).contains(poly) for b in boxes)
+        size = loop_size(poly, chain, (1.0, 0.0))
         if boxed or any(h.area > poly.area and h.contains(pt) for h in hulls):
-            size = loop_size(poly, chain, (1.0, 0.0))
             kind = cutout_kind(["red"], size)
             data["orphans"].append(dict(segs=chain, poly=poly, colors=["red"], size=size,
                                         kind="drop-in" if boxed and kind == "cooktop" else kind))
+        elif max(size) <= OUTLET_MAX:            # an outlet is never a piece (Task 45), also with no piece round it
+            data["orphans"].append(dict(segs=chain, poly=poly, colors=["red"], size=size, kind="outlet", alone=True))
     orphans = {id(o["segs"]) for o in data["orphans"]}
     pieces, index = [], {}
     for i, (chain, poly) in enumerate(closed):
@@ -1387,11 +1482,12 @@ def name_pieces(pieces):
     for p in pieces:
         minx, miny, maxx, maxy = p.bbox
         long_ = max(maxx - minx, maxy - miny)
-        if p.tall:                                       # R9: width x height, as it stands
-            def size(v, axis):
-                d = next((d for d in p.dims if d.measured and d.axis == axis and abs(d.measured - v) < 0.5), None)
+        if p.tall:                                       # R9: width x height, as it stands (Task 45: the height over most
+            def size(v, axis):                           # of its length, never a notch's depth)
+                d = next((d for d in p.dims if d.measured and d.axis == axis and abs(d.measured - v) < 1 / 32), None)
                 return d.text.strip() + chr(34) if d else inch(v)
-            p.label = f"{size(maxx - minx, 'x')} × {size(maxy - miny, 'y')} splash"
+            w, h, _ = upright_size(p)
+            p.label = f"{size(w, 'x')} × {size(h, 'y')} splash"
         elif p.kind == "top":
             dx = [d for d in p.dims if d.measured and abs(d.measured - long_) < 0.5]
             p.label = f"{dx[0].text.strip() + chr(34) if dx else inch(long_)} {p.fp or 'top'}"      # R8: '58" surround'
@@ -3059,8 +3155,24 @@ def rule_cooktops(rows, findings):
 
 
 def outlet_size(p, lp):
-    """An outlet cut-out's size, the smaller first, as a box is named: '2 1/2" × 4"'."""
+    """An outlet cut-out's size, the smaller first, as a box is named: '2 1/2" × 4"'; on a full-height splash as it
+    stands, width × height (Task 45: '4 5/16" × 4"')."""
+    if p.tall:
+        b = lp["poly"].bounds
+        return size_text(b[2] - b[0], b[3] - b[1])
     return size_text(*sorted(loop_size(lp["poly"], lp["segs"], (1.0, 0.0))))
+
+
+def outlet_places(p):
+    """R9 (Task 45): each outlet of a full-height splash, from its left end: [dict(size, centre (from the left end to its
+    centre), above (from the counter to its bottom), at)], left to right."""
+    minx, miny = p.bbox[0], p.bbox[1]
+    out = []
+    for lp in sorted(p.outlets, key=lambda lp: lp["poly"].bounds[0]):
+        b = lp["poly"].bounds
+        out.append(dict(size=outlet_size(p, lp), centre=(b[0] + b[2]) / 2 - minx, above=b[1] - miny, top=b[3] - miny,
+                        left=b[0] - minx, at=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), lp=lp))
+    return out
 
 
 def outlets_text(p):
@@ -3083,7 +3195,9 @@ def rule_outlets(pieces, findings):
         findings.append(Finding("R3", "INFO", p.label, f"{n} outlet cut-out{'s' if n != 1 else ''}, {what}", [
             f"Red (unpolished) cut-out{'s' if n != 1 else ''} no bigger than {inch(OUTLET_MAX)} either way: "
             f"{'outlet or switch boxes' if n != 1 else 'an outlet or switch box'} (1 to 3 gangs), not a sink. No setbacks, no sink checks."]
-            + (["A piece with outlets is a splash: no overhang, sink or corner checks, as for a 4\" splash."] if p.kind == "splash" else []),
+            + (["A piece with outlets is a splash: no overhang, sink or corner checks, as for a 4\" splash."] if p.kind == "splash" else [])
+            + ([f"Outlet {k} ({o['size']}): its centre {inch(o['centre'])} ({o['centre']:.3f}) from the left end, its bottom "
+                f"{inch(o['above'])} ({o['above']:.3f}) above the counter." for k, o in enumerate(outlet_places(p), 1)] if p.tall else []),
             at=(c.x, c.y)))
 
 
@@ -3690,12 +3804,39 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
 # R9 - full-height splashes. The shop (2026-12-10), on the templater's email "... full height splash": "So sometime we
 # install tall splashes instead of tile. And in that case we dont need radiuses as well between green lines."
 # ----------------------------------------------------------------------------
+def upright_size(p):
+    """A splash as it stands (drawn upright; Task 45): (width, height, tallest), in inches. The height is the one over
+    the most of its length, never a notch's depth (a range splash with a 3/4" notch in its top is 17 1/2" tall);
+    tallest: up to its highest point (a section in the middle that rises higher)."""
+    minx, miny, maxx, maxy = p.bbox
+    w, tallest = maxx - minx, maxy - miny
+    if w <= 0:
+        return w, tallest, tallest
+    ends = []                                    # its two ends, where it has them
+    for at, sign in ((minx, -1), (maxx, 1)):
+        ys = [y for sd in p.sides if sd.normal[0] * sign >= 0.9 and abs(sd.middle[0] - at) <= 1.0 for y in (sd.p0[1], sd.p1[1])]
+        if ys:
+            ends.append(max(ys) - min(ys))
+    n = max(40, min(2000, int(w / 0.25)))
+    count = {}
+    for k in range(n):
+        x = minx + (k + 0.5) * w / n
+        cut = p.poly.intersection(LineString([(x, miny - 1.0), (x, maxy + 1.0)]))
+        if not cut.is_empty:
+            h = round((cut.bounds[3] - miny) * 16) / 16
+            count[h] = count.get(h, 0) + 1
+    height = max(count, key=lambda h: (count[h], h)) if count else tallest
+    if len(ends) == 2 and abs(max(ends) - height) <= 1.0:      # the taller end: the templater's own figure (a top that is
+        height = max(ends)                                     # not quite level does not change it)
+    return w, min(height, tallest), tallest
+
+
 def mark_tall(pieces):
     """Every piece of a splash job that is not a plain splash strip is a full-height splash: checked like a top, but with
     no cabinet, sink, range or radius rules. Its bottom edge as drawn (splashes are drawn upright) stands on the counter:
     no wall there, so no R2 and no R4."""
     for p in pieces:
-        if p.kind == "splash" and (p.thin or not p.outlets):     # a plain strip: as on any job, not checked
+        if p.kind == "splash" and (p.thin or not p.outlets or upright_size(p)[1] < TALL_MIN):     # a plain strip: not checked
             continue
         p.kind, p.tall = "top", True
         low = p.bbox[1]
@@ -3743,16 +3884,106 @@ def splash_polish(p):
     return long_[0] + (", and " + _and(long_[1:]) if len(long_) > 1 else ""), ", ".join(short)
 
 
-def tall_splashes(pieces):
-    """One entry per full-height splash: width x height as drawn, and where it is polished."""
+def tall_splashes(pieces, gaps=(), returns=()):
+    """One entry per full-height splash: width × height as it stands (and its tallest point when a section rises 1" or
+    more higher), where it is polished, and its block for the post and the email (Task 45): its size, the gaps to the
+    wall, the polish and its outlets."""
     out = []
     for p in (x for x in pieces if x.tall):
-        w, h = p.bbox[2] - p.bbox[0], p.bbox[3] - p.bbox[1]
+        w, h, top = upright_size(p)
         size = p.label.removesuffix(" splash")
+        size_long = size + (f", {inch(top)} at the tallest" if top - h >= 1.0 else "")
         pol, pol_short = splash_polish(p)
-        out.append(dict(piece=p, width=w, height=h, size=size, polish=pol, polish_short=pol_short,
-                        short=size + (f"; polish {pol}" if pol else "; no polished edge")))
+        rets = [r for r in returns if r.get("_piece") is p and not r.get("black")]
+        places = outlet_places(p)
+        mine = [g for g in gaps if g["piece"] is p]
+        gap_words, gap_fine, polish_words = tall_gap_words(p, mine), tall_gap_words(p, mine, fine_only=True), tall_polish_words(p, rets)
+        block = [size_long, "Gaps to the wall: " + gap_words, "Polish: " + polish_words]
+        outlet_words = None
+        if places:
+            sizes = [o["size"] for o in places]
+            lo, hi = min(o["above"] for o in places), max(o["top"] for o in places)
+            outlet_words = (f"{len(places)}, " + ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes))
+                            + f"; {inch(lo)} to {inch(hi)} above the counter; centres from the left end: "
+                            + ", ".join(inch(o["centre"]) for o in places))
+            block.append("Outlets: " + outlet_words)
+        out.append(dict(piece=p, width=w, height=h, tallest=top, size=size, size_long=size_long, polish=pol, polish_short=pol_short,
+                        outlets=places, block=block, gap_words=gap_words, gap_fine=gap_fine, polish_words=polish_words,
+                        outlet_words=outlet_words, short=size_long + (f"; polish {pol}" if pol else "; no polished edge")))
     return out
+
+
+def tall_gap_words(p, rows, fine_only=False):
+    """The gaps to the wall of a full-height splash in a few words (Task 45): '1/8" along the top, 1/16" at the sides;
+    right end 3/16" (!)'. Short steps are left out; an edge with no wall line is said so."""
+    minx, maxx = p.bbox[0], p.bbox[2]
+
+    def group(sd):
+        nx, ny = sd.normal
+        return "at the sides" if abs(nx) >= abs(ny) else "along the top" if ny > 0 else "along the underside"
+
+    def name(sd):
+        nx, ny = sd.normal
+        if abs(nx) >= abs(ny) and abs(sd.middle[0] - (minx if nx < 0 else maxx)) <= 1.0:
+            return "left end" if nx < 0 else "right end"
+        return sd.name
+    fine, other = {}, []
+    for g in rows:
+        if g.get("step"):
+            continue
+        sd = g["side"]
+        if g.get("gap") is None:
+            other.append(f"{name(sd)} {inch(g['length'])}: no wall line (!)")
+        elif g.get("fine"):
+            fine.setdefault(inch(g["fine"]), []).append(group(sd))
+        elif g["gap"][1] < NO_GAP:
+            other.append(f"{name(sd)}: no gap (!)")
+        else:
+            other.append(f"{name(sd)} {inch(g['gap'][1])} (!)")
+    parts = [f"{v} " + _and(list(dict.fromkeys(ws))) for v, ws in fine.items()]
+    text = ", ".join(parts)
+    if fine_only:
+        return text
+    if other:
+        text += ("; " if text else "") + "; ".join(other)
+    return text or "no red edge with a wall"
+
+
+def tall_polish_words(p, rets):
+    """Every polished stretch of a full-height splash, once, with its place (Task 45): 'left end 11 3/8", above the 6"
+    red'; 'left end 17 7/16"; top 1 1/2" at the left end, where the wall ends'; '12" each end; 2" ledges'. 'none' when
+    nothing is polished."""
+    minx, maxx, top = p.bbox[0], p.bbox[2], p.bbox[3]
+    used = set().union(*(r["_handles"] for r in rets)) if rets else set()
+    ends, below, tops, ledges, under = {}, {}, [], [], []
+    for sd in p.sides:
+        if sd.color not in POLISHED or sd.chord < 1 / 16:
+            continue
+        nx, ny = sd.normal
+        if abs(nx) >= abs(ny):
+            end = "left" if nx < 0 else "right"
+            ends[end] = ends.get(end, 0.0) + sd.length
+            red = [o for o in p.sides if o is not sd and o.color == "red" and abs(o.normal[0]) >= abs(o.normal[1])
+                   and o.normal[0] * nx > 0 and o.middle[1] < sd.middle[1] and abs(o.middle[0] - sd.middle[0]) <= 1.0]
+            below[end] = below.get(end, 0.0) + sum(o.length for o in red)
+        elif ny > 0 and sd.middle[1] >= top - 1.0:
+            x = sd.middle[0]
+            at = " at the left end" if x - minx <= 6.0 else " at the right end" if maxx - x <= 6.0 else ""
+            tops.append(f"top {inch(sd.length)}{at}" + (", where the wall ends" if any(s.handle in used for s in sd.segs) else ""))
+        elif ny > 0:
+            ledges.append(inch(sd.length))
+        else:
+            under.append(f"underside {inch(sd.length)}")
+    out = []
+    if set(ends) == {"left", "right"} and inch(ends["left"]) == inch(ends["right"]) and not below["left"] and not below["right"]:
+        out.append(f"{inch(ends['left'])} each end")
+    else:
+        out += [f"{e} end {inch(ends[e])}" + (f", above the {inch(below[e])} red" if below[e] else "") for e in ("left", "right") if e in ends]
+    out += tops
+    if ledges:
+        out.append(f"{ledges[0]} ledge{'s' if len(ledges) > 1 else ''}" if len(set(ledges)) == 1 else "ledges " + ", ".join(ledges))
+    out += under
+    return "; ".join(out) if out else "none"
 
 
 def rule_tall(job, talls, findings):
@@ -3765,13 +3996,17 @@ def rule_tall(job, talls, findings):
         "WARNING with the question to the templater (R4, 2026-12-15)."]))
     for t in talls:
         findings.append(Finding("R9", "INFO", t["piece"].label, f"full-height splash {t['short']}", [
-            f"Width {inch(t['width'])} ({t['width']:.3f}), height {inch(t['height'])} ({t['height']:.3f}), as drawn upright."],
+            f"Width {inch(t['width'])} ({t['width']:.3f}), height {inch(t['height'])} ({t['height']:.3f})"
+            + (f", {inch(t['tallest'])} ({t['tallest']:.3f}) at the tallest" if t["size_long"] != t["size"] else "")
+            + ", as drawn upright: the height over most of its length."] + t["block"][1:],
             at=centre(t["piece"])))
 
 
 def tall_json(t):
-    return dict(piece=t["piece"].label, width=round(t["width"], 3), height=round(t["height"], 3), size=t["size"],
-                polish=t["polish"], polish_short=t["polish_short"], short=t["short"])
+    return dict(piece=t["piece"].label, width=round(t["width"], 3), height=round(t["height"], 3), tallest=round(t["tallest"], 3),
+                size=t["size"], size_long=t["size_long"], polish=t["polish"], polish_short=t["polish_short"], short=t["short"],
+                block=list(t["block"]), gap_words=t["gap_words"], polish_words=t["polish_words"], outlet_words=t["outlet_words"],
+                outlets=[dict(size=o["size"], centre=round(o["centre"], 3), above=round(o["above"], 3)) for o in t["outlets"]])
 
 
 # ----------------------------------------------------------------------------
@@ -3783,6 +4018,8 @@ def wall_step(piece, k):
     sides, n = piece.sides, len(piece.sides)
     if sides[k].color != "red" or sides[k].chord >= WALL_STEP_MAX:
         return False
+    if piece.tall:                               # a full-height splash (Task 45): every short red step (a ledge, the sides
+        return True                              # of a notch in its top) is not judged
 
     def reach(step):
         for j in range(1, n):
@@ -4573,6 +4810,9 @@ def run(path, email_text=None, subject=None, crm=None):
     seams = describe_seams(data, pieces, cooktops)
     returns = [r for p in pieces for r in polish_returns(p, data)]
     pre = outline_findings(data, pieces, open_chains, returns)
+    tee = tee_note(data, pieces)                                 # R0: a line drawn past a corner, read up to it (Task 45)
+    if tee:
+        pre.append(tee)
     rule_seams(seams, data, pieces, pre)
     guess_job_type(job, pieces)
     rows = [] if no_cab else measure_overhangs(pieces)          # R8, R9: nothing about cabinet lines
@@ -4628,7 +4868,7 @@ def run(path, email_text=None, subject=None, crm=None):
     fp_edges = fireplace_edges(data, pieces, job) if fireplace else []
     if fireplace:
         rule_fireplace(job, fp_edges, findings)
-    talls = tall_splashes(pieces) if tall else []
+    talls = tall_splashes(pieces, gaps, returns) if tall else []
     if tall:
         rule_tall(job, talls, findings)
     legend_checks(data, pieces, findings)
@@ -4657,7 +4897,8 @@ def outline_gap_lines(data):
     """Every gap in the outline (closed for the check or not), every loose end, every cut-out left outside a piece."""
     return ([gap_line(g) for g in data.get("gaps", [])] + [open_line(o) for o in data.get("opens", [])]
             + [f"An outline line ends at ({q['p'][0]:.1f}, {q['p'][1]:.1f}) with nothing joined to it." for q in data.get("loose_ends", [])]
-            + [f"Inside an outline that does not close: a {CUTOUT_LABEL[o['kind']]} {size_text(*o['size'])} (red), a cut-out of that "
+            + [f"An outlet with no piece round it: {size_text(*o['size'])} (red), not a piece." if o.get("alone") else
+               f"Inside an outline that does not close: a {CUTOUT_LABEL[o['kind']]} {size_text(*o['size'])} (red), a cut-out of that "
                "outline, not a piece. It is checked once the outline closes." for o in data.get("orphans", [])])
 
 
@@ -4785,7 +5026,9 @@ def report(res):
     if tall:
         P("FULL-HEIGHT SPLASHES (R9)   width x height as drawn; the bottom edge stands on the counter: no wall there")
         for t in res.get("talls", []):
-            P(f"  {t['piece'].label:22s} {t['width']:.3f} x {t['height']:.3f}; polish: {t['polish'] or 'none'}")
+            P(f"  {t['piece'].label:22s} {t['width']:.3f} x {t['height']:.3f} (tallest {t['tallest']:.3f}); polish: {t['polish'] or 'none'}")
+            for line in t["block"][1:]:
+                P(f"      {line}")
         P("")
     if not (fireplace or tall):            # R8, R9: nothing about cabinet lines
         P("GREEN EDGES - cabinet line")
@@ -4977,7 +5220,7 @@ def checklist(res):
         if value:
             out.append(dict(row=name, value=value))
     fine = [r for r in res["rows"] if r.get("verdict") in ("ok", "bar") and r["cab"]]
-    row("Size", "; ".join(t["size"] for t in res.get("talls", [])))
+    row("Size", "; ".join(t["size_long"] for t in res.get("talls", [])))
     row("Front overhang", once(span(r["cab"][1], r["cab"][2]) for r in fine if r["role"] == "front"))
     row("Exposed end", once(span(r["cab"][1], r["cab"][2]) for r in fine if r["role"] == "side"))
     row("Seating", once(span(r["cab"][1], r["cab"][2]) for r in res["rows"] if r.get("verdict") == "seating"))
@@ -4996,12 +5239,17 @@ def checklist(res):
         row("Sink", (f"{n} · " if n > 1 else "") + text)
     row("Cooktop", once(f"cut-out {size_text(*loop_size(lp['poly'], lp['segs'], right_for(p, lp['poly'])))}"
                         for p in res["pieces"] for lp in p.inner_loops if lp["kind"] == "cooktop"))
-    if job["type"] != "fireplace":
+    if job["type"] == "splash" and any(t["outlet_words"] for t in res.get("talls", [])):     # R9 (Task 45): where each one is
+        row("Outlets", "; ".join(t["outlet_words"] for t in res["talls"] if t["outlet_words"]))
+    elif job["type"] != "fireplace":
         sizes = [outlet_size(p, lp) for p in res["pieces"] for lp in p.outlets]
         row("Outlets", ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes)))
     row("Range opening", once(f"{span(min(r['values']), max(r['values']))} at 3 points" for r in res.get("ranges", []) if not r["narrow"]))
-    row("Wall gap", once(inch(g["fine"]) for g in res.get("gaps", []) if g.get("fine")).replace(", ", " and "))
-    row("Polish", "; ".join([t["polish_short"] for t in res.get("talls", []) if t["polish_short"]]
+    if res.get("talls"):                                         # R9 (Task 45): where each gap is, and where to polish
+        row("Wall gap", "; ".join(t["gap_fine"] for t in res["talls"] if t["gap_fine"]))
+    else:
+        row("Wall gap", once(inch(g["fine"]) for g in res.get("gaps", []) if g.get("fine")).replace(", ", " and "))
+    row("Polish", "; ".join([t["polish_words"] for t in res.get("talls", []) if t["polish_words"] != "none"]
                             + [inch(fe["polish"]) for fe in res.get("fireplace", []) if fe["polish"] > 1e-6]))   # a surround (R8)
     heights = [inch(x["height"]) for x in res.get("splashes", [])]
     row("Splashes", ", ".join(f"{heights.count(h)} × {h}" for h in dict.fromkeys(heights)))

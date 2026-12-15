@@ -98,11 +98,10 @@ SINK_PANEL = {"kitchen": 2.0}                   # in from the cut-out to a cabin
 # finished wall ... is 5 3/4". ... in case tall backsllash out of stone goes on the wall or 4" splash then it is gonna be
 # 4 1/2" distance between the bakcspalsh and start of cut out and that`s enough for the faucet."; tile: "thickness of the
 # tile is normally 3/8 not 1 1/4 like stone"; "Keep 5" for the vanity"; not known: "assume there will stone splash"; and
-# the bare studs: the finished wall is 1/2" closer until the templater says he allowed for the sheetrock)
+# the bare studs: since Task 45, 2026-12-15, the wall stays where the templater drew it: he always allows the 1/2" sheetrock)
 FAUCET_CLEAR = 4.5          # in: between the face of what is on the wall and the back of the cut-out, for the faucet
 ON_WALL = {"stone": 1.25, "tile": 0.375}        # in: a stone splash (4", 6" or tall); tile
 SINK_WALL_VANITY = 5.0      # in from the finished wall to the back of a vanity's cut-out, whatever is on the wall
-SHEETROCK = 0.5             # in: bare studs behind the sink in the photos: the finished wall is this much closer
 ROOM_OF = {"kitchen": "kitchen", "vanity": "vanity"}    # the template checker's job types that are a kitchen and a vanity
 VANITY_DEEP = 23.0          # in: with no such type, a piece no deeper than this is a vanity, a deeper one a kitchen
 SINK_ENDS = 1 / 32          # in: the two ends of the cut-out's back edge further apart than this from the wall: both are given

@@ -523,9 +523,11 @@ def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):
 
 
 def test_a_full_height_splash_has_its_own_line_and_no_splashes_line(tmp_path, client):
-    """R9 (2026-12-10): "Full-height splash: 34" × 25"; polish 12" down each side, and the 2" ledges"."""
+    """R9 (2026-12-10; Task 45, 2026-12-15: one block per full-height splash: its size, the gaps to the wall, the
+    polish, its outlets)."""
     msg = post(client, upload(synthetic.full_height(str(tmp_path)))).json()["telegram_html"]
-    assert '<b>Full-height splash:</b> 34" × 25"; polish 12" down each side, and the 2" ledges' in msg
+    assert ('<b>Full-height splash:</b> 34" × 25"\n• Gaps to the wall: 1/16" at the sides and along the top; right end 6": no wall '
+            'line (!); left end 6": no wall line (!)\n• Polish: 12" each end; 2" ledges') in msg
     assert "Splashes:" not in msg
 
 

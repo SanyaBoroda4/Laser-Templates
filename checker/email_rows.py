@@ -17,6 +17,7 @@ import re
 ROWS = ("Size", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
         "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Bevel", "Drawing")   # the checker's EMAIL_ROWS
 BOTH = ("Front overhang", "Exposed end")          # these show the good values beside a problem; other rows one or the other
+TALL_BOTH = ("Wall gap", "Polish")                # ... and on a full-height splash (Task 45): every gap and every polish shown
 LEVEL_MARK = {"CRITICAL": "crit", "WARNING": "warn", "CHECK": "ask"}
 
 
@@ -79,10 +80,11 @@ def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
         ids = sorted(int(x["id"][1:]) for x in xs)
         bad.append(dict(row=row, mark=mark, refs=refs_text([x.get("label") or x["id"] for x in xs]), note=text, first=ids[0], ids=ids))
     has = {r["row"] for r in bad}
+    both = BOTH + (TALL_BOTH if (f.get("job") or {}).get("type") == "splash" else ())
     out = []
     for row in ROWS:
         good = next((c for c in f.get("checklist") or [] if c["row"] == row), None)
-        if good and (row not in has or row in BOTH):
+        if good and (row not in has or row in both):
             name = "Sinks" if row == "Sink" and re.match(r"\d+ · ", good["value"]) else row
             out.append(dict(row=name, mark="ok", refs="", value=good["value"]))
         out += sorted((r for r in bad if r["row"] == row), key=lambda r: r["first"])

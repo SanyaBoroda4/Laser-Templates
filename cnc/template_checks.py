@@ -286,24 +286,14 @@ def on_the_wall(job, t) -> tuple:
     return None, "nothing says what goes on the wall"
 
 
-def studs(t) -> str | None:
-    """Why the finished wall is taken 1/2" closer than the red edge: the job reader saw bare studs behind a sink in the
-    photos of the template's email, and the templater has not said he allowed for the sheetrock. None otherwise."""
-    site = t.site or {}
-    if site.get("bare_studs") and not site.get("sheetrock_allowed"):
-        where = f" ({clean(site['photo'], 20)})" if site.get("photo") else ""
-        return f"the photos of {poss(T)} email show bare studs behind the sink{where}, and he has not said he allowed for the sheetrock"
-    return None
-
-
 def _a1_way(r, m, way, job):
     F, sinks = [], []
     t, tp = m.template, m.piece
     pl = link.placed(m, way)
     room, how = room_of(t, tp)
     behind, behind_how = on_the_wall(job, t)
-    bare = studs(t)
-    allow = limits.SHEETROCK if bare else 0.0
+    allow = 0.0          # the wall is where the templater drew it, bare studs or not (Task 45, the shop, 2026-12-15: he always
+                         # allows the 1/2" of the sheetrock); the question is the template check's, once per email
     thick = limits.ON_WALL["tile" if behind == "tile" else "stone"]
     what = {"stone": "a stone splash", "tile": "tile"}.get(behind, "a stone splash assumed")
     for cut in pl.cuts:
@@ -346,8 +336,6 @@ def _a1_way(r, m, way, job):
                         + ("" if room == "vanity" else f", {what}") + ")")
             wall_lines = [f"To the red edge behind it in {poss(T)} drawing: {both(s['wall'])} at the closest point"
                           + (f"; the two ends of its back edge are {both(lo)} and {both(hi)} from it." if apart else ".")]
-            if bare:
-                wall_lines.append(f"The finished wall is taken {inch(allow)} closer, {both(fin)} from the cut-out: {bare}.")
             if room == "vanity":
                 wall_lines.append(f"A vanity: at least {inch(lim_w)} from the finished wall, whatever is on it.")
             elif behind is None:

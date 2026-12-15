@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C106-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C111-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **65 of 71** emails found in the shop's CRM | each templater's email matched to its Moraware job by name and address, read only (replayed over the stored emails; live once switched on) |
-| **1,106** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,111** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,106 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,111 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -170,13 +170,13 @@ The colours of a template: green is a polished edge, red an unfinished edge agai
 | R1r Raised bars | A top no more than 18" deep, polished on every long side, with nothing inside but its knee wall, is a raised bar on a half wall: no cabinet line needed and nothing judged. Confirmed by the knee wall drawn inside it, a knee wall outline drawn beside it, or a word (raised, bar top, knee wall …); with only the shape it is asked about. |
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle is measured against its own straight line only. Not checked on fireplace jobs. |
 | R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip size is given (if not, the templater is asked), the cabinet width, the overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
-| R3w Sink and wall | The back of an undermount sink against the finished wall: 5 3/4" with a stone splash or when it is not known, 4 7/8" with tile, 5" in a vanity, so the faucet and its handle have room. What goes on the wall comes from the drawing, the email, then the job's form in the shop's CRM. When the photos show bare studs behind a sink, the finished wall is taken 1/2" closer and the templater is asked. |
+| R3w Sink and wall | The back of an undermount sink against the finished wall: 5 3/4" with a stone splash or when it is not known, 4 7/8" with tile, 5" in a vanity, so the faucet and its handle have room. What goes on the wall comes from the drawing, the email, then the job's form in the shop's CRM. When a photo shows bare studs behind a sink, the templater is asked to confirm he allowed the usual 1/2" for the sheetrock; the wall stays where he drew it. |
 | R4 Installation gap | The cut line sits 1/16" or 1/8" inside the measured wall: both are fine, and the gap is written along the edge. Any other gap is a warning. |
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it (R5a); a black stretch in that place is asked about. |
 | R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet and on a red cut-out (a cooktop or drop-in sink): there is never a radius there. |
 | R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front, with the standard range width it is for; asked about when they differ by 1/8" or more. |
 | R8 Fireplace jobs | A hearth, surround or mantel, told from the area name, the email or the shape of a surround. No radius checks, no cabinet lines, no installation gap. Yellow is the flat edge and green the bevel: each flat stretch and where it turns into bevel. |
-| R9 Full-height splashes | A tall splash instead of tile, told from the area name or the email subject. No radius checks, no cabinet line or sink; its bottom edge stands on the counter. A red edge with no black wall line, or on its wall line with no gap, is a warning that asks the templater whether he allowed 1/16" or 1/8" (the installers found no gap on one). Its size and polish in the post. |
+| R9 Full-height splashes | A tall splash instead of tile, told from the area name, the email subject or its shape (outlets, 8" or more tall). No radius checks, no cabinet line or sink; its bottom edge stands on the counter. A bottom line drawn a little past the corners is read between the edges, an outlet is never a piece, and the height is the one over most of its length. Every other red edge gets its gap: one with no black wall line, or on its wall line with no gap, is a warning that asks the templater whether he allowed 1/16" or 1/8". The post and the email give its size, every gap, every polish and each outlet's place; the pictures show the templater's black lines just outside the edges. |
 
 <img src="docs/img/corner-check-demo.png" alt="The corner check on a made-up drawing" width="70%">
 
@@ -222,7 +222,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,106 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,111 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

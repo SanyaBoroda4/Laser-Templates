@@ -1082,3 +1082,31 @@ def shaped(folder, pieces, black=(), name="demo - kitchen"):
         for a, b in zip(pts, pts[1:] + pts[:1]):
             m.add_line(a, b, dxfattribs=K)
     return _save(d, folder, name)
+
+
+def range_splash(folder, past=1 / 16, width=60.0, height=17.5, notch=(30.0, 0.75), outlets=((12.0, 7.0), (48.0, 7.0)),
+                 right_gap=3 / 16, top_gap=1 / 8, ret=1.5, name="demo - range splash"):
+    """A full-height splash behind a range, drawn upright as the templater draws it (Task 45): `width` × `height`, its
+    bottom line (red: it stands on the counter) drawn from wall to wall, `past` beyond each side edge; a `notch` (wide,
+    deep) in the middle of its top; outlets of 2 1/2" × 4" (red) with their centres `outlets` (x from the left end,
+    their bottom above the counter); the left end green (exposed), the top red but its first `ret` inches green (the
+    polish where the cabinet ends, a black tick at the stop); the walls as measured, black, `top_gap` above the top and
+    the notch and `right_gap` beside the right end."""
+    d, m = _doc()
+    W, H, (nw, nd) = width, height, notch
+    a, b = (W - nw) / 2, (W + nw) / 2
+    m.add_line((-past, 0), (W + past, 0), dxfattribs=R)                     # the bottom, drawn from wall to wall
+    m.add_line((W, 0), (W, H), dxfattribs=R)                                # the right end
+    top = [(W, H), (b, H), (b, H - nd), (a, H - nd), (a, H), (ret, H)]
+    for p, q in zip(top, top[1:]):
+        m.add_line(p, q, dxfattribs=R)
+    m.add_line((ret, H), (0, H), dxfattribs=G)                              # the return, polished where the cabinet ends
+    m.add_line((0, H), (0, 0), dxfattribs=G)                                # the left end, exposed
+    g, k = top_gap, right_gap
+    for p, q in (((W + k, 0), (W + k, H + g)), ((W + k, H + g), (b - g, H + g)), ((b - g, H + g), (b - g, H - nd + g)),
+                 ((b - g, H - nd + g), (a + g, H - nd + g)), ((a + g, H - nd + g), (a + g, H + g)), ((a + g, H + g), (ret, H + g))):
+        m.add_line(p, q, dxfattribs=K)
+    m.add_line((ret, H + 0.05), (ret, H + 1.0), dxfattribs=K)                # the templater's tick where the cabinet ends
+    for x, y in outlets:
+        _box(m, x - 1.25, y, x + 1.25, y + 4.0, R)
+    return _save(d, folder, name)

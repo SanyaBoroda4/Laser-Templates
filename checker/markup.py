@@ -103,6 +103,11 @@ SET = "#00838f"                      # setbacks (R3s): cut-out to the front edge
 RNG = "#8a6d00"                      # range opening (R7)
 FLAT = "#8a6d00"                     # flat edge on a fireplace piece (R8); never on the same sheet as a range opening
 GAP = "#555555"                      # installation gap (R4), written along the red edge
+SHORT_EDGE = 6.0                     # in, on an email picture a fine gap on an edge of a full-height splash shorter than this is
+                                     # written only where it fits (the sheet has every one; Task 45)
+NOWALL = "#8a8a8a"                   # Task 45: "no wall line" on a red edge of a full-height splash, "on the counter" under it
+BLACK_SEP_PT = 3.0                   # pt of white at least between a black line and a coloured edge it lies near (Task 45)
+BLACK_NEAR = 0.5                     # in, a black line this near a coloured edge is drawn just off it, on its own side
 TEXT = "#222222"
 DIM = "#a8a8a8"                      # the templater's dimension labels
 LOOSE = "#8c8c8c"                    # black outlines that are not pieces (R0), drawn light grey
@@ -144,7 +149,11 @@ PANEL_TEXT, PANEL_GREY, PANEL_LINE = "#1f2328", "#57606a", "#d0d7de"
 EMAIL_KEY = (("overhang", OH, "overhang past the cabinet line"), ("off", OFF_LINE, "yellow: overhang off the standard"),
              ("big", OH, 'overhang over 8": a large dimension'), ("island", OH, "island: the overhang on each side"),
              ("bar", OH, "raised bar: overhang past the knee wall"), ("range", RNG, "range opening"),
-             ("gap", GAP, "installation gap, along the red edge"), ("polish", POL, "polish where the wall ends"),
+             ("gap", GAP, "installation gap along the red edge: the real gap"),
+             ("wall", EDGE["black"], "black: wall line, drawn just outside the edge"),
+             ("nowall", NOWALL, "grey: no wall line on that red edge; a splash's bottom stands on the counter"),
+             ("polished", EDGE["green"], "polish: its length, along the edge"), ("outlet", TEXT, "outlets: size, centre from the left end"),
+             ("polish", POL, "polish where the wall ends"),
              ("black", BLK, "drawn black: polished or not?"), ("ring", SEV["CRITICAL"], "red ring: corner with no radius"),
              ("radius", NOTE, 'R 1/4" = corner radius'), ("flat", FLAT, "flat edge; tick: where the bevel starts"),
              ("splash", TEXT, "number across a splash: its height"), ("dw", TEXT, "DW = dishwasher"),
@@ -595,6 +604,8 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None, on
         return not (max(s.p0[0], s.p1[0]) < x0 or min(s.p0[0], s.p1[0]) > x1 or max(s.p0[1], s.p1[1]) < y0 or min(s.p0[1], s.p1[1]) > y1) \
             or s.kind in ("ARC", "CIRCLE")
     loose = {s.handle for o in data.get("loose", []) for s in o["segs"]}
+    sep = (lw / 2 + thin / 2 + BLACK_SEP_PT) * _inch_per_pt(ax)
+    edges = [(sd.line, sd, p) for p in res.get("pieces", []) for sd in p.sides if sd.color in tc.OUTLINE_COLORS]
     for s in data["segs"]:
         if s.layer in tc.ANNOTATION_LAYERS or not near(s) or (only is not None and id(s) not in only):
             continue
@@ -603,6 +614,9 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None, on
         if s.handle in loose:                        # a black outline that is not a piece (R0): light grey
             ax.plot(x, y, color=LOOSE, lw=thin * 1.4, zorder=2, solid_capstyle="round")
             continue
+        if s.color == "black" and s.layer == tc.OUTLINE_LAYER and s.kind in ("LINE", "ARC"):
+            dx, dy = black_shift(s, edges, sep)      # Task 45: the templater's wall line beside a red edge stays in sight
+            x, y = [v + dx for v in x], [v + dy for v in y]
         ax.plot(x, y, color=colour(s.color), lw=lw if heavy else thin, zorder=3 if heavy else 2, solid_capstyle="round")
     out = []
     if texts:
@@ -613,6 +627,34 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None, on
                     ha="center", va="center", zorder=2, clip_on=True)
             out.append(t)
     return out
+
+
+def _inch_per_pt(ax):
+    """Drawing inches per point of paper, from the axes as they are set (their limits are set before anything is drawn)."""
+    try:
+        a, b = ax.transData.transform((0.0, 0.0)), ax.transData.transform((1.0, 0.0))
+        return ax.figure.dpi / 72.0 / max(1e-9, abs(b[0] - a[0]))      # (pixels per point) / (pixels per drawing inch)
+    except Exception:
+        return 0.0
+
+
+def black_shift(s, edges, sep):
+    """Task 45 (the shop: "I see black lines in original [the templater's] files but I cant see them in agents pics"): a black line
+    within BLACK_NEAR of a coloured edge is drawn `sep` off that edge, away from it on its own side (outside the piece, or
+    inside it), not to scale, so the thick coloured line never covers it. Returns (dx, dy) in drawing inches."""
+    if not sep:
+        return 0.0, 0.0
+    m = Point(s.mid)
+    best = None
+    for line, sd, p in edges:
+        d = line.distance(m)
+        if d <= BLACK_NEAR and (best is None or d < best[0]):
+            best = (d, sd, p)
+    if best is None or best[0] >= sep:
+        return 0.0, 0.0
+    d, sd, p = best
+    n = sd.normal if not p.poly.buffer(-1e-6).contains(m) else (-sd.normal[0], -sd.normal[1])
+    return n[0] * (sep - d), n[1] * (sep - d)
 
 
 def draw_dims(ax, lay, res, fs, window=None, keep=None, ys=None):
@@ -952,7 +994,7 @@ def overhang_mark(ax, lay, sd, n, depth, txt, fs, off_std=False):
     return label(ax, lay, at[0], at[1], txt, text, fs, ec=line, fc=fill, anchor=((q[0] + tip[0]) / 2, (q[1] + tip[1]) / 2))
 
 
-def gap_label(ax, lay, sd, txt, col, fs, flat=False):
+def gap_label(ax, lay, sd, txt, col, fs, flat=False, optional=False):
     """R4 on the picture: the installation gap written along its red edge, turned with it, just outside the wall line
     (never on it): at the middle, else further along, else further out, else with a leader to the edge. flat (an email
     picture, where the drawing is small): with no room along the edge it may lie flat, its leader to the nearest point of
@@ -967,7 +1009,8 @@ def gap_label(ax, lay, sd, txt, col, fs, flat=False):
         for f in (0.5, 0.35, 0.65, 0.2, 0.8):
             q = ln.interpolate(f * ln.length).coords[0]
             near.append((q[0] + nrm[0] * d, q[1] + nrm[1] * d, ang))
-    return put(ax, lay, sd.middle, txt, col, fs, near=near, rot=0.0 if flat else ang, target=sd.line if flat else None)
+    return put(ax, lay, sd.middle, txt, col, fs, near=near, rot=0.0 if flat else ang, target=sd.line if flat else None,
+               optional=optional)
 
 
 def _tail(a, spot, rad):
@@ -1097,6 +1140,12 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
 
     def later(order, fn, *a, **kw):                 # a text, written once every line is down
         todo.append((order, len(todo), fn, a, kw))
+
+    def keyed(kind, fn, *a, **kw):                  # a text whose kind goes in the key only when it was written (Task 45)
+        out = fn(*a, **kw)
+        if out is not None:
+            kinds.add(kind)
+        return out
 
     def within(order, kind, text, fn, *a, **kw):    # a value inside a sink or a cut-out: on an email picture only where it
         def run(*a2, **kw2):                         # fits (the picture is drawn again without them, and a close-up has them)
@@ -1260,14 +1309,45 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             later(20, overhang_mark, ax, lay, sd, n, mid, txt, sty["oh"], off_std)
 
     # the installation gap along each red edge with a wall line (R4), written just outside it
+    # Task 45: the real gap; any other size in orange with "!"; on a full-height splash a red edge with no wall line says so
+    # in grey, and its bottom stands "on the counter"
     for g in sorted(res.get("gaps", []), key=lambda g: -g["side"].length):
-        if not g.get("gap") or not outer(g["piece"]):          # along part of the edge too (Task 28)
+        if not outer(g["piece"]) or g.get("step"):
             continue
-        txt = f"{tc.inch(g['fine'])} gap" if g.get("fine") else f"{g['gap'][1]:.3f} gap"
+        if not g.get("gap"):                         # along part of the edge too (Task 28)
+            if g["piece"].tall:
+                later(40, keyed, "nowall", gap_label, ax, lay, g["side"], "no wall line", NOWALL, sty["gap"], flat=phone, optional=phone)
+            continue
+        fine = g.get("fine")
+        txt = f"{tc.inch(fine)} gap" if fine else "no gap !" if g["gap"][1] < tc.NO_GAP else f"{tc.inch(g['gap'][1])} !"
         if sty.get("short"):                         # an email picture: its key says what a grey number along a red edge is
             txt = txt.removesuffix(" gap")
         kinds.add("gap")
-        later(40, gap_label, ax, lay, g["side"], txt, GAP if g.get("fine") else SEV["WARNING"], sty["gap"], flat=phone)
+        later(40, gap_label, ax, lay, g["side"], txt, GAP if fine else SEV["WARNING"], sty["gap"], flat=phone,
+              optional=phone and bool(fine) and g["piece"].tall and g["side"].chord < SHORT_EDGE)    # a phone: where it fits
+    if any(p.wall_lines for p in pieces if outer(p)):
+        kinds.add("wall")
+    returned = {h for r in res["returns"] for h in r["_handles"]}
+    for p in (q for q in res["pieces"] if q.tall and outer(q)):
+        for sd in p.sides:
+            if sd.sits:
+                later(41, keyed, "nowall", gap_label, ax, lay, sd, "on the counter", NOWALL, sty["gap"], flat=phone, optional=phone)
+            elif sd.color in tc.POLISHED and sd.chord >= 1.0 and not any(x.handle in returned for x in sd.segs):
+                kinds.add("polished")                # every polished stretch (a return has its own label, below)
+                later(41, gap_label, ax, lay, sd, f"polish {tc.inch(sd.length)}", EDGE["green"], sty["gap"], flat=phone)
+        places = tc.outlet_places(p)
+        if places:
+            sizes = [o["size"] for o in places]
+            txt = ", ".join(f"{sizes.count(z)} outlet{'s' if sizes.count(z) > 1 else ''} {z}" for z in dict.fromkeys(sizes))
+            b = p.bbox
+            later(42, keyed, "outlet", put, ax, lay, places[0]["at"], txt, TEXT, sty["gap"], near=[(b[0] + (b[2] - b[0]) / 2, b[1] - 40 * pt),
+                                                                               (b[0] + (b[2] - b[0]) / 2, b[1] - 70 * pt)],
+                  optional=phone)
+            for o in places:                         # its centre from the left end, where it fits
+                q = o["at"]
+                top = o["lp"]["poly"].bounds[3]
+                later(43, keyed, "outlet", put, ax, lay, q, f"↔ {tc.inch(o['centre'])}", TEXT, max(sty["gap"] - 2, 8),
+                      near=[(q[0], top + 14 * pt), (q[0], o["lp"]["poly"].bounds[1] - 14 * pt)], optional=True, lead=False)
 
     # range opening (R7): three arrows across it, each length beside its arrow
     for r in res.get("ranges", []):
@@ -1397,6 +1477,9 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     for p in res["pieces"]:
         if outer(p):
             txt = p.label + ("  ·  raised bar" if id(p) in barred else "  ·  island" if tc.is_island(p) else "")
+            tall = next((t for t in res.get("talls", []) if t["piece"] is p), None)
+            if tall is not None and tall["size_long"] != tall["size"]:      # Task 45: its tallest point too
+                txt = p.label + "  ·  " + tall["size_long"][len(tall["size"]) + 2:]
             later(10, piece_label, ax, lay, p, txt, sty["piece"], near_first=phone)
     spots = radius_spots(res, keep, cutouts=inside)
     once = set()
@@ -1496,7 +1579,8 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
           ([(OH, "raised bar: overhang past the knee wall")] if bars else []) + [
            (SINK, "sink cabinet: width × depth; sink: free space to each panel"),
            (SET, "setback: cut-out to the front edge and to the wall"), (RNG, "range opening, at the back, middle and front"),
-           (GAP, "installation gap, along the red edge"),
+           (GAP, "installation gap along the red edge: the real gap"),
+           (EDGE["black"], "black: wall line, drawn just outside the edge"),
            (POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?"),
            (SEV["CRITICAL"], "red ring: corner with no radius; red band: sink past a panel")]
     if fireplace:                                    # flats=False: no hearth, so no flat edge and no bevel (R8)

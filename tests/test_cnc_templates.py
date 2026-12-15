@@ -553,27 +553,17 @@ def test_a1_splash_pieces_in_the_template_are_a_stone_splash(tmp_path):
 
 
 @pytest.mark.parametrize("allowed", [False, True])
-def test_a1_bare_studs_take_the_finished_wall_half_an_inch_closer_until_the_templater_says_so(tmp_path, allowed):
-    """The job reader saw bare studs behind the sink in the template's photos (the job record keeps it as the template's
-    `site`): until the templater says he allowed for the sheetrock, the finished wall is 1/2" closer than his red edge."""
+def test_a1_bare_studs_leave_the_wall_where_the_templater_drew_it(tmp_path, allowed):
+    """Task 45 (the shop, 2026-12-15: the templater always allows the 1/2" of the sheetrock): what the job reader saw
+    (bare studs behind the sink, kept as the template's `site`) no longer moves the wall; the question is the template
+    check's."""
     f = kitchen_facts(tmp_path / "t")
     data = dict(facts=f, received="2026-12-14T15:00:00Z", source="t", site=dict(on_wall="not known", bare_studs=True, sheetrock_allowed=allowed,
                                                                                     photo="P2"))
     res = check(tmp_path, [laid(L_TOP, sinks=[SINK])], [data])              # 5.9" from the red edge
-    ws = wall_warnings(res)
     (info,) = found(res, "A1", "INFO")
-    if allowed:
-        assert ws == [] and info.numbers["allowance"] == 0.0
-        return
-    (w,) = ws
-    assert w.title == ('Cut-out A1 (30" × 16") is 5 7/8" from the back wall as drawn, 5 3/8" from the finished wall: under 5 3/4" '
-                       '(kitchen, a stone splash assumed).')
-    assert w.lines[1] == ('The finished wall is taken 1/2" closer, 5 3/8" (5.4) from the cut-out: the photos of the templater\'s email show bare '
-                          'studs behind the sink (P2), and he has not said he allowed for the sheetrock.')
-    assert w.numbers["allowance"] == 0.5 and "5 7/8\" to the back wall, 5 3/8\" to the finished wall (limit 5 3/4\"" in info.title
-    # the same template without what the reader saw: 5 7/8" is fine
-    os.makedirs(str(tmp_path / "no site"))
-    assert wall_warnings(check(tmp_path / "no site", [laid(L_TOP, sinks=[SINK])], [f])) == []
+    assert wall_warnings(res) == [] and info.numbers["allowance"] == 0.0 and "finished wall" not in info.title
+    assert "5 7/8\" to the back wall (limit 5 3/4\"" in info.title
 
 
 def test_a1_a_vanity_keeps_5_with_a_stone_splash_too(tmp_path):

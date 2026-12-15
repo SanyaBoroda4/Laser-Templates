@@ -201,7 +201,7 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 | Vanity | reported, not judged (the shop has not said) | under 5" → WARNING, whatever is on the wall |
 
 - **What is on the wall:** a stone splash when the template's drawing or email says so (its facts' `wall`), when the template has splash pieces or the tall splash to come, or when this program cuts splash strips that are in no template (strips cut for that top). Tile when the template's drawing or email says tile and no stone splash is known. Otherwise not known: a stone splash is assumed.
-- **Bare studs:** when the job reader saw bare studs behind a sink in the template's photos and the templater has not said he allowed for the sheetrock (the job record keeps it with the template, `site`), the finished wall is taken 1/2" closer than his red edge, and the finding says why.
+- **Bare studs:** the wall is where the templater drew it (2026-12-15: he always allows the 1/2" of the sheetrock). What the job reader saw (bare studs behind a sink in the template's photos, kept with the template as `site`) no longer moves it; the template check asks him to confirm, once per email. From 2026-12-14 to 2026-12-15 the finished wall was taken 1/2" closer here.
 
 - **Which cut-outs:** every sink cut-out of the program. One the templater drew polished (green) is a sink. One the CNC programmer added inside a sink cabinet the templater drew is a sink. One the templater drew red is a cooktop, a drop-in sink or an outlet, as the template checker says: not checked here.
 - **The room** is the template's job type (kitchen, vanity). With no such type, a piece up to 23" deep is judged as a vanity, a deeper one as a kitchen, and the report says so.

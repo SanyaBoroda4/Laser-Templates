@@ -619,8 +619,10 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; the bevel on a hearth only
             what = "Flat edge and bevel" if fe.get("kind", "hearth") == "hearth" else "Polish"
             body.append(_Keep(f"<b>{what}:</b> {_e(_short(fe['short'], 300))}"))
-        for t in f.get("tall_splashes") or []:              # R9: one line per full-height splash
-            body.append(_Keep(f"<b>Full-height splash:</b> {_e(_short(t['short'], 300))}"))
+        for t in f.get("tall_splashes") or []:              # R9: one block per full-height splash (Task 45): its size, the gaps
+            block = t.get("block") or [t["short"]]          # to the wall, the polish, its outlets
+            body.append(_Keep(f"<b>Full-height splash:</b> {_e(_short(block[0], 200))}"))
+            body += [_Keep(_e(_short(f"• {line}", 300))) for line in block[1:]]
         for b in f.get("raised_bars") or []:                # R1r: one line per raised bar (a shape-only one is a CHECK)
             if b.get("how") != "shape only":
                 body.append(_Keep(f"<b>Raised bar:</b> {_e(_short(b['short'], 300))}"))

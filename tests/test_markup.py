@@ -616,7 +616,7 @@ def test_the_key_lists_only_what_is_drawn_on_the_picture(tmp_path, monkeypatch):
     out, (vanity, *close) = pictures(monkeypatch, tc.run(synthetic.crowded_vanity(str(tmp_path))), tmp_path / "v")
     assert [e["closeup"] for e in out] == [False] + ["sink close-up"] * len(close)   # its setbacks only by their arrows
     drawn = [s for s, _ in vanity["texts"]]
-    assert drawn.count('1/16"') == 2 and "installation gap, along the red edge" in panel_words(vanity)   # "1/16"", not "1/16" gap"
+    assert drawn.count('1/16"') == 2 and "installation gap along the red edge: the real gap" in panel_words(vanity)   # "1/16"", not "1/16" gap"
     assert any(s.startswith("R ") for s in drawn) and 'R 1/4" = corner radius' in panel_words(vanity)
     assert "range opening" not in panel_words(vanity) and "island" not in panel_words(vanity)
     _, (island,) = pictures(monkeypatch, tc.run(synthetic.island(str(tmp_path))), tmp_path / "i")
@@ -760,3 +760,33 @@ def test_a_sink_boxs_overhang_side_is_drawn_as_an_overhang(tmp_path, monkeypatch
     texts = drawn(monkeypatch, res, tmp_path / "m.png")
     assert ('12"', markup.OH) in [(t[0], t[3]) for t in texts] and ('1 1/2"', markup.OH) in [(t[0], t[3]) for t in texts]
     assert not [t for t in texts if t[3] == markup.SET and t[0] != "■"]           # no setback drawn for the box (but the key's)
+
+
+# ---------------------------------------------------------------------------- Task 45: what a full-height splash shows
+def test_every_gap_every_polish_and_the_outlets_of_a_full_height_splash_are_drawn(tmp_path, monkeypatch):
+    res = tc.run(synthetic.range_splash(str(tmp_path)))
+    texts = [t[0] for t in drawn(monkeypatch, res, tmp_path / "m.png")]
+    assert texts.count('1/8" gap') == 3 and '3/16" !' in texts                  # the real gap; another size in orange, with "!"
+    assert "polish 17 1/2\"" in texts and any(t.startswith("polish 1 1/2") for t in texts)      # the end, and the return
+    assert "on the counter" in texts and '2 outlets 2 1/2" × 4"' in texts and "↔ 12\"" in texts
+    assert '60" × 17 1/2" splash' in texts
+    assert any("black: wall line, drawn just outside the edge" in t for t in texts)               # the key
+
+
+def test_a_black_line_beside_a_coloured_edge_is_drawn_just_off_it(tmp_path):
+    """The templater's wall line lies 1/16" or 1/8" from the red edge: drawn there, the thick red line covered it (Task 45).
+    It is drawn far enough off the edge, on its own side, that the two never merge."""
+    res = tc.run(synthetic.range_splash(str(tmp_path)))
+    fig = plt.figure(figsize=(markup.W_IN, markup.H_IN), dpi=markup.DPI)
+    ax = fig.add_axes([0.01, 0.03, 0.70, 0.86])
+    ax.set_xlim(-5, 65)
+    ax.set_ylim(-20, 40)
+    markup.draw_template(ax, res, texts=False)
+    sep = (2.4 / 2 + 0.9 / 2 + markup.BLACK_SEP_PT) * markup._inch_per_pt(ax)
+    right = [ln for ln in ax.get_lines() if ln.get_color() == markup.EDGE["black"] and abs(ln.get_xdata()[0] - ln.get_xdata()[1]) < 1e-9
+             and min(ln.get_ydata()) < 1]                                         # the wall line beside the right end
+    plt.close(fig)
+    (w,) = right
+    assert w.get_xdata()[0] - 60.0 == pytest.approx(max(sep, 3 / 16), abs=1e-6)  # 3/16" off: far enough already, as drawn
+    assert markup.black_shift(tc.Seg("LINE", "External", "black", "x", (3.0, 17.5 + 1 / 16), (11.0, 17.5 + 1 / 16)),
+                              [(sd.line, sd, p) for p in res["pieces"] for sd in p.sides], 0.2) == pytest.approx((0.0, 0.2 - 1 / 16))
