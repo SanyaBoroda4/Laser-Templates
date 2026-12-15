@@ -16,7 +16,7 @@
 
 ## At a glance
 
-| | |
+| Number | Where it comes from |
 |---|---|
 | **115** templates measured | every drawing in the templater's emails of the last three months, each stored with its facts |
 | **93** saw programs checked | every complete program from the saw's PC: 25 live as the shop's own jobs, all 93 in an offline study |
