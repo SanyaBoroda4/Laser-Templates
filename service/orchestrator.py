@@ -52,6 +52,8 @@ DEAREST = (10.0, 50.0, 1.0)
 WHOSE = ("templater", "programmer", "operator", "unclear")
 URGENCY = ("before cutting", "before install", "note")
 AI_KINDS = ("problems", "again")  # a program's message with a CRITICAL or a WARNING
+# the closing line of a message that carries the agent's lines: the inbox's own one says "no AI", no longer true then
+AI_CLOSING = "<i>Beta: measured by code; whose, why and the question by Claude, checked by code. Only this chat gets it.</i>"
 REPLAY_REQUEST = "state/orchestrator-replay.json"
 REPLAY_DIR = "test/orchestrator-replay/"
 
@@ -401,9 +403,11 @@ def lines(answer: dict) -> list:
 
 def add_lines(text: str, extra: list, limit: int) -> str:
     """The message with the orchestrator's lines before its closing line, within the chat's limit: without the "why" when
-    that is needed, else as it was."""
+    that is needed, else as it was. A closing line that says "no AI" becomes AI_CLOSING."""
     body = text.split("\n")
     closing = body.pop() if len(body) > 1 else None
+    if closing is not None and "no AI" in closing:
+        closing = AI_CLOSING
     for keep in (extra, [extra[0], extra[2]]):
         out = "\n".join(body + keep + ([closing] if closing is not None else []))
         if len(out) <= limit:

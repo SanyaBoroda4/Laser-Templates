@@ -84,7 +84,8 @@ def test_a_finding_is_routed_to_the_programmer_with_why_and_the_drafted_question
     lines = msg["text"].splitlines()
     assert lines[-4:-1] == ["<b>Whose:</b> Pat (the program) · before cutting", "<b>Why:</b> " + WHY_PAT,
                             "<b>Ask Pat:</b> “" + ASK_PAT + "”"]
-    assert lines[-1] == inbox.CLOSING and lines[0] == "<b>CNC check (beta)</b> · Demo kitchen"
+    assert lines[0] == "<b>CNC check (beta)</b> · Demo kitchen"
+    assert lines[-1] == orchestrator.AI_CLOSING and "no AI" not in msg["text"]     # the closing line stays true
     # Claude got the findings, the tools and the gate's rules; the tool read the program from the job record
     first = script.calls[0]
     assert first["model"] == "claude-opus-5-5" and first["output_config"]["effort"] == "low" and [t["name"] for t in first["tools"]] == [
@@ -213,6 +214,10 @@ def test_the_lines_never_take_the_message_over_the_chat_limit():
     short = orchestrator.add_lines(text, extra, 80)
     assert short.splitlines() == ["a", "b", extra[0], extra[2], "closing"]          # without the why
     assert orchestrator.add_lines(text, extra, 30) == text                           # else as it was
+    # the inbox's closing line says "no AI": with the agent's lines it says what made them; without them it stays
+    with_ai = orchestrator.add_lines("a\n" + inbox.CLOSING, extra, 1000).splitlines()
+    assert with_ai == ["a"] + extra + [orchestrator.AI_CLOSING]
+    assert orchestrator.add_lines("a\n" + inbox.CLOSING, extra, 30) == "a\n" + inbox.CLOSING
 
 
 def test_the_replay_answers_for_the_stored_programs_and_sends_nothing(agent):
