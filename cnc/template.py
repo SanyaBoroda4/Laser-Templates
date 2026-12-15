@@ -142,6 +142,8 @@ class Template:
     facts: dict
     source: str = ""             # the file it was read from
     received: str | None = None  # when it came in, as text that sorts by time
+    site: dict | None = None     # what the job reader saw of the site (the job record keeps it beside the facts): bare
+                                 # studs behind a sink, whether the templater said he allowed for the sheetrock
     pieces: list = field(default_factory=list)
     blacks: list = field(default_factory=list)
 
@@ -230,7 +232,8 @@ def from_data(data, source: str = "") -> Template:
         raise ValueError(f"facts version {clean(facts.get('facts_version'), 12)}: this check reads {', '.join(str(v) for v in FACTS_VERSIONS)}")
     if not isinstance(facts.get("pieces"), list):
         raise ValueError("the facts have no pieces")
-    return Template(facts=facts, source=source, received=received)
+    site = data.get("site") if isinstance(data.get("site"), dict) and facts is not data else None
+    return Template(facts=facts, source=source, received=received, site=site)
 
 
 def store(items) -> Store:

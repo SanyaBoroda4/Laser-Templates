@@ -64,6 +64,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from service import email_note
 from service import inbox
 from service import review as ai
+from service import sink_wall
 from service import store as job_store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -238,7 +239,7 @@ def check_dxf(dxf: Path, email: Path | None) -> tuple[dict | None, str | None]:
 
 
 LISTS = ("polish_returns", "islands", "sink_cabinets", "notes", "seams", "setbacks", "splashes", "range_openings", "install_gaps",
-         "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist")     # from the checker's JSON
+         "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist", "sink_walls")     # from the checker's JSON
 
 
 def file_entry(name: str, res: dict | None, err: str | None) -> dict:
@@ -349,16 +350,18 @@ def _email_file(tmp: Path, fields: dict) -> Path | None:
 # ----------------------------------------------------------------------------
 # the job record (service/store.py)
 # ----------------------------------------------------------------------------
-def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict, route: str, budget: float = STORE_BUDGET_S) -> dict | None:
+def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict, route: str, budget: float = STORE_BUDGET_S,
+                   site: dict | None = None) -> dict | None:
     """Writes the drawings of one request into the job record: each file, its record and the facts of the template, from
     the checker run that has already happened. drawings: (name, bytes, the checker's own result, or None when it could not
     read the drawing). Returns None when the store is off; else how it went: {"ok": true, the counts} or {"ok": false,
-    "error": a few words}. It never raises, and never keeps the request waiting longer than `budget` seconds."""
+    "error": a few words}. It never raises, and never keeps the request waiting longer than `budget` seconds.
+    site: what the job reader saw of the site (service/sink_wall.py), kept with each template for the CNC check."""
     global _store_failed
     if not os.environ.get("JOB_STORE", "").strip():
         return None
     email = {k: fields.get(k) for k in ("subject", "thread_id", "message_id", "received_at")}
-    items = [dict(name=name, data=data, result=res) for name, data, res in drawings]
+    items = [dict(name=name, data=data, result=res, site=site) for name, data, res in drawings]
 
     def work():
         # every route of this service carries the templater's emails to the shop: the templates are marked as such,
@@ -462,13 +465,20 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0),
                         drawings=[(f"D{numbers[k]}", name, png) for k, name, png in drawn])
+        try:                                      # bare studs behind a sink: the 1/2" and the question, in code (Task 37)
+            walls = sink_wall.apply(files, review, ai.MAX_QUESTIONS)
+            if walls["studs"]:
+                log.info("sink wall: bare studs in the photos, %d sink(s) judged again, %d warning(s) added", walls["sinks"], walls["added"])
+        except Exception as exc:                  # never fails the request
+            log.warning("sink wall: not applied (%s)", type(exc).__name__)
+        site = sink_wall.site(review)
         subject = fields["subject"]
         mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block)
         drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if os.environ.get("JOB_STORE", "").strip() else []
     out = dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
                files=files, ignored=ignored, pictures=pictures, review=review,
                telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review), email=mail)
-    stored = store_drawings(drawings, fields, route)     # the answer is built: the job record cannot change it
+    stored = store_drawings(drawings, fields, route, site=site)     # the answer is built: the job record cannot change it
     if stored is not None:
         out["store"] = stored
     return out

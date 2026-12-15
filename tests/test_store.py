@@ -532,7 +532,7 @@ def test_a_slow_store_does_not_hold_the_check_up(client, tmp_path, monkeypatch):
         stored = svc.store_drawings([("a.dxf", b"x", None)], dict(subject=None), "check", budget=svc.STORE_BUDGET_S)
         waited = time.monotonic() - t0
         assert stored == dict(ok=False, error="the job record took more than 1 s") and 0.9 < waited < 3.0
-        monkeypatch.setattr(svc.store_drawings, "__defaults__", (1.0,))
+        monkeypatch.setattr(svc.store_drawings, "__defaults__", (1.0, None))
         t0 = time.monotonic()
         r = post_json(client, "/check-json", body_of(path))
         assert r.status_code == 200 and r.json()["store"]["ok"] is False and time.monotonic() - t0 < plain + 1.0 + 3.0

@@ -425,7 +425,9 @@ class Store:
         for it (with its `facts`), or None when the checker could not read it: then only the file is kept.
         email: subject, thread_id, message_id, received_at. by: who made the reading ("template-check 0.32").
         mark: these drawings came in an email the templater sent the shop: their records get `mine`, and the CNC check
-        counts them. A route that cannot say so leaves it out, and a mark once set stays.
+        counts them. A route that cannot say so leaves it out, and a mark once set stays. An item's `site` (what the job
+        reader saw of the site: bare studs behind a sink, the sheetrock allowed for) is kept as the record's `site`; an
+        item without one leaves the record's as it is.
         Returns the counts. Running it again with the same input changes nothing."""
         t0 = time.monotonic()
         now = self.now()
@@ -450,8 +452,9 @@ class Store:
                                      for x in res.get("findings") or [] if x.get("severity") in FLAGGED])
 
             first = {}
+            site = item.get("site") if isinstance(item.get("site"), dict) else None
 
-            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first):
+            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first, site=site):
                 first["time"] = old is None
                 rec = old or dict(schema=SCHEMA, sha256=sha, size=size, names=[], emails=[], stored=now, received=None, received_from=None)
                 if name not in rec["names"]:
@@ -479,6 +482,8 @@ class Store:
                     rec["checked"] = now
                 if mark and not rec.get("mine"):
                     rec.update(mine=True, mine_by=route or by, mine_since=now)
+                if site is not None and rec.get("site") != site:
+                    rec.update(site=copy.deepcopy(site), site_at=now)
                 return rec
             rec, written = self.update(f"templates/{sha}.json", change)
             out["templates"] += 1
@@ -576,7 +581,8 @@ class Store:
             rec = self.get(f"templates/{sha}.json")
             if rec is not None and isinstance(rec.get("facts"), dict):
                 name = str((rec["facts"].get("job") or {}).get("name") or "")
-                out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12])))
+                out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12],
+                                                                                  **({"site": rec["site"]} if isinstance(rec.get("site"), dict) else {}))))
         if mine:
             total = sum(1 for t in idx.get("templates") or [] if t.get("mine"))
         else:

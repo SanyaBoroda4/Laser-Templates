@@ -947,7 +947,22 @@ def check_reading(raw, files: list[dict], photos: list[dict]) -> dict:
     seats = _seats(files)
     unclear = _texts(raw.get("unclear"), MAX_UNCLEAR, "unclear", _allowed(files), reject, lambda t: never_asked(t, seats))
     return dict(job_reading=base["job_reading"], photo_notes=base["photo_notes"], email_points=base["email_points"],
-                unclear=unclear, instructions_seen=raw.get("instructions_seen") is True, rejected=rejected)
+                unclear=unclear, instructions_seen=raw.get("instructions_seen") is True, rejected=rejected,
+                sink_wall=check_sink_wall(raw.get("sink_wall"), photos, reject))
+
+
+def check_sink_wall(raw, photos: list[dict], reject) -> dict:
+    """The reader's sink_wall (Task 37), in code: on_wall one of the three words; bare studs only with a photo that was
+    sent (a photo id the reader was given); sheetrock_allowed a plain true or false."""
+    raw = raw if isinstance(raw, dict) else {}
+    on_wall = raw.get("on_wall") if raw.get("on_wall") in ("stone splash", "tile", "not known") else "not known"
+    ids = {p["id"] for p in photos}
+    photo = raw.get("photo") if isinstance(raw.get("photo"), str) and raw.get("photo") in ids else None
+    bare = raw.get("bare_studs") is True
+    if bare and photo is None:
+        reject("sink_wall", "bare studs named with no photo that was sent", str(raw.get("photo") or ""))
+        bare = False
+    return dict(on_wall=on_wall, bare_studs=bare, sheetrock_allowed=raw.get("sheetrock_allowed") is True, photo=photo)
 
 
 # ----------------------------------------------------------------------------
@@ -956,7 +971,7 @@ def check_reading(raw, files: list[dict], photos: list[dict]) -> dict:
 def _result(status: str, model: str | None = None, error: str | None = None, photos: dict | None = None,
             mode: str | None = None) -> dict:
     return dict(ok=status == "ok", status=status, model=model, mode=mode, reader_error=None, job_reading=None, summary=None,
-                findings=[], photo_notes=[], email_points=[], unclear=[], instructions_seen=None, questions=[], rejected=[],
+                findings=[], photo_notes=[], email_points=[], unclear=[], instructions_seen=None, questions=[], rejected=[], sink_wall=None,
                 questions_dropped={}, error=error, usage=None, photos=photos or dict(used=[], skipped=[]), drawings=[])
 
 
@@ -1046,7 +1061,8 @@ def _split(client, cfg: dict, files, email_text, used, skipped, pics, deadline: 
     judged = check(raw, files, used)
     return dict(judged, job_reading=reading["job_reading"], photo_notes=reading["photo_notes"],
                 email_points=reading["email_points"], unclear=reading["unclear"],
-                instructions_seen=reading["instructions_seen"], rejected=reading["rejected"] + judged["rejected"])
+                instructions_seen=reading["instructions_seen"], rejected=reading["rejected"] + judged["rejected"],
+                sink_wall=reading["sink_wall"])
 
 
 def run(files: list[dict], email_text: str | None, photos: list[tuple[str, Path]], work: Path,

@@ -22,7 +22,7 @@ import shapely
 from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points, unary_union
 
-from cnc import areas, layout, limits, link
+from cnc import areas, layout, limits, link, template
 from cnc.checks import Finding, name
 from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
@@ -259,11 +259,53 @@ def measure_sink(m, way, cut) -> dict:
     return out
 
 
-def _a1_way(r, m, way):
+def sink_wall_limit(room, behind) -> float:
+    """From the finished wall to the back of the cut-out at the least: a vanity 5"; a kitchen 4 1/2" for the faucet and
+    what is on the wall, a stone splash when that is not known."""
+    if room == "vanity":
+        return limits.SINK_WALL_VANITY
+    return limits.FAUCET_CLEAR + limits.ON_WALL["tile" if behind == "tile" else "stone"]
+
+
+def on_the_wall(job, t) -> tuple:
+    """What goes on the wall behind the sinks of template t: ("stone", how), ("tile", how) or (None, how). Stone wins:
+    the template's drawing or its email (its facts), its splash pieces or the tall splash to come behind a run, or
+    splash strips this program cuts that are no template's piece. Tile: the drawing or the email says so."""
+    wall = t.facts.get("wall") if isinstance(t.facts.get("wall"), dict) else {}
+    if wall.get("behind") == "stone":
+        return "stone", f"from {poss(T)} template: {clean(wall.get('how') or '', 80)}"
+    if any(p.kind in ("splash strip", "full-height splash") for p in t.pieces):
+        return "stone", f"{poss(T)} drawing has splash pieces"
+    if any(b.fact.get("what") == "tall splash to come" for b in t.blacks):
+        return "stone", f"{poss(T)} drawing shows the tall splash to come"
+    own = [r for r in job.st.pieces if r.match is None and template.is_strip(r.poly)]
+    if own:
+        return "stone", f"this program cuts {plural(len(own), 'splash strip')} that {'is' if len(own) == 1 else 'are'} in no template ({listing(r.label for r in own)})"
+    if wall.get("behind") == "tile":
+        return "tile", f"from {poss(T)} template: {clean(wall.get('how') or '', 80)}"
+    return None, "nothing says what goes on the wall"
+
+
+def studs(t) -> str | None:
+    """Why the finished wall is taken 1/2" closer than the red edge: the job reader saw bare studs behind a sink in the
+    photos of the template's email, and the templater has not said he allowed for the sheetrock. None otherwise."""
+    site = t.site or {}
+    if site.get("bare_studs") and not site.get("sheetrock_allowed"):
+        where = f" ({clean(site['photo'], 20)})" if site.get("photo") else ""
+        return f"the photos of {poss(T)} email show bare studs behind the sink{where}, and he has not said he allowed for the sheetrock"
+    return None
+
+
+def _a1_way(r, m, way, job):
     F, sinks = [], []
     t, tp = m.template, m.piece
     pl = link.placed(m, way)
     room, how = room_of(t, tp)
+    behind, behind_how = on_the_wall(job, t)
+    bare = studs(t)
+    allow = limits.SHEETROCK if bare else 0.0
+    thick = limits.ON_WALL["tile" if behind == "tile" else "stone"]
+    what = {"stone": "a stone splash", "tile": "tile"}.get(behind, "a stone splash assumed")
     for cut in pl.cuts:
         c = cut.ring
         if cut.kind == "unknown":
@@ -282,7 +324,8 @@ def _a1_way(r, m, way):
         sinks.append(s)
         who = (f"drawn by {T}" if cut.drawn is not None else f"added by {P} in the sink cabinet {T} drew")
         bits, lines, nums = [], [], dict(room=room, panels=s["panels"], wall=s["wall"], ends=s["ends"], front=s["front"], width=s["width"])
-        lim_p, lim_w = limits.SINK_PANEL.get(room), limits.SINK_WALL.get(room)
+        lim_p, lim_w = limits.SINK_PANEL.get(room), sink_wall_limit(room, behind)
+        s.update(wall_limit=lim_w, allowance=allow)
         if s["panels"]:
             a, b = s["panels"]
             bits.append(f"{inch(a)} and {inch(b)} to the cabinet panels" + (f" (limit {inch(lim_p)})" if lim_p else " (a vanity's are not judged)"))
@@ -297,14 +340,30 @@ def _a1_way(r, m, way):
         if s["wall"] is not None:
             lo, hi = s["ends"] or (s["wall"], s["wall"])
             apart = hi - lo > limits.SINK_ENDS
-            bits.append(f"{_span(lo, hi) if apart else inch(s['wall'])} to the back wall (limit {inch(lim_w)})")
-            lines.append(f"To the red edge behind it in {poss(T)} drawing: {both(s['wall'])} at the closest point"
-                         + (f"; the two ends of its back edge are {both(lo)} and {both(hi)} from it." if apart else "."))
-            left = s["wall"] - limits.SPLASH_THICK
-            lines.append(f"With a {inch(limits.SPLASH_THICK)} splash on that wall, {inch(left)} is left behind the sink.")
-            if s["wall"] < lim_w - limits.UNDER:
-                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(s['wall'])} from the back wall: under {inch(lim_w)} ({room}).",
-                                 [lines[-2], lines[-1], "The faucet and its handle need room behind the sink."],
+            fin = s["wall"] - allow                  # from the finished wall
+            bits.append(f"{_span(lo, hi) if apart else inch(s['wall'])} to the back wall"
+                        + (f", {inch(fin)} to the finished wall" if allow else "") + f" (limit {inch(lim_w)}, {room}"
+                        + ("" if room == "vanity" else f", {what}") + ")")
+            wall_lines = [f"To the red edge behind it in {poss(T)} drawing: {both(s['wall'])} at the closest point"
+                          + (f"; the two ends of its back edge are {both(lo)} and {both(hi)} from it." if apart else ".")]
+            if bare:
+                wall_lines.append(f"The finished wall is taken {inch(allow)} closer, {both(fin)} from the cut-out: {bare}.")
+            if room == "vanity":
+                wall_lines.append(f"A vanity: at least {inch(lim_w)} from the finished wall, whatever is on it.")
+            elif behind is None:
+                wall_lines.append(f"Nothing says what goes on the wall: a stone splash {inch(thick)} thick is assumed, so {inch(lim_w)}. "
+                                  f"With tile {inch(sink_wall_limit('kitchen', 'tile'))} would do.")
+            else:
+                wall_lines.append(f"On the wall: {what}, {inch(thick)} thick ({behind_how}), so {inch(lim_w)}.")
+            if room != "vanity":
+                wall_lines.append(f"With {what} on the wall, {inch(fin - thick)} is left for the faucet: it needs {inch(limits.FAUCET_CLEAR)}.")
+            lines += wall_lines
+            nums.update(behind=behind, allowance=allow)
+            if fin < lim_w - limits.UNDER:
+                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(s['wall'])} from the back wall"
+                                 + (f" as drawn, {inch(fin)} from the finished wall" if allow else "")
+                                 + f": under {inch(lim_w)} ({room}" + ("" if room == "vanity" else f", {what}") + ").",
+                                 wall_lines + ["The faucet and its handle need room behind the sink."],
                                  piece=c.label, numbers=dict(nums, limit=lim_w), at=c.outline.at))
         else:
             bits.append("no wall behind it (no red edge), so the back is not judged")
@@ -312,8 +371,6 @@ def _a1_way(r, m, way):
             bits.append(f"{inch(s['front'])} to the front edge")
         if s["width"]:
             bits.append(f"cabinet {_span(*s['width'])} between the panels")
-        if s["wall"] is not None:
-            bits.append(f"{inch(s['wall'] - limits.SPLASH_THICK)} left behind the sink with a {inch(limits.SPLASH_THICK)} splash")
         F.append(Finding("A1", "INFO", f"{name(c, True)}, a sink {who}, {room}: {'; '.join(bits)}.",
                          lines + [f"Piece {r.label} is {tp.name} of \"{t.name}\"; {how}."], piece=c.label, numbers=nums, at=c.outline.at))
     for shape, g in pl.missing:
@@ -344,7 +401,7 @@ def a1(job) -> list:
             continue
         if m.piece.kind != "top":
             continue                     # a splash strip, a full-height splash or a fireplace piece has no sink
-        got = each_way(m, lambda w: _a1_way(r, m, w))
+        got = each_way(m, lambda w: _a1_way(r, m, w, job))
         if got is None:
             if cuts or m.piece.cutouts or m.piece.boxes:
                 F.append(Finding("A1", "INFO", f"The cut-outs of piece {r.label} are not judged against the cabinet and the wall: {_more_ways(m)}.",

@@ -94,10 +94,17 @@ SAME_TURN = 0.5             # degrees: a piece that lies this near where an earl
 # ---------------------------------------------------------------------------------------------------------------------
 SINK_PANEL = {"kitchen": 2.0}                   # in from the cut-out to a cabinet panel; a vanity's is reported, not
                                                 # judged (the shop has not said)
-SINK_WALL = {"kitchen": 5.5, "vanity": 5.0}     # in from the cut-out to the back wall
+# the back wall (the shop, 2026-12-14: "The minimum distance between undermount start of sink cutout from the back to the
+# finished wall ... is 5 3/4". ... in case tall backsllash out of stone goes on the wall or 4" splash then it is gonna be
+# 4 1/2" distance between the bakcspalsh and start of cut out and that`s enough for the faucet."; tile: "thickness of the
+# tile is normally 3/8 not 1 1/4 like stone"; "Keep 5" for the vanity"; not known: "assume there will stone splash"; and
+# the bare studs: the finished wall is 1/2" closer until the templater says he allowed for the sheetrock)
+FAUCET_CLEAR = 4.5          # in: between the face of what is on the wall and the back of the cut-out, for the faucet
+ON_WALL = {"stone": 1.25, "tile": 0.375}        # in: a stone splash (4", 6" or tall); tile
+SINK_WALL_VANITY = 5.0      # in from the finished wall to the back of a vanity's cut-out, whatever is on the wall
+SHEETROCK = 0.5             # in: bare studs behind the sink in the photos: the finished wall is this much closer
 ROOM_OF = {"kitchen": "kitchen", "vanity": "vanity"}    # the template checker's job types that are a kitchen and a vanity
 VANITY_DEEP = 23.0          # in: with no such type, a piece no deeper than this is a vanity, a deeper one a kitchen
-SPLASH_THICK = 1.25         # in: a splash on the wall behind the sink takes this much; what is left is reported
 SINK_ENDS = 1 / 32          # in: the two ends of the cut-out's back edge further apart than this from the wall: both are given
 UNDER = 0.0005              # in: a distance is under its limit when it is this much under it (5.4996 is 5 1/2")
 

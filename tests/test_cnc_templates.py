@@ -45,7 +45,7 @@ def _loud(monkeypatch):
 # The sink cabinet stands against the wall under the long leg; the templater drew no sink.
 L_TOP = dict(pts=[(0, 0), (96, 0), (96, 60), (70.5, 60), (70.5, 25.5), (0, 25.5)], colors="rrgggg", radius={3: 0.25, 4: 0.5, 5: 0.25},
              boxes=[(20, 0.75, 36, 23.25)])
-SINK = (23, 5.6, 30, 16, 1.0)            # the sink the CNC programmer adds in that cabinet: 3" to each panel, 5.6" to the wall
+SINK = (23, 5.9, 30, 16, 1.0)            # the sink the CNC programmer adds in that cabinet: 3" to each panel, 5.9" to the wall
 # two more tops of the same kitchen, drawn beside it
 RUN = dict(pts=syn.rect(120, 0, 40, 25.5), colors="ggrr", radius={1: 0.5})
 END = dict(pts=syn.rect(120, 40, 36, 25.5), colors="grrg", radius={0: 0.25})
@@ -375,7 +375,7 @@ def test_the_fit_of_two_outlines():
 # ---------------------------------------------------------------------------------------------------------------------
 # Part 3: A1, the sink cut-out against the cabinet and the back wall
 # ---------------------------------------------------------------------------------------------------------------------
-def kitchen_sink(tmp_path, x=23.0, wall=5.6, turn=0):
+def kitchen_sink(tmp_path, x=23.0, wall=5.9, turn=0):
     f = facts(tmp_path / "t", [L_TOP])
     return check(tmp_path, [laid(L_TOP, turn, sinks=[(x, wall, 30, 16, 1.0)])], [f])
 
@@ -386,12 +386,16 @@ def test_a1_a_kitchen_sink_with_room_all_round(tmp_path, turn):
     (a1,) = found(res, "A1")
     assert a1.level == "INFO" and a1.piece == "A1"
     n = a1.numbers
-    assert n["room"] == "kitchen" and n["panels"] == pytest.approx([3.0, 3.0]) and n["wall"] == pytest.approx(5.6)
-    assert n["front"] == pytest.approx(3.9) and n["width"] == pytest.approx([36, 36]) and n["ends"] == pytest.approx([5.6, 5.6])
+    assert n["room"] == "kitchen" and n["panels"] == pytest.approx([3.0, 3.0]) and n["wall"] == pytest.approx(5.9)
+    assert n["front"] == pytest.approx(3.6) and n["width"] == pytest.approx([36, 36]) and n["ends"] == pytest.approx([5.9, 5.9])
+    assert n["behind"] is None and n["allowance"] == 0.0
     size = '30" × 16"' if turn == 0 else '16" × 30"'
     assert a1.title == (f'Cut-out A1 ({size}), a sink added by the CNC programmer in the sink cabinet the templater drew, kitchen: 3" and 3" to the '
-                        'cabinet panels (limit 2"); 5 5/8" to the back wall (limit 5 1/2"); 3 7/8" to the front edge; cabinet 36" between the '
-                        'panels; 4 3/8" left behind the sink with a 1 1/4" splash.')
+                        'cabinet panels (limit 2"); 5 7/8" to the back wall (limit 5 3/4", kitchen, a stone splash assumed); 3 5/8" to the '
+                        'front edge; cabinet 36" between the panels.')
+    assert a1.lines[2] == ('Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 3/4". '
+                           'With tile 4 7/8" would do.')
+    assert a1.lines[3] == 'With a stone splash assumed on the wall, 4 5/8" is left for the faucet: it needs 4 1/2".'
 
 
 @pytest.mark.parametrize("gap,warned", [(1.9, True), (2.1, False)])
@@ -405,15 +409,19 @@ def test_a1_a_kitchen_sink_close_to_a_cabinet_panel(tmp_path, gap, warned):
         assert w[0].numbers["panels"] == pytest.approx([1.9, 4.1]) and w[0].numbers["limit"] == 2.0 and w[0].piece == "A1"
 
 
-@pytest.mark.parametrize("wall,warned", [(5.4, True), (5.6, False), (5.5, False)])
+@pytest.mark.parametrize("wall,warned", [(5.65, True), (5.85, False), (5.75, False)])
 def test_a1_a_kitchen_sink_close_to_the_back_wall(tmp_path, wall, warned):
+    """The shop, 2026-12-14: 5 3/4" from the finished wall, so that 4 1/2" is left for the faucet in front of a stone
+    splash; nothing says what goes on the wall here, so a stone splash is assumed and said."""
     res = kitchen_sink(tmp_path, wall=wall)
     w = found(res, "A1", "WARNING")
     assert len(w) == (1 if warned else 0)
     if warned:
-        assert w[0].title == 'Cut-out A1 (30" × 16") is 5 3/8" from the back wall: under 5 1/2" (kitchen).'
-        assert w[0].numbers["wall"] == pytest.approx(5.4) and w[0].numbers["limit"] == 5.5
-        assert w[0].lines[1] == 'With a 1 1/4" splash on that wall, 4 1/8" is left behind the sink.'
+        assert w[0].title == 'Cut-out A1 (30" × 16") is 5 5/8" from the back wall: under 5 3/4" (kitchen, a stone splash assumed).'
+        assert w[0].numbers["wall"] == pytest.approx(5.65) and w[0].numbers["limit"] == 5.75
+        assert w[0].lines[1] == ('Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 3/4". '
+                                 'With tile 4 7/8" would do.')
+        assert w[0].lines[2] == 'With a stone splash assumed on the wall, 4 3/8" is left for the faucet: it needs 4 1/2".'
 
 
 @pytest.mark.parametrize("wall,warned", [(4.9, True), (5.1, False)])
@@ -436,9 +444,9 @@ def test_a1_a_vanitys_panel_gap_is_reported_and_not_judged(tmp_path):
     assert flagged(res, "A1") == []
     (info,) = found(res, "A1", "INFO")
     assert info.numbers["panels"] == pytest.approx([1.0, 1.0]) and "1\" and 1\" to the cabinet panels (a vanity's are not judged)" in info.title
-    # the same sink and cabinet in a kitchen: a warning
+    # the same sink and cabinet in a kitchen: a warning for the panels (and one for the wall: 5 1/2" is under a kitchen's 5 3/4")
     f = facts(tmp_path / "t2", [tp], name="demo - kitchen")
-    assert len(found(check(tmp_path, [laid(tp)], [f]), "A1", "WARNING")) == 1
+    assert sorted("panel" in w.title for w in found(check(tmp_path, [laid(tp)], [f]), "A1", "WARNING")) == [False, True]
 
 
 def test_a1_the_room_is_told_from_the_depth_when_the_template_names_none(tmp_path):
@@ -490,10 +498,92 @@ def test_a1_gives_both_ends_when_the_wall_is_not_parallel(tmp_path):
     (w,) = found(res, "A1", "WARNING")
     lo, hi = w.numbers["ends"]
     assert lo == pytest.approx(5.36, abs=0.005) and hi == pytest.approx(5.64, abs=0.005) and w.numbers["wall"] < lo + 1e-6
-    assert w.title == 'Cut-out A1 (30" × 16") is 5 3/8" from the back wall: under 5 1/2" (kitchen).'
+    assert w.title == 'Cut-out A1 (30" × 16") is 5 3/8" from the back wall: under 5 3/4" (kitchen, a stone splash assumed).'
     assert "the two ends of its back edge are" in w.lines[0]
     (info,) = found(res, "A1", "INFO")
-    assert '5 3/8" to 5 5/8" to the back wall (limit 5 1/2")' in info.title
+    assert '5 3/8" to 5 5/8" to the back wall (limit 5 3/4", kitchen, a stone splash assumed)' in info.title
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A1, the back wall since 2026-12-14: what is on the wall, a strip the CNC programmer cuts, bare studs
+# ---------------------------------------------------------------------------------------------------------------------
+def kitchen_facts(folder, email=None):
+    os.makedirs(str(folder), exist_ok=True)
+    return tc.facts(tc.run(synthetic.shaped(str(folder), [L_TOP], (), "demo - kitchen"), email))
+
+
+def wall_warnings(res):
+    return [f for f in found(res, "A1", "WARNING") if "back wall" in f.title]
+
+
+@pytest.mark.parametrize("wall,warned", [(5.0, False), (4.8, True)])
+def test_a1_with_tile_on_the_wall_4_7_8_will_do(tmp_path, wall, warned):
+    """The template's email says tile: 4 1/2" for the faucet and 3/8" of tile."""
+    f = kitchen_facts(tmp_path / "t", "tile backsplash")
+    assert f["wall"] == dict(behind="tile", how='the email says "tile"')
+    res = check(tmp_path, [laid(L_TOP, sinks=[(23, wall, 30, 16, 1.0)])], [f])
+    ws = wall_warnings(res)
+    assert len(ws) == (1 if warned else 0)
+    (info,) = found(res, "A1", "INFO")
+    assert "(limit 4 7/8\", kitchen, tile)" in info.title and info.numbers["behind"] == "tile"
+    if warned:
+        assert ws[0].title == 'Cut-out A1 (30" × 16") is 4 13/16" from the back wall: under 4 7/8" (kitchen, tile).'
+        assert ws[0].lines[1] == 'On the wall: tile, 3/8" thick (from the templater\'s template: the email says "tile"), so 4 7/8".'
+
+
+def test_a1_a_splash_strip_the_cnc_programmer_cuts_is_a_stone_splash(tmp_path):
+    """The template says tile, and has no splash; the program cuts a splash strip that is in no template: stone, said so."""
+    f = kitchen_facts(tmp_path / "t", "tile backsplash")
+    res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)]), laid(STRIP, at=(10.0, 75.0))], [f])
+    (w,) = wall_warnings(res)
+    assert w.title == 'Cut-out A1 (30" × 16") is 5 1/2" from the back wall: under 5 3/4" (kitchen, a stone splash).'
+    assert w.lines[1] == 'On the wall: a stone splash, 1 1/4" thick (this program cuts 1 splash strip that is in no template (B)), so 5 3/4".'
+    assert w.numbers["behind"] == "stone" and w.numbers["limit"] == 5.75
+    # without the strip, the template's tile stands: 5 1/2" is fine
+    os.makedirs(str(tmp_path / "alone"))
+    assert wall_warnings(check(tmp_path / "alone", [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)])], [f])) == []
+
+
+def test_a1_splash_pieces_in_the_template_are_a_stone_splash(tmp_path):
+    os.makedirs(str(tmp_path / "t"))
+    f = tc.facts(tc.run(synthetic.shaped(str(tmp_path / "t"), [L_TOP, STRIP], (), "demo - kitchen")))
+    res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)])], [f])
+    (w,) = wall_warnings(res)
+    assert w.lines[1] == 'On the wall: a stone splash, 1 1/4" thick (from the templater\'s template: the drawing has splash pieces), so 5 3/4".'
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a1_bare_studs_take_the_finished_wall_half_an_inch_closer_until_the_templater_says_so(tmp_path, allowed):
+    """The job reader saw bare studs behind the sink in the template's photos (the job record keeps it as the template's
+    `site`): until the templater says he allowed for the sheetrock, the finished wall is 1/2" closer than his red edge."""
+    f = kitchen_facts(tmp_path / "t")
+    data = dict(facts=f, received="2026-12-14T15:00:00Z", source="t", site=dict(on_wall="not known", bare_studs=True, sheetrock_allowed=allowed,
+                                                                                    photo="P2"))
+    res = check(tmp_path, [laid(L_TOP, sinks=[SINK])], [data])              # 5.9" from the red edge
+    ws = wall_warnings(res)
+    (info,) = found(res, "A1", "INFO")
+    if allowed:
+        assert ws == [] and info.numbers["allowance"] == 0.0
+        return
+    (w,) = ws
+    assert w.title == ('Cut-out A1 (30" × 16") is 5 7/8" from the back wall as drawn, 5 3/8" from the finished wall: under 5 3/4" '
+                       '(kitchen, a stone splash assumed).')
+    assert w.lines[1] == ('The finished wall is taken 1/2" closer, 5 3/8" (5.4) from the cut-out: the photos of the templater\'s email show bare '
+                          'studs behind the sink (P2), and he has not said he allowed for the sheetrock.')
+    assert w.numbers["allowance"] == 0.5 and "5 7/8\" to the back wall, 5 3/8\" to the finished wall (limit 5 3/4\"" in info.title
+    # the same template without what the reader saw: 5 7/8" is fine
+    os.makedirs(str(tmp_path / "no site"))
+    assert wall_warnings(check(tmp_path / "no site", [laid(L_TOP, sinks=[SINK])], [f])) == []
+
+
+def test_a1_a_vanity_keeps_5_with_a_stone_splash_too(tmp_path):
+    tp = dict(VANITY, sinks=[(21.5, 22 - 5.1 - 12.5, 17, 12.5, 1.75)])
+    os.makedirs(str(tmp_path / "t"))
+    f = tc.facts(tc.run(synthetic.shaped(str(tmp_path / "t"), [tp, STRIP], (), "demo - master"), '4" splash'))
+    res = check(tmp_path, [laid(tp)], [f])
+    assert wall_warnings(res) == []
+    (info,) = found(res, "A1", "INFO")
+    assert "(limit 5\", vanity)" in info.title
 
 
 def test_a1_measures_what_the_template_checker_measures(tmp_path):
@@ -918,7 +1008,7 @@ def test_the_sheet_with_a_template_crops_nothing_and_puts_no_text_on_a_line(tmp_
         if key == "flipped":
             assert "FLIPPED" in shown
         if key in ("kitchen", "tight_sink"):
-            assert ({'3"', '5 5/8"'} if key == "kitchen" else {'1 7/8"', '5 3/8"', "square"}) <= shown        # A1's distances, and A9's marks
+            assert ({'3"', '5 7/8"'} if key == "kitchen" else {'1 7/8"', '5 3/8"', "square"}) <= shown        # A1's distances, and A9's marks
         if key == "tall":
             assert 'tall splash, not cut  ·  60" × 18"' in shown
     finally:

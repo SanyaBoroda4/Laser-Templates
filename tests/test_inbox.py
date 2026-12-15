@@ -544,7 +544,7 @@ def test_a_message_is_never_sent_twice(world):
 EDGE_1 = F("CRITICAL", "Step 1: the blade runs along the right edge of the slab for 43\". Piece A is 5/64\" from the slab's edge there; "
            "for 18\" part of the blade is off the slab. Limit 1/4\".", step=1)
 EDGE_2 = F("CRITICAL", "Step 2: the blade runs along the left edge of the slab for 22\". Piece A is 1/16\" from the slab's edge there. Limit 1/4\".", step=2)
-SINK_W = F("WARNING", "Cut-out A1 (28 7/8\" × 15 3/4\") is 5 3/8\" from the back wall: under 5 1/2\" (kitchen).", rule="A1", topic="Sink", piece="A1")
+SINK_W = F("WARNING", "Cut-out A1 (28 7/8\" × 15 3/4\") is 5 3/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash).", rule="A1", topic="Sink", piece="A1")
 OPEN_C = F("CHECK", "Piece B: one corner where a radius is needed was not found.", rule="A9", topic="Corner radius", piece="B")
 NOTE_N = F("NOTE", "The slab outline in this layout was drawn by hand.")
 
@@ -1034,14 +1034,14 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     lines = first["text"].splitlines()
     assert lines[0] == "<b>CNC check (beta)</b> · Demo slab 1" and lines[1] == "Sent 03-02 09:41 · 1 piece, 1 cut-out · " + lines[1].split(" · ", 2)[2]
     assert lines[1].endswith("steps · 1 1/4\"")
-    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 1/2\" (kitchen)." in lines
+    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in lines
     assert all(ln.startswith("! <b>Left-over</b> · Step ") for ln in lines[2:-2] if "Sink" not in ln)    # the slab is far bigger than the job
     assert lines[-2] == "demo - kitchen: this program cuts 1 of the 3 tops. 2 are not programmed yet." and lines[-1] == inbox.CLOSING
     assert tags(first["text"]) <= {"<b>", "</b>", "<i>", "</i>"}
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.2\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.3\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -1142,7 +1142,7 @@ def test_a_program_is_the_shops_when_a_piece_fits_a_template_that_counts(sorting
     assert world.sweep() == dict(ran=True, checked=1, skipped=1, failed=0, queued=1, sent=1, not_sent=0)
     (msg,) = world.sent
     assert msg["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Slab 7"
-    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 1/2\" (kitchen)." in msg["text"].splitlines()
+    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in msg["text"].splitlines()
     mine, other = decided(world, "Slab 7"), decided(world, "Slab 8")
     assert (mine["mine"], mine["skipped"], mine["named"]) == ("shape", None, None) and mine["counts"]["WARNING"] >= 1
     # the skipped one: its files and its version are kept, with the reason; stopped after the first pass, so no result

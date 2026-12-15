@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.32, beta).
+Laser-Templates: countertop template checker (v0.33, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -34,6 +34,8 @@ Rules
       warning, with the room for the anchors; under 1/2" also the installers' line. Size not known and the cut-out
       within 1 1/2" of a panel: asked.
       R3s setbacks: every cut-out's distance from the finished front edge and from the wall (information).
+      R3w the back of an undermount sink's cut-out against the wall: 5 3/4" with a stone splash (or when nothing says
+          what goes on the wall), 4 7/8" with tile, 5" in a vanity (2026-12-14).
       A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink (no lip check; R3f only
       checks that the cut-out fits between the panels). A red sink cut-out is a drop-in sink whatever its size: a red
       cut-out in a blue sink box when the drawing has no other sink. Its setbacks, front and wall, are in the email's
@@ -95,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.32"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.33"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -3086,7 +3088,7 @@ def rule_outlets(pieces, findings):
 
 # ----------------------------------------------------------------------------
 # R3s - setbacks: how far every cut-out sits from the finished edge in front of it and from the wall behind it
-# (the shop, 2026-12-04). Information: there is no standard yet.
+# (the shop, 2026-12-04). Information; only the back of a sink has a standard (R3w, below).
 # ----------------------------------------------------------------------------
 def straight_parts(segs):
     """The straight stretches of a loop (lines, and very flat arcs), without its corner radii: [(a, b)]."""
@@ -3252,7 +3254,7 @@ def setback_line(r):
         return f"{word}{setback_text(v)} to {setback_where(v, island, which)}"
     if r["island"]:
         return f"{head}: {one(f, True, 'front', '')}, {one(b, True, 'back', '')}."
-    return f"{head}: {one(f, False, 'front', 'front ')}; {one(b, False, 'back', 'back ')}."
+    return f"{head}: {one(f, False, 'front', 'front ')}; {one(b, False, 'back', 'back ')}" + (wall_verdict(r["wall"]) if r.get("wall") else "") + "."
 
 
 def setback_post(r):
@@ -3276,7 +3278,136 @@ def rule_setbacks(rows, findings):
                                 if not mine[0]["island"] else "cut-out setbacks (R3s): from the edges",
                                 [setback_line(r) for r in mine]
                                 + ["Measured square to the front edge, from the straight part of the cut-out's sides; left and right as "
-                                   "seen from the front. For information: there is no standard yet."], at=mine[0]["at"]))
+                                   "seen from the front. For information: only the back of a sink has a standard (R3w)."], at=mine[0]["at"]))
+
+
+# ----------------------------------------------------------------------------
+# R3w - the back of an undermount sink against the wall (the shop, 2026-12-14: "The minimum distance between undermount
+# start of sink cutout from the back to the finished wall ... is 5 3/4". The reason is that in case tall backsllash out of
+# stone goes on the wall or 4" splash then it is gonna be 4 1/2" distance between the bakcspalsh and start of cut out
+# and that`s enough for the faucet. ... If it is know there is not backsplash or there will be tile then if it is less
+# than 5 3/4 then it is fine as thickness of the tile is normally 3/8 not 1 1/4 like stone."; to the planning chat's
+# questions: the 4 1/2" holds with tile; "Keep 5" for the vanity"; "If agent does not know assume there will stone splash
+# but agent can mention that that he assume there will splash with thickness of 1 1/4""; and "it cant be nothing on the
+# wall. It is always either tall splash, 4" splash maybe 6 or tile.")
+# ----------------------------------------------------------------------------
+FAUCET_CLEAR = 4.5         # in, between the face of what is on the wall and the back of an undermount sink's cut-out
+ON_WALL = {"stone": 1.25, "tile": 0.375}          # in, a stone splash (4", 6" or tall) and tile, as thick as they are
+SINK_WALL_VANITY = 5.0     # in, a vanity: from the wall to the back of the cut-out, whatever is on the wall
+VANITY_DEEP = 23.0         # in: a top of no job type this shallow is judged as a vanity (as the CNC check, cnc/limits.py)
+WALL_UNDER = 0.0005        # in: under its limit when it is this much under (5.7496 is 5 3/4")
+TILE_WORDS = re.compile(r"\btil(?:e|es|ed)\b", re.I)
+NO_SPLASH = re.compile(r"\bno\s+(?:stone\s+)?(?:back[\s-]?)?splash(?:es)?\b", re.I)
+STONE_WORDS = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*(?:\"|''|in\b\.?|inch(?:es)?\b)?\s*-?\s*(?:back[\s-]?)?splash(?:es)?\b"
+                         r"|\bfull[\s-]*height\b|\btall\s+(?:back)?splash(?:es)?\b", re.I)
+
+
+def sink_wall_limit(room, behind):
+    """The least distance from the wall to the back of the cut-out: a vanity 5"; a kitchen 4 1/2" for the faucet plus what
+    is on the wall, a stone splash when that is not known."""
+    if room == "vanity":
+        return SINK_WALL_VANITY
+    return FAUCET_CLEAR + ON_WALL["tile" if behind == "tile" else "stone"]
+
+
+def wall_behind(data, pieces, subject, email_text):
+    """What goes on the wall behind the sinks of this drawing, and how that is known: ("stone", how), ("tile", how) or
+    (None, how). Stone: splash pieces or a full-height splash in the drawing, the tall splash to come behind a run, or
+    the email or a note on the drawing naming a splash with its height ("4\" splash"), a tall or a full-height one.
+    Tile: the email or a note says tile, or "no splash" (there is always something on the wall: no stone splash is tile)."""
+    if any(p.kind == "splash" for p in pieces):
+        return "stone", "the drawing has splash pieces"
+    if any(o.get("tall") for o in data.get("loose", [])):
+        return "stone", "the drawing shows the tall splash to come"
+    texts = [("the email's subject", subject or ""), ("the email", email_text or "")] + [("a note on the drawing", n) for n in drawing_notes(data)]
+    for where, text in texts:
+        m = STONE_WORDS.search(text)
+        if m:
+            return "stone", f'{where} says "{" ".join(m.group(0).split())}"'
+    for where, text in texts:
+        m = TILE_WORDS.search(text) or NO_SPLASH.search(text)
+        if m:
+            return "tile", f'{where} says "{" ".join(m.group(0).split())}"'
+    return None, "nothing in the drawing or the email says what goes on the wall"
+
+
+def sink_room(job, piece):
+    """('kitchen' or 'vanity', how it was told): the job type, or for any other job the top's depth."""
+    if job.get("type") in ("kitchen", "vanity"):
+        return job["type"], f"a {job['type']} job"
+    deep = rect_size(piece.poly)[1]
+    room = "vanity" if deep <= VANITY_DEEP + 1e-9 else "kitchen"
+    return room, (f"a {job['type']} job" if job.get("type") else "no job type") + f", a top {inch(deep)} deep: judged as a {room}"
+
+
+def behind_words(behind, how):
+    if behind == "stone":
+        return f"a stone splash on the wall ({how})"
+    if behind == "tile":
+        return f"tile on the wall ({how})"
+    return "a stone splash assumed: nothing says what goes on the wall"
+
+
+def judge_sink_walls(setbacks, job, behind, findings):
+    """R3w: every undermount sink cut-out (drawn on site, or one of the shop's library sinks) on a top against a wall,
+    from the wall (the red edge behind it, the finished wall as drawn) to the back of its cut-out, against its limit.
+    A drop-in sink, a cooktop, an empty sink box (the shop adds the cut-out: the CNC check judges it) and an island's
+    sink are not judged. One WARNING per sink under its limit; a sink that is fine says so in its R3s line (the row is
+    kept on the setback row as `wall`). Returns the rows."""
+    what, how = behind
+    rows = []
+    for r in setbacks:
+        b = r["back"]
+        if r["kind"] not in ("sink", "library") or r["island"] or b["edge"].color != "red":
+            continue
+        room, room_how = sink_room(job, r["piece"])
+        limit = sink_wall_limit(room, what)
+        d = b["min"]
+        rows.append(dict(r=r, piece=r["piece"].label, cutout=r["name"], kind=r["kind"], back=d, room=room, room_how=room_how,
+                         behind=what, how=how, limit=limit, ok=d >= limit - WALL_UNDER, at=r["at"]))
+        r["wall"] = rows[-1]
+    for w in rows:
+        if w["ok"]:
+            continue
+        r, d, lim = w["r"], w["back"], w["limit"]
+        lines = [f"From the wall (the red edge behind it, the finished wall as drawn) to the back of the cut-out: "
+                 f"{setback_text(r['back'])}, {inch(d)} ({d:.3f}) at the closest point."]
+        if w["room"] == "vanity":
+            lines.append(f"A vanity ({w['room_how']}): at least {inch(SINK_WALL_VANITY)} from the wall, whatever is on it.")
+            short = ""
+        elif w["behind"] == "tile":
+            lines.append(f"Tile on the wall ({how}): about {inch(ON_WALL['tile'])} thick, so the faucet's {inch(FAUCET_CLEAR)} "
+                         f"clear needs {inch(lim)}.")
+            short = " (tile)"
+        elif w["behind"] == "stone":
+            lines.append(f"A stone splash on the wall ({how}): {inch(ON_WALL['stone'])} thick, so the faucet's {inch(FAUCET_CLEAR)} "
+                         f"clear needs {inch(lim)}.")
+            short = " (stone splash)"
+        else:
+            lines.append(f"Nothing in the drawing or the email says what goes on the wall: a stone splash {inch(ON_WALL['stone'])} thick "
+                         f"is assumed, so {inch(lim)}. With tile {inch(sink_wall_limit('kitchen', 'tile'))} would do.")
+            short = " (splash assumed)"
+        lines.append(f"The faucet needs {inch(FAUCET_CLEAR)} clear between what is on the wall and the back of the cut-out. "
+                     f"{inch(lim - d)} more is needed.")
+        room_word = (w["room"] if w["room"] == "vanity" else
+                     "kitchen, " + {"stone": "a stone splash", "tile": "tile"}.get(w["behind"], "a stone splash assumed"))
+        findings.append(Finding("R3", "WARNING", r["piece"].label,
+                                f"{inch(d)} from the wall to the back of the {r['name']}: under {inch(lim)} ({room_word}) (R3w)", lines,
+                                at=r["at"], email=mail("Sink", f"**{inch(d)}** from the wall: under **{inch(lim)}**{short}")))
+    return rows
+
+
+def wall_verdict(w):
+    """R3w in a sink's R3s line: ' (R3w: at least 5 3/4", kitchen, stone splash assumed)', or ' (R3w: under 5 3/4",
+    kitchen, stone splash)' when the WARNING says so."""
+    what = ("vanity" if w["room"] == "vanity" else
+            "kitchen, " + {"stone": "stone splash", "tile": "tile"}.get(w["behind"], "stone splash assumed"))
+    return f" (R3w: {'at least' if w['ok'] else 'under'} {inch(w['limit'])}, {what})"
+
+
+def sink_wall_json(w):
+    return dict(piece=w["piece"], cutout=w["cutout"], kind=w["kind"], back=round(w["back"], 3), room=w["room"], room_how=w["room_how"],
+                behind=w["behind"], how=w["how"], limit=w["limit"], ok=bool(w["ok"]), at=[round(w["at"][0], 3), round(w["at"][1], 3)])
 
 
 def setback_json(r):
@@ -4417,7 +4548,7 @@ def run(path, email_text=None, subject=None):
         walls = measure_walls(pieces)
         rule_walls(pieces, walls, findings)
     if no_cab:
-        survey, setbacks = [], []
+        survey, setbacks, sink_walls, behind = [], [], [], (None, "no sink on this job")
         findings.append(Finding("R3", "INFO", "job", "sinks not checked: a full-height splash has no sink" if tall
                                 else f"sinks not checked: a {job['type']} job has no sink (an opening is the firebox)", []))
         if tall:
@@ -4427,6 +4558,8 @@ def run(path, email_text=None, subject=None):
         rule_cooktops(cooktops, findings)
         rule_outlets(pieces, findings)
         setbacks = measure_setbacks(data, pieces, survey)
+        behind = wall_behind(data, pieces, subject, email_text)
+        sink_walls = judge_sink_walls(setbacks, job, behind, findings)       # before R3s: its lines say how each sink stands
         rule_setbacks(setbacks, findings)
     if fireplace:
         gaps = []                         # R8: a red edge on a fireplace piece stands on the floor or against the wall
@@ -4450,7 +4583,7 @@ def run(path, email_text=None, subject=None):
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
                 bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges, bars=bars,
-                talls=talls)
+                talls=talls, sink_walls=sink_walls, behind=behind)
 
 
 def gap_line(g):
@@ -4866,6 +4999,7 @@ def to_dict(res):
         install_gaps=install_gaps_json(res.get("gaps", [])),
         fireplace_edges=[fireplace_json(fe) for fe in res.get("fireplace", [])],
         tall_splashes=[tall_json(t) for t in res.get("talls", [])],
+        sink_walls=[sink_wall_json(w) for w in res.get("sink_walls", [])],
         checklist=checklist(res),
         facts=safe_facts(res),
         report=report(res),
@@ -4980,6 +5114,8 @@ def facts(res):
                         for a radius there); every cut-out with its outline, its colours, what it is taken for and its
                         corners; the sink cabinet boxes with their lines as drawn and the way they face; centre marks
         black_outlines  the closed black outlines that are not pieces: a tall splash to come, a knee wall
+        wall            what goes on the wall behind the sinks, as the drawing and the email tell it (R3w): behind
+                        ("stone", "tile" or None: not known) and how it is known
     Lengths in inches; points as [x, y] in the drawing's own coordinates, rounded to a millionth."""
     data, job, pieces = res["data"], res["job"], res["pieces"]
     rows, setbacks = res.get("corners") or [], res.get("setbacks") or []
@@ -5038,7 +5174,8 @@ def facts(res):
                 job=dict({k: job[k] for k in ("name", "customer", "area", "type")}, type_guessed=bool(job.get("guessed")),
                          type_from=job.get("found")),
                 corner_rule=dict(min_turn=CORNER_MIN_TURN, max_radius=CORNER_MAX_RADIUS, min_radius=MIN_RADIUS),
-                pieces=out, black_outlines=blacks)
+                pieces=out, black_outlines=blacks,
+                wall=dict(behind=(res.get("behind") or (None, ""))[0], how=(res.get("behind") or (None, ""))[1]))
 
 
 def safe_facts(res):

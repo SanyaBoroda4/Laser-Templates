@@ -192,15 +192,20 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 
 - The shop: "agent needs to give a warning when after [the CNC programmer] programs sink and there is less then 2" between the start cut out to the cabinet panel." And: "It is applicable to kitchen. But let`s go down from 6" to 5.5" For the vanity it should give warning if it is less than 5" from the back wall to start cut out."
 
-| Room | Cut-out to a cabinet panel | Cut-out to the back wall |
+- Since 2026-12-14 the back wall follows the template check's rule R3w (the shop: "The minimum distance between undermount start of sink cutout from the back to the finished wall ... is 5 3/4"", so that 4 1/2" is left for the faucet in front of a stone splash; tile is 3/8" thick; "Keep 5" for the vanity"; when nothing says what goes on the wall, a stone splash is assumed and said).
+
+| Room | Cut-out to a cabinet panel | Cut-out to the finished back wall |
 |---|---|---|
-| Kitchen | under 2" → WARNING | under 5 1/2" → WARNING |
-| Vanity | reported, not judged (the shop has not said) | under 5" → WARNING |
+| Kitchen | under 2" → WARNING | under 5 3/4" with a stone splash or when not known, under 4 7/8" with tile → WARNING |
+| Vanity | reported, not judged (the shop has not said) | under 5" → WARNING, whatever is on the wall |
+
+- **What is on the wall:** a stone splash when the template's drawing or email says so (its facts' `wall`), when the template has splash pieces or the tall splash to come, or when this program cuts splash strips that are in no template (strips cut for that top). Tile when the template's drawing or email says tile and no stone splash is known. Otherwise not known: a stone splash is assumed.
+- **Bare studs:** when the job reader saw bare studs behind a sink in the template's photos and the templater has not said he allowed for the sheetrock (the job record keeps it with the template, `site`), the finished wall is taken 1/2" closer than his red edge, and the finding says why.
 
 - **Which cut-outs:** every sink cut-out of the program. One the templater drew polished (green) is a sink. One the CNC programmer added inside a sink cabinet the templater drew is a sink. One the templater drew red is a cooktop, a drop-in sink or an outlet, as the template checker says: not checked here.
 - **The room** is the template's job type (kitchen, vanity). With no such type, a piece up to 23" deep is judged as a vanity, a deeper one as a kitchen, and the report says so.
 - **How it measures:** the templater's piece is laid on the piece of the layout, and the cut-out is measured inside the templater's drawing: to the two side panels of the sink cabinet as drawn, to the red edge behind the sink, to the polished edge in front of it. The closest point counts. When the wall is not parallel to the cut-out, both ends of the cut-out's back edge are given ("5 3/8" to 5 1/2"").
-- **Reported every time, as INFO:** the distances, the cabinet's width between the panels, the distance to the front edge, and what is left behind the sink with a 1 1/4" splash on the wall.
+- **Reported every time, as INFO:** the distances, the limit with what is on the wall, the cabinet's width between the panels, and the distance to the front edge. The lines say what is left for the faucet in front of what is on the wall.
 - **No red edge behind the sink** (an island): the back is not judged. No cabinet drawn round the sink: the panels are not judged.
 - **A cut-out the templater drew that is missing in the layout** → CHECK. **A cut-out the CNC programmer added outside every sink cabinet** → CHECK: "not in the template". A sink cabinet with no cut-out in the layout is said as INFO.
 - Why: the installers need room between the panel and the sink's lip, and the faucet and its handle need room behind the sink.

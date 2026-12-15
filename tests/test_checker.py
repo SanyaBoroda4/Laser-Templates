@@ -348,7 +348,7 @@ def test_sink_with_room_on_each_side_gives_no_fit_finding(tmp_path):
     (cab,) = tc.sink_cabinets(res["survey"])
     assert cab["short"] == '34" wide × 21 3/4" deep (72" top, customer\'s sink), sink 28" (6" spare)'
     assert cab["fit"]["installers"] is False
-    (r3,) = [f for f in res["findings"] if f.rule == "R3" and not f.title.startswith("cut-out setbacks")]
+    (r3,) = [f for f in res["findings"] if f.rule == "R3" and not f.title.startswith("cut-out setbacks") and "(R3w)" not in f.title]
     assert r3.severity == "INFO" and "Sink outline drawn round the cut-out, 1\" past it" in " ".join(r3.lines)
 
 
@@ -491,7 +491,8 @@ def setback(path):
 
 def test_setbacks_of_a_square_cut_out(tmp_path):
     res, r, line = setback(synthetic.cutout(str(tmp_path), "square"))
-    assert line == 'Sink cut-out 30" × 16": front 4" (4.000) to the finished edge; back 5 1/2" (5.500) to the wall.'
+    assert line == ('Sink cut-out 30" × 16": front 4" (4.000) to the finished edge; back 5 1/2" (5.500) to the wall '
+                    '(R3w: under 5 3/4", kitchen, stone splash assumed).')
     (f,) = [f for f in res["findings"] if f.title.startswith("cut-out setbacks (R3s)")]
     assert f.severity == "INFO" and f.lines[0] == line
     j = tc.to_dict(res)["setbacks"][0]
@@ -502,19 +503,21 @@ def test_setbacks_of_a_square_cut_out(tmp_path):
 def test_setbacks_of_a_cut_out_not_parallel_to_the_front(tmp_path):
     _, r, line = setback(synthetic.cutout(str(tmp_path), "skew"))
     assert ('front 4" (left end, 4.000) to 4 1/4" (right end, 4.250) to the finished edge; '
-            'back 5 1/4" (right end, 5.250) to 5 1/2" (left end, 5.500) to the wall.') in line
+            'back 5 1/4" (right end, 5.250) to 5 1/2" (left end, 5.500) to the wall (R3w: under 5 3/4", kitchen, stone splash assumed).') in line
     assert tc.setback_post(r) == '72" top, sink cut-out: front 4" (left) to 4 1/4" (right), back 5 1/4" (right) to 5 1/2" (left)'
 
 
 def test_setbacks_are_taken_from_the_straight_side_not_the_corner_radius(tmp_path):
     _, r, line = setback(synthetic.cutout(str(tmp_path), "radius"))
-    assert line == 'Sink cut-out 13" × 15": front 4 1/2" (4.500) to the finished edge; back 6" (6.000) to the wall.'
+    assert line == ('Sink cut-out 13" × 15": front 4 1/2" (4.500) to the finished edge; back 6" (6.000) to the wall '
+                    '(R3w: at least 5 3/4", kitchen, stone splash assumed).')
     assert r["front"]["min"] == r["front"]["max"]
 
 
 def test_setbacks_of_a_cut_out_turned_long_side_front_to_back(tmp_path):
     _, _, line = setback(synthetic.cutout(str(tmp_path), "turned"))
-    assert line == 'Sink cut-out 13" × 17": front 4" (4.000) to the finished edge; back 4 1/2" (4.500) to the wall.'
+    assert line == ('Sink cut-out 13" × 17": front 4" (4.000) to the finished edge; back 4 1/2" (4.500) to the wall '
+                    '(R3w: under 5 3/4", kitchen, stone splash assumed).')
 
 
 def test_setbacks_on_an_island_go_to_both_edges(tmp_path):
@@ -1293,3 +1296,120 @@ def test_a_wall_line_that_stops_short_is_not_a_warning(tmp_path):
     assert {"row": "Wall gap", "value": '1/16"'} in tc.checklist(res)
     res = tc.run(synthetic.open_end(str(tmp_path)))                     # an outline open at an overhang: still asked
     assert [(f.severity, f.rule) for f in res["findings"] if f.rule == "R0"] == [("CHECK", "R0")]
+
+
+# ---------------------------------------------------------------------------- R3w: the sink against the back wall (2026-12-14)
+# a kitchen top in a corner: the wall along its back (y = 0) and its right end; a sink cabinet; the customer's sink
+# cut-out drawn on site (green), 30" x 16", `back` from the wall
+WALL_KITCHEN = dict(pts=[(0, 0), (96, 0), (96, 60), (70.5, 60), (70.5, 25.5), (0, 25.5)], colors="rrgggg", radius={3: 0.25, 4: 0.5, 5: 0.25},
+                    boxes=[(20, 0.75, 36, 23.25)])
+# a vanity: the wall along its back (y = 22) and its left end; a 17" x 12 1/2" sink cut-out, `back` from the wall
+WALL_VANITY = dict(pts=[(0, 0), (60, 0), (60, 22), (0, 22)], colors="ggrr", radius={1: 0.25}, boxes=[(12, 1.5, 36, 20.5)])
+SPLASH_STRIP = dict(pts=[(0, 70), (60, 70), (60, 74), (0, 74)], colors="grrr")
+
+
+def wall_case(tmp_path, back, email=None, subject=None, vanity=False, splash=False):
+    if vanity:
+        top = dict(WALL_VANITY, sinks=[(21.5, 22 - back - 12.5, 17, 12.5, 1.75)])
+        name = "demo - master"
+    else:
+        top = dict(WALL_KITCHEN, sinks=[(23, back, 30, 16, 1.0)])
+        name = "demo - kitchen"
+    os.makedirs(str(tmp_path), exist_ok=True)
+    path = synthetic.shaped(str(tmp_path), [top] + ([SPLASH_STRIP] if splash else []), (), name)
+    return tc.run(path, email, subject)
+
+
+def r3w(res):
+    return [f for f in res["findings"] if "(R3w" in f.title]
+
+
+def setback_line_of(res):
+    (sb,) = [f for f in res["findings"] if f.title.startswith("cut-out setbacks")]
+    (line,) = [ln for ln in sb.lines if ln.startswith("Sink cut-out")]
+    return line
+
+
+@pytest.mark.parametrize("back,warned", [(5.7, True), (5.75, False), (5.8, False)])
+def test_r3w_a_kitchen_sink_with_nothing_said_about_the_wall_is_judged_with_a_stone_splash(tmp_path, back, warned):
+    """The shop, 2026-12-14: 5 3/4" from the finished wall, so that 4 1/2" is left for the faucet in front of a stone
+    splash. "If agent does not know assume there will stone splash but agent can mention that that he assume there
+    will splash with thickness of 1 1/4"."""
+    res = wall_case(tmp_path, back)
+    ws = r3w(res)
+    (row,) = tc.to_dict(res)["sink_walls"]
+    assert (row["room"], row["behind"], row["limit"], row["ok"], row["back"]) == ("kitchen", None, 5.75, not warned, round(back, 3))
+    if not warned:
+        assert ws == []
+        assert setback_line_of(res).endswith('to the wall (R3w: at least 5 3/4", kitchen, stone splash assumed).')
+        return
+    (w,) = ws
+    assert (w.rule, w.severity) == ("R3", "WARNING")
+    assert w.title == '5 11/16" from the wall to the back of the sink cut-out: under 5 3/4" (kitchen, a stone splash assumed) (R3w)'
+    assert w.lines[1] == ('Nothing in the drawing or the email says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 3/4". '
+                          'With tile 4 7/8" would do.')
+    assert w.lines[2] == 'The faucet needs 4 1/2" clear between what is on the wall and the back of the cut-out. 1/16" more is needed.'
+    assert w.email == dict(row="Sink", note='**5 11/16"** from the wall: under **5 3/4"** (splash assumed)', edge=None, many=None, label=True)
+    assert setback_line_of(res).endswith('to the wall (R3w: under 5 3/4", kitchen, stone splash assumed).')
+
+
+def test_r3w_splash_pieces_in_the_drawing_are_a_stone_splash(tmp_path):
+    res = wall_case(tmp_path, 5.5, splash=True)
+    (w,) = r3w(res)
+    assert w.title.endswith('under 5 3/4" (kitchen, a stone splash) (R3w)')
+    assert w.lines[1] == 'A stone splash on the wall (the drawing has splash pieces): 1 1/4" thick, so the faucet\'s 4 1/2" clear needs 5 3/4".'
+    assert w.email["note"] == '**5 1/2"** from the wall: under **5 3/4"** (stone splash)'
+    assert tc.facts(res)["wall"] == dict(behind="stone", how="the drawing has splash pieces")
+
+
+@pytest.mark.parametrize("email,behind,how", [
+    ('4" splash all round', "stone", 'the email says "4" splash"'),
+    ("Tile backsplash by others", "tile", 'the email says "Tile"'),
+    ("6 inch backsplash, tile above it", "stone", 'the email says "6 inch backsplash"'),       # the stone splash is what the faucet meets
+    ("No splash on this one", "tile", 'the email says "No splash"'),                          # always something on the wall: tile then
+    ("full height splash to come", "stone", 'the email says "full height"'),
+    ("Please call before you cut", None, "nothing in the drawing or the email says what goes on the wall"),
+])
+def test_r3w_what_goes_on_the_wall_is_read_from_the_email(tmp_path, email, behind, how):
+    res = wall_case(tmp_path, 5.5, email)
+    assert res["behind"] == (behind, how) and tc.facts(res)["wall"] == dict(behind=behind, how=how)
+    (row,) = tc.to_dict(res)["sink_walls"]
+    assert row["limit"] == (4.875 if behind == "tile" else 5.75) and row["ok"] is (behind == "tile")
+
+
+def test_r3w_with_tile_4_7_8_will_do(tmp_path):
+    """The shop: "If it is know there is not backsplash or there will be tile then if it is less than 5 3/4 then it is
+    fine as thickness of the tile is normally 3/8"; the 4 1/2" for the faucet still holds (to the planning chat's
+    question: "yes"), so 4 1/2" + 3/8"."""
+    assert r3w(wall_case(tmp_path / "a", 4.9, "tile backsplash")) == []
+    (w,) = r3w(wall_case(tmp_path / "b", 4.8, "tile backsplash"))
+    assert w.title == '4 13/16" from the wall to the back of the sink cut-out: under 4 7/8" (kitchen, tile) (R3w)'
+    assert w.lines[1] == 'Tile on the wall (the email says "tile"): about 3/8" thick, so the faucet\'s 4 1/2" clear needs 4 7/8".'
+    assert w.email["note"] == '**4 13/16"** from the wall: under **4 7/8"** (tile)'
+
+
+@pytest.mark.parametrize("back,email,warned", [(4.9, None, True), (5.1, None, False), (5.1, '4" splash', False), (4.9, "tile", True)])
+def test_r3w_a_vanity_keeps_5_whatever_is_on_the_wall(tmp_path, back, email, warned):
+    """The shop, 2026-12-14: "Keep 5" for the vanity"."""
+    res = wall_case(tmp_path, back, email, vanity=True)
+    (row,) = tc.to_dict(res)["sink_walls"]
+    assert (row["room"], row["limit"], row["ok"]) == ("vanity", 5.0, not warned)
+    ws = r3w(res)
+    assert len(ws) == (1 if warned else 0)
+    if warned:
+        assert ws[0].title.endswith('from the wall to the back of the sink cut-out: under 5" (vanity) (R3w)')
+        assert ws[0].lines[1] == 'A vanity (a vanity job): at least 5" from the wall, whatever is on it.'
+
+
+def test_r3w_judges_no_drop_in_sink_no_cooktop_no_empty_sink_box_and_no_island_sink(tmp_path):
+    for sub in "abc":
+        os.makedirs(str(tmp_path / sub))
+    drop_in = dict(WALL_KITCHEN, cooktops=[(23, 3.0, 18, 16)])                # a red cut-out under 21": a drop-in sink, 3" from the wall
+    res = tc.run(synthetic.shaped(str(tmp_path / "a"), [drop_in], (), "demo - kitchen"))
+    assert res["sink_walls"] == [] and r3w(res) == []
+    res = tc.run(synthetic.shaped(str(tmp_path / "b"), [WALL_KITCHEN], (), "demo - kitchen"))    # the box, no cut-out: the shop adds it
+    assert res["sink_walls"] == [] and r3w(res) == []
+    island = dict(pts=[(0, 0), (80, 0), (80, 40), (0, 40)], colors="gggg", radius={0: 0.5, 1: 0.5, 2: 0.5, 3: 0.5}, boxes=[(22, 8, 36, 24)],
+                  sinks=[(25, 12, 30, 16, 1.0)])
+    res = tc.run(synthetic.shaped(str(tmp_path / "c"), [island], (), "demo - island"))
+    assert res["sink_walls"] == [] and r3w(res) == []

@@ -260,8 +260,9 @@ def draw(res):
         for what, a, b, d in s["lines"]:
             if math.dist(a, b) < 1e-6:
                 continue
-            least = limits.SINK_PANEL.get(room) if what == "panel" else limits.SINK_WALL.get(room)
-            col = SEV["WARNING"] if least is not None and d < least - limits.UNDER else mk.SET
+            least = limits.SINK_PANEL.get(room) if what == "panel" else s.get("wall_limit")
+            short = d - (s.get("allowance") or 0.0) if what == "wall" else d          # from the finished wall (bare studs)
+            col = SEV["WARNING"] if least is not None and short < least - limits.UNDER else mk.SET
             ax.plot([a[0], b[0]], [a[1], b[1]], color=col, lw=1.0, zorder=5, solid_capstyle="butt")
             dims.append((a, b, d, col))
 

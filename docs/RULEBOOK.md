@@ -433,7 +433,7 @@ A sink that fits with 3/4" or more on each side gets no finding; the post still 
 - **Where on the cut-out:** from the straight part of its sides, not its corner radii (a round or oval cut-out: its nearest point).
 - **Not parallel:** when the two ends differ by more than 1/16", both are given; when only the middle differs (a bowed side), the range.
 - **Precision:** to the nearest 1/16", with the decimals.
-- **No standard yet:** the numbers are for information.
+- **No standard yet** for the front, nor for a cooktop: the numbers are for information. The back of an undermount sink has one since 2026-12-14 (R3w, below).
 - **A box with no cut-out drawn:** the same two distances, to the box, labelled "sink box (no cut-out drawn)".
 - **Where it shows:** a finding per top in the report, the JSON (per cut-out), one line per cut-out in the post (kept when the post is cut to length), and two small arrows at each cut-out on the markup and the email pictures.
 - **An empty sink box: the overhang from the cabinet line** (the shop, 2026-12-11, on *Job O*'s sink close-up: "overhang is measured incorrectly. It should start from the nearest black line to the overhang but agent measureed from sink cabinet here"). Where a black line (a cabinet line) lies between an empty sink box and a finished edge, the box's distance to that edge is not given: the overhang is, from the black line nearest the edge to the edge, drawn green as an overhang, and written "overhang 12 1/4" (from the cabinet line)" in the report and the post. Toward a wall, or with nothing between, the box's distance as before; a cut-out's setbacks are unchanged. *Job O*'s peninsula box: "overhang 12 1/4"" (seating) instead of 13 1/8"–13 1/4" to the edge; and the front of every empty sink box, which stands behind the front's cabinet line: "overhang 1 1/2"" instead of its 2"–3" to the edge (14 boxes on 13 drawings, three of them test copies).
@@ -450,6 +450,25 @@ A sink that fits with 3/4" or more on each side gets no finding; the post still 
 | *Job N* kitchen, 61 13/16" island | sink: green, 28 1/4" × 17 3/8" | bottom edge (as drawn): 4" (4.000) | top edge (as drawn): 8 5/8" (8.625); an island, so a finished edge too |
 
 **On the earlier templates:** 16 cut-outs and empty sink boxes on 15 tops of the 22 real drawings get setbacks. On the *Job K* test copy (a corner sink), the cut-out is longer than the angled front, so it is measured only where it faces that front (4 1/4"), not past its ends.
+
+### R3w — The back of an undermount sink against the wall (2026-12-14)
+
+**The shop (2026-12-14):** "The minimum distance between undermount start of sink cutout from the back to the finished wall ... is 5 3/4". The reason is that in case tall backsllash out of stone goes on the wall or 4" splash then it is gonna be 4 1/2" distance between the bakcspalsh and start of cut out and that`s enough for the faucet. ... If it is know there is not backsplash or there will be tile then if it is less than 5 3/4 then it is fine as thickness of the tile is normally 3/8 not 1 1/4 like stone." To the planning chat's three questions: the 4 1/2" for the faucet holds with tile ("yes"); "Keep 5" for the vanity"; "If agent does not know assume there will stone splash but agent can mention that that he assume there will splash with thickness of 1 1/4"". And: "it cant be nothing on the wall. It is always either tall splash, 4" splash maybe 6 or tile."
+
+| On the wall behind the sink | The back of the cut-out at least this far from the finished wall |
+|---|---|
+| A stone splash: 4", 6" or tall (1 1/4" thick) | **5 3/4"** (4 1/2" + 1 1/4") |
+| Tile (about 3/8") | 4 7/8" (4 1/2" + 3/8") |
+| Not known | 5 3/4": a stone splash is assumed, and the finding says so ("with tile 4 7/8" would do") |
+| A vanity, whatever is on the wall | 5" |
+
+- **Which sinks:** every undermount cut-out on a top against a wall: one drawn on site (green), or one of the shop's library sinks. Not judged here: a drop-in sink (red, its rim on the stone), a cooktop, an empty sink box (the shop adds the cut-out: the CNC check judges it, A1), an island's sink (no wall).
+- **Measured** as R3s measures the back: from the red edge behind the cut-out (the wall the templater measured: the finished wall) to the back of the cut-out, square to the front edge, the closest point.
+- **What is on the wall:** a stone splash when the drawing has splash pieces or shows the tall splash to come behind a run, or when the email or a note on the drawing names a splash with its height ("4" splash", "6 inch backsplash"), a tall or a full-height splash. Tile when the email or a note says tile, or "no splash" (there is always something on the wall: no stone splash is tile). A stone splash wins over tile ("4" splash, tile above": the faucet meets the splash). Otherwise not known.
+- **The room:** the job type (kitchen, vanity); any other job (a bar) by the top's depth, as the CNC check does: 23" or less is a vanity.
+- **Under the limit: WARNING**, with the distance, what is on the wall and how that is known, and how much more is needed. The email's Sink row: "**5 1/2"** from the wall: under **5 3/4"** (splash assumed)". A sink that is fine says so in its R3s line: "(R3w: at least 5 3/4", kitchen, stone splash assumed)".
+- **Bare studs** (the shop: "not the studs - that`s something agent can check based on photo [the templater] send and ask in the initial AI analysis, and if [the templater] accounted for sheetrock thickness"). When the AI's job reader sees the wall behind a sink with no sheetrock yet (bare studs) in the templater's photos, and his note does not say he allowed for the sheetrock, the service, in code, takes the finished wall 1/2" closer than his red edge: a sink that is then under its limit gets a WARNING of its own ("5 3/8" from the finished wall ... (R3w, bare studs)"), one already under it gets the line, and the templater is asked first among the questions: "The photos show the wall behind the sink with no sheetrock yet. Did you allow for the sheetrock in the template? Until you say so, the sink is checked as if the finished wall were 1/2" closer." The job record keeps what the reader saw with the template, and the CNC check of a later program of the same job takes the same 1/2" (A1). It ends when a later email of the templater says he allowed for it.
+- **Later, not yet:** what goes on the wall read from the job's forms in the shop's CRM.
 
 ### R4 — Installation gap on red edges: 1/16" or 1/8"
 

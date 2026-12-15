@@ -198,6 +198,7 @@ The same check for a caller that cannot build a multipart form with a varying nu
 | `photo_notes` | `[{photo, id, note}]`, Claude's own reading of a photo. |
 | `email_points`, `questions` | Lists of strings. |
 | `unclear`, `instructions_seen` | The reader's list of what the photos and the note do not settle, and whether it saw instructions in the email (`null` from the single call). |
+| `sink_wall` | The reader's word on the wall behind the sink (Task 37): `on_wall` (`stone splash`, `tile`, `not known`), `bare_studs` (only with a photo that was sent: the gate drops it otherwise), `sheetrock_allowed`, `photo`; `null` from the single call. With bare studs and no word that the sheetrock was allowed for, `service/sink_wall.py` takes the finished wall 1/2" closer for every sink the checker judged (`files[].sink_walls`), adds a WARNING (`added_by`) where that puts a sink under its limit, and puts the question to the templater first among `questions`. Code, not the AI: the distance is the checker's, less 1/2". |
 | `rejected` | `[{item, reason, text}]`: what the gate dropped, and why. |
 | `questions_dropped` | The questions the gate dropped, by kind: `{"repeats a row": 2, "never-ask": 1}`. |
 | `error` | Why the review is off, skipped or failed; `null` when ok. |
@@ -263,7 +264,7 @@ The template check and the CNC check do not send each other messages. Each write
 | Path | What it is |
 |---|---|
 | `files/<sha256>` | the bytes of every DXF received |
-| `templates/<sha256>.json` | one per DXF: `mine`, `mine_by` and `mine_since` when it came in an email the templater sent the shop (the CNC check counts only those: see [Whose job a program is](#whose-job-a-program-is)); `sha256`, `size`, `names` (every name it arrived under), `job` (customer, area, type), `emails` (subject, thread, message, date of each email it came in), `received` and `received_from` (the email's date, or the time of the first storing), `stored`, `by` and `checked` (which checker made the reading, and when), `counts`, `findings` (the CRITICAL, WARNING and CHECK ones), and `facts` (see [The facts of a template](#the-facts-of-a-template)) |
+| `templates/<sha256>.json` | one per DXF: `mine`, `mine_by` and `mine_since` when it came in an email the templater sent the shop (the CNC check counts only those: see [Whose job a program is](#whose-job-a-program-is)); `sha256`, `size`, `names` (every name it arrived under), `job` (customer, area, type), `emails` (subject, thread, message, date of each email it came in), `received` and `received_from` (the email's date, or the time of the first storing), `stored`, `by` and `checked` (which checker made the reading, and when), `counts`, `findings` (the CRITICAL, WARNING and CHECK ones), `facts` (see [The facts of a template](#the-facts-of-a-template)), and `site` with `site_at`: what the job reader saw of the site in the email it came in (bare studs behind a sink, the sheetrock allowed for), kept until a later email says otherwise and given to the CNC check with the facts |
 | `areas/<customer>/<area>.json` | the templates of that area, newest first, each with `current`: the newest is the current one. An older one is kept. The CNC inbox adds `programs` (what each program holds of these templates) and `stand` (the checklist as of the last program checked) |
 | `index/pieces.json` | `pieces`: one line per template piece and black outline: its template, its customer, its area in square inches (`sq_in`), its `size`, `mine`. The link reads it first and opens only the templates that can fit. `templates`: one line per template: its job, its customer, when it came in, `mine` (a program is told by its name from these). It can be made again from the records at any time |
 | `state/templates.json` | when a template record was last written: the CNC inbox then looks again at the programs it skipped |
@@ -632,6 +633,7 @@ The link reads nothing of a template but its facts, and the template checker wri
 | `cutouts` | per cut-out: `id`, `kind` (sink, cooktop, drop-in, outlet, cut-out, library), `name`, `colors`, `polished`, `area`, `size`, `at`, `into` (from the front edge towards the wall), `setback` (R3s: to the front and to the back), `outline`, `corners` |
 | `sink_boxes` | per sink cabinet: `id`, `color`, `cooktop`, `area`, `what`, `lines` (as drawn), and how it faces: `panels` (left and right, seen from the front), `width_front`, `width_back`, `depth`, `into`, `right` |
 | `black_outlines` | the closed black outlines that are not pieces: `id`, `what` (tall splash to come, knee wall, or none), `text`, `rect`, `area`, `size`, `at`, `outline` |
+| `wall` | what goes on the wall behind the sinks, as the drawing and its email tell it (R3w): `behind` (`stone`, `tile`, or `null`: not known) and `how` |
 
 Which corners need a radius is decided in one place, `corner_asks()` of the template checker: R6's own findings and `needs_radius` both come from it.
 
