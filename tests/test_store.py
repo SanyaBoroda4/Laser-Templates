@@ -440,7 +440,8 @@ def post_json(client, route, body, key=KEY):
 def test_with_the_store_off_the_answer_is_as_before(client, tmp_path):
     r = post_json(client, "/check-json", body_of(synthetic.vanity(str(tmp_path)), subject="Demo vanity"))
     assert r.status_code == 200 and "store" not in r.json()
-    assert client.get("/health").json() == {"ok": True, "version": tc.VERSION, "commit": None, "cnc_version": cnc_check.CNC_VERSION, "store": "off"}
+    assert client.get("/health").json() == {"ok": True, "version": tc.VERSION, "commit": None, "cnc_version": cnc_check.CNC_VERSION, "store": "off",
+                                            "orchestrator": "no key"}
 
 
 def test_a_check_writes_its_drawings_into_the_job_record(client, record, tmp_path):
@@ -604,4 +605,4 @@ def test_health_asks_the_store_once_a_minute(client, record, monkeypatch):
     assert [client.get("/health").json()["store"] for _ in range(3)] == ["ok"] * 3 and len(asked) == 1
     svc._store_seen["at"] -= svc.STORE_ASK_S + 1                             # a minute later
     assert client.get("/health").json()["store"] == "ok" and len(asked) == 2
-    assert sorted(client.get("/health").json()) == ["cnc_version", "commit", "ok", "store", "version"]      # nothing else about the store
+    assert sorted(client.get("/health").json()) == ["cnc_version", "commit", "ok", "orchestrator", "store", "version"]      # nothing else about the store

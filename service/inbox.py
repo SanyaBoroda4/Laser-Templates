@@ -348,7 +348,14 @@ def notify_address() -> tuple:
 # ---------------------------------------------------------------------------------------------------------------------
 # the outbox
 # ---------------------------------------------------------------------------------------------------------------------
-def queue(store, part: str, mid: str, kind: str, text: str, files=()) -> bool:
+def queue(store, part: str, mid: str, kind: str, text: str, files=(), event: dict | None = None) -> bool:
+    """The way every message goes out: through the orchestrator (service/orchestrator.py), which may add its lines to a
+    program's message (event: what it needs for that) and then puts it in the outbox."""
+    from service import orchestrator
+    return orchestrator.post(store, part, mid, kind, text, files, event)
+
+
+def _queue(store, part: str, mid: str, kind: str, text: str, files=()) -> bool:
     """Puts a message in the outbox, once: a second call with the same id adds nothing. Returns whether it was new.
     files: dict(kind: "picture" or "report", sha256, name, caption) each, the bytes already in the store."""
     path = f"{part}outbox/{mid}.json"
@@ -1329,6 +1336,8 @@ def redecide(store, part: str) -> int:
     store.update(path, seen)
     if back:
         store.events([dict(what="skipped programs looked at again", programs=len(back))], part)
+        from service import orchestrator
+        orchestrator.note(store, part, "a template came in after its program", programs=len(back))
         log.info("cnc sweep: %d skipped program(s) looked at again after a template came in", len(back))
     return len(back)
 
@@ -1464,7 +1473,8 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
                                       caption=_short(f"{name}: the sheet, tap to open full size", 900)))
                 files.append(dict(kind="report", sha256=kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
                                   caption=f"Full report (CNC check {_short(data.get('version') or '', 12)})"))
-            queue(store, part, mid, "program", program_text(name, data, post, rows), files)
+            queue(store, part, mid, "program", program_text(name, data, post, rows), files,
+                  event=dict(pk=pk, version=v, name=name, data=data, post=post[0]))
         # a skipped program is in no checklist: it is taken out of any it was in
         paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
         counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}

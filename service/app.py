@@ -64,6 +64,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from service import email_note
 from service import inbox
 from service import review as ai
+from service import orchestrator
 from service import sink_wall
 from service import store as job_store
 
@@ -140,9 +141,11 @@ async def _lifespan(_app):
 
 def _warm_store() -> None:
     try:
-        job_store.open_store().ping()
+        store = job_store.open_store()
+        store.ping()
     except Exception:                                # /health says how the store is
-        pass
+        return
+    orchestrator.replay_pending(store)               # a replay of the orchestrator asked for in the job record (Task 41)
 
 
 app = FastAPI(title="Template checker", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
@@ -481,6 +484,12 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
     stored = store_drawings(drawings, fields, route, site=site)     # the answer is built: the job record cannot change it
     if stored is not None:
         out["store"] = stored
+        try:                                      # through the orchestrator: a plain event (its review drafts the questions)
+            orchestrator.note(job_store.open_store(), "", "template checked", drawings=len(files),
+                              warnings=sum((f.get("counts") or {}).get("WARNING", 0) + (f.get("counts") or {}).get("CRITICAL", 0)
+                                           for f in files if f.get("ok")))
+        except Exception:
+            pass
     return out
 
 
@@ -731,7 +740,8 @@ def report_txt(subject: str | None, files: list[dict], review: dict | None = Non
 # ----------------------------------------------------------------------------
 @app.get("/health")
 def health():
-    return {"ok": True, "version": VERSION, "commit": COMMIT, "cnc_version": CNC_VERSION, "store": store_state()}
+    return {"ok": True, "version": VERSION, "commit": COMMIT, "cnc_version": CNC_VERSION, "store": store_state(),
+            "orchestrator": orchestrator.state()}
 
 
 def _gate(request: Request) -> JSONResponse | None:

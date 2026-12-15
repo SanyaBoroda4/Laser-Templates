@@ -475,6 +475,27 @@ By itself the courier sends only what was saved in the 30 days before its first 
 
 **Logs:** counts, sizes and timings (`cnc/files: .mpf, 12 kB, new, 0.31 s`; `cnc check: 5.2 s, 1 template(s) given, 2 CRITICAL …`). Never a file name, a customer's name or file contents.
 
+## The orchestrator
+
+One place every event of the two checks passes through on its way to the shop's chat (`service/orchestrator.py`, Task 41, 2026-12-15). The inbox's `queue` hands every message to `orchestrator.post`, which puts it in the outbox; nothing else does.
+
+- **Plain events** go out as before, with no AI call: the courier online, silent, back or flooding; the first-day and on-request summaries; a check that failed; a template checked (its own review already drafts the questions for the templater); a template that comes in after its program (the program is then checked again and comes back as a program). Each is written to the job record's events (`what: orchestrator`, `ai: plain`).
+- **The agent's turn:** a program of the shop's job with a CRITICAL or a WARNING (a new program, or one saved again with different problems). Claude gets the program's findings and four read-only tools over the job record:
+
+| Tool | What it returns |
+|---|---|
+| `template(area)` | the templater's current template of that area: the job, when it came in, its pieces and cut-outs with their sizes and setbacks, the sink cabinets, what is on the wall, what the site showed, and the template check's own findings |
+| `cnc(program)` | the program as the CNC check read it: its findings with their numbers, its pieces and cut-outs, and which template piece each is |
+| `area_checklist(area)` | every piece of the area's templates, which program holds it, what is not programmed yet |
+| `history(program)` | the program's earlier versions and what each found |
+
+  It answers in a fixed form (structured output): `whose` (the templater's drawing, the CNC programmer's program, the operator at the saw, or unclear), `why` (one or two sentences), `question` (to that person, ready to send), `urgency` (before cutting, before install, note), and the findings it relies on.
+- **The gate** (code, `gate`): the person and the urgency are one of their words; why and the question are there and at most 300 characters each; every finding it cites is one of the program's; every number it writes is one the findings, the message or the tools gave (the template check's own measurement guard, `review.unmade`). An answer that breaks one rule is dropped whole.
+- **What the shop sees:** under the program's message, before its closing line: "**Whose:** Pat (the program) · before cutting", "**Why:** …", "**Ask Pat:** “…”". Within the chat's limit (without the why when needed). The question is a draft: **nothing is ever sent to anyone but the shop.**
+- **Guard rails:** 60 seconds and 10 US cents per event (priced from the tokens of each call); four calls at most. Over either, a refusal, a rejected answer, a fault: the message goes out as before. A run done twice pays once (the message is out already). Every turn is written to the job record's events: the event, the tools called, the answer, the gate's verdict, the tokens, the cost; never a key.
+- **Settings:** `ORCHESTRATOR=off` turns the AI part off without a deploy; without `ANTHROPIC_API_KEY` it is off too. `ORCHESTRATOR_MODEL` (default `claude-opus-5-5`), `ORCHESTRATOR_EFFORT` (default `low`), `OPERATOR_NAME` (how the operator is named; default "the operator"). `/health` says `orchestrator: on | off | no key`.
+- **The replay:** the agent's turn over the stored programs of the shop's jobs with a CRITICAL or a WARNING, sending nothing, so the shop can judge the answers before relying on them. A request in the job record (`state/orchestrator-replay.json`: `id`, `budget_usd`) is run once, by one worker, when the service starts; the answers go to `test/orchestrator-replay/<id>.json`.
+
 ## The courier
 
 The other end of the CNC inbox: a small program on the PC that runs the saw (`courier/`, 2026-12-13). It watches the folder the CNC programmer's files are saved in and uploads every new or changed `.mpf`, `.dxf` and `.asd` to `POST /cnc/files`, and says what it sees with `POST /cnc/heartbeat`. It sends every file: only the service can tell whose job a program is.

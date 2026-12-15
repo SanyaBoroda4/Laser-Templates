@@ -63,8 +63,10 @@ def test_health_needs_no_key(monkeypatch):
     monkeypatch.delenv("JOB_STORE", raising=False)
     r = TestClient(svc.app).get("/health")
     assert r.status_code == 200
-    # a working copy has no build commit; since Task 31 also the CNC check's version and how the job record is (off here)
-    assert r.json() == {"ok": True, "version": tc.VERSION, "commit": None, "cnc_version": svc.CNC_VERSION, "store": "off"}
+    # a working copy has no build commit; since Task 31 also the CNC check's version and how the job record is (off here);
+    # since Task 41 the orchestrator's AI part (no API key in these tests)
+    assert r.json() == {"ok": True, "version": tc.VERSION, "commit": None, "cnc_version": svc.CNC_VERSION, "store": "off",
+                        "orchestrator": "no key"}
 
 
 def test_check_without_key_is_401(client, tmp_path):
