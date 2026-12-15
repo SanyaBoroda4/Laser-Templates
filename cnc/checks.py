@@ -49,6 +49,7 @@ class Finding:
     numbers: dict = field(default_factory=dict)
     at: tuple | None = None
     id: str = ""                 # F1, F2 ...: given when the report is put in order
+    advice: str = ""             # what to do, in one sentence, for the chat (C1: where the blade should stop); not in the report
 
     @property
     def topic(self) -> str:
@@ -222,6 +223,29 @@ def _coords(g):
     return list(g.coords)
 
 
+def _blade_stop(reach_top: float) -> float:
+    """How far before a piece the blade has to stop so that its slot on the top face ends short of the piece: the slot's
+    reach, with SLOT_STOP_CLEAR to spare, rounded up to the next SLOT_STOP_STEP (a slot of 4 5/16": 4 1/2")."""
+    return math.ceil((reach_top + limits.SLOT_STOP_CLEAR) / limits.SLOT_STOP_STEP - 1e-9) * limits.SLOT_STOP_STEP
+
+
+def _stop_advice(s, r, past: str | None, into: float, stop: float) -> str:
+    """C1 for the chat (Task 43, 2026-12-15): the cut, how far its slot reaches, and where the blade should stop. Nothing
+    when the cut itself runs in the piece (no stop helps there)."""
+    if past is None:
+        return ""
+    who = f"piece {r.label}" if r.label else f"the {size(*r.outline.size)} outline"
+    short = r.label or "it"
+    if past == "end":
+        return (f"Step {s.n} runs to {point(s.end)}; the slot reaches {inch(s.reach_top)} past it, {inch(into)} into {who}. "
+                f"Stop the blade {inch(stop)} before {short} and finish with the waterjet.")
+    if past == "start":
+        return (f"Step {s.n} starts at {point(s.start)}; the slot reaches {inch(s.reach_top)} back past it, {inch(into)} into {who}. "
+                f"Start the blade {inch(stop)} away from {short} and finish that end with the waterjet.")
+    return (f"Step {s.n} runs from {point(s.start)} to {point(s.end)}; the slot reaches {inch(s.reach_top)} past both ends, "
+            f"{inch(into)} into {who}. Keep both ends of the blade cut {inch(stop)} away from {short} and finish them with the waterjet.")
+
+
 def c1(job) -> list:
     """The blade's slot on the top face must not cut into any piece (the shop, 2026-12-12: "blade leave cuts (4 or
     5\"?) so this cut may touch next piece. This is very painful - we need to avoid that for sure.")."""
@@ -241,16 +265,22 @@ def c1(job) -> list:
                 hit = slot.intersection(g)
                 if hit.area <= limits.SLOT_INTO:
                     continue
-                parts = [words for part, words in ((body, "along the cut itself"), (runs[0], "past the start of the cut"),
-                                                   (runs[1], "past the end of the cut")) if part.intersection(g).area > limits.SLOT_INTO]
+                into = {k: part.intersection(g).area > limits.SLOT_INTO for k, part in (("along", body), ("start", runs[0]), ("end", runs[1]))}
+                parts = [words for k, words in (("along", "along the cut itself"), ("start", "past the start of the cut"),
+                                                ("end", "past the end of the cut")) if into[k]]
                 where = listing(parts) if parts else "along the cut"
                 reach = _extent(hit, u)
                 what = name(r) if r.label else f"{name(r)}, which this program does not cut"
+                past = None if into["along"] else "both" if into["start"] and into["end"] else "end" if into["end"] else "start" if into["start"] else None
+                stop = _blade_stop(s.reach_top)
                 F.append(Finding("C1", level, f"Step {s.n}: the blade's slot on the top face cuts into {what}: {inch(reach)} of it, {where}.",
                                  [f"The slot runs {both(s.reach_top)} past each end of the programmed cut ({dec(job.thickness)} thick"
                                   + (f", a {dec(s.angle)} degree miter" if s.kind == "miter" else "") + f"). It covers {dec(hit.area)} sq in of the piece.",
                                   f"The programmed cut: {point(s.start)} to {point(s.end)}."],
-                                 piece=r.label, step=s.n, numbers=dict(into=reach, area=hit.area, reach=s.reach_top), at=_at(hit)))
+                                 piece=r.label, step=s.n, at=_at(hit),
+                                 numbers=dict(into=reach, area=hit.area, reach=s.reach_top, **({"past": past, "stop": stop} if past else {}),
+                                              start=list(s.start), end=list(s.end)),
+                                 advice=_stop_advice(s, r, past, reach, stop)))
         on = {id(r) for r, _ in s.on} | {id(r.parent) for r, _ in s.on if r.parent is not None}
         for tip, d in s.tips():          # the room straight ahead of each end of the slot: a probe as wide as the slot
             far = (tip[0] + d[0] * limits.SLOT_PROBE, tip[1] + d[1] * limits.SLOT_PROBE)

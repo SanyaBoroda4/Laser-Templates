@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C099-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C106-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **65 of 71** emails found in the shop's CRM | each templater's email matched to its Moraware job by name and address, read only (replayed over the stored emails; live once switched on) |
-| **1,099** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,106** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -35,7 +35,7 @@
 </picture>
 
 - **Template agent**, once per email. n8n picks up the templater's email (the DXF, a PDF, photos, a note). Code measures every edge of the drawing: the overhang past the cabinet line, the gap to each wall, walls out of square, the sinks, every corner's radius, the splashes. Then two Claude calls: a **job reader** describes the job from the note, the photos and the drawing pictures, and a **reviewer** judges the findings with the shop's rules. A **code gate** checks both answers before anything is used. Out come a short checklist with each finding marked on its picture, for the templater, and a summary for the shop's chat.
-- **CNC agent**, once per program. A small courier on the saw's PC uploads each file the moment the CNC programmer saves it. The agent reads the program and its layout, puts every cut in machine order and runs 31 checks: the round blade's slot running into the next piece, a piece too close to the slab's edge, a waterjet that starts in solid stone, a cut-out finished after its piece is free. It finds each piece in the templater's drawing by its shape alone, so it can check the sink against the cabinet and the wall, the radius at every corner, a piece laid out mirrored. **No AI: every finding is measured.**
+- **CNC agent**, once per program. A small courier on the saw's PC uploads each file the moment the CNC programmer saves it. The agent reads the program and its layout, puts every cut in machine order and runs 31 checks: the round blade's slot running into the next piece, a piece too close to the slab's edge, a waterjet that starts in solid stone, a cut-out finished after its piece is free. It finds each piece in the templater's drawing by its shape alone, so it can check the sink against the cabinet and the wall, the radius at every corner, a piece laid out mirrored. Every program of the shop's own jobs gets a message with its sheet and report, clean or not, and a critical finding is never held back, not even for a file saved before the courier was watching. **No AI: every finding is measured.**
 - **Orchestrator agent**, once per finding. Every message of the CNC inbox passes through one place. When a program of the shop's own job has a critical finding or a warning, Claude gets the findings and **four read-only tools** over the job record (the template, the program's check, the area's checklist, the program's history) and answers in a fixed schema: whose it is (the templater, the CNC programmer, the operator, or unclear), why, the question to ask, and how urgent. Code checks the answer (every number must come from a tool or a finding, every finding it cites must exist), and three lines go under the message. Nothing is ever sent to anyone but the shop.
 - **The job record** is how they coordinate. The agents never call each other: each writes what it measured into one store and reads what the others wrote, and every step is logged as an event.
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,099 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,106 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -222,7 +222,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,099 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,106 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

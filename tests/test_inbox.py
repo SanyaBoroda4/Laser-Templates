@@ -68,6 +68,7 @@ class World:
         self.sent, self.down, self.kicks = [], False, []
         self.findings, self.crash, self.calls, self.slow = {}, set(), [], 0.0
         self.verdicts = {}                           # by the program's bytes: what the stand-in checker says of whose job it is
+        self.sent_times = {}                         # by the program's bytes: the send time in its header, when not today's
 
     def tick(self, seconds=0, minutes=0):
         self.now += timedelta(seconds=seconds, minutes=minutes)
@@ -97,7 +98,9 @@ class World:
         if verdict == "skipped":                     # not the shop's job: stopped after the first pass
             return dict(data=None, picture=None, templates=0, seconds=seconds, mine=None, skipped=inbox.why_skipped(dxf is not None),
                         named=None, shapes=[], tried=[])
-        return dict(data=answer(name, self.findings.get(mpf["sha256"], []), layout=dxf is not None), picture=PNG, templates=0,
+        sent = self.sent_times.get(mpf["sha256"])
+        return dict(data=answer(name, self.findings.get(mpf["sha256"], []), layout=dxf is not None, **({"sent": sent} if sent else {})),
+                    picture=PNG, templates=0,
                     seconds=seconds, **(dict(mine=verdict, skipped=None, named=None) if verdict else {}))
 
     def upload(self, name, data, pc=PC, key=COURIER, test=False, initial=False, mtime=None, claimed=None, headers=None, content=None):
@@ -141,6 +144,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setenv("JOB_STORE", f"dir:{tmp_path / 'record'}")
     monkeypatch.setenv("CNC_NOTIFY_URL", "https://made-up.n8n.cloud/webhook/cnc-check")
     monkeypatch.setenv("CNC_SCOPE", "all")           # every program is checked and posted; the tests at the end sort them
+    monkeypatch.setenv("CNC_POST", "problems")       # most tests are about the run, not about a clean program's message: the
+                                                     # tests of what is posted (Task 43: every program, by default) unset it
     monkeypatch.delenv("SHOP_NAME", raising=False)
     w = World(TestClient(svc.app), js.open_store())
     w.store._clock = lambda: w.now
@@ -549,6 +554,20 @@ OPEN_C = F("CHECK", "Piece B: one corner where a radius is needed was not found.
 NOTE_N = F("NOTE", "The slab outline in this layout was drawn by hand.")
 
 
+OLD_DAYS = 20                    # saved this long ago: more than inbox.LATE_DAYS, so a CRITICAL of the first day stays in the summary
+
+
+def first_day(world, name, data, findings, days=OLD_DAYS, layout=None, **kw):
+    """A program of the courier's first day, saved `days` ago: its files' change time and the send time in its header."""
+    from zoneinfo import ZoneInfo
+    when = world.now - timedelta(days=days)
+    world.findings[sha(data)] = findings
+    world.sent_times[sha(data)] = when.astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H:%M:%S")
+    assert world.upload(name + ".mpf", data, initial=True, mtime=when.strftime("%Y-%m-%dT%H:%M:%SZ"), **kw).status_code == 200
+    if layout:
+        world.upload(name + ".dxf", layout, initial=True, mtime=when.strftime("%Y-%m-%dT%H:%M:%SZ"), **kw)
+
+
 def saved(world, data, findings, name="Demo kitchen", layout=b"layout"):
     """Saves a program (again) with these findings, lets the courier say so, and sweeps."""
     world.tick(minutes=3)
@@ -560,7 +579,7 @@ def saved(world, data, findings, name="Demo kitchen", layout=b"layout"):
     return world.sweep()
 
 
-def test_a_clean_program_posts_nothing(world):
+def test_with_cnc_post_problems_a_clean_program_posts_nothing(world):
     assert saved(world.known(), b"v1", [OPEN_C, NOTE_N, F("INFO", "No open line.")]) == dict(ran=True, checked=1, skipped=0, failed=0, queued=0, sent=0, not_sent=0)
     assert [m for m in world.messages() if m["kind"] == "program"] == [] and world.program("Demo kitchen")["posted"] is None
     (row,) = world.store.get("state/recent.json")["programs"]
@@ -608,10 +627,10 @@ def test_a_program_saved_again(world):
         "! <b>Pieces too close</b> · " + close["title"],
         "<i>Beta: measured by code, no AI. Only this chat gets it.</i>"]
     assert len(world.sent[1]["pictures"]) == 1 and world.sent[1]["id"].endswith("-3")
-    # clean: one short line, no files
+    # clean: one short line, with the sheet and the report (Task 43: the report and the picture every time)
     saved(world, b"v4", [OPEN_C])
     assert world.sent[2]["text"] == "<b>CNC check (beta)</b> · Demo kitchen is clean now (sent 03-02 09:41)."
-    assert world.sent[2]["pictures"] == [] and world.sent[2]["report"] is None
+    assert len(world.sent[2]["pictures"]) == 1 and world.sent[2]["report"]["name"] == "Demo kitchen - CNC report.txt"
     # clean again: nothing. With a mistake again: a message as for a new program
     saved(world, b"v5", [])
     assert len(world.sent) == 3
@@ -622,7 +641,8 @@ def test_a_program_saved_again(world):
     assert len(world.calls) == 6 and world.sent[4]["text"].splitlines()[2:5] == ["<b>Still there:</b>", "! <b>Sink</b> · " + SINK_W["title"], "<b>New:</b>"]
 
 
-def test_what_is_fixed_what_is_still_there_and_what_is_new():
+def test_what_is_fixed_what_is_still_there_and_what_is_new(monkeypatch):
+    monkeypatch.setenv("CNC_POST", "problems")
     row = lambda f: inbox._row(f)                                            # noqa: E731
     a, b, c = row(EDGE_1), row(EDGE_2), row(SINK_W)
     assert inbox.compare([a, b, c], [a, b, c]) == ([], [a, b, c], [])
@@ -634,17 +654,39 @@ def test_what_is_fixed_what_is_still_there_and_what_is_new():
     assert inbox.what_to_post(dict(findings=[a]), [a, row(OPEN_C)], False) is None
     assert inbox.what_to_post(dict(findings=[a]), [], False) == ("clean now", [])
     assert inbox.what_to_post(dict(findings=[]), [], False) is None and inbox.what_to_post(dict(findings=[]), [a], False) == ("problems", [a])
+    # by default (Task 43) every checked program gets a message: a clean one, and one saved again with nothing changed
+    monkeypatch.delenv("CNC_POST")
+    assert inbox.what_to_post(None, [row(OPEN_C)], False) == ("clean", [])
+    assert inbox.what_to_post(dict(findings=[a]), [a, row(OPEN_C)], False) == ("same", [a], [], [a], [])
+    # the first day, or asked for: nothing of its own, unless it is late (a CRITICAL saved in the last 14 days)
+    assert inbox.what_to_post(None, [a], True) is None and inbox.what_to_post(None, [row(OPEN_C)], True) is None
+    assert inbox.what_to_post(None, [a, c], True, late=True) == ("problems", [a, c])
 
 
-def test_cnc_post_all_posts_a_line_for_a_clean_program(world, monkeypatch):
-    monkeypatch.setenv("CNC_POST", "all")
+def test_by_default_every_checked_program_gets_a_message_with_its_sheet_and_report(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
     saved(world.known(), b"v1", [NOTE_N])
     assert world.sent[0]["text"] == "<b>CNC check (beta)</b> · Demo kitchen: nothing to look at.\nSent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\""
-    assert world.sent[0]["pictures"] == [] and world.sent[0]["report"] is None
+    assert [p["name"] for p in world.sent[0]["pictures"]] == ["Demo kitchen - CNC check.png"]
+    assert world.sent[0]["report"]["name"] == "Demo kitchen - CNC report.txt"
     saved(world, b"v2", [SINK_W])
     saved(world, b"v3", [])
-    assert [t.splitlines()[0] for t in world.texts()[1:]] == ["<b>CNC check (beta)</b> · Demo kitchen",
-                                                              "<b>CNC check (beta)</b> · Demo kitchen is clean now (sent 03-02 09:41)."]
+    saved(world, b"v4", [OPEN_C])                                            # clean again: a message all the same
+    saved(world, b"v5", [SINK_W])
+    saved(world, b"v6", [SINK_W, OPEN_C])                                    # saved again, nothing changed: a message all the same
+    assert [t.splitlines()[0] for t in world.texts()[1:]] == [
+        "<b>CNC check (beta)</b> · Demo kitchen",
+        "<b>CNC check (beta)</b> · Demo kitchen is clean now (sent 03-02 09:41).",
+        "<b>CNC check (beta)</b> · Demo kitchen: nothing to look at.",
+        "<b>CNC check (beta)</b> · Demo kitchen",
+        "<b>CNC check (beta)</b> · Demo kitchen · saved again, nothing changed"]
+    assert world.texts()[5].splitlines()[1:5] == ["Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"", "<b>Still there:</b>",
+                                                  "! <b>Sink</b> · " + SINK_W["title"], "? <b>Corner radius</b> · " + OPEN_C["title"]]
+    assert all(len(m["pictures"]) == 1 and m["report"] for m in world.sent)
+    # the areas line rides along on a clean message too
+    data = answer("Demo kitchen", [])
+    data["areas"] = [dict(line="demo - kitchen: this program cuts 1 of the 4 tops. 3 are not programmed yet.")]
+    assert inbox.program_text("Demo kitchen", data, ("clean", []), []).splitlines()[2] == data["areas"][0]["line"]
 
 
 def test_a_long_message_is_cut_to_whole_lines(world):
@@ -665,11 +707,9 @@ def test_a_long_message_is_cut_to_whole_lines(world):
 
 def test_the_files_of_the_first_day_are_checked_and_summed_up_in_one_message(world):
     for k, findings in enumerate(([EDGE_1, SINK_W], [SINK_W], [], [OPEN_C])):
-        data = b"old program %d" % k
-        world.findings[sha(data)] = findings
-        world.upload(f"Old {k}.mpf", data, initial=True)
+        first_day(world, f"Old {k}", b"old program %d" % k, findings)        # saved 20 days ago: the CRITICAL stays in the summary
     world.crash.add(sha(b"broken"))
-    world.upload("Old broken.mpf", b"broken", initial=True)
+    first_day(world, "Old broken", b"broken", [])
     world.beat(settled=False)
     world.tick(seconds=40)
     assert world.sweep()["checked"] == 4 and world.sent == [world.sent[0]] and "Courier online" in world.sent[0]["text"]
@@ -1287,9 +1327,8 @@ def test_a_skipped_program_of_the_first_day_is_only_in_the_summarys_last_line(wo
     monkeypatch.delenv("CNC_SCOPE")
     for k, (verdict, findings) in enumerate((("shape", [EDGE_1, SINK_W]), ("name", [SINK_W]), ("shape", []), ("skipped", []), ("skipped", []))):
         data = b"old program %d" % k
-        world.findings[sha(data)], world.verdicts[sha(data)] = findings, verdict
-        world.upload(f"Old {k}.mpf", data, initial=True)
-        world.upload(f"Old {k}.dxf", b"layout %d" % k, initial=True)
+        world.verdicts[sha(data)] = verdict
+        first_day(world, f"Old {k}", data, findings, layout=b"layout %d" % k)
     world.beat(initial_done=True)
     out = world.sweep()
     assert (out["checked"], out["skipped"]) == (3, 2)
@@ -1342,6 +1381,8 @@ class Shelf:
 
     def put(self, name, data, mtime, size=None):
         self.files[name] = (data, mtime if isinstance(mtime, str) else mtime.strftime(ISO))
+        if name.lower().endswith(".mpf"):            # a program's header says when it was sent: when it was saved
+            self.w.sent_times[sha(data)] = self.files[name][1][:19].replace("T", " ")
         if size is not None:
             self.sizes[name] = size                  # a size the listing claims (a file too big to make up)
         return self
@@ -1671,3 +1712,166 @@ def test_a_fault_in_a_request_costs_the_days_own_work_nothing(world, monkeypatch
         monkeypatch.setattr(inbox, name, fn)
     world.tick(minutes=1)
     assert shelf.beat()[1:] == ["Old 00.dxf", "Old 00.mpf", "Old 01.dxf", "Old 01.mpf"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 43 (2026-12-15): a CRITICAL is never quiet; every checked program of the shop's gets a message
+# ---------------------------------------------------------------------------------------------------------------------
+C1_B = dict(F("CRITICAL", "Step 19: the blade's slot on the top face cuts into piece B (92 7/8\" × 45 3/16\"): 1 3/4\" of it, past the end of "
+              "the cut.", rule="C1", topic="Blade slot", piece="B", step=19),
+            advice="Step 19 runs to (129.91, 28.06); the slot reaches 4 5/16\" past it, 1 3/4\" into piece B. Stop the blade 4 1/2\" before B "
+                   "and finish with the waterjet.")
+
+
+def orchestrated(world):
+    """The orchestrator's record of each message (what=orchestrator in the job record's events): {message id: ai}."""
+    out = {}
+    for name in world.store.b.names("events/"):
+        for ln in world.store.b.read(name)[0].decode().splitlines():
+            e = json.loads(ln)
+            if e.get("what") == "orchestrator" and e.get("message"):
+                out[e["message"]] = e.get("ai")
+    return out
+
+
+def test_a_critical_of_the_first_day_saved_in_the_last_14_days_is_posted_on_its_own_marked_late(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")                                           # as it runs: every checked program of the shop's ...
+    monkeypatch.delenv("CNC_SCOPE")                                          # ... and only the shop's jobs
+    batch = (("Recent kitchen", 2, "shape", [C1_B, SINK_W]),                 # a CRITICAL saved 2 days ago: its own message
+             ("Older kitchen", 30, "shape", [EDGE_1]),                       # saved 30 days ago: the summary only
+             ("Warned vanity", 2, "name", [SINK_W]),                         # a WARNING only: the summary only
+             ("Clean vanity", 2, "shape", []),                               # clean: the summary only
+             ("Other job", 2, "skipped", [EDGE_1]))                          # another manager's job: nothing
+    for k, (name, days, verdict, findings) in enumerate(batch):
+        world.verdicts[sha(b"program %d" % k)] = verdict
+        first_day(world, name, b"program %d" % k, findings, days=days, layout=b"layout %d" % k)
+    world.beat(initial_done=True)
+    world.sweep()
+    assert [m["kind"] for m in world.sent] == ["courier", "program", "summary"]
+    late = world.sent[1]
+    assert late["text"].splitlines() == [
+        "<b>CNC check (beta)</b> · Recent kitchen · came late",
+        "<b>Saved Feb 28, 10:00 am, before the checker was watching: check it before it is cut.</b>",
+        "Sent 02-28 10:00 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
+        "✗ <b>Blade slot</b> · " + C1_B["advice"],                           # the cut and where the blade should stop
+        "! <b>Sink</b> · " + SINK_W["title"],
+        inbox.C1_TODO,
+        inbox.CLOSING]
+    assert len(late["pictures"]) == 1 and late["report"]["name"] == "Recent kitchen - CNC report.txt"
+    assert orchestrated(world)[late["id"]] == "no key"                       # the orchestrator's turn, as for any CRITICAL (off here)
+    assert world.sent[2]["text"] == (
+        "<b>CNC check (beta)</b> · the first day on SAW-PC\n4 programs of the last 30 days checked: 2 with a CRITICAL, 1 with a WARNING "
+        "and no CRITICAL, 1 with neither. 1 with a CRITICAL, saved in the last 14 days, was posted on its own; none of the others.\n"
+        "1 program of other jobs was skipped.")
+    rec = world.program("Recent kitchen")
+    assert rec["posted"]["late"] is True and rec["versions"][rec["decided"]]["posted_late"] is True
+    assert world.program("Older kitchen")["posted"] is None and world.program("Other job")["posted"] is None
+    # saved again later, unchanged: a message all the same, against the late one
+    saved(world, b"program 0", [C1_B, SINK_W], name="Recent kitchen", layout=b"layout 0, saved again")
+    assert world.sent[-1]["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Recent kitchen · saved again, nothing changed"
+    assert world.sent[-1]["text"].splitlines()[-2] == inbox.C1_TODO
+
+
+def test_a_first_day_critical_with_no_time_to_go_by_is_posted_too(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
+    world.findings[sha(b"undated")] = [EDGE_1]
+    world.sent_times[sha(b"undated")] = "no time"
+    world.upload("Undated.mpf", b"undated", initial=True, headers={"X-File-Mtime": None})
+    world.beat(initial_done=True)
+    world.sweep()
+    assert [m["kind"] for m in world.sent] == ["courier", "program", "summary"]
+    assert world.sent[1]["text"].splitlines()[:2] == ["<b>CNC check (beta)</b> · Undated · came late",
+                                                      "<b>Saved before the checker was watching: check it before it is cut.</b>"]
+
+
+def test_an_asked_for_critical_saved_in_the_last_14_days_is_posted_late_and_an_old_one_stays_in_the_summary(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
+    shelf = Shelf(world.known()).old(1)                                      # Old 00: saved in October 2025
+    three_days = world.now - timedelta(days=3)
+    shelf.put("Recent 00.mpf", b"recent program", three_days).put("Recent 00.dxf", b"recent layout", three_days)
+    world.findings[sha(shelf.files["Old 00.mpf"][0])] = [EDGE_1]
+    world.findings[sha(b"recent program")] = [EDGE_1, SINK_W]
+    shelf.beat()
+    ask(world, first="2025-10-01", last="2026-03-02")
+    world.tick(minutes=1)
+    shelf.send(shelf.beat())
+    world.tick(seconds=30)
+    shelf.beat()
+    world.sweep()
+    assert [(m["kind"], m["text"].splitlines()[0]) for m in world.sent] == [
+        ("program", "<b>CNC check (beta)</b> · Recent 00 · came late"), ("summary", "<b>CNC check (beta)</b> · older files from SAW-PC")]
+    assert world.sent[0]["text"].splitlines()[1] == "<b>Saved Feb 27, 3:00 pm, before the checker was watching: check it before it is cut.</b>"
+    assert world.sent[1]["text"].endswith("2 programs checked: 2 with a CRITICAL, 0 with a WARNING and no CRITICAL, 0 with neither. "
+                                          "1 with a CRITICAL, saved in the last 14 days, was posted on its own; none of the others.")
+    assert decided(world, "Old 00")["message"] is None and decided(world, "Recent 00")["posted_late"] is True
+
+
+def test_a_clean_new_program_of_the_shops_gets_one_message_with_its_sheet_and_report(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
+    monkeypatch.delenv("CNC_SCOPE")
+    world.known()
+    world.verdicts[sha(b"clean")] = "shape"
+    saved(world, b"clean", [NOTE_N], name="Demo vanity")
+    (msg,) = world.sent
+    assert msg["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Demo vanity: nothing to look at."
+    assert [p["name"] for p in msg["pictures"]] == ["Demo vanity - CNC check.png"] and msg["report"]["name"] == "Demo vanity - CNC report.txt"
+    assert orchestrated(world)[msg["id"]] == "plain"                         # no AI for a clean one
+    # another manager's job: nothing, clean or not
+    world.verdicts[sha(b"theirs")] = "skipped"
+    saved(world, b"theirs", [EDGE_1], name="Their kitchen")
+    assert len(world.sent) == 1
+
+
+def test_the_c1_line_says_where_to_stop_and_the_message_ends_with_what_to_do():
+    rows = [inbox._row(C1_B), inbox._row(SINK_W)]
+    text = inbox.program_text("Demo kitchen", answer("Demo kitchen", [C1_B, SINK_W]), ("problems", rows), rows)
+    assert ("✗ <b>Blade slot</b> · " + C1_B["advice"]) in text.splitlines() and text.splitlines()[-2:] == [inbox.C1_TODO, inbox.CLOSING]
+    # fixed: the report's own sentence, and nothing to do
+    again = ("again", [rows[1]], [rows[0]], [rows[1]], [])
+    text = inbox.program_text("Demo kitchen", answer("Demo kitchen", [SINK_W]), again, [rows[1]])
+    assert "✓ <b>Blade slot</b> · " + C1_B["title"] in text and inbox.C1_TODO not in text
+    # no C1: no such line
+    text = inbox.program_text("Demo kitchen", answer("Demo kitchen", [SINK_W]), ("problems", [rows[1]]), [rows[1]])
+    assert inbox.C1_TODO not in text
+
+
+def test_the_one_off_posts_each_quiet_critical_saved_since_the_day_once_marked_late(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
+    monkeypatch.delenv("CNC_SCOPE")
+    monkeypatch.setattr(inbox, "LATE_DAYS", -1)                              # as before the rule: the first day kept quiet
+    batch = (("Since kitchen", 5, "shape", [C1_B]), ("Before kitchen", 20, "shape", [EDGE_1]), ("Warned since", 5, "name", [SINK_W]),
+             ("Other since", 5, "skipped", [EDGE_1]))
+    for k, (name, days, verdict, findings) in enumerate(batch):
+        world.verdicts[sha(b"quiet %d" % k)] = verdict
+        first_day(world, name, b"quiet %d" % k, findings, days=days, layout=b"layout %d" % k)
+    world.beat(initial_done=True)
+    world.sweep()
+    assert [m["kind"] for m in world.sent] == ["courier", "summary"]
+    monkeypatch.setattr(inbox, "LATE_DAYS", 14)
+    assert [r["name"] for r in inbox.late_candidates(world.store, "", "2026-02-20")] == ["Since kitchen"]
+    assert [r["name"] for r in inbox.late_candidates(world.store, "", "2026-02-01")] == ["Before kitchen", "Since kitchen"]
+    # the shop asks from its own PC; the next sweep (or the service's start) posts them, once
+    assert inbox.late_pending(world.store) is False
+    world.store.put_new(inbox.LATE_REQUEST, dict(schema=1, id="20260302-t43", since="2026-02-20", by="a test", asked=world.store.now()))
+    assert inbox.late_pending(world.store) is True
+    world.sweep()
+    late = world.sent[2]
+    assert late["id"].endswith("-late") and late["text"].splitlines()[:2] == [
+        "<b>CNC check (beta)</b> · Since kitchen · came late",
+        "<b>Saved Feb 25, 10:00 am, before the checker was watching: check it before it is cut.</b>"]
+    assert inbox.C1_TODO in late["text"] and len(late["pictures"]) == 1 and late["report"]
+    req = world.store.get(inbox.LATE_REQUEST)
+    assert req["done"] and [p["program"] for p in req["posted"]] == ["Since kitchen"] and inbox.late_pending(world.store) is False
+    rec = world.program("Since kitchen")
+    assert rec["posted"]["late"] is True and rec["posted"]["message"] == late["id"]
+    world.sweep()
+    assert len(world.sent) == 3                                              # once
+    assert inbox.late_candidates(world.store, "", "2026-02-20") == []
+
+
+def test_the_service_runs_an_open_one_off_when_it_starts(world):
+    svc._warm_store()
+    assert world.kicks == []
+    world.store.put_new(inbox.LATE_REQUEST, dict(schema=1, id="t", since="2026-02-20", by="a test", asked=world.store.now()))
+    svc._warm_store()
+    assert world.kicks == [False]

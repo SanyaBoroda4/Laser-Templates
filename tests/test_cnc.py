@@ -227,6 +227,11 @@ def test_c1_a_blade_pushed_on_into_a_corner_cuts_into_the_piece(tmp_path):
     c = found(res, "C1", "CRITICAL")
     assert len(c) == 1 and c[0].piece == "A" and "past the end of the cut" in c[0].title
     assert 3.0 < c[0].numbers["into"] < 4.5 and c[0].at is not None
+    # for the chat (Task 43): the cut, how far its slot reaches, and where the blade should stop
+    n = c[0].numbers
+    assert n["past"] == "end" and n["stop"] >= n["reach"] + 1 / 16 and n["stop"] % 0.25 == 0 and n["stop"] - n["reach"] < 0.32
+    assert c[0].advice == (f"Step {c[0].step} runs to ({n['end'][0]:.2f}, {n['end'][1]:.2f}); the slot reaches {words.inch(n['reach'])} past it, "
+                           f"{words.inch(n['into'])} into piece A. Stop the blade {words.inch(n['stop'])} before A and finish with the waterjet.")
 
 
 def test_c1_and_c6_a_blade_line_moved_onto_the_piece(tmp_path):
@@ -236,6 +241,7 @@ def test_c1_and_c6_a_blade_line_moved_onto_the_piece(tmp_path):
     res = run(tmp_path, job, ops)
     c = found(res, "C1", "CRITICAL")
     assert len(c) == 1 and "along the cut itself" in c[0].title
+    assert c[0].advice == "" and "past" not in c[0].numbers                   # no stop helps when the cut itself runs in the piece
     w = found(res, "C6", "WARNING")
     assert len(w) == 1 and "inside the edge" in w[0].title and "too small" in w[0].title
     assert w[0].numbers["off"] == pytest.approx(-0.135, abs=1e-6)

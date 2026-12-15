@@ -147,6 +147,11 @@ def _warm_store() -> None:
     except Exception:                                # /health says how the store is
         return
     orchestrator.replay_pending(store)               # a replay of the orchestrator asked for in the job record (Task 41)
+    try:
+        if inbox.late_pending(store):                # the shop's one-off of Task 43: run now, not at the next watch
+            inbox.kick()
+    except Exception:
+        pass
 
 
 app = FastAPI(title="Template checker", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)

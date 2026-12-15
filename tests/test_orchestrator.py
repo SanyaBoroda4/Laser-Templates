@@ -22,7 +22,7 @@ for _p in (ROOT, HERE, os.path.join(ROOT, "checker")):
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from service import inbox, orchestrator  # noqa: E402
-from test_inbox import EDGE_1, F, KEY, SINK_W, World, answer, saved, sha, world  # noqa: E402,F401
+from test_inbox import EDGE_1, F, KEY, SINK_W, World, answer, first_day, saved, sha, world  # noqa: E402,F401
 from test_sink_wall import WALL_KITCHEN  # noqa: E402
 
 
@@ -194,8 +194,7 @@ def test_plain_events_pass_through_with_no_ai_call(agent):
 
 def test_the_first_day_and_a_second_run_cost_nothing_more(agent):
     script = agent.use(Script([("answer", dict(whose="programmer", why=WHY_PAT, question=ASK_PAT, urgency="note", findings=["F1"]))]))
-    agent.findings[sha(b"old")] = [EDGE_1]
-    agent.upload("Old.mpf", b"old", initial=True)    # quiet: no message, no turn
+    first_day(agent, "Old", b"old", [EDGE_1])       # saved 20 days ago, quiet: no message, no turn
     agent.beat(initial_done=True)
     agent.sweep()
     assert script.calls == [] and [m["kind"] for m in agent.sent] == ["summary"]

@@ -1,5 +1,7 @@
 """The CNC inbox: the files the CNC programmer sends to the saw arrive here, each complete program is checked, and the
-shop gets a message when there is a mistake or a warning.
+shop gets a message about every program of its own that was checked, with the sheet and the report (CNC_POST). The
+first-day batch and the older files the shop asks for are summed up in one message each, but a CRITICAL is never quiet:
+one saved in the last 14 days, which may not be cut yet, gets its own message, marked as late (Task 43, 2026-12-15).
 
 A courier on the saw's PC uploads every new or changed file (POST /cnc/files) and says about once a minute what it sees
 in its folder (POST /cnc/heartbeat). This module is everything behind those two routes, and behind /cnc/watch and
@@ -22,6 +24,7 @@ in its folder (POST /cnc/heartbeat). This module is everything behind those two 
                                          looked at again when a template comes in
     state/recent.json                    the last programs checked, for /cnc/status
     state/sweep.json                     which worker is sweeping
+    state/late-request.json              the shop's one-off of Task 43: post the quiet CRITICALs saved since a day
     test/...                             all of the above for test uploads (header X-Courier-Test: 1), which read the real
                                          templates and change no real record
 
@@ -38,8 +41,8 @@ result however often it runs, and two workers never run it at once.
 Older files on request: the courier sends by itself only what was saved in the 30 days before its first day. The shop
 can ask for older ones (plan_request, open_request: one request per courier at a time, written into the job record by a
 tool on the shop's own PC). The courier needs no change for it: it already sends again any file of its folder that a
-heartbeat's answer names. The service hands the requested names out slowly, checks what arrives quietly, and posts one
-summary when the request is through.
+heartbeat's answer names. The service hands the requested names out slowly, checks what arrives quietly (but for a
+CRITICAL saved in the last 14 days), and posts one summary when the request is through.
 
 Messages go to an n8n webhook (CNC_NOTIFY_URL), which holds the bot's token and posts to the chat. Nothing here logs a
 file name, a customer's name or file contents: the log has counts, sizes and timings.
@@ -107,6 +110,8 @@ SILENT_MIN = 20                  # the courier was heard today and then not for 
 MORNING_MIN = 60                 # ... or not at all by this long after the working day began
 NAMED_DAYS = 90                  # a program is told by its name only from the templates that came in within this long
 REDECIDE_DAYS = 30               # a skipped program is looked at again, when a template comes in, for this long
+LATE_DAYS = 14                   # a program of the first-day batch or asked for, with a CRITICAL, saved this recently: posted on its own
+LATE_REQUEST = "state/late-request.json"    # the shop's one-off (Task 43): post every such program saved since a day
 TELEGRAM_MAX = 3500
 LINES_MAX = 8                    # CRITICAL and WARNING lines in one message
 CHECKS_MAX = 3                   # CHECK lines riding along
@@ -114,6 +119,7 @@ LEVELS = ("CRITICAL", "WARNING", "CHECK")
 MARK = {"CRITICAL": "✗", "WARNING": "!", "CHECK": "?"}
 TITLE = "<b>CNC check (beta)</b>"
 CLOSING = "<i>Beta: measured by code, no AI. Only this chat gets it.</i>"
+C1_TODO = "If a top was moved after the cuts were made, delete the cuts and make them again for the whole slab."
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 HOURS = "Mon-Fri 08:00-17:00"
 TZ = "America/New_York"
@@ -254,7 +260,10 @@ def courier_key_problem() -> str | None:
 
 
 def post_all() -> bool:
-    return os.environ.get("CNC_POST", "").strip().lower() == "all"
+    """CNC_POST. `all` (the default since 2026-12-15): every checked program of the shop's gets a message, a clean one and
+    one saved again unchanged too, so no message a few minutes after a send means the program was not checked.
+    `problems`: only a program with a CRITICAL or a WARNING, one saved again with other ones, and "clean now"."""
+    return os.environ.get("CNC_POST", "").strip().lower() != "problems"
 
 
 def scope() -> str:
@@ -943,23 +952,25 @@ def _hand_out(store, part: str, slug_pc: str, courier: dict, rows: list, raw: di
     return [raw[n] for n in out["names"] if n in raw]
 
 
-def _asked_result(store, part: str, slug_pc: str, rid: str, key: str, counts: dict | None, skipped: bool = False) -> None:
+def _asked_result(store, part: str, slug_pc: str, rid: str, key: str, counts: dict | None, skipped: bool = False,
+                  posted: bool = False) -> None:
     """Notes the result of a program that an asked-for file brought in the request's record, for the one summary."""
     def change(old):
         if old is None or old.get("summary"):
             return None
         c = counts or {}
         old.setdefault("results", {})[key] = dict(critical=int(c.get("CRITICAL", 0)), warning=int(c.get("WARNING", 0)),
-                                                  failed=counts is None and not skipped, skipped=skipped)
+                                                  failed=counts is None and not skipped, skipped=skipped, posted=posted)
         return old
     store.update(request_path(part, slug_pc, rid), change)
 
 
-def _note_asked(store, part: str, slug_pc: str, rid: str, key: str, counts: dict | None, skipped: bool = False) -> None:
+def _note_asked(store, part: str, slug_pc: str, rid: str, key: str, counts: dict | None, skipped: bool = False,
+                posted: bool = False) -> None:
     """_asked_result, for the run: a result that cannot be noted is missing in the summary's counts, and costs nothing
     else."""
     try:
-        _asked_result(store, part, slug_pc, rid, key, counts, skipped)
+        _asked_result(store, part, slug_pc, rid, key, counts, skipped, posted)
     except Exception as exc:
         log.warning("cnc check: its result was not noted in the request for older files (%s)", type(exc).__name__)
 
@@ -997,7 +1008,7 @@ def request_text(req: dict) -> str:
             + (f" with “{_e(_short(req['name'], 60))}” in the name" if req.get("name") else "")
             + (f" received, of {len(files)} asked for." if cancelled else " received.")
             + f" {checked} program{s(checked)} checked: {critical} with a CRITICAL, {warning} with a WARNING and no CRITICAL, "
-            f"{checked - critical - warning} with neither." + (f" {failed} could not be checked." if failed else ""))
+            f"{checked - critical - warning} with neither." + (f" {failed} could not be checked." if failed else "") + _posted_words(res))
     if others:
         text += f"\n{others} program{' of other jobs was' if others == 1 else 's of other jobs were'} skipped."
     if changed:
@@ -1115,7 +1126,7 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
 # ---------------------------------------------------------------------------------------------------------------------
 def _row(f: dict) -> dict:
     return dict(level=f.get("level"), rule=f.get("rule"), topic=f.get("topic") or f.get("rule"), piece=f.get("piece") or "",
-                step=f.get("step"), title=str(f.get("title") or ""))
+                step=f.get("step"), title=str(f.get("title") or ""), advice=str(f.get("advice") or ""))
 
 
 def _same(a: list, b: list) -> bool:
@@ -1142,21 +1153,67 @@ def compare(last: list, now: list) -> tuple:
     return old, still, cur
 
 
-def what_to_post(posted: dict | None, rows: list, first_day: bool) -> tuple | None:
-    """Part 5: a message for a program with a CRITICAL or a WARNING; for one saved again only when those differ from the
-    last message about it; "clean now" when they are gone; nothing for the files of the first day, nor for an older
-    file the shop asked for (`first_day` is true for both)."""
+def what_to_post(posted: dict | None, rows: list, quiet: bool, late: bool = False) -> tuple | None:
+    """What a checked program of the shop's gets (Task 43, 2026-12-15: every one gets a message, CNC_POST): its CRITICALs
+    and WARNINGs; "clean" when it has none; saved again, what is fixed, still there and new ("same" when nothing
+    changed); "clean now" when they are gone. `quiet`: a file of the first day or an older one the shop asked for, which
+    the summary counts: nothing of its own, unless `late` (it has a CRITICAL and was saved in the last LATE_DAYS days, so
+    it may not be cut yet: a CRITICAL is never quiet)."""
     problems = [r for r in rows if r["level"] in ("CRITICAL", "WARNING")]
     last = (posted or {}).get("findings") or []
-    if first_day:
+    if quiet and not late:
         return None
     if not last:                                     # no message about it so far, or the last one said it was clean
         return ("problems", problems) if problems else (("clean", []) if post_all() else None)
     if not problems:
         return "clean now", []
     if _same(problems, last):
-        return None
+        return ("same", problems, [], problems, []) if post_all() else None
     return ("again", problems) + compare(last, problems)
+
+
+def _local_words(d: datetime) -> str:
+    """'Dec 14, 2:45 pm'"""
+    return f"{d:%b} {d.day}, {d.hour % 12 or 12}:{d:%M} {'am' if d.hour < 12 else 'pm'}"
+
+
+def saved_at(data: dict, mpf: dict | None, dxf: dict | None) -> tuple:
+    """When the program was saved: (the newest of the program's own send time and its two files' change times, in UTC,
+    for LATE_DAYS; the words for the message, 'Dec 14, 2:45 pm' where the shop is, from the program's send time, else
+    from its file). (None, None) when nothing says."""
+    tz = working_hours()["tz"]
+    times, words = [], None
+    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)", str((data.get("program") or {}).get("sent") or ""))
+    if m:
+        try:
+            sent = datetime.strptime(m.group(1)[:16], "%Y-%m-%d %H:%M").replace(tzinfo=tz or timezone.utc)
+            times.append(sent.astimezone(timezone.utc))
+            words = _local_words(sent)
+        except ValueError:
+            pass
+    for a in (mpf, dxf):
+        d = _t((a or {}).get("mtime"))
+        if d is not None:
+            times.append(d)
+            if words is None and a is mpf:
+                words = _local_words(d.astimezone(tz) if tz else d)
+    return (max(times) if times else None), words
+
+
+def late_words(store, data: dict, mpf: dict | None, dxf: dict | None) -> str | None:
+    """For a quiet program (first day, or asked for): the words of its "came late" line when it has a CRITICAL and was
+    saved in the last LATE_DAYS days, or when nothing says when it was saved; None when it stays in the summary."""
+    if not int((data.get("counts") or {}).get("CRITICAL", 0)):
+        return None
+    when, words = saved_at(data, mpf, dxf)
+    if when is not None and (store.utc() - when).total_seconds() > LATE_DAYS * 86400:
+        return None
+    return words or ""
+
+
+def late_line(words: str) -> str:
+    return (f"<b>Saved {_e(words)}, before the checker was watching: check it before it is cut.</b>" if words else
+            "<b>Saved before the checker was watching: check it before it is cut.</b>")
 
 
 def _sent(data: dict) -> str | None:
@@ -1180,43 +1237,64 @@ def facts_line(data: dict) -> str:
 
 
 def _line(r: dict, mark: str | None = None, limit: int = 600) -> str:
-    return f"{mark or MARK.get(r['level'], '•')} <b>{_e(r['topic'])}</b> · {_e(_short(r['title'], limit))}"
+    """One finding: its mark, its topic and the report's sentence; a finding that says what to do (C1: where the blade
+    should stop) shows that sentence instead, except when it is fixed."""
+    words = r.get("advice") if r.get("advice") and mark != "✓" else r["title"]
+    return f"{mark or MARK.get(r['level'], '•')} <b>{_e(r['topic'])}</b> · {_e(_short(words, limit))}"
 
 
-def program_text(name: str, data: dict, post: tuple, rows: list) -> str:
+def program_files(name: str, data: dict, kept: dict) -> list:
+    """What goes with every message about a program (the shop, 2026-12-15: the report and the picture every time, "not
+    only text"): the sheet and the full report, as files the store already holds."""
+    files = []
+    if kept.get("picture"):
+        files.append(dict(kind="picture", sha256=kept["picture"], name=plain_name(f"{name} - CNC check", ".png"),
+                          caption=_short(f"{name}: the sheet, tap to open full size", 900)))
+    if kept.get("report"):
+        files.append(dict(kind="report", sha256=kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
+                          caption=f"Full report (CNC check {_short(data.get('version') or '', 12)})"))
+    return files
+
+
+def program_text(name: str, data: dict, post: tuple, rows: list, late: str | None = None) -> str:
     """The message about one program, as Telegram HTML (<b> and <i> only, everything else escaped), 3,500 characters at
-    most. The words of every line are the report's own."""
+    most. The words of every line are the checker's own. `late`: a program of the first day or asked for, posted on its
+    own because it has a CRITICAL and may not be cut yet: the words of when it was saved ("" when nothing says)."""
     kind = post[0]
     head = f"{TITLE} · {_e(_short(name, 150))}"
+    areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
     if kind == "clean now":
         return f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")
     if kind == "clean":
-        return f"{head}: nothing to look at.\n{facts_line(data)}"
+        return "\n".join([f"{head}: nothing to look at.", facts_line(data)] + areas)
     checks = [r for r in rows if r["level"] == "CHECK"][:CHECKS_MAX]
-    areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
+    first = [head + " · came late", late_line(late)] if late is not None else [head]
     for cap, limit in ((LINES_MAX, 600), (LINES_MAX, 300), (5, 200), (3, 150)):
-        if kind == "again":
+        if kind in ("again", "same"):
             _, problems, fixed, still, new = post
-            body, left = [], cap
+            body, left, shown = [], cap, []
             for title, group, mark in (("Fixed", fixed, "✓"), ("Still there", still, None), ("New", new, None)):
                 if not group:
                     continue
                 show = group[:4] if mark else group[:max(left, 0)]
                 if not mark:
                     left -= len(show)
+                    shown += show
                 if show:
                     body.append(f"<b>{title}:</b>")
                     body += [_line(r, mark, limit if not mark else min(limit, 200)) for r in show]
                 if len(group) > len(show):
                     body.append(f"… and {len(group) - len(show)} more in the full report")
-            top = [head + " · saved again", facts_line(data)]
+            top = [first[0] + (" · saved again, nothing changed" if kind == "same" else " · saved again")] + first[1:] + [facts_line(data)]
         else:
             problems = post[1]
-            body = [_line(r, limit=limit) for r in problems[:cap]]
+            shown = problems[:cap]
+            body = [_line(r, limit=limit) for r in shown]
             if len(problems) > cap:
                 body.append(f"… and {len(problems) - cap} more in the full report")
-            top = [head, facts_line(data)]
-        text = "\n".join(top + body + [_line(r, limit=limit) for r in checks] + areas + [CLOSING])
+            top = first + [facts_line(data)]
+        todo = [C1_TODO] if any(r["rule"] == "C1" for r in shown) else []
+        text = "\n".join(top + body + [_line(r, limit=limit) for r in checks] + areas + todo + [CLOSING])
         if len(text) <= TELEGRAM_MAX:
             return text
         checks, areas = checks[:1], areas[:3]
@@ -1250,14 +1328,15 @@ def _recent(store, part: str, row: dict) -> None:
     store.update(f"{part}state/recent.json", change)
 
 
-def _first_day(store, part: str, slug_pc: str, key: str, counts: dict | None, skipped: bool = False) -> None:
-    """Notes the result of a program of the first-day batch in the courier's record, for the one summary."""
+def _first_day(store, part: str, slug_pc: str, key: str, counts: dict | None, skipped: bool = False, posted: bool = False) -> None:
+    """Notes the result of a program of the first-day batch in the courier's record, for the one summary (`posted`: it
+    had its own message, a CRITICAL saved in the last LATE_DAYS days)."""
     def change(old):
         if old is None or old.get("initial_summary"):
             return None
         c = counts or {}
         old.setdefault("initial_results", {})[key] = dict(critical=int(c.get("CRITICAL", 0)), warning=int(c.get("WARNING", 0)),
-                                                          failed=counts is None and not skipped, skipped=skipped)
+                                                          failed=counts is None and not skipped, skipped=skipped, posted=posted)
         return old
     store.update(courier_path(part, slug_pc), change)
 
@@ -1464,17 +1543,11 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         data = data or {}
         skipped = verdict["skipped"]
         rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
-        post = None if skipped else what_to_post(rec.get("posted"), rows, quiet)
+        late = late_words(store, data, st["mpf"], st["dxf"]) if quiet and not skipped else None    # a CRITICAL is never quiet
+        post = None if skipped else what_to_post(rec.get("posted"), rows, quiet, late is not None)
         if post is not None:
-            files = []
-            if post[0] in ("problems", "again"):
-                if kept["picture"]:
-                    files.append(dict(kind="picture", sha256=kept["picture"], name=plain_name(f"{name} - CNC check", ".png"),
-                                      caption=_short(f"{name}: the sheet, tap to open full size", 900)))
-                files.append(dict(kind="report", sha256=kept["report"], name=plain_name(f"{name} - CNC report", ".txt"),
-                                  caption=f"Full report (CNC check {_short(data.get('version') or '', 12)})"))
-            queue(store, part, mid, "program", program_text(name, data, post, rows), files,
-                  event=dict(pk=pk, version=v, name=name, data=data, post=post[0]))
+            queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None),
+                  program_files(name, data, kept), event=dict(pk=pk, version=v, name=name, data=data, post=post[0]))
         # a skipped program is in no checklist: it is taken out of any it was in
         paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
         counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
@@ -1494,10 +1567,11 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
                        areas=[a.get("line") for a in data.get("areas") or []], record=data.get("record"),
                        links=[dict(label=p.get("label"), **{k: p["template"].get(k) for k in ("template", "piece", "kind", "turn", "flipped", "fit")})
                               for p in data.get("pieces") or [] if isinstance(p.get("template"), dict)],
-                       error=None, failed=False, message=mid if post else None, **verdict, **kept)
+                       error=None, failed=False, message=mid if post else None, **verdict, **kept,
+                       **({"posted_late": True} if post is not None and quiet else {}))
             old.update(decided=v, decisions=n, claim=None, areas=paths)
             if post is not None:
-                old["posted"] = dict(version=v, at=checked, message=mid, kind=post[0], findings=post[1])
+                old["posted"] = dict(version=v, at=checked, message=mid, kind=post[0], findings=post[1], **({"late": True} if quiet else {}))
             for gone in sorted((k for k in old["versions"] if k != v), key=lambda k: old["versions"][k].get("started") or "")[:-KEPT_VERSIONS + 1]:
                 del old["versions"][gone]
             return old
@@ -1514,11 +1588,11 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     _recent(store, part, dict(at=ver["checked"], pc=slug_pc, key=key, program=name, version=v, n=n, counts=counts, first_day=first_day,
                               failed=False, message=mid if post else None, posted=post[0] if post else None, arrived=ver.get("arrived"),
                               started=ver.get("started"), seconds=kept.get("seconds"), templates=kept.get("templates"), **verdict,
-                              **({"asked": asked} if asked else {})))
+                              **({"asked": asked} if asked else {}), **({"late": True} if post is not None and quiet else {})))
     if first_day:
-        _first_day(store, part, slug_pc, key, counts, bool(skipped))
+        _first_day(store, part, slug_pc, key, counts, bool(skipped), post is not None)
     elif asked:
-        _note_asked(store, part, slug_pc, asked, key, counts, bool(skipped))
+        _note_asked(store, part, slug_pc, asked, key, counts, bool(skipped), post is not None)
     store.events([dict(what="program skipped" if skipped else "program checked", pc=slug_pc, program=key, version=v, by=ver["by"], counts=counts,
                        mpf=ver["mpf"], dxf=ver["dxf"], again=go == "decide", message=mid if post else None, seconds=kept.get("seconds"),
                        **verdict)], part)
@@ -1622,7 +1696,7 @@ def summaries(store, part: str) -> None:
             queue(store, part, f"courier-{rec['slug']}-initial", "summary",
                   f"{TITLE} · the first day on {_e(rec['pc'])}\n{checked} program{'' if checked == 1 else 's'} of the last 30 days "
                   f"checked: {critical} with a CRITICAL, {warning} with a WARNING and no CRITICAL, {checked - critical - warning} with neither."
-                  + (f" {failed} could not be checked." if failed else "") + " None was posted one by one."
+                  + (f" {failed} could not be checked." if failed else "") + _posted_words(res, " None was posted one by one.")
                   + (f"\n{others} program{' of other jobs was' if others == 1 else 's of other jobs were'} skipped." if others else ""))
 
         def change(old):
@@ -1631,6 +1705,16 @@ def summaries(store, part: str) -> None:
             old["initial_summary"] = store.now()
             return old
         store.update(courier_path(part, rec["slug"]), change)
+
+
+def _posted_words(res: list, none: str = "") -> str:
+    """A summary's words on the programs of its batch that had their own message (a CRITICAL saved in the last
+    LATE_DAYS days); `none` when there were none."""
+    n = sum(1 for r in res if r.get("posted"))
+    if not n:
+        return none
+    return (f" {n} with a CRITICAL, saved in the last {LATE_DAYS} days, {'was' if n == 1 else 'were'} posted on "
+            f"{'its' if n == 1 else 'their'} own; none of the others.")
 
 
 def _request_summary(store, part: str, courier: dict, rid: str, pending: list) -> None:
@@ -1663,6 +1747,116 @@ def _request_summary(store, part: str, courier: dict, rid: str, pending: list) -
         old["summaries_due"] = [r for r in old["summaries_due"] if r != rid]
         return old
     store.update(courier_path(part, slug_pc), clear)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the shop's one-off of Task 43: the quiet CRITICALs of the days before the rule
+# ---------------------------------------------------------------------------------------------------------------------
+def _arrival(rec: dict, ext: str, sha: str | None) -> dict | None:
+    """The newest arrival of a program's file with these bytes."""
+    rows = (rec.get("files") or {}).get(ext) or []
+    return next((a for a in reversed(rows) if a.get("sha256") == sha), None) if sha else None
+
+
+def late_candidates(store, part: str, since: str) -> list:
+    """The programs that came quietly (the first-day batch, or asked for), are the shop's job, had a CRITICAL at their
+    last check, were saved on or after `since` (YYYY-MM-DD, where the shop is) and never had a message with their
+    problems: what the one-off posts. Each: dict(pk, version, name, saved (UTC), words). Oldest first."""
+    tz = working_hours()["tz"] or timezone.utc
+    first = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=tz).astimezone(timezone.utc)
+    out = []
+    for path in store.b.names(f"{part}programs/"):
+        if not path.endswith(".json"):
+            continue
+        rec = store.get(path) or {}
+        v = rec.get("decided")
+        ver = (rec.get("versions") or {}).get(v) or {}
+        if not ver.get("result") or ver.get("skipped") or ver.get("failed") or not (ver.get("initial") or ver.get("asked")):
+            continue
+        if scope() != "all" and ver.get("mine") not in ("shape", "name"):
+            continue
+        if not int((ver.get("counts") or {}).get("CRITICAL", 0)) or ((rec.get("posted") or {}).get("findings")):
+            continue
+        when, words = saved_at(dict(program=dict(sent=ver.get("sent"))), _arrival(rec, ".mpf", ver.get("mpf")), _arrival(rec, ".dxf", ver.get("dxf")))
+        if when is not None and when < first:
+            continue
+        out.append(dict(pk=path[len(f"{part}programs/"):-len(".json")], version=v, name=rec.get("name"),
+                        saved=when.strftime("%Y-%m-%dT%H:%M:%SZ") if when else None, words=words or ""))
+    return sorted(out, key=lambda r: (r["saved"] or "", r["pk"]))
+
+
+def post_late(store, part: str, row: dict, rid: str) -> str | None:
+    """Posts one program of late_candidates on its own, marked as late (the orchestrator's turn as for any program with
+    a CRITICAL), and notes it on the program. Returns the message's id; None when it had its message meanwhile."""
+    path = f"{part}programs/{row['pk']}.json"
+    rec = store.get(path) or {}
+    v = row["version"]
+    ver = (rec.get("versions") or {}).get(v) or {}
+    if rec.get("decided") != v or ((rec.get("posted") or {}).get("findings")) or not ver.get("result"):
+        return None
+    data = store.get(ver["result"]) or {}
+    rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
+    post = ("problems", [r for r in rows if r["level"] in ("CRITICAL", "WARNING")])
+    slug_pc, key = row["pk"].split("/", 1)
+    mid = f"p-{slug_pc}-{key}-{v}-late"
+    name = rec.get("name") or key
+    queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]), program_files(name, data, ver),
+          event=dict(pk=row["pk"], version=v, name=name, data=data, post="problems"))
+
+    def note(old):
+        if old is None or old.get("decided") != v or ((old.get("posted") or {}).get("findings")):
+            return None
+        old["posted"] = dict(version=v, at=store.now(), message=mid, kind="problems", findings=post[1], late=True, request=rid)
+        old["versions"][v].update(message=mid, posted_late=True)
+        return old
+    store.update(path, note)
+    store.events([dict(what="program posted late", pc=slug_pc, program=key, version=v, message=mid, request=rid)], part)
+    return mid
+
+
+def late_request(store, part: str) -> dict | None:
+    """The one-off the shop asks for from its own PC (`job_store.py late`; Task 43, 2026-12-15): every program of
+    late_candidates since the request's day gets its own message, marked as late. The sweep that finds the request
+    open runs it once and writes into the request what it posted."""
+    path = f"{part}{LATE_REQUEST}"
+    st = {}
+
+    def take(old):
+        st.clear()
+        if not old or old.get("done") or (old.get("taken") and _age(store, old["taken"]) < CLAIM_S):
+            return None
+        old["taken"] = store.now()
+        st["req"] = dict(old)
+        return old
+    store.update(path, take)
+    if not st:
+        return None
+    req, posted = st["req"], []
+    rid = str(req.get("id") or "late")
+    try:
+        rows = late_candidates(store, part, str(req.get("since")))
+    except ValueError:                               # a day that cannot be read: nothing is posted, and the request says so
+        rows = None
+    for row in rows or []:
+        mid = post_late(store, part, row, rid)
+        if mid:
+            posted.append(dict(program=row["name"], saved=row["saved"], message=mid))
+
+    def finish(old):
+        if old is None:
+            return None
+        old.update(done=store.now(), posted=posted, problem=None if rows is not None else "the day could not be read")
+        return old
+    store.update(path, finish)
+    store.events([dict(what="late posts through", request=rid, posted=len(posted))], part)
+    log.info("cnc late posts: %d program(s) posted", len(posted))
+    return dict(req, posted=posted)
+
+
+def late_pending(store, part: str = "") -> bool:
+    """A one-off asked for and not run yet (the service looks at the start, so it need not wait for a watch)."""
+    req = store.get(f"{part}{LATE_REQUEST}")
+    return bool(req) and not req.get("done")
 
 
 def watch(store) -> None:
@@ -1776,6 +1970,10 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
                     run_one(store, part, pk, who, done)
                     ran += 1
                     deliver(store, part, who, done, beat)
+                try:
+                    late_request(store, part)            # the shop's one-off of Task 43, when it is asked for
+                except Exception as exc:                 # taken again after five minutes; the other messages go out all the same
+                    log.warning("cnc sweep: the late posts were not made (%s)", type(exc).__name__)
                 summaries(store, part)
                 if watching and not part:
                     watch(store)
