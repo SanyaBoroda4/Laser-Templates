@@ -131,12 +131,13 @@ def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tupl
 
 
 def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
-          templater: str | None = None, test_line: str | None = None) -> dict:
+          templater: str | None = None, test_line: str | None = None, crm: tuple | None = None) -> dict:
     """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the top,
     the checklist (every drawing's rows, then the questions), the drawings, the footer.
     files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
     ({png, pieces, findings, turned}); templater: the name for the questions ('for <name>'), or None; test_line: one
-    small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line)."""
+    small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line); crm: (the
+    Moraware line, its link or None) under the summary (Task 38)."""
     title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
     ok = bool(review and review.get("ok"))
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
@@ -168,8 +169,13 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         f'<tr><td colspan="3" style="font-size:20px;font-weight:700;padding:2px 0 4px;">{html.escape(title)}</td></tr>',
         f'<tr><td colspan="3" style="font-size:13px;color:#6e7781;padding-bottom:6px;">{html.escape(AI_LINE)}</td></tr>',
         f'<tr><td colspan="3" style="color:#57606a;padding-bottom:4px;">{html_sum}</td></tr>'))
+    said, url = crm if crm else (None, None)
+    if said:
+        shown = (f'<a href="{html.escape(url, quote=True)}" style="color:#0969da;">{html.escape(said)}</a>' if url
+                 else html.escape(said))
+        head += f'<tr><td colspan="3" style="font-size:13px;color:#57606a;padding-bottom:4px;">{shown}</td></tr>'
     body = [f"<tr><td>{_table(head, 560)}</td></tr>"]
-    text = [f"AI template check — {title}", AI_LINE, text_sum, ""]
+    text = [f"AI template check — {title}", AI_LINE, text_sum] + ([said + (f" {url}" if url else "")] if said else []) + [""]
     for name, rows in sections:                      # the checklist: every drawing's rows, then the questions
         inner = _section_html(name)
         text.append(name.upper())

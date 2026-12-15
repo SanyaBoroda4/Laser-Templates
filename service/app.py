@@ -63,6 +63,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from service import email_note
 from service import inbox
+from service import moraware
 from service import review as ai
 from service import orchestrator
 from service import sink_wall
@@ -230,8 +231,8 @@ def _run(cmd: list[str], cwd: Path) -> tuple[subprocess.CompletedProcess | None,
     return done, None
 
 
-def check_dxf(dxf: Path, email: Path | None) -> tuple[dict | None, str | None]:
-    cmd = [sys.executable, "-I", str(CHECKER), str(dxf)] + ([str(email)] if email else []) + ["--json"]
+def check_dxf(dxf: Path, email: Path | None, crm: Path | None = None) -> tuple[dict | None, str | None]:
+    cmd = [sys.executable, "-I", str(CHECKER), str(dxf)] + ([str(email)] if email else []) + ["--json"] + (["--crm", str(crm)] if crm else [])
     done, err = _run(cmd, dxf.parent)
     if err:
         return None, "checker " + err
@@ -315,7 +316,8 @@ def give_labels(files: list[dict], labels: dict[int, dict]) -> None:
             x["label"] = mine.get(x["id"])
 
 
-def templater_email(subject: str | None, files: list[dict], review: dict, pictures: dict[int, list[dict]], block) -> dict:
+def templater_email(subject: str | None, files: list[dict], review: dict, pictures: dict[int, list[dict]], block,
+                    crm: dict | None = None) -> dict:
     """The email to the templater (service/email_note.py): subject, html, text and counts; with the request's `email`
     block also `raw`, the complete message for the Gmail API, its mode and, live, the thread it answers. It never fails
     the request: a problem is in `error`, and without `raw` the automation sends nothing."""
@@ -329,7 +331,8 @@ def templater_email(subject: str | None, files: list[dict], review: dict, pictur
                 out["error"] = str(exc)
         test = mail is not None and mail["mode"] == "test"  # a test email ends with what the AI's calls took (Task 26)
         note = email_note.build(subject, files, review, pictures, ai.settings()["templater"],
-                                test_line=ai.footer_line(review) if test else None)
+                                test_line=ai.footer_line(review) if test else None,
+                                crm=(moraware.line(crm), moraware.link(crm)) if crm else None)
         out.update(subject=note["subject"], html=note["html"], text=note["text"], counts=note["counts"])
         if mail is not None:
             out.update(mode=mail["mode"], thread_id=mail["thread_id"], raw=email_note.raw(note, pictures, mail))
@@ -351,20 +354,64 @@ def _email_file(tmp: Path, fields: dict) -> Path | None:
 
 
 # ----------------------------------------------------------------------------
+# Moraware (service/moraware.py, Task 38): the job of the email, read only
+# ----------------------------------------------------------------------------
+def name_parts(name: str) -> tuple[str, str]:
+    """(customer, area) of a drawing's file name, as the templater names them: 'customer - area_Exploded View.dxf'."""
+    stem = re.sub(r"[_\s]*exploded\s*view\s*$", "", os.path.splitext(name)[0], flags=re.I)
+    customer, _, area = stem.partition(" - ")
+    return customer.strip(), area.strip()
+
+
+def email_day(fields: dict):
+    """The day of the email (received_at), or None (today)."""
+    import datetime as _dt
+    try:
+        return _dt.datetime.fromisoformat(str(fields.get("received_at") or "").replace("Z", "+00:00")).date()
+    except ValueError:
+        return None
+
+
+def moraware_lookup(items, fields: dict) -> dict | None:
+    """The email's job in Moraware, or None when the bridge is not set (off) or there is no drawing. Never raises."""
+    names = [name for name, _, _ in items if _ext(name) == ".dxf"]
+    if not names:
+        return None
+    try:
+        return moraware.lookup(fields.get("subject"), fields.get("email_text"), [name_parts(n)[0] for n in names], when=email_day(fields))
+    except Exception as exc:                          # never fails a check
+        log.warning("moraware: lookup failed (%s)", type(exc).__name__)
+        return dict(status="not reached", why=type(exc).__name__)
+
+
+def crm_file(folder: Path, crm: dict | None, name: str) -> Path | None:
+    """What the checker is given of Moraware for one drawing (--crm): the Backsplash of its Details form and the line."""
+    if crm is None:
+        return None
+    area = name_parts(name)[1]
+    form = moraware.form_for(crm, area) if crm.get("status") == "match" else None
+    path = folder / "crm.json"
+    path.write_text(json.dumps(dict(backsplash=(form or {}).get("backsplash") or "", line=moraware.line(crm, area) or "")),
+                    encoding="utf-8")
+    return path
+
+
+# ----------------------------------------------------------------------------
 # the job record (service/store.py)
 # ----------------------------------------------------------------------------
 def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict, route: str, budget: float = STORE_BUDGET_S,
-                   site: dict | None = None) -> dict | None:
+                   site: dict | None = None, crm: dict | None = None) -> dict | None:
     """Writes the drawings of one request into the job record: each file, its record and the facts of the template, from
     the checker run that has already happened. drawings: (name, bytes, the checker's own result, or None when it could not
     read the drawing). Returns None when the store is off; else how it went: {"ok": true, the counts} or {"ok": false,
     "error": a few words}. It never raises, and never keeps the request waiting longer than `budget` seconds.
-    site: what the job reader saw of the site (service/sink_wall.py), kept with each template for the CNC check."""
+    site: what the job reader saw of the site (service/sink_wall.py), kept with each template for the CNC check.
+    crm: what was read in Moraware for this email (service/moraware.py: `stored`), kept with each template."""
     global _store_failed
     if not os.environ.get("JOB_STORE", "").strip():
         return None
     email = {k: fields.get(k) for k in ("subject", "thread_id", "message_id", "received_at")}
-    items = [dict(name=name, data=data, result=res, site=site) for name, data, res in drawings]
+    items = [dict(name=name, data=data, result=res, site=site, crm=crm) for name, data, res in drawings]
 
     def work():
         # every route of this service carries the templater's emails to the shop: the templates are marked as such,
@@ -435,6 +482,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
     """items: (safe name, file object, size) for every file sent. The same for /check and /check-json."""
     t0 = time.monotonic()
     files, ignored, pictures, photos, kept = [], [], [], [], []
+    crm = moraware_lookup(items, fields)              # before the checks: the backsplash is an input of R3w (Task 38)
     with tempfile.TemporaryDirectory(prefix="tcheck-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         with _slots:                              # the checks use the CPU; the review below only waits
@@ -455,7 +503,8 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
                     photos.append((name, path))
             checked = []
             for name, path in dxfs:
-                res, err = check_dxf(path, email)
+                given = crm_file(path.parent, crm, name)
+                res, err = check_dxf(path, email, given) if given else check_dxf(path, email)
                 files.append(file_entry(name, res, err))
                 kept.append((name, path, None if err else res))      # for the job record, once the answer is built
                 if err:
@@ -476,12 +525,13 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
             log.warning("sink wall: not applied (%s)", type(exc).__name__)
         site = sink_wall.site(review)
         subject = fields["subject"]
-        mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block)
+        mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block, crm)
         drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if os.environ.get("JOB_STORE", "").strip() else []
     out = dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
                files=files, ignored=ignored, pictures=pictures, review=review,
-               telegram_html=telegram_html(subject, files, review), report_txt=report_txt(subject, files, review), email=mail)
-    stored = store_drawings(drawings, fields, route, site=site)     # the answer is built: the job record cannot change it
+               telegram_html=telegram_html(subject, files, review, crm), report_txt=report_txt(subject, files, review), email=mail,
+               moraware=moraware.stored(crm))
+    stored = store_drawings(drawings, fields, route, site=site, crm=moraware.stored(crm))     # the answer is built: the job record cannot change it
     if stored is not None:
         out["store"] = stored
         try:                                      # through the orchestrator: a plain event (its review drafts the questions)
@@ -619,11 +669,15 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
     return body
 
 
-def telegram_html(subject: str | None, files: list[dict], review: dict | None = None) -> str:
+def telegram_html(subject: str | None, files: list[dict], review: dict | None = None, crm: dict | None = None) -> str:
     """The chat message. Without a review (None) it is the code-only message. A review that was off or failed adds
-    one line saying so; one that ran puts Claude's words under the checker's own lines."""
+    one line saying so; one that ran puts Claude's words under the checker's own lines. crm: the email's job in
+    Moraware (service/moraware.py), one line with its link."""
     ok = bool(review and review.get("ok"))
     head = ["<b>Template check</b>", _e(_short(subject, 200)) if subject and subject.strip() else "<i>(no subject)</i>"]
+    said, url = moraware.line(crm), moraware.link(crm)
+    if said:
+        head.append(f'<a href="{html.escape(url, quote=True)}">{_e(_short(said, 300))}</a>' if url else _e(_short(said, 300)))
     status = ai.status_line(review)
     if status:
         head.append(f"<i>{_e(status)}</i>")
@@ -741,7 +795,7 @@ def report_txt(subject: str | None, files: list[dict], review: dict | None = Non
 @app.get("/health")
 def health():
     return {"ok": True, "version": VERSION, "commit": COMMIT, "cnc_version": CNC_VERSION, "store": store_state(),
-            "orchestrator": orchestrator.state()}
+            "orchestrator": orchestrator.state(), "moraware": moraware.state()}
 
 
 def _gate(request: Request) -> JSONResponse | None:

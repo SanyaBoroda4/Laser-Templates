@@ -413,6 +413,7 @@ def no_ai(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("TEMPLATER_NAME", raising=False)
     monkeypatch.delenv("JOB_STORE", raising=False)
+    monkeypatch.delenv("MORAWARE_BRIDGE_URL", raising=False)
     svc._store_seen.update(at=None, spec=None, state="off")
 
 
@@ -441,7 +442,7 @@ def test_with_the_store_off_the_answer_is_as_before(client, tmp_path):
     r = post_json(client, "/check-json", body_of(synthetic.vanity(str(tmp_path)), subject="Demo vanity"))
     assert r.status_code == 200 and "store" not in r.json()
     assert client.get("/health").json() == {"ok": True, "version": tc.VERSION, "commit": None, "cnc_version": cnc_check.CNC_VERSION, "store": "off",
-                                            "orchestrator": "no key"}
+                                            "orchestrator": "no key", "moraware": "off"}
 
 
 def test_a_check_writes_its_drawings_into_the_job_record(client, record, tmp_path):
@@ -533,7 +534,7 @@ def test_a_slow_store_does_not_hold_the_check_up(client, tmp_path, monkeypatch):
         stored = svc.store_drawings([("a.dxf", b"x", None)], dict(subject=None), "check", budget=svc.STORE_BUDGET_S)
         waited = time.monotonic() - t0
         assert stored == dict(ok=False, error="the job record took more than 1 s") and 0.9 < waited < 3.0
-        monkeypatch.setattr(svc.store_drawings, "__defaults__", (1.0, None))
+        monkeypatch.setattr(svc.store_drawings, "__defaults__", (1.0, None, None))       # budget, site, crm
         t0 = time.monotonic()
         r = post_json(client, "/check-json", body_of(path))
         assert r.status_code == 200 and r.json()["store"]["ok"] is False and time.monotonic() - t0 < plain + 1.0 + 3.0
@@ -605,4 +606,4 @@ def test_health_asks_the_store_once_a_minute(client, record, monkeypatch):
     assert [client.get("/health").json()["store"] for _ in range(3)] == ["ok"] * 3 and len(asked) == 1
     svc._store_seen["at"] -= svc.STORE_ASK_S + 1                             # a minute later
     assert client.get("/health").json()["store"] == "ok" and len(asked) == 2
-    assert sorted(client.get("/health").json()) == ["cnc_version", "commit", "ok", "orchestrator", "store", "version"]      # nothing else about the store
+    assert sorted(client.get("/health").json()) == ["cnc_version", "commit", "moraware", "ok", "orchestrator", "store", "version"]      # nothing else about the store

@@ -475,6 +475,20 @@ By itself the courier sends only what was saved in the 30 days before its first 
 
 **Logs:** counts, sizes and timings (`cnc/files: .mpf, 12 kB, new, 0.31 s`; `cnc check: 5.2 s, 1 template(s) given, 2 CRITICAL …`). Never a file name, a customer's name or file contents.
 
+## Moraware
+
+Task 38 (2026-12-15). The job of the templater's email in the shop's CRM, read only, through the shop's own bridge to Moraware (`service/moraware.py`). Off unless `MORAWARE_BRIDGE_URL` is set.
+
+- **When:** in `/check` and `/check-json`, once per email, before the checks: the backsplash is an input of R3w. The checker gets, per drawing, `--crm <file>`: `{"backsplash": the Details form's text, "line": the line}`.
+- **The queries:** from the subject (and the customer part of each drawing's file name, `customer - area_Exploded View.dxf`): a name and an address (a house number and its street; the last word may be cut short). Room words come off a name's ends ("Smith kitchen": "Smith"). The email's text only when those give nothing.
+- **The candidates:** jobs matched by name (the bridge's strength "strong", or every word of the name in the job's name with one slip in a long word: `_name_fits`; one name alone counts only as "strong") or by address (`_address_fits`), created in the 183 days before the email (up to 7 days after).
+- **The choice:** a job matched both ways; else the only one in "Leads with Layouts"; else the only one in the other open lists (Jobs, Leads, Measurement, Jobs on Holds); a job in Dones or Canceled only when it is the only one, and the line says so. Two or more close ones, or none: no job, and the line says so with the candidates. Never a silent guess.
+- **What is read:** of the job, its name, link, list, account, salesperson and created date; of each Details form, Room type, Backsplash, Sink Types, Sink Installed As, Edge, Material Name, Supplier, Sq Ft. Nothing else: never a phone number, an email address, a contact or a note. A job with several Details forms: each drawing takes the form whose room fits its area (`form_for`).
+- **Where it shows:** one line in the report (under the JOB line), the email (under the summary, with the link) and the chat (under the subject, with the link): "Moraware: <job> (<list>), backsplash <value>, sink <value>", or "Moraware: no sure match; candidates: ...", or "Moraware: not reached". The answer's `moraware` field holds the match. Sq Ft is shown only, never judged.
+- **The job record:** each template record keeps `crm` (the match and the fields, as read) and `crm_at`; a later check writes it again only when what Moraware says has changed. The CNC check needs nothing more: the facts' `wall` already says what the checker took from Moraware.
+- **Guard rails:** the whole lookup has `MORAWARE_BUDGET` seconds (8; one call 5); slow or failing, the check goes on as before with "Moraware: not reached". Only these routes are called, all read only: find a job by name, by address, a job's overview, a job's forms. A key, when the bridge asks for one, is `MORAWARE_BRIDGE_KEY`, sent as `X-Api-Key`, never logged. Logs carry the outcome, the time and the number of calls, never a name.
+- **Settings:** `MORAWARE_BRIDGE_URL` (https only; anything else: `/health` says `moraware: bad address` and the lookup is off), `MORAWARE_BRIDGE_KEY` (optional), `MORAWARE_BUDGET` (seconds, 1 to 30). `/health`: `moraware: on | off | bad address`.
+
 ## The orchestrator
 
 One place every event of the two checks passes through on its way to the shop's chat (`service/orchestrator.py`, Task 41, 2026-12-15). The inbox's `queue` hands every message to `orchestrator.post`, which puts it in the outbox; nothing else does.

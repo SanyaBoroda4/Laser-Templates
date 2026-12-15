@@ -453,8 +453,9 @@ class Store:
 
             first = {}
             site = item.get("site") if isinstance(item.get("site"), dict) else None
+            crm = item.get("crm") if isinstance(item.get("crm"), dict) else None
 
-            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first, site=site):
+            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first, site=site, crm=crm):
                 first["time"] = old is None
                 rec = old or dict(schema=SCHEMA, sha256=sha, size=size, names=[], emails=[], stored=now, received=None, received_from=None)
                 if name not in rec["names"]:
@@ -484,6 +485,9 @@ class Store:
                     rec.update(mine=True, mine_by=route or by, mine_since=now)
                 if site is not None and rec.get("site") != site:
                     rec.update(site=copy.deepcopy(site), site_at=now)
+                said = {k: v for k, v in crm.items() if k != "read_at"} if crm is not None else None
+                if said is not None and rec.get("crm") != said:     # Moraware, read at this check (Task 38)
+                    rec.update(crm=copy.deepcopy(said), crm_at=crm.get("read_at") or now)
                 return rec
             rec, written = self.update(f"templates/{sha}.json", change)
             out["templates"] += 1

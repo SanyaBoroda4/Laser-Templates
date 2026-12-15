@@ -28,6 +28,7 @@ def no_ai(monkeypatch):
     """These tests never call the API: the AI review is off unless a test turns it on with a fake client."""
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("TEMPLATER_NAME", raising=False)
+    monkeypatch.delenv("MORAWARE_BRIDGE_URL", raising=False)       # Moraware is off unless a test turns it on (Task 38)
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ def test_health_needs_no_key(monkeypatch):
     # a working copy has no build commit; since Task 31 also the CNC check's version and how the job record is (off here);
     # since Task 41 the orchestrator's AI part (no API key in these tests)
     assert r.json() == {"ok": True, "version": tc.VERSION, "commit": None, "cnc_version": svc.CNC_VERSION, "store": "off",
-                        "orchestrator": "no key"}
+                        "orchestrator": "no key", "moraware": "off"}
 
 
 def test_check_without_key_is_401(client, tmp_path):

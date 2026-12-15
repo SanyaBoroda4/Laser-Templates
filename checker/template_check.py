@@ -3300,6 +3300,27 @@ TILE_WORDS = re.compile(r"\btil(?:e|es|ed)\b", re.I)
 NO_SPLASH = re.compile(r"\bno\s+(?:stone\s+)?(?:back[\s-]?)?splash(?:es)?\b", re.I)
 STONE_WORDS = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*(?:\"|''|in\b\.?|inch(?:es)?\b)?\s*-?\s*(?:back[\s-]?)?splash(?:es)?\b"
                          r"|\bfull[\s-]*height\b|\btall\s+(?:back)?splash(?:es)?\b", re.I)
+# Moraware's Details form (Task 38, 2026-12-15): its Backsplash field, when the service found the email's job there
+# (--crm). Free text: "None", "No" or "No splash" is tile (there is always something on the wall: no stone splash is
+# tile); a height ("4\""), "full height", "FH", "tall" or a stone word is stone; a tile word is tile. Anything
+# else is not known, and a stone splash is assumed as without it. The drawing and the templater's words come first.
+CRM_NONE = re.compile(r"^\s*(?:none|no|no\s+(?:back[\s-]?)?splash(?:es)?)\s*\.?\s*$", re.I)
+CRM_STONE = re.compile(r"\d+(?:\.\d+)?\s*(?:\"|''|in\b|inch)|\bfull[\s-]*height\b|\bfh\b|\btall\b|\bstone\b|\bquartz\b"
+                       r"|\bgranite\b|\bmarble\b|\bquartzite\b|\bsame\s+material\b", re.I)
+
+
+def crm_backsplash(text):
+    """What goes on the wall by Moraware's Backsplash field: "stone", "tile" or None (not known)."""
+    t = " ".join(str(text or "").split())
+    if not t:
+        return None
+    if CRM_NONE.search(t):
+        return "tile"
+    if CRM_STONE.search(t):
+        return "stone"
+    if TILE_WORDS.search(t):
+        return "tile"
+    return None
 
 
 def sink_wall_limit(room, behind):
@@ -3310,11 +3331,12 @@ def sink_wall_limit(room, behind):
     return FAUCET_CLEAR + ON_WALL["tile" if behind == "tile" else "stone"]
 
 
-def wall_behind(data, pieces, subject, email_text):
+def wall_behind(data, pieces, subject, email_text, crm=None):
     """What goes on the wall behind the sinks of this drawing, and how that is known: ("stone", how), ("tile", how) or
     (None, how). Stone: splash pieces or a full-height splash in the drawing, the tall splash to come behind a run, or
     the email or a note on the drawing naming a splash with its height ("4\" splash"), a tall or a full-height one.
-    Tile: the email or a note says tile, or "no splash" (there is always something on the wall: no stone splash is tile)."""
+    Tile: the email or a note says tile, or "no splash" (there is always something on the wall: no stone splash is tile).
+    Then Moraware's Details form, when the service found the job there (crm: {"backsplash": its text}, Task 38)."""
     if any(p.kind == "splash" for p in pieces):
         return "stone", "the drawing has splash pieces"
     if any(o.get("tall") for o in data.get("loose", [])):
@@ -3328,7 +3350,12 @@ def wall_behind(data, pieces, subject, email_text):
         m = TILE_WORDS.search(text) or NO_SPLASH.search(text)
         if m:
             return "tile", f'{where} says "{" ".join(m.group(0).split())}"'
-    return None, "nothing in the drawing or the email says what goes on the wall"
+    said = " ".join(str((crm or {}).get("backsplash") or "").split())
+    kind = crm_backsplash(said)
+    if kind:
+        return kind, f'Moraware\'s Details form says "{said}"'
+    return None, "nothing in the drawing, the email or Moraware says what goes on the wall" if crm else \
+        "nothing in the drawing or the email says what goes on the wall"
 
 
 def sink_room(job, piece):
@@ -3384,7 +3411,7 @@ def judge_sink_walls(setbacks, job, behind, findings):
                          f"clear needs {inch(lim)}.")
             short = " (stone splash)"
         else:
-            lines.append(f"Nothing in the drawing or the email says what goes on the wall: a stone splash {inch(ON_WALL['stone'])} thick "
+            lines.append(f"{how[:1].upper() + how[1:]}: a stone splash {inch(ON_WALL['stone'])} thick "
                          f"is assumed, so {inch(lim)}. With tile {inch(sink_wall_limit('kitchen', 'tile'))} would do.")
             short = " (splash assumed)"
         lines.append(f"The faucet needs {inch(FAUCET_CLEAR)} clear between what is on the wall and the back of the cut-out. "
@@ -4499,8 +4526,9 @@ def legend_checks(data, pieces, findings):
 
 
 # ----------------------------------------------------------------------------
-def run(path, email_text=None, subject=None):
-    """Check one drawing. email_text and subject are the templater's email (used for the lip and the job type)."""
+def run(path, email_text=None, subject=None, crm=None):
+    """Check one drawing. email_text and subject are the templater's email (used for the lip and the job type); crm:
+    what the service read in Moraware for this drawing (Task 38: {"backsplash", "line"}), or None."""
     data = load(path)
     job = job_from_filename(path)
     pieces, open_chains = build_pieces(data)
@@ -4558,7 +4586,7 @@ def run(path, email_text=None, subject=None):
         rule_cooktops(cooktops, findings)
         rule_outlets(pieces, findings)
         setbacks = measure_setbacks(data, pieces, survey)
-        behind = wall_behind(data, pieces, subject, email_text)
+        behind = wall_behind(data, pieces, subject, email_text, crm)
         sink_walls = judge_sink_walls(setbacks, job, behind, findings)       # before R3s: its lines say how each sink stands
         rule_setbacks(setbacks, findings)
     if fireplace:
@@ -4583,7 +4611,7 @@ def run(path, email_text=None, subject=None):
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
                 bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges, bars=bars,
-                talls=talls, sink_walls=sink_walls, behind=behind)
+                talls=talls, sink_walls=sink_walls, behind=behind, crm=crm)
 
 
 def gap_line(g):
@@ -4683,6 +4711,8 @@ def report(res):
     out = []
     P = out.append
     P(f"JOB  {job['name']}   (customer: {job['customer']}, area: {job['area']}, type: {type_text(job) or 'NOT KNOWN'})")
+    if (res.get("crm") or {}).get("line"):
+        P(f"  {res['crm']['line']}")
     fireplace, tall = job["type"] == "fireplace", job["type"] == "splash"
     ok = [x for x in res["dims"] if x.measured is not None and abs(round(x.measured * 16) / 16 - x.value) < 1e-6]
     P(f"  units: {'declared' if d['insunits'] else 'not declared in file'}; {len(ok)}/{len(res['dims'])} labels match the geometry in inches")
@@ -5186,10 +5216,31 @@ def safe_facts(res):
         return dict(facts_version=FACTS_VERSION, checker=VERSION, error=f"{type(exc).__name__}: {exc}"[:200])
 
 
-def main(argv):
-    """template_check.py <dxf> [email.txt] [--json | --facts]
+def read_crm(path):
+    """--crm: what the service read in Moraware for this drawing. A file that cannot be read is no input, never a fault."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(got, dict):
+        return None
+    return {k: " ".join(str(got[k]).split())[:300] for k in ("backsplash", "line") if got.get(k)}
 
-    --json: the whole result as data, with the facts of the template in its 'facts' block; --facts: only those facts."""
+
+def main(argv):
+    """template_check.py <dxf> [email.txt] [--json | --facts] [--crm crm.json]
+
+    --json: the whole result as data, with the facts of the template in its 'facts' block; --facts: only those facts.
+    --crm: what the service read in Moraware for this drawing ({"backsplash": "...", "line": "Moraware: ..."})."""
+    crm = None
+    if "--crm" in argv:
+        k = argv.index("--crm")
+        if k + 1 >= len(argv):
+            print(main.__doc__, file=sys.stderr)
+            return 2
+        crm = read_crm(argv[k + 1])
+        argv = argv[:k] + argv[k + 2:]
     as_json, as_facts = "--json" in argv, "--facts" in argv
     args = [a for a in argv if a not in ("--json", "--facts")]
     if not args:
@@ -5198,7 +5249,7 @@ def main(argv):
     subject = email = None
     if len(args) > 1:
         subject, email = read_email(args[1])
-    res = run(args[0], email, subject)
+    res = run(args[0], email, subject, crm)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")   # the report is UTF-8 everywhere (-I ignores PYTHONIOENCODING)
     print(json.dumps(safe_facts(res), indent=1) if as_facts else json.dumps(to_dict(res), indent=1) if as_json else report(res))
