@@ -941,8 +941,8 @@ def test_a_full_height_splash_has_no_radius_checks_and_stands_on_the_counter(tmp
     res = tc.run(synthetic.full_height(str(tmp_path)))
     assert res["job"]["type"] == "splash" and [p.label for p in res["pieces"]] == ['34" × 25" splash']     # width x height
     judged = [(f.severity, f.rule) for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")]
-    assert judged == [("CHECK", "R4")], titles(res["findings"])                            # no R1, no R6 at the ledges
-    (gap,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "CHECK"]
+    assert judged == [("WARNING", "R4")], titles(res["findings"])                          # no R1, no R6 at the ledges
+    (gap,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING"]    # Task 39: no wall line on a splash
     assert "bottom edge" not in gap.lines[0] and gap.lines[0].count("(6\")") == 2          # the band's two sides only
     assert all(c["verdict"] == "not judged" for c in res["corners"])
     d = tc.to_dict(res)
@@ -1413,3 +1413,59 @@ def test_r3w_judges_no_drop_in_sink_no_cooktop_no_empty_sink_box_and_no_island_s
                   sinks=[(25, 12, 30, 16, 1.0)])
     res = tc.run(synthetic.shaped(str(tmp_path / "c"), [island], (), "demo - island"))
     assert res["sink_walls"] == [] and r3w(res) == []
+
+
+# ---------------------------------------------------------------------------- R4 on full-height splashes (Task 39, 2026-12-15)
+def r4_judged(res):
+    return [(f.severity, f.title) for f in res["findings"] if f.rule == "R4" and f.severity in ("CRITICAL", "WARNING", "CHECK")]
+
+
+def test_r4_a_full_height_splash_with_every_gap_drawn_is_fine(tmp_path):
+    res = tc.run(synthetic.full_height(str(tmp_path), band_walls=True))
+    assert r4_judged(res) == []
+    (info,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "INFO"]
+    assert info.title.startswith('installation gap: 1/16" on the')
+
+
+def test_r4_a_red_edge_of_a_full_height_splash_with_no_wall_line_is_a_warning_with_the_question(tmp_path, monkeypatch):
+    """The shop, 2026-12-14: the installers found no gap on a full-height splash; "in case there is not black line and
+    just red then it must be a warning and question should go to [the templater] if he allowed for a gap"."""
+    monkeypatch.setattr(tc, "TEMPLATER", "Pat")
+    res = tc.run(synthetic.full_height(str(tmp_path)))                     # the band's two red sides have no wall line
+    ((sev, title),) = r4_judged(res)
+    assert (sev, title) == ("WARNING", 'full-height splash: only a red line on the right and left edges, no black wall line: '
+                                       'the installation gap cannot be measured')
+    (w,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING"]
+    assert "bottom edge" not in w.lines[0] and w.lines[0].count('(6")') == 2               # the band's sides, not the bottom
+    assert w.lines[1] == 'Ask Pat: did you allow 1/16" or 1/8" on the right and left edges?'
+    assert w.email == dict(row="Wall gap", note='**no wall line**: gap not measurable. Did you allow 1/16" or 1/8"?', edge=None,
+                           many='**no wall line** on {tops} splashes. Did you allow 1/16" or 1/8"?', label=True)
+    assert w.at is not None                                                                # the picture marks the edge
+
+
+def test_r4_a_red_edge_of_a_full_height_splash_on_its_wall_line_is_a_warning(tmp_path):
+    res = tc.run(synthetic.full_height(str(tmp_path), band_walls=True, gap=0.0))
+    judged = r4_judged(res)
+    assert judged and all(s == "WARNING" and t.startswith("full-height splash: no installation gap on the ") for s, t in judged)
+    w = next(f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING")
+    assert w.lines[0].endswith('no room to set the splash. 1/16" or 1/8" is needed, as on a top.')
+    assert w.email["note"] == '**no gap**: red on the wall line. Did you allow 1/16" or 1/8"?'
+
+
+def test_r4_a_wrong_gap_on_a_full_height_splash_is_the_usual_warning(tmp_path):
+    ((sev, title), *rest) = r4_judged(tc.run(synthetic.full_height(str(tmp_path), band_walls=True, gap=0.2)))
+    assert sev == "WARNING" and title.startswith("installation gap on the ") and title.endswith('should be 1/16" or 1/8"')
+
+
+def test_r4_a_top_with_a_red_edge_and_no_wall_line_is_asked_as_before(tmp_path):
+    res = tc.run(synthetic.kitchen_run(str(tmp_path)))
+    assert ("CHECK", '1/16" installation gap cannot be confirmed') in r4_judged(res)
+    assert not any(s == "WARNING" for s, _ in r4_judged(res))
+
+
+def test_r4_the_tall_splash_to_come_brings_no_gap_warning(tmp_path):
+    """A tall splash the templater only sketched behind a run (a black outline, R0) is no piece: nothing about its gap."""
+    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=[(0, 0), (96, 0), (96, 25.5), (0, 25.5)], colors="gggr",
+                                                       lines=[((0, 1.5), (96, 1.5))])],
+                                  black=[[(0, 26.5), (96, 26.5), (96, 45), (0, 45)]], name="demo - kitchen"))
+    assert not any("full-height splash" in t for _, t in r4_judged(res))

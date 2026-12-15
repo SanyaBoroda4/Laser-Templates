@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.33, beta).
+Laser-Templates: countertop template checker (v0.34, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.33"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.34"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -148,6 +148,7 @@ LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular s
 INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
 INSTALL_GAPS = (1 / 16, 1 / 8)   # in, either is fine (the shop, 2026-12-07: "Installation gap can be 1/8 or 1/16")
 INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062 and 0.125
+NO_GAP = 1 / 32            # in, R4 on a full-height splash (Task 39): a red line closer than this to its wall line has no gap
 # seams (2026-12-04): a straight red line across a top, from the outline to the outline, is a seam, not an edge
 SEAM_SHORT_MAX = 1.5       # in, a seam may stop this far short of the edge (one stopped 11/16" short of a stepped-out front)
 SEAM_SHORT_CHECK = 1 / 16  # in, a seam that stops short by more than this is asked about
@@ -3760,7 +3761,8 @@ def rule_tall(job, talls, findings):
     findings.append(Finding("R9", "INFO", "job", f"full-height splash job, {how}", [
         "On a full-height splash there is no cabinet line (R1), no sink (R3), no range opening (R7), and no corner needs a "
         "radius (R6). The bottom edge stands on the counter: no wall (R2) and no installation gap (R4) there. The other red "
-        "edges and the polish are checked as always."]))
+        "edges and the polish are checked as always; a red edge with no black wall line, or on its wall line with no gap, is a "
+        "WARNING with the question to the templater (R4, 2026-12-15)."]))
     for t in talls:
         findings.append(Finding("R9", "INFO", t["piece"].label, f"full-height splash {t['short']}", [
             f"Width {inch(t['width'])} ({t['width']:.3f}), height {inch(t['height'])} ({t['height']:.3f}), as drawn upright."],
@@ -3853,17 +3855,28 @@ def rule_gaps(pieces, gaps, findings):
     one line in the post (the shop, 2026-12-07: "it is not a warning but agent must just mention it and reflect on the
     drawing"). A wall line along part of the edge is fine too: the gap where it runs (the shop, 2026-12-12: only a line not
     closed at the overhang matters; the templater leaves black lines open). Any other gap: WARNING. No wall line: CHECK.
-    The cover and the gap are measured along the red edge as drawn, its lines and arcs (measure_gaps)."""
+    The cover and the gap are measured along the red edge as drawn, its lines and arcs (measure_gaps).
+    A full-height splash (R9, Task 39, 2026-12-15: the installers found no gap on one): a red edge with no wall line is a
+    WARNING, and so is one on its wall line with no gap (under NO_GAP); both ask the templater whether he allowed it."""
     for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
         mine = [g for g in gaps if g["piece"] is p and not g.get("step")]     # a short step at a wall end: not judged
         none = [g for g in mine if g["cover"] == 0]
+        tall = bool(getattr(p, "tall", False))
         fine = []
         for g in mine:
             g["fine"] = None
             if g["cover"] == 0:
                 continue
             name = side_tag(g["side"], 4)
-            if fine_gap(g["gap"][1]) is None:
+            if tall and g["gap"][1] < NO_GAP:
+                findings.append(Finding("R4", "WARNING", p.label, f"full-height splash: no installation gap on the {g['side'].name}: "
+                                        "the red line is on the black wall line",
+                                        [f"{name.capitalize()}: the red line sits {g['gap'][1]:.3f} in from the black wall line (from {g['gap'][0]:.3f} "
+                                         f"to {g['gap'][2]:.3f}): no room to set the splash. 1/16\" or 1/8\" is needed, as on a top.",
+                                         f"Ask {TEMPLATER}: did you allow 1/16\" or 1/8\" there?"],
+                                        at=g["side"].middle,
+                                        email=mail("Wall gap", "**no gap**: red on the wall line. Did you allow 1/16\" or 1/8\"?", g["side"].name)))
+            elif fine_gap(g["gap"][1]) is None:
                 findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 1/16\" or 1/8\"",
                                         [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
                                          f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\" or 1/8\")."],
@@ -3880,7 +3893,19 @@ def rule_gaps(pieces, gaps, findings):
                 "inside the black wall line. 1/16\" and 1/8\" are both fine."
                 + (f" The wall line runs along {g['cover']:.0%} of the edge; the rest is not flagged (the shop, 2026-12-12)."
                    if g["cover"] < 0.9 else "") for g in fine], at=fine[0]["side"].middle))
-        if none:
+        if none and tall:
+            names = join_names([g["side"].name for g in none])
+            findings.append(Finding("R4", "WARNING", p.label, f"full-height splash: only a red line on the {names}, no black wall line: "
+                                    "the installation gap cannot be measured",
+                                    ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
+                                     + ". With only the red line there is nothing to measure the gap from: it may be in, or the wall line "
+                                     "may have been turned red with no gap (the installers met that on a full-height splash, 2026-12-14).",
+                                     f"Ask {TEMPLATER}: did you allow 1/16\" or 1/8\" on the {names}?"],
+                                    at=none[0]["side"].middle,
+                                    email=mail("Wall gap", "**no wall line**: gap not measurable. Did you allow 1/16\" or 1/8\"?",
+                                               none[0]["side"].name if len(none) == 1 else None,
+                                               many="**no wall line** on {tops} splashes. Did you allow 1/16\" or 1/8\"?")))
+        elif none:
             lines = ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
                      + f". Either the 1/16\" gap was added and the wall line deleted, or the wall line was turned red with no gap. Ask {TEMPLATER} which."]
             for g in none:

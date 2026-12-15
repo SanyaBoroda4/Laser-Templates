@@ -727,11 +727,13 @@ def two_groups(folder, name="demo - kitchen groups"):
     return path
 
 
-def full_height(folder, width=34.0, height=25.0, band=6.0, notch=2.0, upper=7.0, walls=True, name="demo - full height"):
+def full_height(folder, width=34.0, height=25.0, band=6.0, notch=2.0, upper=7.0, walls=True, name="demo - full height",
+                band_walls=False, gap=1 / 16):
     """A full-height splash instead of tile, drawn upright: `width` wide along a `band` high strip at the bottom, narrower
     by `notch` on each side above it (2" green ledges), `height` in all. Red at the bottom (it stands on the counter), red
     on the band's sides, at the top and on the upper `upper` inches of each side (under and beside the cabinets), green on
-    the sides between. walls: the walls as measured, black, 1/16" outside the top and the upper sides."""
+    the sides between. walls: the walls as measured, black, `gap` (1/16") outside the top and the upper sides; band_walls:
+    also outside the band's two sides (Task 39: with gap 0 the black lines lie on the red ones)."""
     d, m = _doc()
     W, H, b, n, u = width, height, band, notch, upper
     pts = [(0, 0), (W, 0), (W, b), (W - n, b), (W - n, H - u), (W - n, H), (n, H), (n, H - u), (n, b), (0, b)]
@@ -739,9 +741,12 @@ def full_height(folder, width=34.0, height=25.0, band=6.0, notch=2.0, upper=7.0,
     for (a, e), c in zip(zip(pts, pts[1:] + pts[:1]), cols):
         m.add_line(a, e, dxfattribs=c)
     if walls:
-        g = 1 / 16
+        g = gap
         for a, e in (((W - n + g, H - u), (W - n + g, H + g)), ((W - n + g, H + g), (n - g, H + g)), ((n - g, H + g), (n - g, H - u))):
             m.add_line(a, e, dxfattribs=K)
+        if band_walls:
+            for a, e in (((W + g, 0), (W + g, b)), ((-g, b), (-g, 0))):
+                m.add_line(a, e, dxfattribs=K)
     return _save(d, folder, name)
 
 
