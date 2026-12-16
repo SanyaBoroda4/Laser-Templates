@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.3\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.4\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -2017,3 +2017,29 @@ def test_the_real_pictures_of_a_made_up_job_go_with_its_message(world, tmp_path,
             assert im.size[0] == 1080 and im.size[1] >= 1080
     sink = next(p for p in shots[1:] if "· Sink:" in p["caption"])
     assert sink["caption"].endswith("from the back wall: under 5 3/4\" (kitchen, a stone splash assumed).")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the templater's notes about cut-outs (Task 46): their line in every message, their picture first
+# ---------------------------------------------------------------------------------------------------------------------
+A10_LINE = dict(F("INFO", 'Outlets on piece A (full-height splash 60" × 18"): 4 of 4 as the templater drew them, nothing added '
+                  '(the templater left one box out of the drawing on purpose).', rule="A10", topic="Cut-outs", piece="A"),
+                numbers=dict(notes=1, ok=True), at=[30.0, 9.0])
+
+
+def test_the_cut_out_line_of_a_piece_with_his_notes_is_in_every_message_and_its_picture_first(world, monkeypatch):
+    monkeypatch.delenv("CNC_POST")
+    saved(world.known(), b"v1", [A10_LINE])                                   # a clean program: the line all the same
+    (msg,) = world.sent
+    assert msg["text"].splitlines()[:3] == ["<b>CNC check (beta)</b> · Demo kitchen: nothing to look at.",
+                                            "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"", "✓ <b>Cut-outs</b> · " + A10_LINE["title"]]
+    assert world.asked_photos[-1]["show"] == ["F1"] and world.asked_photos[-1]["more"] == 0
+    bad = dict(A10_LINE, title="Outlets on piece A (full-height splash 60\" × 18\"): 4 of 4 as the templater drew them, 1 cut-out added "
+                               "(the templater left one box out of the drawing on purpose).", numbers=dict(notes=1, ok=False))
+    added = dict(F("CRITICAL", 'Cut-out A5 (2 1/2" × 4") on piece A is not in the templater\'s drawing.', rule="A10", topic="Cut-outs",
+                   piece="A5"), at=[3.0, 9.0])
+    saved(world, b"v2", [added, bad])
+    lines = world.sent[1]["text"].splitlines()
+    assert lines[2] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[3] == "✗ <b>Cut-outs</b> · " + added["title"]
+    assert world.asked_photos[-1]["show"] == ["F2", "F1"]                    # the piece's picture, then the problem's
+    assert inbox.note_lines(dict(findings=[dict(A10_LINE, numbers=dict(notes=0, ok=True))])) == []    # no note: no line

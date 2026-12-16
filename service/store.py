@@ -427,7 +427,9 @@ class Store:
         mark: these drawings came in an email the templater sent the shop: their records get `mine`, and the CNC check
         counts them. A route that cannot say so leaves it out, and a mark once set stays. An item's `site` (what the job
         reader saw of the site: bare studs behind a sink, the sheetrock allowed for) is kept as the record's `site`; an
-        item without one leaves the record's as it is.
+        item without one leaves the record's as it is. An item's `cutout_notes` (Task 46: the templater's instructions
+        about its cut-outs, service/cutouts.py) replace the record's, also when there are none; an item without the key
+        (no review ran) leaves them as they are.
         Returns the counts. Running it again with the same input changes nothing."""
         t0 = time.monotonic()
         now = self.now()
@@ -454,8 +456,9 @@ class Store:
             first = {}
             site = item.get("site") if isinstance(item.get("site"), dict) else None
             crm = item.get("crm") if isinstance(item.get("crm"), dict) else None
+            notes = [n for n in item["cutout_notes"] if isinstance(n, dict)] if isinstance(item.get("cutout_notes"), list) else None
 
-            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first, site=site, crm=crm):
+            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first, site=site, crm=crm, notes=notes):
                 first["time"] = old is None
                 rec = old or dict(schema=SCHEMA, sha256=sha, size=size, names=[], emails=[], stored=now, received=None, received_from=None)
                 if name not in rec["names"]:
@@ -485,6 +488,8 @@ class Store:
                     rec.update(mine=True, mine_by=route or by, mine_since=now)
                 if site is not None and rec.get("site") != site:
                     rec.update(site=copy.deepcopy(site), site_at=now)
+                if notes is not None and rec.get("cutout_notes", []) != notes:     # the templater's cut-out notes (Task 46)
+                    rec.update(cutout_notes=copy.deepcopy(notes), cutout_notes_at=now)
                 said = {k: v for k, v in crm.items() if k != "read_at"} if crm is not None else None
                 if said is not None and rec.get("crm") != said:     # Moraware, read at this check (Task 38)
                     rec.update(crm=copy.deepcopy(said), crm_at=crm.get("read_at") or now)
@@ -586,7 +591,8 @@ class Store:
             if rec is not None and isinstance(rec.get("facts"), dict):
                 name = str((rec["facts"].get("job") or {}).get("name") or "")
                 out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12],
-                                                                                  **({"site": rec["site"]} if isinstance(rec.get("site"), dict) else {}))))
+                                                                                  **({"site": rec["site"]} if isinstance(rec.get("site"), dict) else {}),
+                                                                                  **({"cutout_notes": rec["cutout_notes"]} if isinstance(rec.get("cutout_notes"), list) else {}))))
         if mine:
             total = sum(1 for t in idx.get("templates") or [] if t.get("mine"))
         else:

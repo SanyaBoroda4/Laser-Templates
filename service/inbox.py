@@ -1294,10 +1294,11 @@ def program_files(name: str, data: dict, kept: dict, report: str | None = None) 
     return files
 
 
-def photo_ask(name: str, post: tuple, posted: dict | None) -> dict:
+def photo_ask(name: str, post: tuple, posted: dict | None, data: dict | None = None) -> dict:
     """What the pictures of one message show (Task 44): a close-up of each CRITICAL and WARNING of the message that has a
     place, CRITICAL first, PHOTOS_MAX at most (saved again: of those still there and new); a green tick on the overview
-    where a problem of the last message is fixed (and, when it is clean now, where each one was)."""
+    where a problem of the last message is fixed (and, when it is clean now, where each one was). First of all, the
+    picture of each piece with the templater's notes about its cut-outs (Task 46: each cut-out marked ✓ or ✗)."""
     kind = post[0]
     rows, fixed = [], []
     if kind == "problems":
@@ -1307,9 +1308,10 @@ def photo_ask(name: str, post: tuple, posted: dict | None) -> dict:
     elif kind == "clean now":
         fixed = list((posted or {}).get("findings") or [])
     rows.sort(key=lambda r: 0 if r.get("level") == "CRITICAL" else 1)
-    placed = [r["id"] for r in rows if r.get("id") and r.get("at")]
+    notes = note_ids(data or {})
+    placed = notes + [r["id"] for r in rows if r.get("id") and r.get("at")]
     show = placed[:PHOTOS_MAX]
-    return dict(name=name, kind=kind, show=show, more=len(rows) - len(show),
+    return dict(name=name, kind=kind, show=show, more=len(rows) - len([x for x in show if x not in notes]),
                 fixed=[dict(at=r["at"], topic=r.get("topic")) for r in fixed if r.get("at")])
 
 
@@ -1351,7 +1353,7 @@ def program_photos(store, part: str, mid: str, name: str, data: dict, post: tupl
         return [], []
     t0 = time.monotonic()
     try:
-        got = PHOTOS(data, photo_ask(name, post, posted))
+        got = PHOTOS(data, photo_ask(name, post, posted, data))
     except Exception as exc:                         # the message goes out without them
         got = dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
     files = []
@@ -1377,6 +1379,23 @@ def noted_report(store, part: str, kept: dict, missed: list) -> str | None:
     return store.put_file(old.rstrip(b"\n") + note.encode("utf-8"), part)[0]
 
 
+def note_lines(data: dict) -> list[str]:
+    """Task 46: one line per piece with the templater's notes about its cut-outs (A10), in every message about the
+    program, clean or not: '✓ <b>Cut-outs</b> · Outlets on piece A (…): 4 of 4 as the templater drew them, nothing added (…).'"""
+    out = []
+    for f in data.get("findings") or []:
+        n = f.get("numbers") or {}
+        if f.get("rule") == "A10" and f.get("level") == "INFO" and n.get("notes"):
+            out.append(f"{'✓' if n.get('ok') else '✗'} <b>{_e(f.get('topic') or 'Cut-outs')}</b> · {_e(_short(f.get('title') or '', 400))}")
+    return out
+
+
+def note_ids(data: dict) -> list[str]:
+    """The ids of those lines' findings, for their pictures (Task 44's close-ups)."""
+    return [f["id"] for f in data.get("findings") or [] if f.get("rule") == "A10" and f.get("level") == "INFO"
+            and (f.get("numbers") or {}).get("notes") and f.get("at") and f.get("id")]
+
+
 def program_text(name: str, data: dict, post: tuple, rows: list, late: str | None = None) -> str:
     """The message about one program, as Telegram HTML (<b> and <i> only, everything else escaped), 3,500 characters at
     most. The words of every line are the checker's own. `late`: a program of the first day or asked for, posted on its
@@ -1384,10 +1403,11 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
     kind = post[0]
     head = f"{TITLE} · {_e(_short(name, 150))}"
     areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
+    notes = note_lines(data)                         # the templater's notes about cut-outs: always (Task 46)
     if kind == "clean now":
-        return f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")
+        return "\n".join([f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")] + notes)
     if kind == "clean":
-        return "\n".join([f"{head}: nothing to look at.", facts_line(data)] + areas)
+        return "\n".join([f"{head}: nothing to look at.", facts_line(data)] + notes + areas)
     checks = [r for r in rows if r["level"] == "CHECK"][:CHECKS_MAX]
     first = [head + " · came late", late_line(late)] if late is not None else [head]
     for cap, limit in ((LINES_MAX, 600), (LINES_MAX, 300), (5, 200), (3, 150)):
@@ -1415,7 +1435,7 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
                 body.append(f"… and {len(problems) - cap} more in the full report")
             top = first + [facts_line(data)]
         todo = [C1_TODO] if any(r["rule"] == "C1" for r in shown) else []
-        text = "\n".join(top + body + [_line(r, limit=limit) for r in checks] + areas + todo + [CLOSING])
+        text = "\n".join(top + notes + body + [_line(r, limit=limit) for r in checks] + areas + todo + [CLOSING])
         if len(text) <= TELEGRAM_MAX:
             return text
         checks, areas = checks[:1], areas[:3]

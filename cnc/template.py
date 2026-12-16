@@ -144,6 +144,8 @@ class Template:
     received: str | None = None  # when it came in, as text that sorts by time
     site: dict | None = None     # what the job reader saw of the site (the job record keeps it beside the facts): bare
                                  # studs behind a sink, whether the templater said he allowed for the sheetrock
+    cutout_notes: list = field(default_factory=list)     # the templater's instructions about cut-outs (Task 46), as kept
+                                                         # beside the facts: piece_id, cutout, name, action, where, quote, photo
     pieces: list = field(default_factory=list)
     blacks: list = field(default_factory=list)
 
@@ -233,7 +235,8 @@ def from_data(data, source: str = "") -> Template:
     if not isinstance(facts.get("pieces"), list):
         raise ValueError("the facts have no pieces")
     site = data.get("site") if isinstance(data.get("site"), dict) and facts is not data else None
-    return Template(facts=facts, source=source, received=received, site=site)
+    notes = [n for n in data.get("cutout_notes") or [] if isinstance(n, dict)] if facts is not data and isinstance(data.get("cutout_notes"), list) else []
+    return Template(facts=facts, source=source, received=received, site=site, cutout_notes=notes)
 
 
 def store(items) -> Store:

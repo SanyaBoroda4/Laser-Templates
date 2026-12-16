@@ -1130,6 +1130,11 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     pieces = res["pieces"] if pieces is None else pieces
     k, phone = sty["k"], sty["phone"]
     outer = (lambda p: False) if sty.get("closeup") else keep      # a close-up of the sinks: what is inside them only
+    crossed = crossed_cutouts(res, keep)             # Task 46: a drawn cut-out the templater said not to cut: a red cross
+    for poly in crossed:
+        b = poly.bounds
+        for a, z in (((b[0], b[1]), (b[2], b[3])), ((b[0], b[3]), (b[2], b[1]))):
+            ax.plot([a[0], z[0]], [a[1], z[1]], color=SEV["CRITICAL"], lw=2.6 * k, zorder=8, solid_capstyle="round")
     win = sty.get("window")
 
     def here(pt):                                    # in the close-up's window (anywhere, when not a close-up)
@@ -1510,9 +1515,30 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             # just after the overhang numbers, which have only the spots by their edges (a marker goes anywhere)
             later(21 if phone else 12, f_marker, ax, lay, i, f, sty["F"], pieces, home,
                   loose=[o for o in data.get("loose", []) if loose_ok(o)], cross=not phone, txt=(sty.get("labels") or {}).get(i))
+    for poly in crossed:                             # its words, early: they say what the cross means
+        c = poly.centroid
+        b = poly.bounds
+        later(14, label, ax, lay, c.x, b[3], f"do not cut ({tc.TEMPLATER})", SEV["CRITICAL"], sty["cutout"], box=False,
+              near=[(c.x, b[3] + 14 * k / lay.ppu), (c.x, b[1] - 14 * k / lay.ppu)], target=poly)
     for _, _, fn, a, kw in sorted(todo, key=lambda t: t[:2]):
         fn(*a, **kw)
     return dict(radii=len(spots), off=offs > 0, kinds=kinds, inner=inner, missed=missed)
+
+
+def crossed_cutouts(res, keep=None) -> list:
+    """The drawn cut-outs the templater said not to cut (Task 46: res["do_not_cut"], their ids as in the facts, p1c3), as
+    polygons, on the pieces `keep` takes."""
+    ids = set(res.get("do_not_cut") or [])
+    out = []
+    if not ids:
+        return out
+    for k, p in enumerate(res["pieces"], 1):
+        if keep is not None and not keep(p):
+            continue
+        for j, loop in enumerate(tc.cutout_loops(res["data"], p), 1):
+            if f"p{k}c{j}" in ids and not loop[3].is_empty:
+                out.append(loop[3])
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -2273,9 +2299,14 @@ def main(argv):
     out_dir, rest = argv[0], argv[1:]
     subject = email = None
     pictures = False
-    while rest[:1] in (["--email"], ["--email-pictures"]):
+    crosses = {}
+    while rest[:1] in (["--email"], ["--email-pictures"], ["--cross"]):
         if rest[0] == "--email":
             subject, email = tc.read_email(rest[1])      # the first line may be the subject (the service writes it)
+            rest = rest[2:]
+        elif rest[0] == "--cross":                       # Task 46: {dxf: [cut-out id]} the templater said not to cut
+            with open(rest[1], encoding="utf-8") as fh:
+                crosses = json.load(fh)
             rest = rest[2:]
         else:
             pictures, rest = True, rest[1:]
@@ -2288,6 +2319,7 @@ def main(argv):
         png = os.path.join(out_dir, f"markup-{k}.png")
         try:
             res = tc.run(dxf, email, subject)
+            res["do_not_cut"] = [str(x) for x in crosses.get(dxf) or []]
         except Exception as exc:                     # one bad drawing does not stop the others
             result["markups"].append(dict(dxf=dxf, png=None, labels={}, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
             continue

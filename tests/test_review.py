@@ -919,6 +919,60 @@ def test_the_readers_answer_goes_through_the_gate():
     assert review.check_reading("not an object", files, [])["job_reading"] is None
 
 
+def splash_file():
+    """A drawing with one splash and its four outlets, as the checker lists them (Task 46: `cutout_list`)."""
+    f = with_pieces(one_file(), '110" splash')
+    f["cutout_list"] = [dict(piece='110" splash', id=f"p1c{k}", kind="outlet", name=f"outlet {5 - k}", size='2 1/2" × 4"',
+                             centre=c, above=7.0) for k, c in ((1, 103.5), (2, 92.25), (3, 43.0), (4, 7.5))]
+    return f
+
+
+def note(**over):
+    n = dict(drawing="D1", piece='110" splash', cutout=None, action="left out of the drawing",
+             where="framed red at the far left, next to the corner", quote="Ignored red outlet in the drawing.", photo="P1")
+    n.update(over)
+    return n
+
+
+EMAIL = "Ignored red outlet in the drawing.\n\nWe need to remove the trim prior to install."
+
+
+def test_the_readers_cut_out_notes_go_through_the_gate():
+    """Task 46: a note is kept only with the templater's own words, a drawing, piece and cut-out that exist, and no
+    measurement; one tied to no drawn cut-out becomes a question to him, unless it is a box left out on purpose."""
+    files = [splash_file()]
+    out = review.check_reading(reading(cutout_notes=[
+        note(),                                                                        # kept: a box left out on purpose
+        note(quote="Ignored the red outlet."),                                         # not his words
+        note(cutout="p1c9", action="do not cut"),                                      # no such cut-out
+        note(piece='48" top'),                                                         # no such piece
+        note(drawing="D2"),                                                            # no such drawing
+        note(where="12 inches from the corner"),                                       # a measurement
+        note(action="do not cut"),                                                     # tied to nothing: asked instead
+        note(cutout="p1c4", action="do not cut", quote="ignored  RED outlet in the drawing", photo="P7")]), files, PHOTOS, EMAIL)
+    assert out["cutout_notes"] == [note(),
+                                   note(cutout="p1c4", action="do not cut", quote="ignored RED outlet in the drawing", photo=None)]
+    assert out["cutout_questions"] == ['Which outlet do you mean by "Ignored red outlet in the drawing"?']
+    reasons = [r["reason"] for r in out["rejected"] if r["item"] == "cutout_notes"]
+    assert reasons == ["the quote is not the templater's words in the email", "no such cut-out on that piece", "no such drawing or piece",
+                       "no such drawing or piece", "its words hold a measurement", "tied to no drawn cut-out: asked instead"]
+    assert review.check_reading(reading(cutout_notes=[note()]), files, PHOTOS, None)["cutout_notes"] == []     # no email: no quote
+
+
+def test_a_cut_out_question_of_the_code_comes_first_and_the_notes_reach_the_result(split, monkeypatch, tmp_path):
+    fake = use(monkeypatch, SplitFake(dict(reader=reading(cutout_notes=[note(), note(action="move", where="a little to the right")]),
+                                           reviewer=judging(questions_for_templater=["Is the trim removed before install?"]))))
+    rev = review.run([splash_file()], EMAIL, [], tmp_path)
+    assert fake.call("reader") and rev["ok"]
+    assert rev["cutout_notes"] == [note(photo=None)]                                  # no photo was sent: none kept
+    assert rev["questions"] == ['Which outlet do you mean by "Ignored red outlet in the drawing"?', "Is the trim removed before install?"]
+    system, content = reader.build_request([splash_file()], EMAIL, [], [], [])
+    text = content[0]["text"]
+    assert 'Cut-outs drawn (tie a cut-out note to one by its id only when the words or a photo make clear which):' in text
+    assert '"110\" splash": outlet 1 (id p1c4, 2 1/2" × 4", centre 7 1/2" from the left end, bottom 7" above the counter)' in text
+    assert "7. cutout_notes:" in system and "Never guess an id." in system
+
+
 def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_path):
     """The 12-11 [TEST] emails: most questions said again what a checklist row already says or asks."""
     f = entry_of(synthetic.square_corners, tmp_path)          # ✓ Front overhang, ✓ Exposed end, ! Corners, ? Wall gap

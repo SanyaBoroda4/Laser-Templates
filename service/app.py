@@ -61,6 +61,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from service import cutouts
 from service import email_note
 from service import inbox
 from service import moraware
@@ -248,7 +249,8 @@ def check_dxf(dxf: Path, email: Path | None, crm: Path | None = None) -> tuple[d
 
 
 LISTS = ("polish_returns", "islands", "sink_cabinets", "notes", "seams", "setbacks", "splashes", "range_openings", "install_gaps",
-         "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist", "sink_walls")     # from the checker's JSON
+         "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist", "sink_walls",
+         "cutout_list")                          # from the checker's JSON
 
 
 def file_entry(name: str, res: dict | None, err: str | None) -> dict:
@@ -260,17 +262,23 @@ def file_entry(name: str, res: dict | None, err: str | None) -> dict:
 
 
 def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path,
-                    phone: bool = False) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]], dict[int, dict]]:
+                    phone: bool = False, crosses: dict | None = None) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]], dict[int, dict]]:
     """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
     close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit.
     Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); with
     phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings, letter,
-    labels}]; and the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}."""
+    labels}]; and the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}.
+    crosses: {file name: [cut-out id]}, the drawn cut-outs the templater said not to cut (Task 46): a red cross on them."""
     drawn, phones, labels = [], {}, {}
     if not dxfs:
         return [], drawn, phones, labels
+    extra = []
+    if crosses:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir.parent / "crosses.json").write_text(json.dumps({str(p): crosses[n] for n, p in dxfs if n in crosses}), encoding="utf-8")
+        extra = ["--cross", str(out_dir.parent / "crosses.json")]
     cmd = [sys.executable, "-I", str(MARKUP), str(out_dir)] + (["--email", str(email)] if email else []) \
-        + (["--email-pictures"] if phone else []) + [str(p) for _, p in dxfs]
+        + (["--email-pictures"] if phone else []) + extra + [str(p) for _, p in dxfs]
     try:
         done = subprocess.run(cmd, capture_output=True, timeout=MARKUP_TIMEOUT_S + (35 if phone else 20) * len(dxfs),
                               env=_child_env(), cwd=out_dir.parent)
@@ -405,18 +413,21 @@ def crm_file(folder: Path, crm: dict | None, name: str) -> Path | None:
 # the job record (service/store.py)
 # ----------------------------------------------------------------------------
 def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict, route: str, budget: float = STORE_BUDGET_S,
-                   site: dict | None = None, crm: dict | None = None) -> dict | None:
+                   site: dict | None = None, crm: dict | None = None, notes: dict | None = None) -> dict | None:
     """Writes the drawings of one request into the job record: each file, its record and the facts of the template, from
     the checker run that has already happened. drawings: (name, bytes, the checker's own result, or None when it could not
     read the drawing). Returns None when the store is off; else how it went: {"ok": true, the counts} or {"ok": false,
     "error": a few words}. It never raises, and never keeps the request waiting longer than `budget` seconds.
     site: what the job reader saw of the site (service/sink_wall.py), kept with each template for the CNC check.
-    crm: what was read in Moraware for this email (service/moraware.py: `stored`), kept with each template."""
+    crm: what was read in Moraware for this email (service/moraware.py: `stored`), kept with each template.
+    notes: {file name: [the templater's cut-out notes]} (service/cutouts.py: `for_store`), each kept with its template;
+    None (no review): the records keep the notes they have."""
     global _store_failed
     if not os.environ.get("JOB_STORE", "").strip():
         return None
     email = {k: fields.get(k) for k in ("subject", "thread_id", "message_id", "received_at")}
-    items = [dict(name=name, data=data, result=res, site=site, crm=crm) for name, data, res in drawings]
+    items = [dict(name=name, data=data, result=res, site=site, crm=crm, **({"cutout_notes": notes.get(name) or []} if notes is not None else {}))
+             for name, data, res in drawings]
 
     def work():
         # every route of this service carries the templater's emails to the shop: the templates are marked as such,
@@ -529,6 +540,18 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
         except Exception as exc:                  # never fails the request
             log.warning("sink wall: not applied (%s)", type(exc).__name__)
         site = sink_wall.site(review)
+        try:                                      # the templater's words about cut-outs (Task 46), in code
+            said = cutouts.apply(files, review, ai.settings()["templater"])
+            marked = cutouts.crosses(files)
+            if marked:                            # a drawn cut-out he said not to cut: the pictures again, with its cross
+                again = markup_pictures(checked, email, tmp / "pictures-crossed", phone=block is not None, crosses=marked)
+                if again[0]:
+                    pictures, drawn, phones = again[0], again[1], again[2]
+            if said["notes"]:
+                log.info("cut-out notes: %d on the drawings, %d crossed out", said["notes"], sum(len(v) for v in marked.values()))
+        except Exception as exc:                  # never fails the request
+            log.warning("cut-out notes: not applied (%s)", type(exc).__name__)
+        notes = cutouts.for_store(files, review)
         subject = fields["subject"]
         mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block, crm)
         drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if os.environ.get("JOB_STORE", "").strip() else []
@@ -536,7 +559,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
                files=files, ignored=ignored, pictures=pictures, review=review,
                telegram_html=telegram_html(subject, files, review, crm), report_txt=report_txt(subject, files, review), email=mail,
                moraware=moraware.stored(crm))
-    stored = store_drawings(drawings, fields, route, site=site, crm=moraware.stored(crm))     # the answer is built: the job record cannot change it
+    stored = store_drawings(drawings, fields, route, site=site, crm=moraware.stored(crm), notes=notes)     # the answer is built: the job record cannot change it
     if stored is not None:
         out["store"] = stored
         try:                                      # through the orchestrator: a plain event (its review drafts the questions)
@@ -616,6 +639,9 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
                           + (f" (AI lowered {lowered})" if lowered else "")))
         for n in f.get("notes") or []:                      # word for word, whatever the numbers say
             body.append(_Keep(f'<b>Note on the drawing:</b> "{_e(_short(n, 300))}"'))
+        for line in cutouts.post_lines(f, ai.settings()["templater"]):     # his words about a cut-out (Task 46)
+            row, _, rest = line.partition(": ")
+            body.append(_Keep(f"<b>{_e(row)}:</b> {_e(_short(rest, 400))}"))
         for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; a profile only where the
             what = fe.get("heading") or "Polish"             # templater names one (Task 47)
             body.append(_Keep(f"<b>{what}:</b> {_e(_short(fe['short'], 300))}"))
@@ -790,7 +816,8 @@ def report_txt(subject: str | None, files: list[dict], review: dict | None = Non
     if not files:
         parts.append("No DXF drawing in this email, so nothing was checked.")
     for f in files:
-        parts.append(f"{bar}\n{f['name']}\n{bar}\n" + (f["report"] if f["ok"] else f"NOT CHECKED: {f['error']}"))
+        parts.append(f"{bar}\n{f['name']}\n{bar}\n" + (f["report"] if f["ok"] else f"NOT CHECKED: {f['error']}")
+                     + "".join(f"\nCut-out note ({line})" for line in cutouts.post_lines(f, ai.settings()["templater"])))
     if review:
         parts.append(_review_txt(review, files))
     return "\n\n".join(parts) + "\n"

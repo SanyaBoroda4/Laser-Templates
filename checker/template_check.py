@@ -5418,6 +5418,7 @@ def to_dict(res):
         install_gaps=install_gaps_json(res.get("gaps", [])),
         fireplace_edges=[fireplace_json(fe) for fe in res.get("fireplace", [])],
         tall_splashes=[tall_json(t) for t in res.get("talls", [])],
+        cutout_list=cutout_list(res),
         sink_walls=[sink_wall_json(w) for w in res.get("sink_walls", [])],
         checklist=checklist(res),
         facts=safe_facts(res),
@@ -5521,6 +5522,48 @@ def strip_corners(p):
     return rows
 
 
+CUTOUT_WORD = {"outlet": "outlet", "sink": "sink cut-out", "cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out",
+               "cut-out": "cut-out", "library": "sink cut-out"}
+
+
+def cutout_loops(data, p):
+    """Every cut-out of a piece as the facts list it, in their order (the order gives their ids, p1c1 ...): the closed
+    loops drawn inside it, then the sinks placed from the library: [(kind, label, segs, polygon, colours)]."""
+    loops = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["segs"], lp["poly"], lp["colors"]) for lp in p.inner_loops]
+    loops += [("library", f"library sink '{layer.replace('_', ' ')}'", ch, chain_polygon(ch), sorted({s.color for s in ch}))
+              for layer, ch in library_loops(data, p)]
+    return loops
+
+
+def cutout_number(rows):
+    """Task 46: each cut-out's name on its piece, numbered per kind left to right as drawn ('outlet 1', 'outlet 2' ...):
+    rows are dict(kind, x (its centre's x), id); returns {id: name}. The CNC check numbers them the same from the facts."""
+    out, counts = {}, {}
+    for r in sorted(rows, key=lambda r: (r["x"], r["id"])):
+        w = CUTOUT_WORD.get(r["kind"], "cut-out")
+        counts[w] = counts.get(w, 0) + 1
+        out[r["id"]] = f"{w} {counts[w]}"
+    return out
+
+
+def cutout_list(res):
+    """Task 46: every cut-out drawn on every piece, as the job reader and the CNC check name it: [dict(piece (its label),
+    id (as in the facts: p1c3), kind, name ('outlet 1'), size, centre (from the piece's left end to its centre, in), above
+    (on a full-height splash, from the counter to its bottom; else None))]."""
+    out = []
+    for k, p in enumerate(res["pieces"], 1):
+        rows = []
+        for j, (kind, _, segs, poly, _) in enumerate(cutout_loops(res["data"], p), 1):
+            b, c = poly.bounds, poly.centroid
+            rows.append(dict(piece=p.label, id=f"p{k}c{j}", kind=kind, x=c.x, centre=round(c.x - p.bbox[0], 3),
+                             above=round(b[1] - p.bbox[1], 3) if p.tall else None,
+                             size=outlet_size(p, dict(poly=poly, segs=segs)) if kind == "outlet" else size_text(*rect_size(poly))))
+        names = cutout_number(rows)
+        out += [dict(piece=r["piece"], id=r["id"], kind=r["kind"], name=names[r["id"]], size=r["size"], centre=r["centre"], above=r["above"])
+                for r in rows]
+    return out
+
+
 def facts(res):
     """The facts of one template as plain data (2026-12-13): what the CNC check needs to find each piece of a saw program
     in the templater's drawing, and to check the program against it. Everything here is read from the DXF and its email
@@ -5548,9 +5591,7 @@ def facts(res):
         pid = f"p{k}"
         mine = [c for c in rows if c["piece"] is p]
         corners = strip_corners(p) if p.kind == "splash" else [c for c in mine if c["where"] == "outline"]
-        loops = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["segs"], lp["poly"], lp["colors"]) for lp in p.inner_loops]
-        loops += [("library", f"library sink '{layer.replace('_', ' ')}'", ch, chain_polygon(ch), sorted({s.color for s in ch}))
-                  for layer, ch in library_loops(data, p)]
+        loops = cutout_loops(data, p)
         cuts = []
         for j, (kind, name, segs, poly, colors) in enumerate(loops, 1):
             handles = {s.handle for s in segs}

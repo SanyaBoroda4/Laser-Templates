@@ -208,8 +208,21 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - **How it measures:** the templater's piece is laid on the piece of the layout, and the cut-out is measured inside the templater's drawing: to the two side panels of the sink cabinet as drawn, to the red edge behind the sink, to the polished edge in front of it. The closest point counts. When the wall is not parallel to the cut-out, both ends of the cut-out's back edge are given ("5 3/8" to 5 1/2"").
 - **Reported every time, as INFO:** the distances, the limit with what is on the wall, the cabinet's width between the panels, and the distance to the front edge. The lines say what is left for the faucet in front of what is on the wall.
 - **No red edge behind the sink** (an island): the back is not judged. No cabinet drawn round the sink: the panels are not judged.
-- **A cut-out the templater drew that is missing in the layout** → CHECK. **A cut-out the CNC programmer added outside every sink cabinet** → CHECK: "not in the template". A sink cabinet with no cut-out in the layout is said as INFO.
+- **A cut-out the templater drew that is missing in the layout, and one the CNC programmer added outside every sink cabinet:** A10's since 2026-12-15 (below), as WARNINGs. A sink cabinet with no cut-out in the layout is said as INFO.
 - Why: the installers need room between the panel and the sink's lip, and the faucet and its handle need room behind the sink.
+
+**A10. The cut-outs as the templater drew them, and his notes about them** (Task 46, 2026-12-15).
+
+- The shop: "He mentioned that one outlet must be omitted on the far left. So it mean both agents needs to communicate it and when [the CNC programmer] sends file we need to see clearly that outlet is removed in cutting file." On that job the shop settled it: the templater had left the box he framed in a photo out of the drawing on purpose, so the program had nothing to leave out.
+- **His notes:** the template check's job reader lists each instruction of the templater's about a cut-out, from his email and the photos: a drawn cut-out not to cut, a box left out of the drawing on purpose, one to move (one to cut that is not drawn, and any note it cannot tie to a drawn cut-out, becomes a question to him). The code keeps a note only with his own words from the email; the job record keeps the notes with the template, and the CNC check reads them with its facts.
+- **For every piece of the program found in a template,** each cut-out he drew, numbered per kind left to right as he drew it ("outlet 3"):
+  - cut, the same size and in the same place within 1/16" → as drawn (a sink: cut; A1 judges it against its cabinet and the wall);
+  - not cut, or not in the layout → WARNING: "He drew outlet 3 (4 5/16" × 4", centre 92 1/4" from the left end) on piece A; the program has no cut-out there: will it be cut on site?";
+  - cut more than 1/16" from where he drew it, or another size → WARNING;
+  - one he said not to cut: not cut → as he wrote; cut → CRITICAL, with his words;
+  - one he said to move, cut where it is drawn → WARNING, with his words.
+- **A cut-out the program cuts that he did not draw** (outside every sink cabinet) → WARNING; CRITICAL when he wrote that he left a box on that piece out of the drawing on purpose (any added cut-out on that piece: his words give no place), with his words; CHECK when he wrote to move one.
+- **One line per piece (INFO):** "Outlets on piece A (full-height splash 110 3/16" × 40 3/4"): 4 of 4 as the templater drew them, nothing added (the templater left one box out of the drawing on purpose)." Every message about the program carries the line of each piece with his notes, also when the program is clean, marked ✓ or ✗, and its picture comes first: the piece with each cut-out marked ✓ or ✗.
 
 **A6. Tall splashes must not be cut together with the counters.**
 

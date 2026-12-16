@@ -108,6 +108,12 @@ SINK_ENDS = 1 / 32          # in: the two ends of the cut-out's back edge furthe
 UNDER = 0.0005              # in: a distance is under its limit when it is this much under it (5.4996 is 5 1/2")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# A10: the cut-outs as the templater drew them, and his notes about them (Task 46, the shop, 2026-12-15: "when [the CNC
+# programmer] sends file we need to see clearly that outlet is removed in cutting file")
+# ---------------------------------------------------------------------------------------------------------------------
+CUTOUT_SAME = 1 / 16        # in: a cut-out is cut as drawn when the program's is the same size and in the same place within this
+
+# ---------------------------------------------------------------------------------------------------------------------
 # A9: a radius on every exposed corner (the shop, 2026-12-12 22:15: "another thing which [the CNC programmer] can miss -
 # radiuses on exposed sides ( green lines from [the templater's] dxf). ... we must be sure that he added radiuses where
 # [the templater] missed it."). Which corners need one is the template checker's rule R6, read from the template's facts;

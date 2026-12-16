@@ -81,6 +81,8 @@ IS_MAX = 120                       # job_reading.pieces[].is
 MAX_QUESTIONS = 3                  # the email shows 3 (Task 26: at most 3 from the gate too; 5 before)
 MAX_POINTS = 8
 MAX_UNCLEAR = 5                    # the reader's list of what the photos and the note do not settle
+MAX_CUTOUT_NOTES = 8               # the templater's instructions about cut-outs in one email (Task 46)
+CUTOUT_ACTIONS = ("do not cut", "left out of the drawing", "cut, not drawn", "move")
 # questions for the templater that are dropped (Task 24, the shop, 2026-12-11: "It always clear the door casing so such
 # kind of question should not be asked"): one that names a finding of this email (its checklist row asks already), one
 # about a door or window casing, one about a seating overhang (by design, never questioned)
@@ -941,10 +943,11 @@ def question_drops(rejected: list[dict]) -> dict[str, int]:
     return {k: out[k] for _, k in DROP_KINDS + (("", "other"),) if k in out}
 
 
-def check_reading(raw, files: list[dict], photos: list[dict]) -> dict:
+def check_reading(raw, files: list[dict], photos: list[dict], email_text: str | None = None) -> dict:
     """The gate on the job reader's answer (Task 26). Its job reading, photo notes and note points get the same checks
     as in the single call (check()); `unclear` the measurement guard, the never-ask topics and at most MAX_UNCLEAR.
-    Returns job_reading, photo_notes, email_points (the note points), unclear, instructions_seen and rejected."""
+    Returns job_reading, photo_notes, email_points (the note points), unclear, instructions_seen, sink_wall,
+    cutout_notes and cutout_questions (Task 46: check_cutout_notes) and rejected."""
     raw = raw if isinstance(raw, dict) else {}
     base = check(dict(job_reading=raw.get("job_reading"), photo_notes=raw.get("photo_notes"),
                       email_points=raw.get("note_points")), files, photos)
@@ -955,9 +958,71 @@ def check_reading(raw, files: list[dict], photos: list[dict]) -> dict:
 
     seats = _seats(files)
     unclear = _texts(raw.get("unclear"), MAX_UNCLEAR, "unclear", _allowed(files), reject, lambda t: never_asked(t, seats))
+    notes, asks = check_cutout_notes(raw.get("cutout_notes"), files, photos, email_text, reject)
     return dict(job_reading=base["job_reading"], photo_notes=base["photo_notes"], email_points=base["email_points"],
                 unclear=unclear, instructions_seen=raw.get("instructions_seen") is True, rejected=rejected,
-                sink_wall=check_sink_wall(raw.get("sink_wall"), photos, reject))
+                sink_wall=check_sink_wall(raw.get("sink_wall"), photos, reject), cutout_notes=notes, cutout_questions=asks)
+
+
+def _plain(text) -> str:
+    """For finding a quote in the email: lower case, straight quotes and apostrophes, single spaces."""
+    t = str(text or "").lower()
+    for a, b in (("\u2018", "'"), ("\u2019", "'"), ("\u201c", '"'), ("\u201d", '"')):
+        t = t.replace(a, b)
+    return " ".join(t.split())
+
+
+def cutout_question(quote: str) -> str:
+    """The question to the templater when his words about a cut-out tie to no drawn one (Task 46): never a guess."""
+    q = " ".join(str(quote).split()).strip().rstrip(".")
+    word = "outlet" if "outlet" in q.lower() else "box" if "box" in q.lower() else "cut-out"
+    return f'Which {word} do you mean by "{q}"?'
+
+
+def check_cutout_notes(raw, files: list[dict], photos: list[dict], email_text: str | None, reject) -> tuple:
+    """The reader's cutout_notes (Task 46), in code. A note is kept only when its quote is the templater's own words (it
+    is in the email), its drawing and piece are ones the reader was given, its action is one of CUTOUT_ACTIONS, its
+    cut-out (when it names one) is one of that piece's, its photo one that was sent, and its words hold no measurement.
+    A note tied to no drawn cut-out becomes a question to the templater and is dropped, unless it is a box left out of
+    the drawing on purpose: the code never guesses which cut-out he meant. Returns (notes, questions)."""
+    notes, asks = [], []
+    said = _plain(email_text)
+    sent = {p["id"] for p in photos}
+    for n in _list(raw):
+        if not isinstance(n, dict):
+            continue
+        quote, where = _clip(_str(n.get("quote")), NOTE_MAX), _clip(_str(n.get("where")), NOTE_MAX)
+        drawing, piece, cut, action = _str(n.get("drawing")), _str(n.get("piece")), n.get("cutout"), n.get("action")
+        m = re.fullmatch(r"D(\d+)", drawing or "")
+        f = files[int(m.group(1)) - 1] if m and 0 < int(m.group(1)) <= len(files) else None
+        if not quote or not said or _plain(quote) not in said:
+            reject("cutout_notes", "the quote is not the templater's words in the email", quote)
+            continue
+        if f is None or not f.get("ok") or piece not in piece_names(f):
+            reject("cutout_notes", "no such drawing or piece", f"{drawing} {piece}")
+            continue
+        if action not in CUTOUT_ACTIONS:
+            reject("cutout_notes", "no such action", str(action))
+            continue
+        ids = {c.get("id") for c in f.get("cutout_list") or [] if isinstance(c, dict) and c.get("piece") == piece}
+        if cut is not None and (not isinstance(cut, str) or cut not in ids):
+            reject("cutout_notes", "no such cut-out on that piece", str(cut))
+            continue
+        if unmade(where, set()):
+            reject("cutout_notes", "its words hold a measurement", where)
+            continue
+        if cut is None and action != "left out of the drawing":
+            q = cutout_question(quote)
+            if q not in asks:
+                asks.append(q)
+            reject("cutout_notes", "tied to no drawn cut-out: asked instead", quote)
+            continue
+        if len(notes) >= MAX_CUTOUT_NOTES:
+            reject("cutout_notes", f"more than {MAX_CUTOUT_NOTES}", quote)
+            continue
+        photo = n.get("photo") if isinstance(n.get("photo"), str) and n.get("photo") in sent else None
+        notes.append(dict(drawing=drawing, piece=piece, cutout=cut, action=action, where=where, quote=quote, photo=photo))
+    return notes, asks
 
 
 def check_sink_wall(raw, photos: list[dict], reject) -> dict:
@@ -981,7 +1046,7 @@ def _result(status: str, model: str | None = None, error: str | None = None, pho
             mode: str | None = None) -> dict:
     return dict(ok=status == "ok", status=status, model=model, mode=mode, reader_error=None, job_reading=None, summary=None,
                 findings=[], photo_notes=[], email_points=[], unclear=[], instructions_seen=None, questions=[], rejected=[], sink_wall=None,
-                questions_dropped={}, error=error, usage=None, photos=photos or dict(used=[], skipped=[]), drawings=[])
+                cutout_notes=[], questions_dropped={}, error=error, usage=None, photos=photos or dict(used=[], skipped=[]), drawings=[])
 
 
 def status_line(review: dict | None) -> str | None:
@@ -1046,7 +1111,7 @@ def _split(client, cfg: dict, files, email_text, used, skipped, pics, deadline: 
         system, content = reader.build_request(files, email_text, used, skipped, pics)
         raw = _ask(client, "reader", cfg["reader_model"], cfg["reader_effort"], reader.SCHEMA, system, content,
                    reader_deadline, reader_deadline - now, calls)
-        reading = check_reading(raw, files, used)
+        reading = check_reading(raw, files, used, email_text)
     except Exception as exc:
         why = _why(exc, reader_deadline - now)
         state["reader_error"] = why
@@ -1068,10 +1133,12 @@ def _split(client, cfg: dict, files, email_text, used, skipped, pics, deadline: 
     except Exception as exc:
         raise _Failed(f"reviewer: {_why(exc, cfg['timeout'])}") from exc
     judged = check(raw, files, used)
+    asks = reading["cutout_questions"]               # the code's questions first: a cut-out note that tied to nothing
+    questions = (asks + [q for q in judged["questions"] if q not in asks])[:MAX_QUESTIONS]
     return dict(judged, job_reading=reading["job_reading"], photo_notes=reading["photo_notes"],
                 email_points=reading["email_points"], unclear=reading["unclear"],
                 instructions_seen=reading["instructions_seen"], rejected=reading["rejected"] + judged["rejected"],
-                sink_wall=reading["sink_wall"])
+                sink_wall=reading["sink_wall"], cutout_notes=reading["cutout_notes"], questions=questions)
 
 
 def run(files: list[dict], email_text: str | None, photos: list[tuple[str, Path]], work: Path,

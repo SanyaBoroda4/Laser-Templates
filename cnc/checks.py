@@ -35,7 +35,7 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "C5": "Outside the slab", "C6": "Blade line", "S1": "Order", "S2": "Waterjet start", "S3": "Order", "S5": "Order",
           "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over",
           "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
-          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius"}
+          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs"}
 
 
 @dataclass

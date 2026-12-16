@@ -481,14 +481,101 @@ def test_a1_a_cooktop_is_not_checked(tmp_path):
     assert flagged(res, "A1", "A9") == []                                    # and no radius is asked on it
 
 
-def test_a1_a_cut_out_that_is_missing_and_one_that_is_not_in_the_template(tmp_path):
+def test_a10_a_drawn_cut_out_the_layout_lacks_and_one_it_adds_are_warnings_now(tmp_path):
+    """Task 46: what A1 asked as two CHECKs is A10's, as WARNINGs, on every piece found in a template."""
     f = facts(tmp_path / "t", [VANITY], name="demo - master")
     res = check(tmp_path, [laid(VANITY, sinks=[])], [f])                     # the templater's sink is not in the layout
-    (c,) = flagged(res, "A1")
-    assert c.level == "CHECK" and c.title == 'Piece A: the templater drew a sink cut-out of 17" × 12 1/2" here, and the layout has no cut-out there.'
+    assert flagged(res, "A1") == []
+    (c,) = flagged(res, "A10")
+    assert c.level == "WARNING" and c.title == ('The templater drew sink cut-out 1 (17" × 12 1/2", centre 30" from the left end) on piece A; '
+                                                'the program has no cut-out there: will it be cut on site?')
     res = check(tmp_path, [laid(VANITY, sinks=[(21.5, 4.0, 17, 12.5, 1.75), (51, 6, 6, 8, 1.0)])], [f])           # and one more, outside the cabinet
-    (c,) = flagged(res, "A1")
-    assert c.level == "CHECK" and c.piece == "A2" and c.title.startswith('Cut-out A2 (6" × 8") is not in the template')
+    (c,) = flagged(res, "A10")
+    assert c.level == "WARNING" and c.piece == "A2" and c.title.startswith('Cut-out A2 (6" × 8") on piece A is not in the templater\'s drawing')
+    (line,) = [x for x in found(res, "A10") if x.level == "INFO"]
+    assert line.title == ('Cut-outs on piece A (top 60" × 22"): 1 of 1 as the templater drew it, 1 cut-out added.')
+    assert line.numbers["notes"] == 0 and not line.numbers["ok"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A10: the outlets as the templater drew them, and his notes about them (Task 46)
+# ---------------------------------------------------------------------------------------------------------------------
+OUTLETS = [(6.75, 7.0), (22.75, 7.0), (43.0, 7.0), (52.75, 7.0)]            # lower left corners; outlet 3 is the wide one
+SPLASH = dict(pts=syn.rect(0, 0, 60, 18), colors="rrrg",
+              cooktops=[(x, y, 4.3125 if k == 2 else 2.5, 4.0) for k, (x, y) in enumerate(OUTLETS)])
+LEFT_OUT = dict(piece_id="p1", piece="60\" × 18\" splash", cutout=None, name=None, action="left out of the drawing",
+                where="framed red at the far left, next to the corner", quote="Ignored red outlet in the drawing.", photo="P2")
+
+
+def outlets(skip=(), extra=(), shift=None):
+    """The program's cut-outs for SPLASH: its outlets as drawn, but `skip` (by number from 1), plus `extra` ones, one
+    moved by `shift` = (number, dx)."""
+    out = []
+    for k, (x, y, w, h) in enumerate(SPLASH["cooktops"], 1):
+        if k in skip:
+            continue
+        if shift and shift[0] == k:
+            x += shift[1]
+        out.append((x, y, w, h, 0.0))
+    return out + [(x, y, 2.5, 4.0, 0.0) for x, y in extra]
+
+
+def splash_check(tmp_path, notes=(), **kw):
+    f = facts(tmp_path / "t", [SPLASH], name="demo - sink splash")
+    tpl = dict(facts=f, source="demo", cutout_notes=list(notes))
+    return check(tmp_path, [laid(SPLASH, sinks=outlets(**kw))], [tpl])
+
+
+def a10_line(res):
+    (line,) = [x for x in found(res, "A10") if x.level == "INFO"]
+    return line
+
+
+def test_a10_every_outlet_as_drawn_and_nothing_added_with_his_note(tmp_path):
+    res = splash_check(tmp_path, [LEFT_OUT])
+    assert flagged(res, "A10") == []
+    line = a10_line(res)
+    assert line.title == ('Outlets on piece A (full-height splash 60" × 18"): 4 of 4 as the templater drew them, nothing added '
+                          '(the templater left one box out of the drawing on purpose).')
+    assert line.numbers["notes"] == 1 and line.numbers["ok"] and line.numbers["as_drawn"] == 4
+    assert [c["name"] for c in line.numbers["cutouts"]] == ["outlet 1", "outlet 2", "outlet 3", "outlet 4"]
+    assert line.lines[0] == ('The templater\'s note: "Ignored red outlet in the drawing." (left out of the drawing, framed red at the far left, '
+                             'next to the corner).')
+
+
+def test_a10_an_outlet_added_where_he_left_a_box_out_on_purpose_is_critical(tmp_path):
+    res = splash_check(tmp_path, [LEFT_OUT], extra=[(1.5, 11.0)])            # a fifth, near the far left
+    (c,) = flagged(res, "A10")
+    assert c.level == "CRITICAL" and 'is not in the templater\'s drawing' in c.title and c.title.endswith(
+        'The templater left a box out of the drawing on purpose: "Ignored red outlet in the drawing".')
+    assert not a10_line(res).numbers["ok"]
+    (w,) = flagged(splash_check(tmp_path / "plain", extra=[(1.5, 11.0)]), "A10")       # with no note: a WARNING
+    assert w.level == "WARNING"
+
+
+def test_a10_a_drawn_outlet_the_program_lacks_is_a_warning(tmp_path):
+    res = splash_check(tmp_path, [LEFT_OUT], skip=(3,))
+    (c,) = flagged(res, "A10")
+    assert c.level == "WARNING" and c.title == ('The templater drew outlet 3 (4 5/16" × 4", centre 45 1/8" from the left end) on piece A; '
+                                                'the program has no cut-out there: will it be cut on site?')
+
+
+def test_a10_an_outlet_he_said_not_to_cut(tmp_path):
+    note = dict(LEFT_OUT, cutout="p1c1", name="outlet 1", action="do not cut", quote="Leave the left outlet out.")
+    res = splash_check(tmp_path, [note], skip=(1,))
+    assert flagged(res, "A10") == []
+    assert a10_line(res).title == ('Outlets on piece A (full-height splash 60" × 18"): 3 of 3 as the templater drew them, outlet 1 not cut, '
+                                   'as the templater wrote, nothing added.')
+    (c,) = flagged(splash_check(tmp_path / "cut", [note]), "A10")          # cut all the same
+    assert c.level == "CRITICAL" and c.title == ('Piece A: outlet 1 (2 1/2" × 4", centre 8" from the left end) is cut, and the templater '
+                                                 'wrote not to cut it: "Leave the left outlet out".')
+
+
+def test_a10_an_outlet_cut_off_its_place(tmp_path):
+    res = splash_check(tmp_path, shift=(2, 0.125))
+    (c,) = flagged(res, "A10")
+    assert c.level == "WARNING" and c.title.startswith("Piece A: outlet 2 is cut 1/8\" from where the templater drew it")
+    assert flagged(splash_check(tmp_path / "close", shift=(2, 1 / 32)), "A10") == []       # within 1/16": as drawn
 
 
 def test_a1_gives_both_ends_when_the_wall_is_not_parallel(tmp_path):

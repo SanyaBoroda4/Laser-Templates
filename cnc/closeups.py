@@ -61,7 +61,8 @@ BUDGET_S = 45.0              # no picture is begun after this long: the service 
 SPAN_MIN = 12.0              # in: the least a close-up shows across
 SPAN_SMALL = 6.0             # in: ... when what was measured is a fraction of an inch (a slab edge, two pieces too close)
 TITLE_IN = 0.95              # in: the title over a close-up
-TICK = "#2e7d32"             # a problem of the last message that is fixed
+TICK = "#2e7d32"             # a problem of the last message that is fixed; a cut-out cut as the templater wanted (A10)
+TEMPLATE_CUT = "#6a3fb5"     # the templater's cut-outs as he drew them, laid on the layout (A10)
 INTO = "#d62f2f"             # what a slot or a cut does inside a piece
 DIM = "#222222"
 GREY = "#555555"
@@ -134,13 +135,21 @@ def problems(data: dict) -> list:
     return sorted(F, key=lambda f: (0 if f["level"] == "CRITICAL" else 1))
 
 
+def note_lines(data: dict) -> list:
+    """A10's line of each piece with the templater's notes about its cut-outs (Task 46): its picture comes first."""
+    return [f for f in data.get("findings") or [] if f.get("rule") == "A10" and f.get("level") == "INFO"
+            and (f.get("numbers") or {}).get("notes") and f.get("at")]
+
+
 def default_ask(data: dict) -> dict:
-    """Every CRITICAL and WARNING with a place, CRITICAL first, six at most."""
+    """The picture of each piece with the templater's notes about its cut-outs, then every CRITICAL and WARNING with a
+    place, CRITICAL first; six at most."""
     P = problems(data)
-    placed = [f["id"] for f in P if f.get("at")]
+    notes = [f["id"] for f in note_lines(data)]
+    placed = notes + [f["id"] for f in P if f.get("at")]
     show = placed[:SHOWN_MAX]
     return dict(name=(data.get("program") or {}).get("name") or "", kind="problems" if P else "clean", show=show, fixed=[],
-                more=len(P) - len(show))
+                more=len(P) - len([x for x in show if x not in notes]))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -718,6 +727,45 @@ def _t(sc, f):
     return SimpleNamespace(focus=focus, lines=lines, texts=texts)
 
 
+def _a10(sc, f):
+    """A10 (Task 46): a piece's line shows the piece with every cut-out the templater drew on it, as it lies on the
+    layout, each marked ✓ (cut as he drew it, or not cut as he wrote) or ✗ (not in the program, off, cut against his
+    note, or added); a single finding shows its cut-out with ✗ and what is wrong."""
+    n = f.get("numbers") or {}
+    rows = [r for r in n.get("cutouts") or [] if r.get("at")]
+    at = _pt(f.get("at"))
+    p = sc.piece((f.get("piece") or "").split(",")[0].strip())
+    if rows:
+        focus = Point(rows[0]["at"]).buffer(3.0)
+        for r in rows[1:]:
+            focus = focus.union(Point(r["at"]).buffer(3.0))
+        if p is not None and p.poly.area < 6 * focus.envelope.area:
+            focus = focus.union(p.poly)
+    else:
+        state = {"added": f"not in {TEMPLATER}'s drawing", "missing": "not in the program", "against note": f"cut, and {TEMPLATER} wrote not to",
+                 "off": f"not where {TEMPLATER} drew it", "not moved": f"where it is drawn; {TEMPLATER} wrote to move it"}.get(n.get("state"), n.get("state") or "")
+        rows = [dict(name=n.get("cutout") or "cut-out", at=list(at), state=state, ok=False)]
+        focus = Point(at).buffer(5.0)
+    outlines = [c["path"] for t in sc.drawing.get("templates") or [] for c in t.get("cutouts") or [] if len(c.get("path") or []) >= 2]
+
+    def lines(ctx):
+        for path in outlines:            # the templater's cut-outs, dashed, under the program's
+            _line(ctx.ax, LineString(path), ctx.win, color=TEMPLATE_CUT, lw=2.0, ls=(0, (3, 2)), zorder=6)
+        for r in rows:
+            _hoop(ctx, tuple(r["at"]), TICK if r.get("ok") else mk.SEV["CRITICAL"], r_pt=13.0)
+
+    def texts(ctx):
+        for r in rows:
+            q = tuple(r["at"])
+            if not ctx.win.contains(Point(q)):
+                continue
+            mark = "✓" if r.get("ok") else "✗"
+            t = f"{mark} {r['name']}" + ("" if r.get("ok") and r.get("state") in ("as drawn", "cut") else f":\n{r.get('state')}")
+            _say(ctx, q, t, TICK if r.get("ok") else mk.SEV["CRITICAL"], near=_round(ctx, q, t, d=20.0 / ctx.lay.ppu), always=True)
+            ctx.said.append(t)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
 def _other(sc, f):
     """Any other finding: its place, with its mark."""
     at = _pt(f.get("at"))
@@ -727,7 +775,7 @@ def _other(sc, f):
 
 
 SHOTS = {"C1": _c1, "A8": _a8, "A3": _a3, "A4": _a4, "A1": _a1, "C2": _jet, "C3": _jet, "S2": _jet, "A2": _jet, "S6": _s6, "A9": _a9,
-         "T2": _t, "T3": _t}
+         "T2": _t, "T3": _t, "A10": _a10}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -776,6 +824,10 @@ def closeup(data: dict, f: dict):
     what = ("cut-out" if f.get("piece") in holes else "piece") if f.get("piece") and "," not in f["piece"] else "pieces"
     where = [LEVEL_WORD.get(f["level"], f["level"].lower())] + ([f"step {f['step']}"] if f.get("step") else []) + \
             ([f"{what} {f['piece']}"] if f.get("piece") else [])
+    if f.get("rule") == "A10" and f["level"] == "INFO":          # a piece's line (Task 46): as the templater wanted, or not
+        ok = bool((f.get("numbers") or {}).get("ok"))
+        col = TICK if ok else mk.SEV["CRITICAL"]
+        where = [("✓ as " if ok else "✗ not as ") + f"{TEMPLATER} wanted"] + ([f"piece {f['piece']}"] if f.get("piece") else [])
     _title(fig, [(f"{f['id']} · {f.get('topic') or f.get('rule')}", TITLE_PT, col, True), (" · ".join(where), SUB_PT, GREY, False)], 0.12, W_IN)
     return fig, ax, lay, ctx.said
 

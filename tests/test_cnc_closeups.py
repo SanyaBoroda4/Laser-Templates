@@ -298,3 +298,18 @@ def test_the_command_draws_into_a_folder_and_prints_what_it_drew(tmp_path):
     assert [p["file"] for p in got["photos"]] == ["00-overview.png", "01-F1.png"] and got["failed"] == []
     assert got["photos"][0]["caption"] == "Demo kitchen: the slab, every problem marked; 1 close-up follows (F1)."
     assert (tmp_path / "out" / "01-F1.png").read_bytes()[:8] == base64.b64decode("iVBORw0KGgo=")
+
+
+def test_a10_each_outlet_marked_as_the_templater_wanted(tmp_path):
+    """Task 46: the piece with his notes, each outlet marked ✓ or ✗; its picture comes before the problems'."""
+    data = data_of(TT.splash_check(tmp_path, [TT.LEFT_OUT], extra=[(1.5, 11.0)]))
+    line = next(f for f in data["findings"] if f["rule"] == "A10" and f["level"] == "INFO")
+    added = the(data, "A10", "CRITICAL")
+    text = shown(data, line)
+    for k in (1, 2, 3, 4):
+        assert f"✓ outlet {k}" in text
+    assert "✗ cut-out A1:\nnot in the templater's drawing" in text and "✗ not as the templater wanted" in text
+    assert "✗ cut-out A1:\nnot in the templater's drawing" in shown(data, added)
+    ask = closeups.default_ask(data)
+    assert ask["show"][0] == line["id"] and added["id"] in ask["show"] and ask["more"] == 0
+    assert data["drawing"]["templates"][0]["cutouts"] and len(data["drawing"]["templates"][0]["cutouts"]) == 4

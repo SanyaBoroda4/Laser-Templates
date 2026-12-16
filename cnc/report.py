@@ -295,12 +295,13 @@ def _drawing(res) -> dict:
     pieces, cabinets = [], []
     for r in st.rings:
         m = r.match
-        if m is None or m.black or r.kind == "cut-out" or len(m.ways) != 1:
-            continue                     # a piece found in no template, or lying more than one way round: nothing to lay on it
-        segs = [s for s in m.piece.segs if s.get("kind") in ("line", "arc", "circle")]
-        laid = [dict(color=s.get("color"), path=_path(m.way.pts(seg_points(s)))) for s in segs]
-        right = None
-        if m.flipped:                    # the templater's piece the right way up: turned as laid, not turned over, on the same spot
+        if m is None or m.black or r.kind == "cut-out":
+            continue                     # a piece found in no template: nothing to lay on it
+        one = len(m.ways) == 1           # lying more than one way round: its edges' colours are not drawn (its cut-outs are,
+        segs = [s for s in m.piece.segs if s.get("kind") in ("line", "arc", "circle")]          # the first way: A10 judges a
+        laid = [dict(color=s.get("color"), path=_path(m.way.pts(seg_points(s)))) for s in segs] if one else []   # piece only
+        right = None                                                                            # when every way agrees)
+        if m.flipped and one:            # the templater's piece the right way up: turned as laid, not turned over, on the same spot
             w = m.way
             plain = Way(a=w.a, b=w.b, tx=w.tx, ty=w.ty, flipped=False)
             pts = [np.asarray(plain.pts(seg_points(s)), float) for s in segs]
@@ -310,9 +311,14 @@ def _drawing(res) -> dict:
                 shift = ((b[0] + b[2]) / 2 - (every[:, 0].min() + every[:, 0].max()) / 2,
                          (b[1] + b[3]) / 2 - (every[:, 1].min() + every[:, 1].max()) / 2)
                 right = [dict(color=s.get("color"), path=_path(q + shift)) for s, q in zip(segs, pts)]
+        cuts = []                        # the templater's cut-outs as they lie on the layout (Task 46: A10's picture)
+        for c in m.piece.cutouts:
+            pts = [q for s in c.segs if s.get("kind") in ("line", "arc", "circle") for q in m.way.pts(seg_points(s))]
+            if len(pts) >= 2:
+                cuts.append(dict(id=c.id, path=_path(pts)))
         pieces.append(dict(label=r.label, kind=r.kind, template=m.template.name, piece=m.piece.name, flipped=m.flipped, laid=laid,
-                           right_way_up=right))
-        for _, g in link.placed(m).boxes:
+                           right_way_up=right, cutouts=cuts))
+        for _, g in (link.placed(m).boxes if one else []):
             if not g.is_empty and g.geom_type == "Polygon":
                 cabinets.append(dict(label=r.label, outline=_path(g.exterior.coords)))
     from cnc import limits

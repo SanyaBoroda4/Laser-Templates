@@ -299,11 +299,7 @@ def _a1_way(r, m, way, job):
     for cut in pl.cuts:
         c = cut.ring
         if cut.kind == "unknown":
-            F.append(Finding("A1", "CHECK", f"{name(c, True)} is not in the template: {T} drew no cut-out here, and it lies in none of "
-                             f"the sink cabinets of the drawing.",
-                             [f"Piece {r.label} is {tp.name} of \"{t.name}\". A cut-out {P} adds belongs inside a sink cabinet {T} drew."],
-                             piece=c.label, at=c.outline.at))
-            continue
+            continue                     # added outside every sink cabinet: A10 says so (Task 46)
         if cut.kind != "sink":
             what = {"cooktop": "the cooktop's cut-out", "drop-in": "a drop-in sink's cut-out", "outlet": "an outlet"}[cut.kind]
             F.append(Finding("A1", "INFO", f"{name(c, True)} is {what} ({'drawn red' if cut.drawn is not None else 'in the cabinet of the cooktop'}): "
@@ -361,13 +357,6 @@ def _a1_way(r, m, way, job):
             bits.append(f"cabinet {_span(*s['width'])} between the panels")
         F.append(Finding("A1", "INFO", f"{name(c, True)}, a sink {who}, {room}: {'; '.join(bits)}.",
                          lines + [f"Piece {r.label} is {tp.name} of \"{t.name}\"; {how}."], piece=c.label, numbers=nums, at=c.outline.at))
-    for shape, g in pl.missing:
-        kind = shape.fact.get("kind")
-        what = {"cooktop": "a cooktop cut-out", "drop-in": "a drop-in sink cut-out", "outlet": "an outlet cut-out"}.get(kind, "a sink cut-out")
-        q = g.representative_point()
-        F.append(Finding("A1", "CHECK", f"Piece {r.label}: {T} drew {what} of {size(*shape.long_short)} here, and the layout has no cut-out there.",
-                         [f"Piece {r.label} is {tp.name} of \"{t.name}\". Is the cut-out left for the installers, or was it missed?"],
-                         piece=r.label, numbers=dict(kind=kind), at=(q.x, q.y)))
     empty = [b for b, g in pl.boxes if not b.get("cooktop") and not any(c.box is b for c in pl.cuts)
              and not any(not g.is_empty and g.contains(mg.representative_point()) for _, mg in pl.missing)]
     if empty:
@@ -402,6 +391,168 @@ def a1(job) -> list:
         F.append(Finding("A1", "INFO", f"Cut-out{'' if one else 's'} {listing(c.label for c in unjudged)} {'is' if one else 'are'} not judged against "
                          f"a cabinet or a wall: no template of {'its' if one else 'their'} piece's shape is stored.",
                          piece=", ".join(c.label for c in unjudged), numbers=dict(cutouts=len(unjudged))))
+    return F
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A10: the cut-outs as the templater drew them, and his notes about them (Task 46)
+# ---------------------------------------------------------------------------------------------------------------------
+CUTOUT_WORD = {"outlet": "outlet", "sink": "sink cut-out", "cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out",
+               "cut-out": "cut-out", "library": "sink cut-out"}     # as the template check names them (its cutout_number)
+
+
+def cutout_names(tp) -> dict:
+    """{cut-out id: 'outlet 1' ...}: each cut-out of a template piece numbered per kind, left to right as drawn: the
+    template check's own numbering (checker/template_check.py: cutout_number), so that both say "outlet 3"."""
+    rows = sorted(((float(c.fact["at"][0]), c.id, CUTOUT_WORD.get(c.fact.get("kind"), "cut-out")) for c in tp.cutouts if c.fact.get("at")))
+    out, counts = {}, {}
+    for _, cid, w in rows:
+        counts[w] = counts.get(w, 0) + 1
+        out[cid] = f"{w} {counts[w]}"
+    return out
+
+
+def _drawn_words(tp, c) -> str:
+    """'4 5/16" × 4", centre 92 1/4" from the left end': a drawn cut-out's size as it stands and where it is on its piece."""
+    b, bb = c.poly.bounds, tp.fact.get("bbox") or tp.poly.bounds
+    return f"{size(b[2] - b[0], b[3] - b[1])}, centre {inch((b[0] + b[2]) / 2 - bb[0])} from the left end"
+
+
+def _said(n) -> str:
+    """The templater's words, for a sentence that ends after them: without his last full stop."""
+    return clean(n.get("quote"), 200).rstrip(" .")
+
+
+def _sides(g) -> list:
+    q = list(g.minimum_rotated_rectangle.exterior.coords)[:4]
+    return sorted((math.dist(q[0], q[1]), math.dist(q[1], q[2])))
+
+
+def _a10_way(r, m, way):
+    """A10 for one linked piece laid one way: (findings, the piece's line or None)."""
+    t, tp = m.template, m.piece
+    pl = link.placed(m, way)
+    names = cutout_names(tp)
+    notes = [n for n in t.cutout_notes if n.get("piece_id") == tp.id]
+    said = {n.get("cutout"): n for n in notes if n.get("cutout")}
+    left_out = [n for n in notes if n.get("action") == "left out of the drawing"]
+    moved = [n for n in notes if n.get("action") == "move"]
+    on = {cut.drawn.id: cut for cut in pl.cuts if cut.drawn is not None}
+    F, rows, problems = [], [], 0
+    to_cut = as_drawn = 0
+    for c in sorted(tp.cutouts, key=lambda c: names.get(c.id, "")):
+        nm, cut, note = names.get(c.id, "cut-out"), on.get(c.id), said.get(c.id)
+        g = way.geom(c.poly)
+        if g.is_empty:
+            continue
+        q = g.representative_point()
+        at = (q.x, q.y)
+        cut_here = cut is not None and cut.ring.touched
+        words = _drawn_words(tp, c)
+        if note and note.get("action") == "do not cut":
+            if not cut_here:
+                rows.append(dict(name=nm, at=at, state=f"not cut, as {T} wrote", ok=True))
+            else:
+                problems += 1
+                rows.append(dict(name=nm, at=at, state=f"cut, and {T} wrote not to", ok=False))
+                F.append(Finding("A10", "CRITICAL", f"Piece {r.label}: {nm} ({words}) is cut, and {T} wrote not to cut it: \"{_said(note)}\".",
+                                 [f"Piece {r.label} is {tp.name} of \"{t.name}\". Cut-out {cut.ring.label} of the layout lands on it."],
+                                 piece=cut.ring.label or r.label, numbers=dict(cutout=nm, state="against note"), at=at))
+            continue
+        to_cut += 1
+        if not cut_here:
+            if note and note.get("action") == "move":
+                rows.append(dict(name=nm, at=at, state=f"moved, as {T} wrote?", ok=True))
+                continue
+            problems += 1
+            rows.append(dict(name=nm, at=at, state="not in the program", ok=False))
+            there = (f"; the layout has cut-out {cut.ring.label} there, and no cut runs along it" if cut is not None else
+                     "; the program has no cut-out there")
+            F.append(Finding("A10", "WARNING", f"{cap(T)} drew {nm} ({words}) on piece {r.label}{there}: will it be cut on site?",
+                             [f"Piece {r.label} is {tp.name} of \"{t.name}\"."], piece=r.label, numbers=dict(cutout=nm, state="missing"), at=at))
+            continue
+        if c.fact.get("kind") in ("sink", "library"):
+            as_drawn += 1                # a sink is judged against its cabinet and the wall (A1), not against its drawn size
+            rows.append(dict(name=nm, at=at, state="cut", ok=True))
+            continue
+        h = cut.ring.poly
+        off = math.dist((g.centroid.x, g.centroid.y), (h.centroid.x, h.centroid.y))
+        grow = max(abs(a - b) for a, b in zip(_sides(g), _sides(h)))
+        if off <= limits.CUTOUT_SAME and grow <= limits.CUTOUT_SAME:
+            if note and note.get("action") == "move":
+                problems += 1
+                rows.append(dict(name=nm, at=at, state=f"where it is drawn; {T} wrote to move it", ok=False))
+                F.append(Finding("A10", "WARNING", f"Piece {r.label}: {T} wrote to move {nm} (\"{_said(note)}\"), and the program "
+                                 f"cuts it where it is drawn ({words}).", [f"Piece {r.label} is {tp.name} of \"{t.name}\"."],
+                                 piece=cut.ring.label or r.label, numbers=dict(cutout=nm, state="not moved"), at=at))
+                continue
+            as_drawn += 1
+            rows.append(dict(name=nm, at=at, state="as drawn", ok=True))
+            continue
+        problems += 1
+        what = (f"{inch(off)} from where {T} drew it" if off > limits.CUTOUT_SAME else "") + \
+               ((" and " if off > limits.CUTOUT_SAME else "") + f"{inch(grow)} {'bigger' if sum(_sides(h)) > sum(_sides(g)) else 'smaller'}"
+                if grow > limits.CUTOUT_SAME else "")
+        rows.append(dict(name=nm, at=at, state=what, ok=False))
+        F.append(Finding("A10", "WARNING", f"Piece {r.label}: {nm} is cut {what} ({T} drew it {words}).",
+                         [f"Cut-out {cut.ring.label} of the layout is {size(*cut.ring.outline.size)}; {T}'s is {size(*_sides(g)[::-1])}. "
+                          f"The same within {inch(limits.CUTOUT_SAME)} is taken as cut as drawn."],
+                         piece=cut.ring.label or r.label, numbers=dict(cutout=nm, state="off", off=off, grow=grow), at=at))
+    added = [cut for cut in pl.cuts if cut.drawn is None and cut.ring.touched and cut.box is None]
+    for cut in added:
+        c = cut.ring
+        problems += 1
+        rows.append(dict(name=f"cut-out {c.label}", at=tuple(c.outline.at), state=f"not in {poss(T)} drawing", ok=False))
+        if left_out:                     # he left a box out of the drawing on purpose: one cut there is the mistake he warned of
+            level, why = "CRITICAL", f" {cap(T)} left a box out of the drawing on purpose: \"{_said(left_out[0])}\"."
+        elif moved:
+            level, why = "CHECK", f" {cap(T)} wrote to move one: \"{_said(moved[0])}\". Is this it, where he wants it?"
+        else:
+            level, why = "WARNING", ""
+        F.append(Finding("A10", level, f"{name(c, True)} on piece {r.label} is not in {poss(T)} drawing: {T} drew no cut-out there, and it lies in "
+                         f"none of his sink cabinets.{why}", [f"Piece {r.label} is {tp.name} of \"{t.name}\"."],
+                         piece=c.label, numbers=dict(cutout=f"cut-out {c.label}", state="added"), at=c.outline.at))
+    if not (tp.cutouts or added or notes):
+        return F, None
+    kinds = {c.fact.get("kind") for c in tp.cutouts} | ({"outlet"} if added and not tp.cutouts else set())
+    what = "Outlets" if kinds <= {"outlet"} else "Cut-outs"
+    parts = [f"{as_drawn} of {to_cut} as {T} drew {'it' if to_cut == 1 else 'them'}"] if to_cut else []
+    parts += [f"{x['name']} not cut, as {T} wrote" for x in rows if x["state"] == f"not cut, as {T} wrote"]
+    parts.append("nothing added" if not added else f"{plural(len(added), 'cut-out')} added")
+    tail = (f" ({T} left {'one box' if len(left_out) == 1 else plural(len(left_out), 'box', 'boxes')} out of the drawing on purpose)"
+            if left_out else "")
+    title = f"{what} on piece {r.label} ({tp.name}): " + ", ".join(parts) + tail + "."
+    lines = [f"{cap(poss(T))} note: \"{clean(n.get('quote'), 300)}\" ({n.get('action')}" + (f", {n['name']}" if n.get("name") else "")
+             + (f", {clean(n.get('where'), 120)}" if n.get("where") else "") + ")." for n in notes]
+    lines += [f"{x['name']}: {x['state']}." for x in rows]
+    line = Finding("A10", "INFO", title, lines, piece=r.label,
+                   numbers=dict(notes=len(notes), ok=problems == 0, drawn=len(tp.cutouts), to_cut=to_cut, as_drawn=as_drawn, added=len(added),
+                                left_out=len(left_out), cutouts=[dict(name=x["name"], at=list(x["at"]), state=x["state"], ok=x["ok"]) for x in rows]),
+                   at=r.outline.at)
+    return F, line
+
+
+def a10(job) -> list:
+    """Every piece of the program found in a template: is each cut-out the templater drew cut, as he drew it (the same
+    size and place within CUTOUT_SAME), is one he said not to cut left out, and is anything cut that he did not draw? A
+    piece with his notes about its cut-outs always gets a line (INFO, with the count): the chat shows it, also when the
+    program is clean (service/inbox.py)."""
+    F = []
+    if job.store is None:
+        return F
+    for r in job.st.pieces:
+        m = r.match
+        if m is None or m.black:
+            continue
+        got = each_way(m, lambda w: _a10_way(r, m, w))
+        if got is None:
+            if m.piece.cutouts:
+                F.append(Finding("A10", "INFO", f"The cut-outs of piece {r.label} are not judged against {poss(T)} drawing: {_more_ways(m)}.",
+                                 piece=r.label, at=r.outline.at))
+            continue
+        F += got[0]
+        if got[1] is not None:
+            F.append(got[1])
     return F
 
 
@@ -580,4 +731,4 @@ def a9(job) -> list:
     return F
 
 
-WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A6", a6), ("A9", a9))
+WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A10", a10), ("A6", a6), ("A9", a9))
