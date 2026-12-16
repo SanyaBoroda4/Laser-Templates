@@ -1244,3 +1244,54 @@ def test_a1_the_back_wall_by_moraware(tmp_path, said, warned):
     elif said:
         assert wall_warnings(res)[0].lines[1].startswith("Nothing says what goes on the wall")
         assert info.numbers["behind"] is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 53: every mitered edge named; the templater's purple edges against the program's 45° cuts
+# ---------------------------------------------------------------------------------------------------------------------
+def mitered_check(tmp_path, colors, miter_edges, name="demo - kitchen top"):
+    tp = dict(pts=syn.rect(0, 0, 40, 30), colors=colors)
+    f = facts(tmp_path / "t", [tp], name=name)
+    piece = syn.Piece([(x + 10, y + 10) for x, y in tp["pts"]], miter_edges=miter_edges)
+    return check(tmp_path, [piece], [f], slab=(100, 70))
+
+
+def test_a12_names_every_mitered_edge_and_what_the_piece_is_for(tmp_path):
+    (i,) = found(mitered_check(tmp_path, "gggg", (1,)), "A12", "INFO")
+    assert i.title == 'Miters: A\'s right edge, 30", step 2 (45.5°). A (40" × 30") is a waterfall or panel.'
+    assert i.numbers["miters"] == [dict(side="right", step=2, length=30.0, angle=45.5)]
+    (w,) = found(mitered_check(tmp_path / "w", "gggg", (1,), name="demo - waterfall"), "A12", "INFO")
+    assert w.title.endswith("A (40\" × 30\") is a waterfall.")
+
+
+@pytest.mark.parametrize("colors,miters,want", [
+    ("gggg", (1,), [("CRITICAL", "right")]),         # a 45° cut where he drew no purple edge: it cannot be made square again
+    ("gmgm", (), [("WARNING", "right"), ("WARNING", "left")]),   # purple edges cut square: they can still be mitered
+    ("gmgm", (1, 3), []),                            # as he drew them
+    ("mmmm", (0, 1, 2, 3), []),                      # mitered all round, as drawn
+])
+def test_a12_the_purple_edges_against_the_45_degree_cuts(tmp_path, colors, miters, want):
+    res = mitered_check(tmp_path, colors, miters)
+    got = [(f.level, f.numbers["side"]) for f in found(res, "A12") if f.level != "INFO"]
+    assert sorted(got) == sorted(want)
+
+
+def test_the_template_check_reads_purple_as_a_mitered_edge(tmp_path):
+    """The templater draws a 45° miter in purple (magenta, colour 6): an edge of the piece, listed (R10) and in the email."""
+    os.makedirs(str(tmp_path / "t"), exist_ok=True)
+    path = synthetic.shaped(str(tmp_path / "t"), [dict(pts=syn.rect(0, 0, 60, 40), colors="mmmm"),
+                                                  dict(pts=syn.rect(0, 45, 60, 2.875), colors="gmmm")], (), "demo - kitchen")
+    res = tc.run(path)
+    labels = sorted(p.label for p in res["pieces"])
+    assert labels == ['60" top', '60" x 2 7/8" apron']
+    (r10,) = [f for f in res["findings"] if f.rule == "R10"]
+    assert r10.title == 'mitered edges (drawn purple): 60" top: all 4 edges; 60" x 2 7/8" apron: one long edge and both ends (45°)'
+    rows = {c["row"]: c["value"] for c in tc.to_dict(res)["checklist"]}
+    assert rows["Mitered edges"].startswith('60" top: all 4 edges')
+    f = tc.facts(res)
+    assert [p["kind"] for p in f["pieces"]] == ["top", "apron"]
+    assert not [x for x in res["findings"] if x.rule == "LEGEND"]                # purple is in the legend now
+    (r6,) = [x for x in res["findings"] if x.rule == "R6" and x.piece == '60" top']
+    assert r6.title == "corners: 0 with a radius, 0 square at a wall, 4 at a mitered edge, 0 flagged"
+    top = next(p for p in f["pieces"] if p["kind"] == "top")
+    assert [c["asks"] for c in top["corners"]] == ["mitered"] * 4 and not any(c["needs_radius"] for c in top["corners"])

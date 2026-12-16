@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CNC check v0.8: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.9: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
                             [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
@@ -27,7 +27,7 @@ It reads the program (.mpf), the layout (.dxf) and those two, and nothing else: 
 without the CAM and is kept for the record only. The program and the layout are untrusted input and are only ever read
 as text. Every finding is a measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.8"          # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.9"          # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json
@@ -39,17 +39,28 @@ if ROOT not in sys.path:                 # run as a script, with or without -I: 
     sys.path.insert(0, ROOT)
 
 
-def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None, named=None) -> dict:
+def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None, named=None, asd_path=None) -> dict:
     """Reads a program and, when given, its layout, and runs every check. Returns everything the report, the data and
     the picture are made from.
     templates: the stored templates: a template.Store, or a list of facts (JSON data); None: none were given, and the
     checks that need the templater's drawing say so. so_far: the records of the programs checked before this one.
     stored: how many templates the whole store holds, when `templates` is only the few that can fit.
-    named: the customer whose name the caller found in the program's file name (T4)."""
-    from cnc import checks, layout, limits, link, mpf, sequence, template
+    named: the customer whose name the caller found in the program's file name (T4). asd_path: the CAM's drawing with
+    the program; None: the .asd beside the program, if any (Task 53: the blade the checks use is read from it)."""
+    import dataclasses
+
+    from cnc import asd, checks, layout, limits, link, mpf, sequence, template
     from cnc import machine as machines
 
     m, overridden = machines.load(machine_file or os.environ.get("CNC_MACHINE"))
+    usual = (m.blade_radius, m.blade_kerf)
+    found = asd.blade(asd_path or asd.beside(program_path))
+    blade = dict(name=None, kerf=m.blade_kerf, radius=m.blade_radius, source="usual", asd=bool(asd_path or asd.beside(program_path)))
+    if found is not None:
+        blade.update(name=found["name"], kerf=found["kerf"], radius=found["radius"], source="asd", how=found["how"])
+        if abs(found["radius"] - m.blade_radius) > 0.0005 or abs(found["kerf"] - m.blade_kerf) > 0.0005:
+            m = dataclasses.replace(m, blade_radius=found["radius"], blade_kerf=found["kerf"])
+            overridden = list(overridden) + [k for k in ("blade_radius", "blade_kerf") if k not in overridden]
     prog = mpf.read(program_path)
     if len(prog.ops) > limits.MAX_STEPS:
         raise ValueError(f"the program has {len(prog.ops)} cuts, more than the {limits.MAX_STEPS} the check takes")
@@ -64,7 +75,7 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
     link.mark_tall(st)                       # the tall splashes, and whether this program cuts them
     sequence.name(st)                        # the letters, now that it is known what is cut
     job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness, store=store, so_far=list(so_far or []),
-                     named=str(named).strip() or None if named else None)
+                     named=str(named).strip() or None if named else None, blade=dict(blade, usual=list(usual)))
     findings = checks.run(job)
     return dict(version=CNC_VERSION, prog=prog, lay=lay, st=st, job=job, machine=m, overridden=overridden, thickness=thickness,
                 findings=findings, program_file=os.path.basename(program_path),

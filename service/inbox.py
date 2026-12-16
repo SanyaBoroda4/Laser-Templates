@@ -1114,6 +1114,16 @@ def so_far(store, part: str, templates: list, own: str) -> list:
     return [recs[k] for k in sorted(recs)]
 
 
+def _cam_drawing(store, part: str, own: str) -> bytes | None:
+    """The newest .asd of a program (the CAM's own drawing, sent with it), or None. Never fails a check."""
+    try:
+        rec = store.get(f"{part}programs/{own}.json") or {}
+        asd = current(rec)[2]
+        return store.file(asd["sha256"], part) if asd else None
+    except Exception:                    # noqa: BLE001
+        return None
+
+
 def moraware_walls(templates: list) -> int:
     """Task 52 (the shop, 2026-12-16: "agent must check the moraware and see that backsplash will be tile"): for each
     template that says nothing of what goes on its wall and keeps no Moraware answer of its own (stored before Moraware
@@ -1181,6 +1191,9 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
         if layout is not None:
             files.append(str(tmp / "in" / (name + ".dxf")))
             Path(files[1]).write_bytes(layout)
+        drawing = _cam_drawing(store, part, own)
+        if drawing is not None:                      # the CAM's drawing beside the program: the check reads its blade (Task 53)
+            (tmp / "in" / (name + ".asd")).write_bytes(drawing)
         asked = _read(_child([*files, "--shapes"], SHAPES_TIMEOUT_S, tmp))
         t1 = time.monotonic()
         idx = store.index()
@@ -1441,6 +1454,13 @@ def _noted(f: dict) -> bool:
     return f.get("rule") == "A10" and f.get("level") == "INFO" and bool(n.get("notes") or n.get("wide"))
 
 
+def miter_lines(data: dict) -> list[str]:
+    """Task 53: one line per mitered piece (A12), in every message about the program, clean or not: '<b>Miters</b> ·
+    A's right edge, 45 1/16", step 1 (45.5°). A (37" × 31 3/4") is a waterfall or panel.'"""
+    return [f"<b>{_e(f.get('topic') or 'Miters')}</b> · {_e(_short((f.get('title') or '').removeprefix('Miters: '), 400))}"
+            for f in data.get("findings") or [] if f.get("rule") == "A12" and f.get("level") == "INFO"]
+
+
 def note_lines(data: dict) -> list[str]:
     """Task 46: one line per piece with the templater's notes about its cut-outs (A10), in every message about the
     program, clean or not: '✓ <b>Cut-outs</b> · Outlets on piece A (…): 4 of 4 as the templater drew them, nothing added.'
@@ -1464,7 +1484,7 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
     kind = post[0]
     head = f"{TITLE} · {_e(_short(name, 150))}"
     areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
-    notes = note_lines(data)                         # the templater's notes about cut-outs: always (Task 46)
+    notes = note_lines(data) + miter_lines(data)     # the templater's notes about cut-outs (Task 46) and the miters (Task 53): always
     if kind == "clean now":
         return "\n".join([f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")] + notes)
     if kind == "clean":

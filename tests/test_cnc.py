@@ -699,7 +699,7 @@ def test_the_same_files_give_the_same_report_and_no_folder_in_it(tmp_path):
     assert json.dumps(report.to_dict(one), sort_keys=True) == json.dumps(report.to_dict(two), sort_keys=True)
     assert str(tmp_path) not in text and tmp_path.name not in text and os.path.basename(lay_path) in text
     for part in ("PIECES AND CUT-OUTS (1 piece, 1 cut-out)", "STEPS (18: 10 blade, 0 miter, 0 pierce, 8 waterjet)", "FINDINGS",
-                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 5 INFO",
+                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 6 INFO",
                  "TEMPLATES", "none given to this check: the pieces were not looked up in the templater's drawings",
                  "cut free at step 18", "sent 2026-01-05 09:30:00", 'Thickness: 1 1/4" (1.25)'):
         assert part in text, part
@@ -748,7 +748,7 @@ def test_the_command_prints_the_report_or_the_data(tmp_path):
     assert done.stdout == report.text(cnc_check.check(prog_path, lay_path))
     done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 5}   # one says: no templates given
+    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 6}   # one says: no templates given; one the blade (P9)
     done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "missing.mpf")], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 1 and "No such program: missing.mpf" in done.stderr and str(tmp_path) not in done.stderr
 
@@ -1124,3 +1124,55 @@ def test_an_oval_sink_drawn_on_green_eased_is_a_cut_out(tmp_path):
         'Cut-out A1 (12" × 12") in piece A is read on the layer GREEN_EASED, drawn by the template program; the waterjet cuts round it.']
     blind = layout.read(lay)                         # with no program known, the layer is not read
     assert [len(o.cutouts) for o in blind.outlines] == [0] and len(blind.template_segs) > 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 53: the blade, read from the CAM's own drawing (.asd) beside the program
+# ---------------------------------------------------------------------------------------------------------------------
+def fake_asd(path, tools_):
+    """A made-up .asd: for each (name, width, radius) a tool record as the CAM writes it (the name twice, 260 bytes
+    apart; the width 556 bytes after the first, the radius 564), between filler bytes."""
+    import struct
+    data = bytearray(b"\x01\x02" * 500)
+    for name, width, radius in tools_:
+        rec = bytearray(600)
+        nm = name.encode("ascii")
+        rec[0:len(nm)] = nm
+        rec[260:260 + len(nm)] = nm
+        struct.pack_into("<f", rec, 556, width)
+        struct.pack_into("<f", rec, 564, radius)
+        data += b"\x00" * 8 + rec
+    with open(path, "wb") as fh:
+        fh.write(bytes(data))
+
+
+def test_the_asd_reader_finds_each_tool_and_the_blade(tmp_path):
+    from cnc import asd
+    p = str(tmp_path / "x.asd")
+    fake_asd(p, [("TERMINATOR", 0.135, 7.4685), ("WATER JET12", 0.08, 3.0), ("TERMINATOR", 0.135, 7.4685)])
+    assert asd.tools(open(p, "rb").read()) == [("TERMINATOR", 0.135, 7.4685), ("WATER JET12", 0.08, 3.0), ("TERMINATOR", 0.135, 7.4685)]
+    b = asd.blade(p)
+    assert (b["name"], b["kerf"], b["radius"], b["records"]) == ("TERMINATOR", 0.135, 7.4685, 2)
+    fake_asd(p, [("TERMINATOR_MITER", 0.1926, 7.4685)])               # only the tilted blade's record: its kerf set upright
+    assert asd.blade(p)["kerf"] == pytest.approx(0.135, abs=0.0005)
+    fake_asd(p, [("WATER JET12", 0.08, 3.0)])                         # no blade at all
+    assert asd.blade(p) is None and asd.blade(str(tmp_path / "missing.asd")) is None
+
+
+def test_another_blade_in_the_asd_is_a_note_and_the_checks_use_it(tmp_path):
+    job = syn.vanity()
+    prog, lay = syn.write(str(tmp_path), job)
+    usual = cnc_check.check(prog, lay)
+    (info,) = found(usual, "P9", "INFO")
+    assert info.title.startswith("Blade: the usual numbers (no .asd)")
+    fake_asd(os.path.splitext(prog)[0] + ".asd", [("NEW BLADE", 0.125, 7.0), ("WATER JET12", 0.08, 3.0)])
+    res = cnc_check.check(prog, lay)
+    (note,) = found(res, "P9", "NOTE")
+    assert note.title == ('Blade in the CNC programmer\'s file: NEW BLADE, kerf 0.125", radius 7" (usual: 9/64" kerf, 7.4685" radius). '
+                          "The checks use the CNC programmer's.")
+    assert res["machine"].blade_radius == 7.0 and res["machine"].blade_kerf == 0.125 and "blade_radius" in res["overridden"]
+    assert res["machine"].reach_top(1.25) < usual["machine"].reach_top(1.25)      # a smaller blade: a shorter slot past each cut
+    assert res["job"].record["blade"] == dict(name="NEW BLADE", kerf=0.125, radius=7.0, source="asd")
+    fake_asd(os.path.splitext(prog)[0] + ".asd", [("TERMINATOR", 0.135, 7.4685)])
+    (same,) = found(cnc_check.check(prog, lay), "P9", "INFO")
+    assert same.title == 'Blade in the CNC programmer\'s file: TERMINATOR, kerf 0.135", radius 7.4685", the usual one.'

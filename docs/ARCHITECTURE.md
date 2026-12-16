@@ -358,7 +358,7 @@ A request with `X-Courier-Test: 1` goes into its own part of the job record (`te
 
 ### When a program is ready
 
-- **A program is the `.mpf` with a given name from a given PC.** Each different pair of `.mpf` and `.dxf` contents is a version of it. The `.asd` is kept with it for the record.
+- **A program is the `.mpf` with a given name from a given PC.** Each different pair of `.mpf` and `.dxf` contents is a version of it. The `.asd` (the CAM's own drawing) is kept with it, and since Task 53 (2026-12-16) the newest one is put beside the program when it is checked: the checker reads the blade from it (`cnc/asd.py`: name, kerf, radius; P9, a NOTE when it is not the usual blade, and the checks then use it), and the record keeps `blade`.
 - **Ready** when its `.mpf` is stored and either the courier has said the folder is quiet (`settled`) since its last file arrived, or 30 seconds have passed since then. The `.dxf` with the same name is used when it is there. (The two times are kept to the microsecond: a file that arrives in the same second as an earlier "quiet" is not covered by it.)
 - A `.dxf` that arrives after its version was checked makes a new version, which is checked again. A `.dxf` or `.asd` with no `.mpf` is stored and not checked.
 

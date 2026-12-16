@@ -190,6 +190,17 @@ TEMPLATE_HOLE_SHARE = 0.8   # ... along this share of it or more
 TEMPLATE_HOLE_MIN = 1.0     # sq in: a smaller closed shape on those layers is not read
 
 # ---------------------------------------------------------------------------------------------------------------------
+# A12: what a mitered piece is for, by its shape, when no template says (Task 53, the planning chat's figures)
+# ---------------------------------------------------------------------------------------------------------------------
+MITER_STRIP = 8.0           # in: narrower than this, mitered along its long side: a mitered edge strip (an apron)
+MITER_PANEL_MIN = 12.0      # in: this or more each way, no longer than MITER_PANEL_MAX, one mitered edge: a waterfall or panel
+MITER_PANEL_MAX = 48.0
+MITER_COUNTER = 18.0        # in deep or more, mitered at an end: the counter's end of a miter joint
+TURNED_MAX = 5.0            # degrees: a piece this little off the slab's axes is named by its own size, not its box on the slab
+MITER_NEAR = 0.3            # in: a cut runs along an edge of the templater's drawing when its line is this near it ...
+MITER_MIN = 3.0             # ... along this much of it or more (a tilted blade's line lies off the top edge by up to its half slot)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # the program
 # ---------------------------------------------------------------------------------------------------------------------
 USUAL_THICKNESS = 1.25      # in (3 cm stone): what the checks take when the program gives no thickness (P1 says so)

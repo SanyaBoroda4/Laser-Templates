@@ -1044,7 +1044,8 @@ def wall_follow(folder, how="kink", name=None):
 # ---------------------------------------------------------------------------------------------------------------------
 # for the CNC check's tests: a template from a short description, so that a made-up program can cut its very pieces
 # ---------------------------------------------------------------------------------------------------------------------
-COLOURS = {"g": G, "r": R, "y": Y, "k": K}
+M = dict(layer="External", color=6)    # magenta (purple): a mitered edge, 45° (Task 53)
+COLOURS = {"g": G, "r": R, "y": Y, "k": K, "m": M}
 
 
 def shaped(folder, pieces, black=(), name="demo - kitchen"):

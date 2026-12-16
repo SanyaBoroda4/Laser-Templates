@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.8\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.9\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -2123,3 +2123,13 @@ def test_the_inbox_asks_moraware_for_the_wall_of_a_template_that_says_nothing(mo
     assert down["crm_wall"] == dict(behind=None, how="Moraware not reached")
     monkeypatch.delenv("MORAWARE_BRIDGE_URL")
     assert inbox.moraware_walls([dict(quiet[0])]) == 0            # Moraware off: not asked
+
+
+def test_the_miters_are_in_every_message(world, monkeypatch):
+    """Task 53: one line per mitered piece (A12), clean or not."""
+    monkeypatch.delenv("CNC_POST")
+    a12 = dict(F("INFO", 'Miters: A\'s right edge, 45 1/16", step 1 (45.5°). A (37" × 31 3/4") is a waterfall or panel.', rule="A12",
+                 topic="Miters", piece="A"), numbers=dict(miters=[dict(side="right", step=1)]))
+    saved(world.known(), b"v1", [a12])
+    (msg,) = world.sent
+    assert '<b>Miters</b> · A\'s right edge, 45 1/16", step 1 (45.5°). A (37" × 31 3/4") is a waterfall or panel.' in msg["text"]

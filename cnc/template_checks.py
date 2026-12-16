@@ -23,7 +23,7 @@ from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points, unary_union
 
 from cnc import areas, layout, limits, link, template
-from cnc.checks import Finding, name
+from cnc.checks import Finding, _mid, name
 from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
 from cnc.words import SHOP
@@ -136,6 +136,8 @@ def standing(job) -> list:
     F = []
     st = job.st
     job.record = areas.record(job.prog, st)
+    if job.blade:                        # Task 53: the record keeps the blade the checks used, and where it was read
+        job.record["blade"] = {k: job.blade.get(k) for k in ("name", "kerf", "radius", "source")}
     if job.store is None:
         return F
     job.areas, twice, reposts = areas.stand(job.store, job.so_far, job.record)
@@ -830,4 +832,133 @@ def a9(job) -> list:
     return F
 
 
-WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A10", a10), ("A6", a6), ("A9", a9))
+# ---------------------------------------------------------------------------------------------------------------------
+# A12: every mitered edge, named in every message (Task 53; the shop, 2026-12-16: "I need agent to distinguis cuts under 45
+# degree either it is miter or waterfalls ... In the report nothing says that it is 45 degree")
+# ---------------------------------------------------------------------------------------------------------------------
+PURPLE = ("magenta", "colour#6")        # the templater's purple edge; "colour#6" in facts stored before Task 53
+
+
+def _miter_side(r, s) -> str:
+    """Which edge of piece r (as it lies on the table) a tilted cut runs along: left, right, bottom or top."""
+    b = r.poly.bounds
+    (x0, y0), (x1, y1) = s.start, s.end
+    if abs(x1 - x0) <= abs(y1 - y0):
+        x = (x0 + x1) / 2
+        return "left" if abs(x - b[0]) <= abs(x - b[2]) else "right"
+    y = (y0 + y1) / 2
+    return "bottom" if abs(y - b[1]) <= abs(y - b[3]) else "top"
+
+
+def own_size(r) -> tuple:
+    """A piece's own width and height: its box turned with it when it lies a little off the slab's axes (Task 53: Elaine
+    Speck _2's island, 74 5/8" x 40 9/16" as the templater drew it, lies 0.2 degrees off them, and its box on the slab's
+    axes is 74 3/4" x 40 13/16"). Width along the slab's x. What a mitered piece is for is judged on it; the words keep
+    the box, as every other line of the report does."""
+    w, h = r.outline.size
+    q = list(r.outline.poly.minimum_rotated_rectangle.exterior.coords)[:4]
+    if len(q) < 4:
+        return w, h
+    a, b = math.dist(q[0], q[1]), math.dist(q[1], q[2])
+    turn = math.degrees(math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0])) % 90.0
+    if min(turn, 90.0 - turn) > limits.TURNED_MAX:
+        return w, h
+    return (max(a, b), min(a, b)) if w >= h else (min(a, b), max(a, b))
+
+
+def miter_for(r, sides: list) -> str | None:
+    """What a mitered piece is for, from what is known: the templater's template it is (its name says waterfall; he drew
+    the edge purple), else its shape."""
+    m = r.match
+    if m is not None and not m.black:
+        if "waterfall" in m.template.name.lower():
+            return "a waterfall"
+        if any(s.get("color") in PURPLE for s in m.piece.segs):
+            return f"mitered where {T} drew it purple"
+    own = own_size(r)
+    w, h = sorted(own, reverse=True)
+    along_long = [sd for sd in sides if (sd in ("left", "right")) == (own[1] >= own[0])]
+    if h < limits.MITER_STRIP and along_long:
+        return "a mitered edge strip"
+    if len(set(sides)) >= 4:
+        return "mitered all round (to its aprons)"
+    if h >= limits.MITER_PANEL_MIN and w <= limits.MITER_PANEL_MAX and len(set(sides)) == 1:
+        return "a waterfall or panel"
+    if h >= limits.MITER_COUNTER and len(along_long) < len(sides):
+        return "the counter's end of a miter joint"
+    return None
+
+
+def _along(line, edge, near: float) -> float:
+    """How much of `edge` a cut's line runs beside, within `near` of it."""
+    return edge.intersection(line.buffer(near)).length
+
+
+def _miters_way(r, m, way, job):
+    """A12's comparison with the templater's drawing, one way the template piece may lie (Task 53): a 45° cut along an
+    edge he did not draw purple is CRITICAL (that edge cannot be made square again); a purple edge the program cuts square,
+    with no tilted cut along it, a WARNING (it can still be mitered)."""
+    st, tp = job.st, m.piece
+    purple = [LineString(way.pts(seg_points(s))) for s in tp.segs if s.get("color") in PURPLE and s.get("kind") != "circle"]
+    edges = [LineString(way.pts(seg_points(s))) for s in tp.segs if s.get("kind") != "circle"]
+    near = limits.MITER_NEAR
+    F = []
+    mine = [st.steps[n - 1] for n in r.steps if st.steps[n - 1].is_blade and len(st.steps[n - 1].pts) > 1]
+    for s in mine:
+        line = LineString(s.pts)
+        if s.kind != "miter":
+            continue
+        along = max((_along(line, e, near) for e in edges), default=0.0)
+        if along < limits.MITER_MIN:
+            continue
+        if not any(_along(line, g, near) >= limits.MITER_MIN for g in purple):
+            side = _miter_side(r, s)
+            F.append(Finding("A12", "CRITICAL", f"Step {s.n} cuts {r.label}'s {side} edge at {float(s.angle or 0):g}°, and {T} did not draw it "
+                             "purple (mitered): that edge cannot be made square again.",
+                             [f"Piece {r.label} is {tp.name} of \"{m.template.name}\". {cap(T)} draws a mitered edge purple; this one is not."],
+                             piece=r.label, step=s.n, numbers=dict(side=side, length=round(along, 3), angle=s.angle), at=_mid(s.start, s.end)))
+    for g in purple:
+        tilted = [s for s in mine if s.kind == "miter" and _along(LineString(s.pts), g, near) >= limits.MITER_MIN]
+        square = [s for s in mine if s.kind != "miter" and _along(LineString(s.pts), g, near) >= limits.MITER_MIN]
+        if square and not tilted:
+            s = square[0]
+            side = _miter_side(r, s)
+            F.append(Finding("A12", "WARNING", f"{cap(T)} drew {r.label}'s {side} edge purple (mitered, 45°), and step {s.n} cuts it square: "
+                             "it can still be mitered.", [f"Piece {r.label} is {tp.name} of \"{m.template.name}\"."],
+                             piece=r.label, step=s.n, numbers=dict(side=side, length=round(g.length, 3)), at=_mid(s.start, s.end)))
+    return F, None
+
+
+def a12(job) -> list:
+    """One INFO line per piece with a mitered edge (a cut with the blade tilted): which edge, how long, which step, at
+    what angle, and what the piece is for. The chat shows it in every message (service/inbox.py). For a piece found in
+    a template: a 45° cut where the templater drew no purple edge is CRITICAL, a purple edge cut square a WARNING."""
+    F = []
+    st = job.st
+    if job.store is not None:
+        for r in st.pieces:
+            m = r.match
+            if m is None or m.black:
+                continue
+            per = [_miters_way(r, m, w, job)[0] for w in m.ways]      # a finding stands only when every way gives it:
+            if per:                                                    # a way that explains the cut leaves it unsaid
+                keys = [{(f.level, f.step, f.numbers.get("side")) for f in fs} for fs in per]
+                both = set.intersection(*keys)
+                F += [f for f in per[0] if (f.level, f.step, f.numbers.get("side")) in both]
+    for r in st.pieces:
+        cuts = [st.steps[n - 1] for n in r.steps if st.steps[n - 1].kind == "miter"]
+        if not cuts:
+            continue
+        rows = [(_miter_side(r, s), s) for s in cuts]
+        angles = sorted({round(float(s.angle or 0.0), 1) for _, s in rows})
+        parts = [f"{r.label}'s {side} edge, {inch(s.length)}, step {s.n}" for side, s in rows]
+        what = miter_for(r, [side for side, _ in rows])
+        title = (f"Miters: {'; '.join(parts)} ({', '.join(f'{a:g}' for a in angles)}°)."
+                 + (f" {r.label} ({size(*r.outline.size)}) is {what}." if what else ""))      # the box, as every line of the report
+        F.append(Finding("A12", "INFO", title, [f"Step {s.n}: the blade tilted {float(s.angle or 0):g}°, along {r.label}'s {side} edge." for side, s in rows],
+                         piece=r.label, numbers=dict(miters=[dict(side=side, step=s.n, length=round(s.length, 4), angle=s.angle) for side, s in rows],
+                                                     purpose=what)))
+    return F
+
+
+WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A10", a10), ("A6", a6), ("A9", a9), ("A12", a12))

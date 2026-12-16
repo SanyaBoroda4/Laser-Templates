@@ -33,7 +33,7 @@ LEVELS = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
 TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade depth", "P5": "Rapid move", "P6": "Waterjet on and off",
           "P7": "Feeds", "P8": "Unknown lines", "C1": "Blade slot", "C2": "Waterjet start", "C3": "Waterjet side",
           "C5": "Outside the slab", "C6": "Blade line", "S1": "Order", "S2": "Waterjet start", "S3": "Order", "S5": "Order",
-          "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over",
+          "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over", "P9": "Blade", "A12": "Miters",
           "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
           "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone"}
 
@@ -67,6 +67,7 @@ class Job:
     so_far: list = field(default_factory=list)           # what has been cut so far: the records of earlier programs
     named: str | None = None     # the customer whose name the caller found in the program's file name (T4)
     record: dict | None = None   # this program's own record (areas.record), made by the checks
+    blade: dict | None = None    # the blade the checks use, and where it was read (Task 53: the CAM's .asd, or the usual numbers)
     areas: list = field(default_factory=list)            # where each area of this program stands (areas.stand)
     sinks: list = field(default_factory=list)            # A1: what was measured at each sink, for the picture
     corner_marks: list = field(default_factory=list)     # A9: each corner that needs a radius, for the picture
@@ -1243,6 +1244,25 @@ def a8(job) -> list:
 # ---------------------------------------------------------------------------------------------------------------------
 # all of them
 # ---------------------------------------------------------------------------------------------------------------------
+def blade_note(job) -> list:
+    """Task 53: the blade the checks use. Read from the CAM's drawing (.asd): the usual one is INFO; another blade a
+    NOTE, with its numbers and the usual ones, and the checks use it. No .asd, or no blade in it: the usual numbers."""
+    b = job.blade or {}
+    usual_r, usual_k = (b.get("usual") or [None, None])[:2]
+    usual = f"{inch(usual_k)} kerf, {usual_r:g}\" radius" if usual_r else "the usual numbers"
+    if b.get("source") != "asd":
+        why = "no .asd" if not b.get("asd") else f"no blade in {poss(PROGRAMMER)} .asd"
+        return [Finding("P9", "INFO", f"Blade: the usual numbers ({why}): {(b.get('kerf') or 0):g}\" kerf, {(b.get('radius') or 0):g}\" radius.",
+                        numbers=dict(blade=b))]
+    same = usual_r is not None and abs(b["radius"] - usual_r) <= 0.0005 and abs(b["kerf"] - usual_k) <= 0.0005
+    words = f"{clean(b['name'], 40)}, kerf {b['kerf']:g}\", radius {b['radius']:g}\""
+    if same:
+        return [Finding("P9", "INFO", f"Blade in {poss(PROGRAMMER)} file: {words}, the usual one.", numbers=dict(blade=b))]
+    return [Finding("P9", "NOTE", f"Blade in {poss(PROGRAMMER)} file: {words} (usual: {usual}). The checks use {poss(PROGRAMMER)}.",
+                    [f"Read from the CAM's drawing (.asd), {b.get('how') or 'its record'}. The slot's reach past each cut, the "
+                     "pieces too close (A3), the slab's edge (A8) and every other blade distance use it."], numbers=dict(blade=b))]
+
+
 def layout_notes(job) -> list:
     """What the layout itself says that the report should carry."""
     F = []
@@ -1280,7 +1300,7 @@ WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S",
 def run(job) -> list:
     """Every check, in order. A check that fails on a program says so in a NOTE and the others still run."""
     from cnc import template_checks          # it builds on this module
-    todo = [("P", program)] + (list(WITH_LAYOUT) + list(template_checks.WITH_TEMPLATES) if job.lay is not None else [("S", order)])
+    todo = [("P", program), ("P9", blade_note)] + (list(WITH_LAYOUT) + list(template_checks.WITH_TEMPLATES) if job.lay is not None else [("S", order)])
     F = []
     if job.lay is not None:
         try:

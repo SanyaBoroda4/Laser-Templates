@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.36, beta).
+Laser-Templates: countertop template checker (v0.37, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.36"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.37"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -106,9 +106,9 @@ VERSION = "0.36"           # keep in step with the first docstring line (a test 
 TEMPLATER = os.environ.get("TEMPLATER_NAME", "the templater")
 TEMPLATER_POSS = (TEMPLATER + "'s") if TEMPLATER != "the templater" else "The templater's"
 
-ACI_NAME = {1: "red", 2: "yellow", 3: "green", 5: "blue", 7: "black", 0: "black"}
+ACI_NAME = {1: "red", 2: "yellow", 3: "green", 5: "blue", 6: "magenta", 7: "black", 0: "black"}     # magenta: a mitered edge (Task 53)
 OUTLINE_LAYER = "External"                      # piece outlines, cabinet lines, sink cabinet boxes
-OUTLINE_COLORS = ("green", "red", "yellow")     # colours that make up the edge of a stone piece
+OUTLINE_COLORS = ("green", "red", "yellow", "magenta")     # colours that make up the edge of a stone piece; magenta: mitered, 45° (Task 53)
 POLISHED = ("green", "yellow")
 ANNOTATION_LAYERS = ("Dimensions", "Connector_lines", "Defpoints", "0")
 
@@ -611,7 +611,7 @@ class Finding:
 # the rows of the email's checklist, in order (the shop, 2026-12-10: "We need very short beatiful note that will look like
 # table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it")
 EMAIL_ROWS = ("Size", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
-              "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Drawing")
+              "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges", "Drawing")
 
 
 def mail(row, note, edge=None, many=None, label=True):
@@ -1331,6 +1331,9 @@ def build_pieces(data):
         # a piece with outlets is a splash (the shop, 2026-12-11: "If it is really small like here this is outlet cut out
         # in the backsplash"): outlets are only ever in a splash or a wall
         p.kind = "splash" if (p.thin or p.outlets) and plain else "top"
+        # a narrow strip with a mitered (magenta) edge is an apron mitered to a top, not a splash (Task 53): it keeps the
+        # splash's rules for its own edges, and is never taken for stone on the wall (R3w) or labelled a splash
+        p.apron = p.kind == "splash" and not p.outlets and any(sg.color == "magenta" for sg in p.segs)
         p.horizontal = w >= h
         name_sides(p)
         classify_sides(p)
@@ -1493,7 +1496,7 @@ def name_pieces(pieces):
             p.label = f"{dx[0].text.strip() + chr(34) if dx else inch(long_)} {p.fp or 'top'}"      # R8: '58" surround'
         else:
             ls = sorted(s.length for s in p.sides)
-            p.label = f"{inch(ls[-1])} x {inch(ls[0])} splash"
+            p.label = f"{inch(ls[-1])} x {inch(ls[0])} {'apron' if getattr(p, 'apron', False) else 'splash'}"
 
 
 def side_tag(sd, den=16):
@@ -3469,7 +3472,7 @@ def wall_behind(data, pieces, subject, email_text, crm=None):
     the email or a note on the drawing naming a splash with its height ("4\" splash"), a tall or a full-height one.
     Tile: the email or a note says tile, or "no splash" (there is always something on the wall: no stone splash is tile).
     Then Moraware's Details form, when the service found the job there (crm: {"backsplash": its text}, Task 38)."""
-    if any(p.kind == "splash" for p in pieces):
+    if any(p.kind == "splash" and not getattr(p, "apron", False) for p in pieces):
         return "stone", "the drawing has splash pieces"
     if any(o.get("tall") for o in data.get("loose", [])):
         return "stone", "the drawing shows the tall splash to come"
@@ -4760,6 +4763,8 @@ def corner_asks(c):
         return "appliance edge"              # shop rule (2026-11-30): yellow is an appliance edge, the range sits against it
     if a in POLISHED and b in POLISHED:
         return "flag"                        # outside corner between two polished edges
+    if "magenta" in (a, b):
+        return "mitered"                     # a mitered (purple) edge: an apron or a panel joins there, no radius (Task 53)
     if a not in POLISHED and b not in POLISHED:
         return "wall"                        # shop rule: a corner between walls is good at 90 degrees or close, no radius needed
     return "meets wall"                      # a polished edge running square into a wall or panel (agent's reading: not flagged)
@@ -4880,15 +4885,21 @@ def rule_corners(data, pieces, findings, fireplace=False, tall=False):
             lines.append(f"Corner between walls, no radius: {len(walls)} ({', '.join(f'{x['angle']:.1f} deg' for x in walls)} as drawn). None needed there.")
         for c in (x for x in mine if x["verdict"] == "meets wall"):
             lines.append(f"Polished edge runs into a wall with no radius, not flagged: {corner_place(c)}, {c['angle']:.1f} deg.")
+        miters = [x for x in mine if x["verdict"] == "mitered"]
+        if miters:
+            lines.append(f"Corner at a mitered (purple) edge, no radius: {len(miters)} ({', '.join(f'{x['angle']:.1f} deg' for x in miters)} as drawn). "
+                         "An apron or a panel joins there: none needed.")
         for c in (x for x in mine if x["verdict"] == "appliance edge"):
             lines.append(f"Square at an appliance edge (yellow), no radius needed: {corner_place(c)}, {c['angle']:.1f} deg.")
         nr = sum(1 for x in mine if x["verdict"] == "radius")
         nf = sum(1 for x in mine if x["verdict"] == "flag")
         nw = sum(1 for x in mine if x["verdict"] in ("wall", "meets wall"))
+        nm = sum(1 for x in mine if x["verdict"] == "mitered")
         na = sum(1 for x in mine if x["verdict"] == "appliance edge")
         nq = sum(1 for x in mine if x["verdict"] in ("red radius", "cooktop radius"))
         nc = sum(1 for x in mine if x["verdict"] == "red cut-out")
         findings.append(Finding("R6", "INFO", p.label, f"corners: {nr} with a radius, {nw} square at a wall, "
+                                + (f"{nm} at a mitered edge, " if nm else "")
                                 + (f"{nc} square on a red cut-out, " if nc else "")
                                 + (f"{na} at an appliance edge, " if na else "") + f"{nf} flagged" + (f", {nq} asked" if nq else ""),
                                 lines, at=centre(p)))
@@ -4994,6 +5005,7 @@ def run(path, email_text=None, subject=None, crm=None):
     talls = tall_splashes(pieces, gaps, returns) if tall else []
     if tall:
         rule_tall(job, talls, findings)
+    rule_mitered(pieces, findings)                                # R10: the edges drawn purple, mitered (Task 53)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
@@ -5171,6 +5183,8 @@ def report(res):
         if not res["islands"]:
             P("  none")
         for isl in res["islands"]:
+            if not isl["sides"]:
+                P(f"  {isl['piece']:14s} no green edge (mitered edges are purple): not measured")
             for sd in isl["sides"]:
                 if sd["min"] is None:
                     P(f"  {isl['piece']:14s} {sd['side'] + ' side (' + inch(sd['length']) + ')':24s} NO CABINET LINE")
@@ -5390,7 +5404,69 @@ def checklist(res):
     row("Edge profile", "; ".join(f"{profile_text(fe['profile'], short=True)} {inch(fe['profiled'])} "            # only one the templater
                                   f"({profile_text(fe['profile'], whose='your').split(' (', 1)[1]}"       # names (Task 47)
                                   for fe in fp if fe["profiled"] > 1e-6 and not fe["profile"].get("open")))
+    row("Mitered edges", mitered_words(res["pieces"]))                                  # drawn purple: 45° (Task 53)
     return out
+
+
+def mitered(p) -> list:
+    """The sides of a piece the templater drew purple (magenta): mitered edges, 45° (Task 53; the shop, 2026-12-16: "in
+    the itinital template [the templater] sends the miter edge 45 degree is always purple line")."""
+    return [sd for sd in p.sides if sd.color == "magenta"]
+
+
+def mitered_sides_words(p, sides, lengths: bool = False) -> str:
+    """Which edges of one piece are mitered: 'all 4 edges'; on a strip by its long edges and its ends ('one long edge and
+    both ends': a strip's front and back say nothing when it is drawn upright); else the sides' names. With `lengths`,
+    each with its length."""
+    def ln(sds):
+        return f" ({inch(sds[0].length)})" if lengths else ""
+    if p.kind != "top" and len(p.sides) == 4:
+        long_ = max(sd.length for sd in p.sides)
+        longs = [sd for sd in sides if sd.length > long_ / 2]
+        ends = [sd for sd in sides if sd.length <= long_ / 2]
+        if not lengths and len(sides) == len(p.sides):
+            return f"all {len(sides)} edges"
+        words = ([("one long edge", "both long edges")[len(longs) - 1] + ln(longs)] if longs else []) +                 ([("one end", "both ends")[len(ends) - 1] + ln(ends)] if ends else [])
+        return _and(words)
+    if not lengths and len(sides) == len(p.sides) and len(sides) > 1:
+        return f"all {len(sides)} edges"
+    return _and([sd.name + (f" ({inch(sd.length)})" if lengths else "") for sd in sides])
+
+
+def mitered_words(pieces) -> str:
+    """'74 5/8" top: all 4 edges; 4 aprons 2 7/8": one long edge and both ends (45°)', or ''. Aprons mitered alike are
+    named together (the shop's words for the same, Task 53: "the island, all 4 edges (45°); 4 aprons 2 7/8": the edge to
+    the island and both ends")."""
+    parts, aprons = [], {}
+    for p in pieces:
+        sides = mitered(p)
+        if not sides:
+            continue
+        words = mitered_sides_words(p, sides)
+        if getattr(p, "apron", False):
+            narrow = inch(min(sd.length for sd in p.sides))
+            if (narrow, words) not in aprons:
+                aprons[(narrow, words)] = []
+                parts.append((narrow, words))
+            aprons[(narrow, words)].append(p)
+        else:
+            parts.append(f"{p.label}: {words}")
+    out = []
+    for part in parts:
+        if isinstance(part, str):
+            out.append(part)
+            continue
+        group = aprons[part]
+        out.append(f"{group[0].label}: {part[1]}" if len(group) == 1 else f"{len(group)} aprons {part[0]}: {part[1]}")
+    return "; ".join(out) + (" (45°)" if out else "")
+
+
+def rule_mitered(pieces, findings):
+    """R10 (Task 53): the edges the templater drew purple are mitered, 45°: one INFO line, so the report lists them."""
+    words = mitered_words(pieces)
+    if words:
+        findings.append(Finding("R10", "INFO", "drawing", f"mitered edges (drawn purple): {words}",
+                                [f"{p.label}: {mitered_sides_words(p, mitered(p), lengths=True)}." for p in pieces if mitered(p)]))
 
 
 def ordered_findings(res):
@@ -5637,7 +5713,7 @@ def facts(res):
                          depth=round((bx["depth_a"] + bx["depth_b"]) / 2, 4), into=_xy(bx["n_in"]), right=_xy(bx["right"]))
             boxes.append(b)
         kind = ("fireplace piece" if job["type"] == "fireplace" else "full-height splash" if p.tall
-                else "splash strip" if p.kind == "splash" else "top")
+                else "apron" if getattr(p, "apron", False) else "splash strip" if p.kind == "splash" else "top")
         out.append(dict(id=pid, label=p.label, kind=kind, what=p.fp or None, island=is_island(p), area=round(p.poly.area, 3),
                         size=rect_size(p.poly), bbox=[round(v, 4) for v in p.bbox], at=_xy(centre(p)), ccw=chain_ccw(p.segs),
                         outline=[seg_json(s) for s in p.segs], corners=[corner_json(c) for c in corners], cutouts=cuts,

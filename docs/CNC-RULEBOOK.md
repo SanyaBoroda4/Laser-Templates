@@ -83,6 +83,7 @@ In all ten sample programs the machine order is: every blade cut (miter cuts amo
 | P6 | A jet ON without its OFF. Or moves at cutting feed with the jet off: an ON is missing, and the head would trace the cut without cutting it | CRITICAL |
 | P7 | A feed or the spindle speed is not the usual one | NOTE (the shop has set no limits) |
 | P8 | A line the reader does not know. A blade plunge with no cut after it | NOTE |
+| P9 | The blade, read from the CAM's own drawing (.asd) beside the program (Task 53; the shop, 2026-12-16: "[the CNC programmer] changes all the settings in case we change the blade"): each tool record holds its name twice, 260 bytes apart, its width 556 bytes after the first name and a blade's radius 564 (checked against the CAM's own dumps of 93 drawings). Another blade than the usual one: the checks use it (the slot's reach, A3, A8 …) | NOTE: "Blade in the CNC programmer's file: NAME, kerf 0.125", radius 7" (usual: 9/64" kerf, 7.4685" radius). The checks use the CNC programmer's." The usual one, or no .asd or no blade in it: INFO. The record keeps the blade |
 
 The two routine jet-OFF lines before each tool change are not a finding: an OFF counts only when cutting moves were made with the jet off.
 
@@ -161,6 +162,13 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - The shop: "sometime [the templater] leave sone lines disconnected - and [the CNC programmer] can miss it too so agent must be sure that all line are connected and there are not interruptions."
 - A line or arc on the piece layers whose end meets no other end within 0.002" → WARNING, with the place and the gap. An end that stops on the middle of another line is a WARNING too.
 - The other half of this check is S6: every outline is cut all the way round.
+
+**A12. Miters: every 45° cut named, and the templater's purple edges** (Task 53, 2026-12-16; the shop: "I need agent to distinguis cuts under 45 degree either it is miter or waterfalls ... In the report nothing says that it is 45 degree").
+
+- **One INFO line per mitered piece, in every message:** "Miters: A's right edge, 45 1/16", step 1 (45.5°). A (37" × 31 3/4") is a waterfall or panel." Which edge: the program's tilted step, along that side of the piece as it lies on the table.
+- **What it is for:** the templater's template it is (its name says waterfall; he drew the edge purple), else its shape: narrower than 8", mitered along its long side: a mitered edge strip; mitered on every side: mitered all round (to its aprons); 12" or more each way, no longer than 48", one mitered edge: a waterfall or panel; 18" or deeper, mitered at an end: the counter's end of a miter joint.
+- **Against the templater's drawing** (a piece found in his template): a 45° cut along an edge he did not draw purple → CRITICAL (that edge cannot be made square again); a purple edge the program cuts square, with no tilted cut along it → WARNING (it can still be mitered). A rectangle can lie more ways than one in his template: a finding stands only when every way gives it. So on a strip that fits both ways round (an apron), a miter on the wrong long edge is not caught (turned round, that edge is the purple one); two mitered long edges where he drew one are.
+- **Sizes:** what a mitered piece is for is judged on its own size, its box turned with it when it lies a little off the slab's axes (`own_size`, up to `TURNED_MAX`, 5°); the words keep its box on the slab's axes, as every other line of the report does.
 
 **A11. A piece over stone already cut out** (Task 49, 2026-12-15).
 
