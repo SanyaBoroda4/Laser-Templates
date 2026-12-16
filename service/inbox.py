@@ -240,6 +240,14 @@ def area_path(part: str, customer, area) -> str:
     return f"{part}areas/{js.slug(customer)}/{js.slug(area)}.json"
 
 
+def cut_path(part: str, slug_pc: str) -> str:
+    """The outlines every checked program of one PC cut (Task 49), by program: dict(program, sent, version, outlines)."""
+    return f"{part}index/cut-{slug_pc}.json"
+
+
+CUT_KEEP_DAYS = 365          # a program sent longer ago than this leaves the cut index
+
+
 def courier_path(part: str, slug_pc: str) -> str:
     return f"{part}courier/{slug_pc}.json"
 
@@ -1083,7 +1091,9 @@ def _read(out: bytes) -> dict:
 
 def so_far(store, part: str, templates: list, own: str) -> list:
     """What has been cut so far, for the check of one program: the records of the other programs that hold a piece of
-    the templates this one could be cut from. Each area's record keeps them (tick)."""
+    the templates this one could be cut from (each area's record keeps them, tick), and every outline the other
+    programs of its PC cut, template or not (the PC's cut index, Task 49: the check finds stone already cut from this
+    slab by its place)."""
     seen, recs = set(), {}
     for t in templates:
         job = t["facts"].get("job") or {}
@@ -1096,6 +1106,11 @@ def so_far(store, part: str, templates: list, own: str) -> list:
                 continue
             r = recs.setdefault(pk, dict(program=e["program"], sent=e.get("sent"), layout=e.get("layout"), pieces=[]))
             r["pieces"] += e.get("pieces") or []
+    for pk, e in ((store.get(cut_path(part, own.split("/", 1)[0])) or {}).get("programs") or {}).items():
+        if pk == own or not isinstance(e, dict) or not e.get("program") or not e.get("outlines"):
+            continue                                     # every outline the other programs of this PC cut (Task 49)
+        r = recs.setdefault(pk, dict(program=e["program"], sent=e.get("sent"), layout=None, pieces=[]))
+        r["outlines"] = e["outlines"]
     return [recs[k] for k in sorted(recs)]
 
 
@@ -1593,6 +1608,7 @@ def tick(store, part: str, pk: str, version: str, data: dict, before: set) -> li
             rec["stand"] = stand
             return rec
         store.update(path, change)
+    _note_cuts(store, part, pk, version, record)
     for path in sorted(set(before) - set(by_path)):
         def drop(old):
             if old is None or pk not in (old.get("programs") or {}):
@@ -1601,6 +1617,34 @@ def tick(store, part: str, pk: str, version: str, data: dict, before: set) -> li
             return old
         store.update(path, drop)
     return sorted(by_path)
+
+
+def _note_cuts(store, part: str, pk: str, version: str, record: dict):
+    """Writes the outlines this program cuts into its PC's cut index (Task 49), and takes out the programs sent longer
+    ago than CUT_KEEP_DAYS. A program that cuts no outline, or was sent that long ago, is taken out."""
+    oldest = (store.utc() - timedelta(days=CUT_KEEP_DAYS)).strftime("%Y-%m-%d")
+
+    def old_one(e) -> bool:
+        return str((e or {}).get("sent") or "9999")[:10] < oldest
+    outlines = [o for o in record.get("outlines") or [] if isinstance(o, dict) and o.get("bbox")]
+    entry = dict(program=record.get("program"), sent=record.get("sent"), version=version, outlines=outlines)
+    if old_one(entry):
+        outlines = []
+
+    def change(old):
+        rec = old or dict(schema=SCHEMA, programs={})
+        progs = rec.setdefault("programs", {})
+        stale = [k for k, e in progs.items() if k != pk and old_one(e)]
+        if (progs.get(pk) == entry if outlines else pk not in progs) and not stale:
+            return None                              # nothing changes
+        for k in stale:
+            del progs[k]
+        if outlines:
+            progs[pk] = entry
+        else:
+            progs.pop(pk, None)
+        return rec
+    store.update(cut_path(part, pk.split("/", 1)[0]), change)
 
 
 def run_one(store, part: str, pk: str, who: str, done: dict) -> str:

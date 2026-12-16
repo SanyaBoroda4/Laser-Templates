@@ -42,6 +42,7 @@ from shapely.ops import nearest_points
 import markup as mk                                  # the template sheets: Layout, put, f_marker, text_clashes, cut_count
 
 from cnc import limits, link
+from cnc.checks import _day
 from cnc.report import step_counts
 from cnc.template import seg_points
 from cnc.template_checks import tall_what
@@ -53,6 +54,7 @@ BLADE, SLOT, MITER, JET = "#1668c7", "#9cc7f0", "#1a2f9c", "#d62f2f"
 PIECE_EDGE, PIECE_FILL = "#30475e", "#eef3f9"
 SLAB_EDGE, SLAB_FILL, DROP_FILL = "#8c7b5a", "#f6f1e6", "#e4ddcd"
 KEPT, UNCUT, LEFTOVER, TEXT = "#7a7a7a", "#e07000", "#2e7d32", "#222222"
+DIMENSION = "#9a9a9a"                            # the CNC programmer's dimensions (Task 49)
 STEP_FS, PIECE_FS, CUTOUT_FS, F_FS = 9.5, 15, 11, 16
 EDGE_BAND = ("green", "red", "yellow")           # the templater's edge colours, as on the template sheets (mk.EDGE)
 BAND_PT, BAND_IN_PT = 4.4, 3.6                   # the band of an edge's colour: this wide, its middle this far inside the outline
@@ -226,6 +228,9 @@ def draw(res):
         ax.plot(list(x), list(y), solid_capstyle="round", **kw)
     if slab is not None:
         ring(slab, color=SLAB_EDGE, lw=1.1, zorder=2)
+    for d in (lay_.dimensions if lay_ is not None else []):      # the CNC programmer's dimensions, thin grey, as he drew them
+        for s in d["segs"]:
+            ax.plot([s.p0[0], s.p1[0]], [s.p0[1], s.p1[1]], color=DIMENSION, lw=0.7, zorder=2, solid_capstyle="butt")
     for r in st.no_cuts + st.layout_only:
         ring(r.poly, color=KEPT, lw=1.2, ls=(0, (5, 3)), zorder=2)
     for r in st.pieces + st.cutouts:
@@ -297,7 +302,9 @@ def draw(res):
         _label(ax, lay, r.poly, r.outline.at, f"{r.label}  {size(w, h)}", PIECE_EDGE, (CUTOUT_FS, 9.5), weight="normal", tall=h > 1.4 * w)
     for r in st.no_cuts + st.layout_only:
         w, h = r.outline.size
-        what = "For Layout Only" if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else "no cuts"
+        gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
+        what = ("For Layout Only" if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
+                f"cut {_day(gone['sent'])}".strip() if gone else "no cuts")
         _label(ax, lay, r.poly, r.outline.at, f"{what}  ·  {size(w, h)}", KEPT, (12, 10), weight="normal", tall=h > 1.4 * w)
     if leftover is not None:
         n = leftover.numbers

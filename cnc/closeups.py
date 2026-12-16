@@ -282,6 +282,10 @@ def _base(ctx, thin: bool):
         _fill(bg, c.poly, win, fc=pic.DROP_FILL, ec="none", zorder=2)
     if sc.slab is not None:
         _ring(ax, sc.slab, win, color=pic.SLAB_EDGE, lw=1.4 if thin else 2.4, zorder=2)
+    for d in ((sc.data.get("layout") or {}).get("dimensions") or []):   # the CNC programmer's dimensions, thin grey (Task 49)
+        for a, b in d.get("segs") or []:
+            if a and b:
+                _line(ax, LineString([a, b]), win, color=pic.DIMENSION, lw=0.8 if thin else 1.2, zorder=2)
     for o in sc.others:
         _ring(ax, o.poly, win, color=pic.KEPT, lw=1.3, ls=(0, (5, 3)), zorder=2)
     if not thin:                                     # the templater's edges, laid on the pieces found in his drawings

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CNC check v0.4: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.5: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
                             [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
@@ -27,7 +27,7 @@ It reads the program (.mpf), the layout (.dxf) and those two, and nothing else: 
 without the CAM and is kept for the record only. The program and the layout are untrusted input and are only ever read
 as text. Every finding is a measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.4"          # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.5"          # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json
@@ -53,7 +53,7 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
     prog = mpf.read(program_path)
     if len(prog.ops) > limits.MAX_STEPS:
         raise ValueError(f"the program has {len(prog.ops)} cuts, more than the {limits.MAX_STEPS} the check takes")
-    lay = layout.read(layout_path) if layout_path else None
+    lay = layout.read(layout_path, cuts=cut_lines(prog)) if layout_path else None
     thickness = prog.thickness if prog.thickness is not None else limits.USUAL_THICKNESS
     st = sequence.study(prog, lay, m, thickness, names=False)
     store = templates if templates is None or isinstance(templates, template.Store) else template.store(templates)
@@ -71,15 +71,32 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
                 layout_file=os.path.basename(layout_path) if layout_path else None)
 
 
+def cut_lines(prog) -> list:
+    """The program's blade cuts and waterjet runs as lines, for the layout reader (an arrow along which a cut runs is no
+    dimension of the CNC programmer's, Task 49)."""
+    from shapely.geometry import LineString
+    out = []
+    for op in prog.ops:
+        if op.kind == "pierce":
+            continue
+        pts = op.points()
+        if len(pts) > 1:
+            out.append(LineString(pts))
+    return out
+
+
 def shapes(program_path, layout_path=None) -> dict:
     """What a store of templates is asked with before the check: the program's name, when it was sent, and (square
-    inches, long side, short side, a plain strip?) for each outline of the layout (link.shapes_of)."""
+    inches, long side, short side, a plain strip?) for each outline of the layout (link.shapes_of); and the box of each
+    outline (`boxes`, Task 49: which earlier programs may have cut stone at the same place)."""
     from cnc import layout, link, mpf
 
     prog = mpf.read(program_path)
-    lay = layout.read(layout_path) if layout_path else None
+    lay = layout.read(layout_path, cuts=cut_lines(prog)) if layout_path else None
     rows = link.shapes_of(lay) if lay is not None else []
-    return dict(program=prog.name, sent=prog.sent, shapes=[[round(a, 4), round(b, 4), round(c, 4), bool(strip)] for a, b, c, strip in rows])
+    boxes = [[round(v, 3) for v in o.poly.bounds] for o in lay.outlines] if lay is not None else []
+    return dict(program=prog.name, sent=prog.sent, shapes=[[round(a, 4), round(b, 4), round(c, 4), bool(strip)] for a, b, c, strip in rows],
+                boxes=boxes)
 
 
 def pairs(folder) -> tuple:

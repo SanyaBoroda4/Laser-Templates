@@ -147,6 +147,30 @@ ON_SLAB_EDGE = 0.05         # in: a cut that starts this near the slab outline s
 SAME_END = OPEN_END         # in: two ends of lines this near each other are one corner
 
 # ---------------------------------------------------------------------------------------------------------------------
+# the CNC programmer's dimensions (Task 49): never an outline or an open end
+# ---------------------------------------------------------------------------------------------------------------------
+DIM_TIPS = 0.005            # in: two arrows are a dimension's when their tips are its number apart within this
+DIM_POLISH = 1 / 32         # in: a dimension within this of a polished length the templater drew on the piece says so
+DIM_ON_LINE = 0.005         # in: a shaft or an extension line passes this near a tip, or lies this near the arrows' line
+DIM_NUMBER_NEAR = 30.0      # in: a dimension's number stands no further than this from the line between its tips
+DIM_ANGLE = 1.0             # degrees: a shaft runs along the arrows' line, an extension line across it, within this
+ARROW_STYLE = (4.0, 1.334)  # in: the arrowhead the CNC programmer's CAM draws: this long and this wide (an arrow with no
+ARROW_STYLE_TOL = 0.02      # number is a dimension's only in this style, within this, on a shaft of its own)
+ARROW_SHAPE = (1.0, 6.0, 0.1, 0.6)    # an arrowhead with a number: long within these, its width this share of its length
+DIM_CUT_NEAR = 0.25         # in: a cut of the program this near an arrow's shaft, along half of it, runs along it
+DIM_LEADER = 3              # lines, and
+DIM_LEADER_LONG = 12.0      # in at most: a shaft goes on as a leader toward its number (an elbow) that ends free
+
+# ---------------------------------------------------------------------------------------------------------------------
+# stone already cut from this slab (Task 49): an outline of this layout that an earlier program had at the same place and cut
+# ---------------------------------------------------------------------------------------------------------------------
+GONE_SAME = 0.01            # in: the same outline at the same place: its box within this, each side
+GONE_AREA = 0.005           # ... and its area within this share
+GONE_AT = 0.01              # in: an earlier record of the older kind (no outlines): its centre within this
+GONE_AGAIN = 0.85           # a piece over this share of the larger of itself and a piece cut before at that place is that
+                            # piece programmed again (A11 INFO), not a piece over stone cut out (A11 CRITICAL)
+
+# ---------------------------------------------------------------------------------------------------------------------
 # the program
 # ---------------------------------------------------------------------------------------------------------------------
 USUAL_THICKNESS = 1.25      # in (3 cm stone): what the checks take when the program gives no thickness (P1 says so)

@@ -30,8 +30,16 @@ def signature(st) -> str:
     return hashlib.sha1(json.dumps(rows).encode()).hexdigest()[:12] if rows else ""
 
 
+def _outline(poly) -> list:
+    """An outline for the record: its points, a little simplified, to a thousandth of an inch."""
+    g = poly.simplify(0.002, preserve_topology=True)
+    return [[round(x, 3), round(y, 3)] for x, y in g.exterior.coords]
+
+
 def record(prog, st) -> dict:
-    """What one program holds of which template: the entry this program adds to "what has been cut so far"."""
+    """What one program holds of which template: the entry this program adds to "what has been cut so far". Since Task 49
+    also every outline it cuts, template or not (`outlines`: label, box, area, its points), so that a later program on
+    the same slab knows that stone is gone (service/inbox.py keeps them in the PC's cut index)."""
     pieces = []
     for r in st.rings:
         m = r.match
@@ -41,7 +49,14 @@ def record(prog, st) -> dict:
         pieces.append(dict(template=m.template.name, key=m.piece.key, piece=m.piece.name, black=m.black, cut=bool(r.label),
                            label=r.label or None, at=[round(c.x, 3), round(c.y, 3)], turn=m.way.turn, flipped=m.flipped))
     pieces.sort(key=lambda p: (p["template"], not p["cut"], len(p["label"] or ""), p["label"] or "", p["key"]))
-    return dict(program=prog.name, sent=prog.sent, layout=signature(st), pieces=pieces)
+    outlines = []
+    for r in st.pieces:
+        b = r.poly.bounds
+        o = dict(label=r.label, bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2))
+        if r.poly.area < 0.999 * (b[2] - b[0]) * (b[3] - b[1]):
+            o["outline"] = _outline(r.poly)          # a rectangle is kept as its box alone
+        outlines.append(o)
+    return dict(program=prog.name, sent=prog.sent, layout=signature(st), pieces=pieces, outlines=outlines)
 
 
 def in_order(records) -> list:

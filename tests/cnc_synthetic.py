@@ -67,6 +67,8 @@ class Job:
     thickness: float = 1.25
     notes: list = field(default_factory=list)        # (text, x, y) written in the layout for the operator
     keep_clear: list = field(default_factory=list)   # rectangles (corner lists) of slab to save: no blade slot may run into them
+    lines: list = field(default_factory=list)        # (chain, colour): other lines on the piece layers, such as a dimension's
+    texts: list = field(default_factory=list)        # (layer, colour, text, x, y, height): other texts, such as a dimension's number
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -453,6 +455,7 @@ def layout_lines(job, ops=None, edit=None):
     for p in job.pieces:
         drawn.append((chain(p.pts, p.radius), 3 if p.cut else 7))
         drawn += [(cutout_chain(c), 1) for c in p.cutouts]
+    drawn += list(job.lines)
     if edit:
         drawn = edit(drawn)
     for ch, color in drawn:
@@ -470,6 +473,8 @@ def layout_lines(job, ops=None, edit=None):
             out += _text("TEXTSLAYER", 40, "X", p.pts[0][0] + 1.5, p.pts[0][1] + 1.5, 1.38)
     for text, x, y in job.notes:
         out += _text("TEXT", 2, text, x, y, 6.0)
+    for layer_, color, text, x, y, height in job.texts:
+        out += _text(layer_, color, text, x, y, height)
     for op in ops or []:
         if op["kind"] == "pierce":
             out += ["  0", "CIRCLE", "  8", "PIERCE", " 10", num(op["at"][0]), " 20", num(op["at"][1]), " 40", "0.25", " 62", "3"]
@@ -492,6 +497,33 @@ def write(folder, job, ops=None, name=None, edit_program=None, edit_layout=None,
     with open(dxf, "w", encoding="latin-1", newline="") as fh:
         fh.write("\r\n".join(layout_lines(job, ops, edit=edit_layout)) + "\r\n")
     return mpf, dxf
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the CNC programmer's dimensions, as his CAM draws them in a layout (Task 49)
+# ---------------------------------------------------------------------------------------------------------------------
+def arrow(tip, axis, long=4.0, wide=1.334, halves=False):
+    """An arrowhead: its tip at `tip`, pointing along `axis` (a unit vector), `long` from its base to its tip; its base
+    drawn as one line, or in two halves that meet at its middle."""
+    ux, uy = axis
+    m = (tip[0] - long * ux, tip[1] - long * uy)
+    a, b = (m[0] - uy * wide / 2, m[1] + ux * wide / 2), (m[0] + uy * wide / 2, m[1] - ux * wide / 2)
+    base = [("line", a, m, 0), ("line", m, b, 0)] if halves else [("line", a, b, 0)]
+    return [("line", tip, a, 0), ("line", b, tip, 0)] + base
+
+
+def dimension(p, q, number, text_at, ext=(6.0, 1.0), shaft=2.5, halves=False):
+    """A dimension from `p` to `q`: an arrow at each end pointing out to its tip, a short shaft from each tip toward the
+    other, an extension line across each tip (reaching ext[0] to one side and ext[1] to the other), and its number on
+    the layer DIMENSIONS at `text_at`. Returns (lines, text) for Job.lines and Job.texts."""
+    L = math.dist(p, q)
+    u = ((q[0] - p[0]) / L, (q[1] - p[1]) / L)
+    n = (-u[1], u[0])
+    lines = arrow(p, (-u[0], -u[1]), halves=halves) + arrow(q, u, halves=halves)
+    lines += [("line", p, (p[0] + u[0] * shaft, p[1] + u[1] * shaft), 0), ("line", q, (q[0] - u[0] * shaft, q[1] - u[1] * shaft), 0)]
+    for t in (p, q):
+        lines.append(("line", (t[0] - n[0] * ext[0], t[1] - n[1] * ext[0]), (t[0] + n[0] * ext[1], t[1] + n[1] * ext[1]), 0))
+    return lines, ("DIMENSIONS", 7, number, text_at[0], text_at[1], 4.0)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -31,10 +31,12 @@ Text in a Siemens-style dialect, written by the CAM's post for the machine. In t
 A minimal DXF that strict readers refuse, so the check has its own tolerant reader.
 
 - **Pieces:** lines, arcs, circles and polylines on the piece layers. A piece is a closed outline. A cut-out is a closed outline lying inside a piece.
-- **The slab.** In a slab job it is the scanned outline on its own layer, with the slab's ID. In a remnant job the CNC programmer draws the slab on the piece layers: it is the one outline that holds all the others, with its lower left corner at 0,0 (the shop, 2026-12-12: "0,0 is the lower-left corner of the slab").
+- **The slab.** In a slab job it is the scanned outline on its own layer, with the slab's ID. In a remnant job the CNC programmer draws the slab on the piece layers: it is the one outline that holds all the others, with its lower left corner at 0,0 (the shop, 2026-12-12: "0,0 is the lower-left corner of the slab"), or with the slab's ID written inside it and in none of the outlines it holds (Task 49: one was drawn 0.17" left of 0,0).
 - **Texts:** part numbers, marks, and notes for the operator such as "Seam" or "For Layout Only". The notes are copied into the report.
 - **A shape with the text "For Layout Only" inside it** is not a piece of this program.
 - **Ends of lines within 0.002" of each other are one corner.** An outline left open by 1/2" or less is closed for the checks, and A7 reports the gap.
+- **The CNC programmer's dimensions are not outlines** (Task 49, 2026-12-15). He measures in the layout itself: a number (TEXT on a layer named like DIMENSIONS) and its lines on the piece layers: two arrows whose tips are that number apart (within 0.005"), a short shaft from each tip, and an extension line across each tip. His CAM draws an arrowhead 4" long and 1.334" wide; a shaft through it splits it in two halves. The reader takes these lines out before it looks for outlines, so they are never an open end (A7), a piece, a cut-out, an outlet or an outline with no cuts (S7), never something a slot runs into (C1, A1, A3), and the pictures draw them thin and grey. A shaft may go on as a leader toward the number (an elbow: up to 3 lines and 12" in all, ending free). An arrow of that size with no number near is taken too when it sits on a shaft of its own (whose ends meet no other line) and no cut of the program runs along that shaft; an open line that a cut runs along stays an A7 WARNING. A shaft or an extension line whose end meets another line (an outline's corner) is never taken. The report lists them once, as INFO: "The CNC programmer's dimensions: 1.514" on B (top left), 11.382" on A (left end)", and adds "(the templater's polish 1 1/2")" when a polished length the templater drew on that piece (one green line, or a run of them) is within 1/32" of the number. No warning either way.
+- **Stone already cut from this slab** (Task 49). An outline this program does not cut is stone already cut when an earlier program (sent before this one, under another name) has the same outline at the same place, its box within 0.01" and its area within 0.5%, and cut it. Then a slot into it is C1 INFO ("Step 12's slot runs 1 3/16" into where the 25 3/8" × 34 3/8" piece was cut on Dec 10 ("Job A slab"): that stone is gone."), the outline is S7 INFO, and the sheet draws it dashed grey, "cut Dec 10". What each program cut is in the job record (the PC's cut index, below); a layout moved as a whole matches nothing.
 
 ## The machine's numbers
 
@@ -88,6 +90,7 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 |---|---|---|
 | C1 | The blade's slot on the top face cuts into a piece | CRITICAL |
 | | The slot cuts into a shape that is in the layout and not cut by this program: stone kept for later | WARNING |
+| | The slot runs into stone an earlier program already cut from this slab (Task 49) | INFO |
 | | The least room straight ahead of a slot's end, and beside a slot | INFO |
 | C2 | A waterjet start or a pierce on a piece | CRITICAL |
 | | The same on a shape not cut by this program | WARNING |
@@ -112,6 +115,7 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | S6 | An outline that is not cut free when the program ends: where, and how many inches are left | WARNING |
 | S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template: a piece that was left out, or stone kept for later? | CHECK |
 | | A cut-out of a piece this program cuts, with no cuts of its own | CHECK |
+| | An outline with no cuts that an earlier program cut at the same place (stone already cut, Task 49) | INFO |
 | | (An outline with the label, or one that fits a black outline of a template, is a tall splash: A6 speaks of it.) | |
 
 ### The shop's own list
@@ -150,6 +154,12 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - The shop: "sometime [the templater] leave sone lines disconnected - and [the CNC programmer] can miss it too so agent must be sure that all line are connected and there are not interruptions."
 - A line or arc on the piece layers whose end meets no other end within 0.002" → WARNING, with the place and the gap. An end that stops on the middle of another line is a WARNING too.
 - The other half of this check is S6: every outline is cut all the way round.
+
+**A11. A piece over stone already cut out** (Task 49, 2026-12-15).
+
+- The shop's case: a program for splashes showed, in its layout, the two outlines an earlier program had cut from the same slab five days before. The check read them as outlines with no cuts and a slot into one of them as stone kept for later.
+- An earlier program is on this slab when one of its cut outlines is one of this layout's outlines (stone already cut, above). A piece of this program that lies over any outline that program cut, by more than the blade's width (0.135"), is cut from stone that is no longer there → CRITICAL: "Piece A lies over stone cut out on Dec 10 in "Job A slab": 64 sq in of it is missing."
+- A piece that covers nearly the same stone as a piece that program cut (85% of the larger of the two) is that piece programmed again at the same place (a strip made 2" shorter, say): it is taken, as T3 takes a program posted again, for one whose first cut was not made, and said in an INFO.
 
 **A8. A piece laid too close to the edge of the slab.**
 
@@ -301,6 +311,7 @@ Ten programs from two days of work, nine of them with a layout. Letters stand fo
 - **C1:** in the nine programs with a layout, no slot cuts into a piece.
 - **A7:** no open line in any of the layouts.
 - **A8:** in the seven other programs with a slab outline the closest piece edge is 0.98" to 2.42" from the slab's edge.
+- **Dimensions and stone already cut (Task 49):** in the program for the splashes of Job A the CNC programmer measured two lengths in the layout (1.514" and 11.382", each within 1/32" of a polished length the templater drew), and the layout still showed the two outlines cut five days before from the same slab. Read as dimensions and as stone already cut, its 8 A7 WARNINGs and 6 of its S7 CHECKs go away (they were the dimensions), and the C1 WARNING and the 2 other S7 CHECKs (the stone cut five days before) are INFO. With the dimension's lines gone, the slab's lower left corner (25 1/2" × 41 1/2") is free, and A4 sees five slots run into it.
 - **The link:** with 38 stored templates, 13 pieces in five programs (A to E) were found, each within 0.001", and the three black outlines in E's layout. No piece of the other programs fits a stored template: their checks against the template say "not judged". The four tops of the kitchen template are cut in three programs (C, D, E); no piece is cut twice, none is flipped.
 - **A9:** six corners of the matched tops need a radius and all six have one; so do the four corners of each of the four sinks. In the 38 templates 125 corners need a radius by R6, and the templater drew 8 of them square (in four templates): those are the corners where the check waits for the CNC programmer's radius.
 
@@ -330,6 +341,8 @@ Copies of three of the real programs with one thing changed. The made-up jobs of
 | The 1/2" radius at the inside corner made square | A9 WARNING |
 | One corner of the sink the CNC programmer added made square | A9 WARNING: 1 corner is square |
 | The sink moved 2" along its cabinet | A1 WARNING: 21/32" from a panel, under 2" |
+| A dimension drawn in the layout, its number 20" from its line | nothing: one INFO line (Task 49) |
+| A piece laid over stone an earlier program cut from the slab | A11 CRITICAL |
 
 The made-up jobs carry the rest: the templater forgot a radius and the CNC programmer added it (ok) or did not (WARNING); a tall splash cut with a counter (WARNING), not cut (INFO), cut alone (INFO); a piece cut in two programs (WARNING); a program sent again, and the same layout under another name (no warning).
 

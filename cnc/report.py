@@ -5,7 +5,7 @@ program was sent is the program's own header).
 """
 from __future__ import annotations
 
-from cnc.checks import LEVELS
+from cnc.checks import LEVELS, gone_when
 from cnc.template_checks import fit_text, tall_what, turn_text
 from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size
 
@@ -73,8 +73,10 @@ def text(res) -> str:
         for c in [c for c in cutouts if c.parent is r]:
             out.append(_ring_line(c, width))
     for r in st.no_cuts:
+        gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
         out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label"
-                   + (f": a {tall_what(r)}, by a black outline of a template" if r.tall else ""))
+                   + (f": a {tall_what(r)}, by a black outline of a template" if r.tall else "")
+                   + (f": already cut{gone_when(gone)}" if gone else ""))
     for r in st.layout_only:
         out.append(f"  not cut by this program: a shape of {size(*r.outline.size)}, labelled \"For Layout Only\"")
 
@@ -236,7 +238,9 @@ def to_dict(res) -> dict:
             slab = dict(source=lay.slab_source, width=round(b[2] - b[0], 4), height=round(b[3] - b[1], 4), bounds=[round(v, 4) for v in b],
                         outline=_path(lay.slab.exterior.coords), drawn_by_hand=lay.drawn_by_hand(), id=lay.slab_id)
         layout = dict(file=res["layout_file"], slab=slab, slab_problem=lay.slab_problem, notes=[dict(text=s, count=n) for s, n in lay.notes],
-                      pierce_marks=len(lay.pierce_marks), lines=len(lay.segs), problem=lay.problem)
+                      pierce_marks=len(lay.pierce_marks), lines=len(lay.segs), problem=lay.problem,
+                      dimensions=[dict(value=d["value"], text=d["text"], tips=[_pt(t) for t in d["tips"]],
+                                       segs=[[_pt(s.p0), _pt(s.p1)] for s in d["segs"]]) for d in lay.dimensions])
     from dataclasses import fields
     machine = {f.name: getattr(m, f.name) for f in fields(m)}
     machine.update(overridden=list(res["overridden"]), reach_top=round(m.reach_top(res["thickness"]), 4), reach_through=round(m.reach_through(), 4))
@@ -246,7 +250,7 @@ def to_dict(res) -> dict:
     cutouts = [dict(label=r.label, piece=r.parent.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
                for r in st.cutouts]
     others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
-                   **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
+                   gone=getattr(r, "gone", None), **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
     job = res["job"]
     templates = None if job.store is None else dict(stored=job.store.stored, given=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])
     steps = []

@@ -136,9 +136,12 @@ class Layout:
     slab_source: str | None = None                       # "scan" (its own layer), "drawn" (on the piece layers) or None
     slab_problem: str | None = None                      # why there is no slab outline, when there should be one
     slab_id: str | None = None
+    slab_id_at: tuple | None = None                      # where the slab ID is written
     outlines: list = field(default_factory=list)         # the top outlines: pieces and layout-only shapes (cut-outs inside)
     loose_ends: list = field(default_factory=list)       # A7: dict(at, gap, to, on_line, n)
     loose_more: int = 0                                  # open ends beyond the first MAX_LOOSE: counted, not looked at
+    dimensions: list = field(default_factory=list)       # the CNC programmer's dimensions (Task 49): dict(value, text, tips,
+                                                         # at, segs); never an outline or an open end
     pierce_marks: list = field(default_factory=list)
     texts: list = field(default_factory=list)
     notes: list = field(default_factory=list)            # texts for the operator, with how often each stands
@@ -282,13 +285,15 @@ def _entity_segs(kind, codes, layer, color, n):
     return None
 
 
-def read(path: str, name: str | None = None) -> Layout:
+def read(path: str, name: str | None = None, cuts=None) -> Layout:
+    """cuts: the program's cuts as lines (shapely), so that an arrow along which the program cuts is not taken for a
+    dimension of the CNC programmer's; None: not known."""
     with open(path, "r", encoding="latin-1", newline="") as fh:
         text = fh.read()
-    return parse(text, name if name is not None else os.path.splitext(os.path.basename(path))[0])
+    return parse(text, name if name is not None else os.path.splitext(os.path.basename(path))[0], cuts)
 
 
-def parse(text: str, name: str = "") -> Layout:
+def parse(text: str, name: str = "", cuts=None) -> Layout:
     lay = Layout(name=name)
     pairs, stopped = read_pairs(text)
     if stopped is not None:
@@ -336,6 +341,7 @@ def parse(text: str, name: str = "") -> Layout:
     if len(lay.segs) + len(lay.slab_segs) > MAX_LINES:
         lay.problem = f"the layout has more than {MAX_LINES:,} lines and arcs, too many to work out its outlines"
         return lay
+    _dimensions(lay, cuts)
     _shapes(lay)
     return lay
 
@@ -355,11 +361,203 @@ def _texts(lay):
         s = t["text"]
         if s.upper().startswith("SLABID"):
             lay.slab_id = s[6:].strip() or None
+            lay.slab_id_at = (t["x"], t["y"]) if t["x"] is not None and t["y"] is not None else None
             continue
         if (t["layer"].upper() in QUIET_TEXT_LAYERS or not s or s in ("X", "#") or re.fullmatch(r"Part\s*\d+", s, re.I)):
             continue
         notes[s] += 1
     lay.notes = sorted(notes.items(), key=lambda kv: (kv[0].lower(), kv[0]))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the CNC programmer's dimensions (Task 49; the planning chat on his splash program of 2026-12-15: two dimensions, 1.514
+# and 11.382, were read as eight open ends, four cut-outs with no cuts and two outlines with no cuts)
+# ---------------------------------------------------------------------------------------------------------------------
+def _key(p) -> tuple:
+    return (round(p[0], 3), round(p[1], 3))
+
+
+def _far(s, p) -> tuple:
+    """The other end of a line that ends at p."""
+    return s.p1 if math.dist(s.p0, p) < 1e-3 else s.p0
+
+
+def _ends(lines) -> dict:
+    ends = {}
+    for s in lines:
+        for p in (s.p0, s.p1):
+            ends.setdefault(_key(p), []).append(s)
+    return ends
+
+
+def _arrows(lines, ends) -> list:
+    """Every arrowhead: two equal sides from its tip, and its base between their other ends, drawn as one line or as two
+    halves that meet at its middle. Returns [dict(tip, axis (unit vector from the base to the tip), long, wide, segs)]."""
+    def between(a, b, skip):
+        return next((s for s in ends.get(_key(a), []) if id(s) not in skip and math.dist(_far(s, a), b) < 1e-3), None)
+    out, seen = [], set()
+    for here in ends.values():
+        for i in range(len(here)):
+            for j in range(i + 1, len(here)):
+                s1, s2 = here[i], here[j]
+                if abs(s1.length - s2.length) > 0.01:
+                    continue
+                tip = s1.p0 if any(math.dist(s1.p0, q) < 1e-3 for q in (s2.p0, s2.p1)) else s1.p1
+                a, b = _far(s1, tip), _far(s2, tip)
+                if math.dist(a, b) < 1e-6:
+                    continue
+                m = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                skip = {id(s1), id(s2)}
+                base = between(a, b, skip)
+                parts = [base] if base is not None else [between(a, m, skip), between(b, m, skip)]
+                if any(x is None for x in parts):
+                    continue
+                key = frozenset(id(x) for x in [s1, s2] + parts)
+                L = math.dist(m, tip)
+                if key in seen or L < 1e-6:
+                    continue
+                seen.add(key)
+                out.append(dict(tip=tip, axis=((tip[0] - m[0]) / L, (tip[1] - m[1]) / L), long=L, wide=math.dist(a, b), segs=[s1, s2] + parts))
+    return out
+
+
+def _on_line(s, p, u) -> bool:
+    """A line lies on the line through p along u."""
+    return all(abs((q[0] - p[0]) * u[1] - (q[1] - p[1]) * u[0]) <= limits.DIM_ON_LINE for q in (s.p0, s.p1))
+
+
+def _along(s, u, across: bool = False) -> bool:
+    d = math.dist(s.p0, s.p1)
+    if d < 1e-9:
+        return False
+    v = ((s.p1[0] - s.p0[0]) / d, (s.p1[1] - s.p0[1]) / d)
+    c = abs(v[0] * u[0] + v[1] * u[1])
+    return (c <= math.sin(math.radians(limits.DIM_ANGLE))) if across else (c >= math.cos(math.radians(limits.DIM_ANGLE)))
+
+
+def _passes(s, p) -> bool:
+    return LineString([s.p0, s.p1]).distance(Point(p)) <= limits.DIM_ON_LINE
+
+
+def _leaders(shafts, tips, color, ends, skip) -> list:
+    """The leaders that go on from the far end of a shaft toward the number (a short elbow): each a chain of lines of the
+    arrows' colour, one line at each joint, that ends free within DIM_LEADER lines and DIM_LEADER_LONG inches. An
+    outline is closed and never ends free, so none of its lines is taken."""
+    out = []
+    for s in shafts:
+        for p in (s.p0, s.p1):
+            if min(math.dist(p, t) for t in tips) <= limits.DIM_ON_LINE:
+                continue                                 # the end at a tip
+            chain, at, prev, long = [], p, s, 0.0
+            while len(chain) < limits.DIM_LEADER:
+                nxt = [o for o in ends.get(_key(at), []) if o is not prev and id(o) not in skip]
+                if len(nxt) != 1 or nxt[0].color != color or nxt[0] in chain:
+                    break
+                o = nxt[0]
+                long += o.length
+                if long > limits.DIM_LEADER_LONG:
+                    break
+                chain.append(o)
+                prev, at = o, _far(o, at)
+                if not [x for x in ends.get(_key(at), []) if x is not o]:
+                    out += chain                         # it ends free: a leader
+                    break
+    return out
+
+
+def _loose(cands, arrow_segs, ends) -> list:
+    """Of the lines that could be a dimension's shafts and extension lines, those whose ends meet no other line: an
+    outline's edge that runs through a tip has its corners, and stays."""
+    keep = list(cands)
+    while True:
+        mine = {id(s) for s in keep} | {id(s) for s in arrow_segs}
+        nxt = [s for s in keep if all(id(o) in mine for p in (s.p0, s.p1) for o in ends.get(_key(p), []))]
+        if len(nxt) == len(keep):
+            return keep
+        keep = nxt
+
+
+def _cut_along(s, cuts) -> bool:
+    """A cut of the program runs along this line, over half its length or more."""
+    zone = LineString([s.p0, s.p1]).buffer(limits.DIM_CUT_NEAR)
+    return any(c.intersection(zone).length >= 0.5 * s.length for c in cuts if c.intersects(zone))
+
+
+def _dimensions(lay, cuts=None):
+    """Takes the CNC programmer's dimensions out of the lines of the layout (`lay.dimensions`): its number (TEXT on a
+    layer named like DIMENSIONS) with the two arrows whose tips are that number apart, their shafts and the extension
+    lines at the tips; and, with no number, an arrowhead of his CAM's style on a shaft of its own along which no cut of
+    the program runs (`cuts`: the program's cuts as lines; None: not known). All their lines have the arrows' colour,
+    and a shaft or an extension line meets no other line. They are never an outline, a cut-out or an open end."""
+    lines = [s for s in lay.segs if s.kind == "line" and s.length > 1e-9]
+    if not lines:
+        return
+    numbers = []
+    for t in lay.texts:
+        if t["layer"].upper().startswith("DIM") and t["x"] is not None and re.fullmatch(r"\d+(\.\d+)?|\.\d+", t["text"].strip()):
+            numbers.append((float(t["text"]), t["text"].strip(), (t["x"], t["y"])))
+    ends = _ends(lines)
+    arrows = _arrows(lines, ends)
+    lo, hi, r0, r1 = limits.ARROW_SHAPE
+    shaped = [k for k, a in enumerate(arrows) if lo <= a["long"] <= hi and r0 <= a["wide"] / a["long"] <= r1]
+    taken, used = set(), set()
+    for value, text, at in numbers:
+        best = None
+        for x, i in enumerate(shaped):
+            for j in shaped[x + 1:]:
+                a, b = arrows[i], arrows[j]
+                if i in used or j in used or a["segs"][0].color != b["segs"][0].color:
+                    continue
+                d = math.dist(a["tip"], b["tip"])
+                if abs(d - value) > limits.DIM_TIPS or d < 1e-6:
+                    continue
+                u = ((b["tip"][0] - a["tip"][0]) / d, (b["tip"][1] - a["tip"][1]) / d)
+                if abs(a["axis"][0] * u[0] + a["axis"][1] * u[1]) < 0.999 or abs(b["axis"][0] * u[0] + b["axis"][1] * u[1]) < 0.999:
+                    continue                             # both arrows lie along the line between their tips
+                far = LineString([a["tip"], b["tip"]]).distance(Point(at))
+                if far <= limits.DIM_NUMBER_NEAR and (best is None or far < best[0]):
+                    best = (far, i, j, u)
+        if best is None:
+            continue
+        _, i, j, u = best
+        used.update((i, j))
+        a, b = arrows[i], arrows[j]
+        color = a["segs"][0].color
+        heads = list(a["segs"]) + list(b["segs"])
+        own = {id(s) for s in heads}
+        span = LineString([a["tip"], b["tip"]])
+        cands = []
+        for s in lines:
+            if id(s) in own or id(s) in taken or s.color != color:
+                continue
+            on_axis = _along(s, u) and _on_line(s, a["tip"], u)
+            shaft = on_axis and (any(min(math.dist(q, a["tip"]), math.dist(q, b["tip"])) <= limits.DIM_ON_LINE for q in (s.p0, s.p1))
+                                 or LineString([s.p0, s.p1]).distance(span) <= limits.DIM_ON_LINE)
+            ext = _along(s, u, across=True) and (_passes(s, a["tip"]) or _passes(s, b["tip"]))
+            if shaft or ext:
+                cands.append(s)
+        cands += _leaders([s for s in cands if _along(s, u)], [a["tip"], b["tip"]], color, ends, own | {id(s) for s in cands} | taken)
+        segs = heads + _loose(cands, heads, ends)
+        lay.dimensions.append(dict(value=value, text=text, tips=[list(a["tip"]), list(b["tip"])], at=list(at), segs=segs))
+        taken.update(id(s) for s in segs)
+    L0, W0 = limits.ARROW_STYLE                          # an arrow of his CAM's style with no number: on a shaft of its own
+    for k, a in enumerate(arrows):
+        if k in used or any(id(s) in taken for s in a["segs"]):
+            continue
+        if abs(a["long"] - L0) > limits.ARROW_STYLE_TOL or abs(a["wide"] - W0) > limits.ARROW_STYLE_TOL:
+            continue
+        own = {id(s) for s in a["segs"]}
+        cands = [s for s in lines if id(s) not in taken and id(s) not in own and s.color == a["segs"][0].color and _along(s, a["axis"])
+                 and _on_line(s, a["tip"], a["axis"]) and min(math.dist(s.p0, a["tip"]), math.dist(s.p1, a["tip"])) <= limits.DIM_ON_LINE]
+        cands += _leaders(cands, [a["tip"]], a["segs"][0].color, ends, own | {id(s) for s in cands} | taken)
+        shafts = _loose(cands, a["segs"], ends)
+        if not shafts or (cuts and any(_cut_along(s, cuts) for s in shafts)):
+            continue                                     # no shaft, or a cut runs along it: an open line, for A7
+        segs = list(a["segs"]) + shafts
+        lay.dimensions.append(dict(value=None, text=None, tips=[list(a["tip"])], at=None, segs=segs))
+        taken.update(id(s) for s in segs)
+    if taken:
+        lay.segs = [s for s in lay.segs if id(s) not in taken]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -510,7 +708,11 @@ def _shapes(lay):
         mostly_in = all(o.poly.intersection(big.poly).area >= 0.5 * o.poly.area for o in rest)
         at_origin = abs(big.poly.bounds[0]) <= 0.05 and abs(big.poly.bounds[1]) <= 0.05
         deep = max(depth(o) for o in outs) >= 2 and len(top) == 1
-        if mostly_in and (at_origin or deep):
+        # its slab ID written inside it, and in none of the outlines it holds (Task 49: a slab drawn 0.17" left of 0,0,
+        # with pieces that have no cut-outs, was known only by the CNC programmer's dimension marks inside its pieces)
+        named = (len(top) == 1 and lay.slab_id_at is not None and big.poly.contains(Point(lay.slab_id_at))
+                 and not any(o.poly.contains(Point(lay.slab_id_at)) for o in rest))
+        if mostly_in and (at_origin or deep or named):
             lay.slab, lay.slab_source = big.poly, "drawn"
             outs = rest
             for o in outs:

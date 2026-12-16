@@ -625,6 +625,15 @@ def test_the_slab_drawn_on_the_piece_layers_is_the_outline_that_holds_the_others
     # three deep, anywhere: slab, piece, cut-out
     lay = layout.parse(dxf(*square("0", 3, 3, 40), *square("0", 8, 8, 20), *square("0", 12, 12, 5)))
     assert lay.slab_source == "drawn" and len(lay.pieces) == 1 and len(lay.pieces[0].cutouts) == 1
+    # away from 0,0 with its slab ID written inside it, and not inside a piece: the slab (Task 49: a slab drawn 0.17" left
+    # of 0,0 was known only by the CNC programmer's dimension marks, read as cut-outs two deep)
+    slab_id = ["  0", "TEXT", "  8", "TEXTSLAYER", " 10", 4.0, " 20", 4.0, " 30", 0.0, " 40", 0.98, "  1", "SlabID 9000001"]
+    lay = layout.parse(dxf(*square("APS_GEOMETRY", -0.17, 0.02, 40), *square("APS_GEOMETRY", 8, 8, 10), *square("APS_GEOMETRY", 22, 8, 10), slab_id))
+    assert lay.slab_source == "drawn" and lay.slab_id == "9000001" and len(lay.pieces) == 2 and lay.slab_problem is None
+    in_piece = list(slab_id)
+    in_piece[5], in_piece[7] = 12.0, 12.0                # the ID inside a piece says nothing about the outline round it
+    lay = layout.parse(dxf(*square("APS_GEOMETRY", -0.17, 0.02, 40), *square("APS_GEOMETRY", 8, 8, 10), *square("APS_GEOMETRY", 22, 8, 10), in_piece))
+    assert lay.slab is None and "0,0" in lay.slab_problem
 
 
 def test_texts_of_the_layout(tmp_path):
@@ -872,3 +881,143 @@ def test_a_program_with_far_too_many_cuts_is_refused(tmp_path, monkeypatch, caps
     assert "Not checked: the program has 14 cuts" in capsys.readouterr().err
     assert cnc_check.main([str(tmp_path)]) == 1
     assert "Not checked: made-up vanity.mpf: the program has 14 cuts" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 49: the CNC programmer's dimensions are not outlines; stone already cut from this slab is not a piece
+# ---------------------------------------------------------------------------------------------------------------------
+def shapes_of(res):
+    return sorted((r.kind, r.label or "", round(r.poly.area, 3)) for r in res["st"].rings)
+
+
+@pytest.mark.parametrize("halves", [False, True])
+def test_a_dimension_of_the_cnc_programmer_is_not_an_outline(tmp_path, halves):
+    clean = run(tmp_path, syn.vanity())
+    job = syn.vanity()
+    lines, text = syn.dimension((76.0, 8.0), (76.0, 30.0), "22.000", (96.0, 19.0), halves=halves)   # its number 20" from its line
+    job.lines.append((lines, 7))
+    job.texts.append(text)
+    res = run(tmp_path, job)
+    (d,) = res["lay"].dimensions
+    assert d["value"] == 22.0 and len(d["segs"]) == len(lines) == (12 if halves else 10)
+    assert shapes_of(res) == shapes_of(clean) and res["lay"].loose_ends == []
+    assert not flagged(res) and not found(res, "A7", "WARNING")
+    notes = [f.title for f in found(res, "LAYOUT", "INFO")]
+    assert notes == ['The CNC programmer\'s dimensions: 22.000" on A (right end).']
+
+
+def test_a_dimension_whose_shaft_goes_on_toward_its_number_is_taken_whole(tmp_path):
+    job = syn.vanity()
+    lines, text = syn.dimension((76.0, 8.0), (76.0, 30.0), "22.000", (78.0, 19.0))
+    lines.append(("line", (76.0, 10.5), (76.3, 10.5), 0))       # the shaft from (76, 8) ends at (76, 10.5): an elbow toward the number
+    job.lines.append((lines, 7))
+    job.texts.append(text)
+    res = run(tmp_path, job)
+    (d,) = res["lay"].dimensions
+    assert len(d["segs"]) == len(lines) == 11 and res["lay"].loose_ends == [] and not flagged(res)
+
+
+def test_an_arrow_with_no_number_on_a_shaft_of_its_own_is_a_dimension_too(tmp_path):
+    job = syn.vanity()
+    job.lines.append((syn.arrow((80.0, 20.0), (0.0, 1.0)) + [("line", (80.0, 20.0), (80.0, 12.0), 0)], 7))
+    res = run(tmp_path, job)
+    assert [d["value"] for d in res["lay"].dimensions] == [None] and res["lay"].loose_ends == []
+    assert not flagged(res) and shapes_of(res) == shapes_of(run(tmp_path, syn.vanity()))
+    assert [f.title for f in found(res, "LAYOUT", "INFO")] == ["The CNC programmer's dimensions: 1 arrow with no number."]
+
+
+def test_an_arrow_on_a_line_a_cut_runs_along_is_an_open_line(tmp_path):
+    job = syn.vanity()
+    op = blade(syn.plan(job), edge=0)                    # the blade's cut along the top's front edge, to x = 72.75
+    y = op["a"][1]
+    assert op["b"][1] == y and max(op["a"][0], op["b"][0]) == pytest.approx(72.75)
+    job.lines.append((syn.arrow((78.0, y), (1.0, 0.0)) + [("line", (78.0, y), (62.0, y), 0)], 7))   # its shaft on that cut
+    res = run(tmp_path, job)
+    assert res["lay"].dimensions == []
+    w = [f for f in found(res, "A7", "WARNING") if "open end" in f.title]
+    assert w and any(math.dist(f.at, (62.0, y)) < 0.01 for f in w)
+    assert not [f for f in found(res, "LAYOUT", "INFO") if "dimensions" in f.title]
+
+
+def earlier(tmp_path, pieces, name="made-up earlier program", sent="2026-01-04 10:00:00.000"):
+    """The record of a program sent the day before on the same slab (126" x 40"): what it cut, and where."""
+    folder = tmp_path / "earlier"
+    folder.mkdir(parents=True, exist_ok=True)
+    return run(folder, syn.Job(name=name, slab=syn.scan(126, 40), pieces=pieces), sent=sent)["job"].record
+
+
+def checked(tmp_path, job, ops=None, so_far=None):
+    prog, lay = syn.write(str(tmp_path), job, ops=ops)
+    return cnc_check.check(prog, lay, so_far=so_far)
+
+
+def test_a_slot_into_stone_an_earlier_program_cut_from_this_slab_is_info(tmp_path):
+    rec = earlier(tmp_path, [syn.Piece(syn.rect(82, 4, 40, 20))])
+    assert [(o["label"], o["bbox"], o["area"]) for o in rec["outlines"]] == [("A", [82.0, 4.0, 122.0, 24.0], 800.0)]
+    job = syn.with_kept(label=None)
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=0), 6.0)                # the front edge's cut, on toward the shape that is not cut
+    alone = checked(tmp_path, job, ops)
+    assert [f.level for f in found(alone, "C1") if "does not cut" in f.title] == ["WARNING"] and found(alone, "S7", "CHECK")
+    res = checked(tmp_path, job, ops, so_far=[rec])
+    assert not flagged(res)
+    (c1,) = [f for f in found(res, "C1", "INFO") if "gone" in f.title]
+    assert c1.title.startswith("Step ") and c1.title.endswith(
+        ' into where the 40" × 20" piece was cut on Jan 4 ("made-up earlier program"): that stone is gone.')
+    (s7,) = found(res, "S7")
+    assert s7.level == "INFO" and s7.title == ('The outline of 40" × 20" with no cuts in this program was cut on Jan 4 ("made-up earlier program"): '
+                                               'that stone is gone.')
+    (r,) = res["st"].no_cuts
+    assert r.gone["program"] == "made-up earlier program" and r.gone["label"] == "A"
+    assert '  not cut by this program: an outline of 40" × 20", no label: already cut on Jan 4 ("made-up earlier program")' \
+        in report.text(res).splitlines()
+    others = [o for o in report.to_dict(res)["others"]]
+    assert [o["gone"]["program"] for o in others] == ["made-up earlier program"]
+
+
+def test_a_record_of_the_older_kind_finds_the_stone_by_its_centre(tmp_path):
+    rec = earlier(tmp_path, [syn.Piece(syn.rect(82, 4, 40, 20))])
+    old = dict(program=rec["program"], sent=rec["sent"], layout=rec["layout"],
+               pieces=[dict(template="t", key="top|800.0|40|20", piece="top", black=False, cut=True, label="A", at=[102.0, 14.0], turn=0.0, flipped=False)])
+    res = checked(tmp_path, syn.with_kept(label=None), so_far=[old])
+    assert [f.level for f in found(res, "S7")] == ["INFO"]
+    assert found(checked(tmp_path, syn.with_kept(label=None), so_far=[dict(old, pieces=[dict(old["pieces"][0], at=[102.5, 14.0])])]), "S7", "CHECK")
+
+
+def test_a11_a_piece_over_stone_an_earlier_program_cut_out_is_critical(tmp_path):
+    rec = earlier(tmp_path, [syn.Piece(syn.rect(82, 4, 40, 20)), syn.Piece(syn.rect(82, 27, 30, 8))])
+
+    def job():
+        j = syn.vanity(slab=syn.scan(126, 40))
+        j.pieces += [syn.Piece(syn.rect(82, 27, 30, 8), cut=False), syn.Piece(syn.rect(95, 8, 15, 10))]
+        return j
+    res = checked(tmp_path, job(), so_far=[rec])
+    (c,) = found(res, "A11", "CRITICAL")
+    assert c.piece == "C" and c.numbers["missing"] == pytest.approx(150.0, abs=0.01)
+    assert c.title == 'Piece C lies over stone cut out on Jan 4 in "made-up earlier program": 150 sq in of it is missing.'
+    assert [f.level for f in found(res, "S7")] == ["INFO"]                 # the strip it proves the slab by: already cut
+    beside = earlier(tmp_path / "b", [syn.Piece(syn.rect(112, 4, 10, 20)), syn.Piece(syn.rect(82, 27, 30, 8))])
+    twin = checked(tmp_path, job(), so_far=[beside])                    # its clean twin: that stone was cut beside the piece
+    assert not found(twin, "A11") and [f.level for f in found(twin, "S7")] == ["INFO"]
+    # the same piece programmed again at the same place, as it was or 2" shorter, is not a piece over stone cut out
+    for w in (40, 38):
+        again = syn.vanity(slab=syn.scan(126, 40))
+        again.pieces += [syn.Piece(syn.rect(82, 27, 30, 8), cut=False), syn.Piece(syn.rect(82, 4, w, 20))]
+        (i,) = found(checked(tmp_path, again, so_far=[rec]), "A11")
+        assert i.level == "INFO" and i.title == ('Piece B is where a 40" × 20" piece was cut on Jan 4 ("made-up earlier program"): taken for '
+                                                 'the same piece programmed again, that one not cut.')
+
+
+def test_a_layout_moved_as_a_whole_is_not_the_stone_cut_before(tmp_path):
+    rec = earlier(tmp_path, [syn.Piece(syn.rect(82, 4, 40, 20))])
+    job = syn.with_kept(label=None)
+    job.slab = [(x + 0.5, y) for x, y in job.slab]
+    for p in job.pieces:
+        p.pts = [(x + 0.5, y) for x, y in p.pts]
+        for c in p.cutouts:
+            c.x += 0.5
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=0), 6.0)
+    res = checked(tmp_path, job, ops, so_far=[rec])
+    assert [f.level for f in found(res, "S7")] == ["CHECK"] and [f.level for f in found(res, "C1") if "does not cut" in f.title] == ["WARNING"]
+    assert not found(res, "A11") and not getattr(res["st"].no_cuts[0], "gone", None)

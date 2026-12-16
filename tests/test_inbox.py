@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.4\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.5\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -1116,6 +1116,11 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
                                                for ln in again[3:again.index("<b>Still there:</b>")])
     assert "demo - kitchen: this program cuts 1 of the 3 tops. 1 was cut in \"Demo slab 1\" (sent 2026-03-02 09:41:07). 1 is not programmed yet." in again
     assert [e["piece"] for e in world.store.get("areas/demo/kitchen.json")["programs"][keys[1]]["pieces"]] == ['top 40" × 25 1/2"']
+    # every outline each program cut, in the PC's cut index (Task 49): the second one saved again holds the run alone
+    cut = world.store.get("index/cut-saw-pc.json")["programs"]
+    assert sorted(cut) == sorted(keys) and [o["label"] for o in cut[keys[0]]["outlines"]] == ["A"] and "outline" in cut[keys[0]]["outlines"][0]
+    assert cut[keys[1]]["program"] == "Demo slab 2" and [(o["label"], o["area"]) for o in cut[keys[1]]["outlines"]] == [("A", 1019.95)]
+    assert "outline" not in cut[keys[1]]["outlines"][0] and "outlines" not in area["programs"][keys[1]]     # a rectangle: its box
     # no file name and no customer's name in the log
     text = "\n".join(caplog.messages).lower()
     assert "cnc check:" in text and "cnc/files: .mpf" in text and "cnc sweep: 1 checked" in text and "cnc message: delivered" in text
@@ -1136,6 +1141,7 @@ def test_a_test_upload_reads_the_real_templates_and_changes_no_real_record(world
     assert sorted(world.store.get("test/areas/demo/kitchen.json")["programs"]) == [f"saw-pc/{inbox.program_key('Demo slab 1')}"]
     after = {p: world.store.b.read(p)[0] for p in world.store.b.names("") if not p.startswith(("events/", "test/")) and p != "state/sweep.json"}
     assert after == before and "programs" not in world.store.get("areas/demo/kitchen.json")
+    assert sorted(world.store.get("test/index/cut-saw-pc.json")["programs"]) == [f"saw-pc/{inbox.program_key('Demo slab 1')}"]
 
 
 def test_a_program_with_no_layout_and_one_the_checker_cannot_read(world, tmp_path, monkeypatch):
@@ -2043,3 +2049,18 @@ def test_the_cut_out_line_of_a_piece_with_his_notes_is_in_every_message_and_its_
     assert lines[2] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[3] == "✗ <b>Cut-outs</b> · " + added["title"]
     assert world.asked_photos[-1]["show"] == ["F2", "F1"]                    # the piece's picture, then the problem's
     assert inbox.note_lines(dict(findings=[dict(A10_LINE, numbers=dict(notes=0, ok=True))])) == []    # no note: no line
+
+
+def test_what_was_cut_so_far_holds_every_outline_the_pcs_other_programs_cut(world):
+    """Task 49: a program that fits no template is in no area's record; its outlines are in its PC's cut index, and
+    the next check of that PC gets them (stone already cut from a slab, found by its place)."""
+    own, other, gone = (f"saw-pc/{inbox.program_key(n)}" for n in ("Slab 2", "Slab 1", "Slab 0"))
+    box = dict(label="A", bbox=[82.0, 4.0, 122.0, 24.0], area=800.0)
+    inbox._note_cuts(world.store, "", other, "v1", dict(program="Slab 1", sent="2026-03-02 09:41:07", outlines=[box]))
+    inbox._note_cuts(world.store, "", own, "v1", dict(program="Slab 2", sent="2026-03-02 10:00:00", outlines=[box]))
+    inbox._note_cuts(world.store, "", gone, "v1", dict(program="Slab 0", sent="2024-01-02 10:00:00", outlines=[box]))
+    assert sorted(world.store.get("index/cut-saw-pc.json")["programs"]) == sorted([own, other])     # a year and more ago: out
+    recs = inbox.so_far(world.store, "", [], own)
+    assert recs == [dict(program="Slab 1", sent="2026-03-02 09:41:07", layout=None, pieces=[], outlines=[box])]
+    inbox._note_cuts(world.store, "", other, "v2", dict(program="Slab 1", sent="2026-03-02 09:41:07", outlines=[]))
+    assert inbox.so_far(world.store, "", [], own) == [] and inbox.so_far(world.store, "test/", [], own) == []

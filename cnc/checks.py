@@ -26,7 +26,7 @@ from shapely.ops import nearest_points, unary_union
 
 from cnc import limits, mpf
 from cnc.sequence import band, rect, unit
-from cnc.words import both, clean, dec, inch, listing, plural, point, size
+from cnc.words import PROGRAMMER, TEMPLATER, both, cap, clean, dec, inch, listing, plural, point, poss, size
 
 LEVELS = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
 # two words for each rule, for a short message
@@ -35,7 +35,7 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "C5": "Outside the slab", "C6": "Blade line", "S1": "Order", "S2": "Waterjet start", "S3": "Order", "S5": "Order",
           "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over",
           "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
-          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs"}
+          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone"}
 
 
 @dataclass
@@ -239,6 +239,124 @@ def _to_piece(s, hit, past) -> float | None:
     return max(0.0, d)
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# stone already cut from this slab (Task 49)
+# ---------------------------------------------------------------------------------------------------------------------
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _day(sent) -> str:
+    """'Dec 10' from '2026-12-10 13:45:52'; '' when there is no time."""
+    m = __import__("re").match(r"\d{4}-(\d\d)-(\d\d)", str(sent or ""))
+    return f"{MONTHS[int(m.group(1)) - 1]} {int(m.group(2))}" if m and 1 <= int(m.group(1)) <= 12 else ""
+
+
+def gone_when(g) -> str:
+    """' on Dec 10 ("Job A slab")': when and in which program that stone was cut."""
+    day = _day(g["sent"])
+    return (f" on {day}" if day else "") + f" (\"{clean(g['program'], 80)}\")"
+
+
+def gone_words(g) -> str:
+    """'where the 25 3/8" × 34 3/8" piece was cut on Dec 10 ("Job A slab")'."""
+    return f"where the {g['size']} piece was cut{gone_when(g)}"
+
+
+def gone(job) -> list:
+    """Stone already cut from this slab: each outline of this layout that this program does not cut, and that an earlier
+    program (sent before this one) had at the same place and cut: its box within GONE_SAME and its area within
+    GONE_AREA (or, from a record of the older kind, its centre within GONE_AT and its size). Sets `r.gone` on it:
+    dict(program, sent, label, size). Returns [(record, its outlines as polygons)] of the earlier programs that are
+    proved to be on this slab (one of their outlines is one of this layout's), for A11. A layout moved as a whole
+    matches nothing."""
+    if "gone" in job._cache:
+        return job._cache["gone"]
+    from cnc import areas
+    st, out = job.st, []
+    me = dict(program=job.prog.name, sent=job.prog.sent)
+    mine = [r for r in st.no_cuts + st.layout_only]
+    for rec in areas.before(job.so_far, me):
+        cut = [o for o in rec.get("outlines") or [] if o.get("bbox")]
+        hit = False
+        for r in mine:
+            if getattr(r, "gone", None):
+                continue
+            a = r.poly.area
+            same = next((o for o in cut if _same_outline(r.poly, o)), None)
+            if same is None:                             # a record of the older kind: its pieces' centres and sizes
+                c = r.poly.centroid
+                same = next((e for e in rec.get("pieces") or [] if e.get("cut") and e.get("at")
+                             and math.dist(e["at"], (c.x, c.y)) <= limits.GONE_AT and _key_area(e.get("key"), a)), None)
+            if same is not None:
+                r.gone = dict(program=rec.get("program"), sent=rec.get("sent"), label=same.get("label"), size=size(*r.outline.size))
+                hit = True
+        if hit and cut:
+            polys = []
+            for o in cut:
+                try:
+                    g = Polygon(o["outline"]) if o.get("outline") else box(*o["bbox"])   # a rectangle is kept as its box
+                    polys.append((o, g if g.is_valid else g.buffer(0)))
+                except (ValueError, TypeError):
+                    continue
+            out.append((rec, polys))
+    job._cache["gone"] = out
+    return out
+
+
+def _same_outline(poly, o) -> bool:
+    """An outline of this layout is the one an earlier program cut: its box within GONE_SAME, its area within GONE_AREA."""
+    b, a = poly.bounds, poly.area
+    return (all(abs(x - y) <= limits.GONE_SAME for x, y in zip(b, o["bbox"]))
+            and abs(a - float(o.get("area") or 0)) <= limits.GONE_AREA * max(a, 1.0))
+
+
+def _key_area(key, area) -> bool:
+    """A piece key of a record ("kind|area|long|short") whose area is this outline's, within 2%."""
+    try:
+        k = float(str(key).split("|")[1])
+    except (IndexError, ValueError):
+        return False
+    return abs(k - area) <= 0.02 * max(area, 1.0)
+
+
+def _sq_in(a: float) -> str:
+    return f"{a:.0f}" if a >= 10 else f"{a:.1f}"
+
+
+def a11(job) -> list:
+    """A piece of this program over stone an earlier program on this slab already cut out (by more than the blade's
+    width): CRITICAL (Task 49). A piece that covers nearly the same stone as a piece that program cut (GONE_AGAIN of the
+    larger of the two) is that piece programmed again at the same place: taken, as T3 takes a program posted again, for
+    one whose first cut was not made, and said in an INFO."""
+    F = []
+    kerf = job.machine.blade_kerf
+    for rec, polys in gone(job):
+        name = clean(rec.get("program"), 80)
+        when = gone_when(dict(program=rec.get("program"), sent=rec.get("sent")))
+        for r in job.st.pieces:
+            for o, g in polys:
+                if g.is_empty or not r.poly.intersects(g):
+                    continue
+                if r.poly.intersection(g.buffer(-kerf)).area <= 0.01:
+                    continue                             # touching, or within a blade's width: the old cut's own slot
+                over = r.poly.intersection(g)
+                b = o["bbox"]
+                old = size(b[2] - b[0], b[3] - b[1])
+                if over.area >= limits.GONE_AGAIN * max(r.poly.area, g.area):
+                    F.append(Finding("A11", "INFO", f"Piece {r.label} is where a {old} piece was cut{when}: taken for the same piece "
+                                     "programmed again, that one not cut.", piece=r.label,
+                                     numbers=dict(over=over.area, program=rec.get("program"), sent=rec.get("sent")), at=_at(over)))
+                    continue
+                day = _day(rec.get("sent"))
+                F.append(Finding("A11", "CRITICAL", f"Piece {r.label} lies over stone cut out" + (f" on {day}" if day else "")
+                                 + f" in \"{name}\": {_sq_in(over.area)} sq in of it is missing.",
+                                 [f"\"{name}\", sent {rec.get('sent') or 'at a time not known'}, cut a {old} piece (its {o.get('label') or '?'}) "
+                                  "there; that program is on this slab: one of the outlines it cut is in this layout, not cut here."],
+                                 piece=r.label, numbers=dict(missing=over.area, program=rec.get("program"), sent=rec.get("sent")),
+                                 at=_at(over)))
+    return F
+
+
 def _blade_stop(reach_top: float) -> float:
     """How far before a piece the blade has to stop so that its slot on the top face ends short of the piece: the slot's
     reach, with SLOT_STOP_CLEAR to spare, rounded up to the next SLOT_STOP_STEP (a slot of 4 5/16": 4 1/2")."""
@@ -280,6 +398,10 @@ def c1(job) -> list:
             for r, g in group:
                 hit = slot.intersection(g)
                 if hit.area <= limits.SLOT_INTO:
+                    continue
+                if level == "WARNING" and getattr(r, "gone", None):          # that stone is already gone (Task 49)
+                    F.append(Finding("C1", "INFO", f"Step {s.n}'s slot runs {inch(_extent(hit, u))} into {gone_words(r.gone)}: that stone is gone.",
+                                     piece=r.label, step=s.n, numbers=dict(into=_extent(hit, u), gone=r.gone["program"]), at=_at(hit)))
                     continue
                 into = {k: part.intersection(g).area > limits.SLOT_INTO for k, part in (("along", body), ("start", runs[0]), ("end", runs[1]))}
                 parts = [words for k, words in (("along", "along the cut itself"), ("start", "past the start of the cut"),
@@ -547,6 +669,10 @@ def order(job) -> list:
     for r in st.no_cuts:
         if r.tall:
             continue                     # a tall splash, known by a black outline of the templater's drawing: A6 speaks of it
+        if getattr(r, "gone", None):     # stone an earlier program on this slab cut (Task 49)
+            F.append(Finding("S7", "INFO", f"The outline of {size(*r.outline.size)} with no cuts in this program was cut{gone_when(r.gone)}: "
+                             "that stone is gone.", numbers=dict(gone=r.gone["program"]), at=r.outline.at))
+            continue
         F.append(Finding("S7", "CHECK", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program.",
                          ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "")
                           + ". Is it a piece that was left out, or stone kept for later?" + job.unknown_note],
@@ -986,14 +1112,83 @@ def layout_notes(job) -> list:
         kinds = [f"{n} {clean(kind, 20)} on layer {clean(layer, 20)}" for (kind, layer), n in sorted(lay.unknown.items())]
         F.append(Finding("LAYOUT", "NOTE", f"The layout has shapes on the piece layers that the reader does not draw: {listing(kinds)}.",
                          ["They were left out of every check."]))
+    F += dimension_notes(job)
     closed = [o for o in lay.outlines if o.closed_for_check] + [c for o in lay.outlines for c in o.cutouts if c.closed_for_check]
     if closed and not lay.loose_ends:
         F.append(Finding("LAYOUT", "NOTE", f"{plural(len(closed), 'outline was', 'outlines were')} closed for the checks.", []))
     return F
 
 
+def _green_runs(tp) -> list:
+    """The polished (green) lengths the templater drew round a template piece: each green line or arc, and each run of
+    them (a polished return of 1 1/2" drawn as its own line after a polished edge is a length of its own)."""
+    from cnc.template import seg_points
+    segs = [s for s in tp.segs if s.get("kind") in ("line", "arc")]
+    if not segs:
+        return []
+    runs, ones, cur, n = [], [], 0.0, 0
+    for s in segs:
+        if s.get("color") == "green":
+            pts = seg_points(s)
+            ones.append(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])))
+            cur += ones[-1]
+            n += 1
+        elif cur:
+            runs.append((cur, n))
+            cur, n = 0.0, 0
+    if cur:                                              # a run across the start of the outline
+        if runs and segs[0].get("color") == "green":
+            runs[0] = (runs[0][0] + cur, runs[0][1] + n)
+        else:
+            runs.append((cur, n))
+    return ones + [v for v, k in runs if k > 1]
+
+
+def _where_on(r, p, u) -> str:
+    """'top left', 'left end': where a dimension stands on its piece."""
+    b = r.poly.bounds
+    fx = (p[0] - b[0]) / max(b[2] - b[0], 1e-9)
+    fy = (p[1] - b[1]) / max(b[3] - b[1], 1e-9)
+    h = "left" if fx < 1 / 3 else "right" if fx > 2 / 3 else ""
+    v = "bottom" if fy < 1 / 3 else "top" if fy > 2 / 3 else ""
+    if abs(u[1]) > abs(u[0]) and h:                      # measured up and down, at one end
+        return f"{h} end"
+    return " ".join(x for x in (v, h) if x) or "middle"
+
+
+def dimension_notes(job) -> list:
+    """Task 49: the CNC programmer's dimensions, once: each with the piece it stands on and where, and the templater's
+    polished length when one he drew on that piece is within DIM_POLISH of it. No warning either way."""
+    lay = job.lay
+    dims = [d for d in lay.dimensions if d.get("value") is not None]
+    rest = len(lay.dimensions) - len(dims)
+    if not dims and not rest:
+        return []
+    parts = []
+    for d in dims:
+        (x0, y0), (x1, y1) = d["tips"]
+        mid = ((x0 + x1) / 2, (y0 + y1) / 2)
+        L = math.dist((x0, y0), (x1, y1)) or 1.0
+        u = ((x1 - x0) / L, (y1 - y0) / L)
+        r = min(job.st.pieces, key=lambda q: q.poly.distance(Point(mid)), default=None)
+        words = f'{d["text"]}"'
+        if r is not None:
+            words += f" on {r.label} ({_where_on(r, mid, u)})"
+            m = r.match
+            runs = _green_runs(m.piece) if m is not None and not m.black else []
+            near = min(runs, key=lambda v: abs(v - d["value"]), default=None)
+            if near is not None and abs(near - d["value"]) <= limits.DIM_POLISH:
+                words += f" ({poss(TEMPLATER)} polish {inch(near)})"
+        parts.append(words)
+    if rest:
+        parts.append(plural(rest, "arrow") + " with no number")
+    return [Finding("LAYOUT", "INFO", f"{cap(poss(PROGRAMMER))} dimensions: {', '.join(parts)}.",
+                    [f"Read as dimensions, not as outlines or open lines: {plural(sum(len(d['segs']) for d in lay.dimensions), 'line')}."],
+                    numbers=dict(dimensions=[d.get("value") for d in lay.dimensions]))]
+
+
 WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S", order), ("A2", a2), ("A3", a3), ("A4", a4), ("A7", a7),
-               ("A8", a8), ("LAYOUT", layout_notes))
+               ("A8", a8), ("A11", a11), ("LAYOUT", layout_notes))
 
 
 def run(job) -> list:
@@ -1001,6 +1196,16 @@ def run(job) -> list:
     from cnc import template_checks          # it builds on this module
     todo = [("P", program)] + (list(WITH_LAYOUT) + list(template_checks.WITH_TEMPLATES) if job.lay is not None else [("S", order)])
     F = []
+    if job.lay is not None:
+        try:
+            gone(job)                    # stone already cut from this slab, before the checks that look at it (Task 49)
+        except Exception as exc:          # noqa: BLE001
+            if os.environ.get("CNC_DEBUG"):
+                raise
+            job._cache["gone"] = []      # A11 then finds nothing, and this NOTE says why
+            F.append(Finding("A11", "NOTE", f"The check of stone already cut could not run ({type(exc).__name__}).",
+                             ["The other checks ran as if no stone had been cut from this slab before. Tell the developer: this is a fault "
+                              "in the checker, not in the program."]))
     for rule, fn in todo:
         try:
             F += fn(job)
