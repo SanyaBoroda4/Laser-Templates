@@ -259,7 +259,7 @@ class Tools:
 
     def still_to_cut(self, program):
         """Task 54: the stone left for later and not cut since, from the PC's cut index (`index/cut-<pc>.json`)."""
-        from cnc import areas
+        from cnc import areas, checks
         from service import inbox
         pk, _ = self._program(program)
         progs = (self.store.get(inbox.cut_path(self.part, pk.split("/", 1)[0])) or {}).get("programs") or {}
@@ -268,12 +268,13 @@ class Tools:
         slab, job = mine.get("slab"), set(self.programs)
 
         def row(o):
-            return dict(size=o.get("size"), box=o.get("bbox"), left_by=o.get("from"), left_on=o.get("sent"), why=o.get("why"),
+            return dict(size=checks.record_size(o), box=o.get("bbox"), left_by=o.get("from"), left_on=o.get("sent"), why=o.get("why"),
                         note=o.get("note"), slab=o.get("slab"))
         return dict(program=program, slab=slab,
                     on_this_slab=[row(o) for o in left if o.get("from") == program or (slab and o.get("slab") == slab)],
                     for_this_job=[row(o) for o in left if o.get("from") in job],
-                    taken_as_cut_before=[dict(size=o.get("size"), box=o.get("bbox"), why=o.get("why")) for o in mine.get("assumed") or []])
+                    taken_as_cut_before=[dict(size=checks.record_size(o), box=o.get("bbox"), why=o.get("why"))       # its own size (Task 56)
+                                         for o in mine.get("assumed") or []])
 
     def history(self, program):
         pk, rec = self._program(program)

@@ -279,7 +279,7 @@ def draw(res):
     many = len({r.match.template.name for r in st.rings if r.match is not None}) > 1
     listed = []                                      # template pieces with no room under their letter: named on the right
     for r in st.pieces:
-        w, h = r.outline.size
+        w, h = r.outline.own                    # its own size (Task 56), never its box on the slab
         tall = h > 1.4 * w
         spot = _label(ax, lay, r.outline.solid, r.outline.at, f"{r.label}  ·  {size(w, h)}", PIECE_EDGE, (PIECE_FS, 12.5, 10.5, 9), tall=tall)
         m = r.match
@@ -298,10 +298,10 @@ def draw(res):
             if m.flipped and not m.piece.strip:
                 _label(ax, lay, r.outline.solid, r.outline.at, "FLIPPED", SEV["CRITICAL"], (40, 30, 22, 16), tall=tall)
     for r in st.cutouts:
-        w, h = r.outline.size
+        w, h = r.outline.own
         _label(ax, lay, r.poly, r.outline.at, f"{r.label}  {size(w, h)}", PIECE_EDGE, (CUTOUT_FS, 9.5), weight="normal", tall=h > 1.4 * w)
     for r in st.no_cuts + st.layout_only:
-        w, h = r.outline.size
+        w, h = r.outline.own
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
         what = ("For Layout Only" if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
                 f"cut {_day(gone['sent'])}".strip() if gone else "no cuts")

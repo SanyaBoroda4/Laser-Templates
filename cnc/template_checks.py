@@ -551,7 +551,7 @@ def _a10_way(r, m, way):
                 if grow > limits.CUTOUT_SAME else "")
         rows.append(dict(name=nm, at=at, state=what, ok=False))
         F.append(Finding("A10", "WARNING", f"Piece {r.label}: {nm} is cut {what} ({T} drew it {words}).",
-                         [f"Cut-out {cut.ring.label} of the layout is {size(*cut.ring.outline.size)}; {T}'s is {size(*_sides(g)[::-1])}. "
+                         [f"Cut-out {cut.ring.label} of the layout is {size(*cut.ring.outline.own)}; {T}'s is {size(*_sides(g)[::-1])}. "
                           f"The same within {inch(limits.CUTOUT_SAME)} is taken as cut as drawn."],
                          piece=cut.ring.label or r.label, numbers=dict(cutout=nm, state="off", off=off, grow=grow), at=at))
     added = [cut for cut in pl.cuts if cut.drawn is None and cut.ring.touched and cut.box is None]
@@ -670,7 +670,7 @@ def tall_what(r) -> str:
 
 def tall_name(r, capital: bool = True) -> str:
     what = tall_what(r)
-    txt = f"{what} {r.label} ({size(*r.outline.size)})" if r.label else f"the {what} of {size(*r.outline.size)}"
+    txt = f"{what} {r.label} ({size(*r.outline.own)})" if r.label else f"the {what} of {size(*r.outline.own)}"
     return cap(txt) if capital else txt
 
 
@@ -853,19 +853,10 @@ def _miter_side(r, s) -> str:
 
 
 def own_size(r) -> tuple:
-    """A piece's own width and height: its box turned with it when it lies a little off the slab's axes (Task 53: Job A's
-    island, 74 5/8" x 40 9/16" as the templater drew it, lies 0.2 degrees off them, and its box on the slab's
-    axes is 74 3/4" x 40 13/16"). Width along the slab's x. What a mitered piece is for is judged on it; the words keep
-    the box, as every other line of the report does."""
-    w, h = r.outline.size
-    q = list(r.outline.poly.minimum_rotated_rectangle.exterior.coords)[:4]
-    if len(q) < 4:
-        return w, h
-    a, b = math.dist(q[0], q[1]), math.dist(q[1], q[2])
-    turn = math.degrees(math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0])) % 90.0
-    if min(turn, 90.0 - turn) > limits.TURNED_MAX:
-        return w, h
-    return (max(a, b), min(a, b)) if w >= h else (min(a, b), max(a, b))
+    """A piece's own width and height, turned with it (Task 53; since Task 56 the outline's own, `Outline.own`, which
+    every line that names a piece by its size says): Job A's island, 74 5/8" x 40 9/16" as the templater drew it, lies
+    0.2 degrees off the slab's axes, and its box on them is 74 3/4" x 40 13/16". Width along the slab's x."""
+    return r.outline.own
 
 
 def miter_for(r, sides: list) -> str | None:
@@ -956,7 +947,7 @@ def a12(job) -> list:
         parts = [f"{r.label}'s {side} edge, {inch(s.length)}, step {s.n}" for side, s in rows]
         what = miter_for(r, [side for side, _ in rows])
         title = (f"Miters: {'; '.join(parts)} ({', '.join(f'{a:g}' for a in angles)}°)."
-                 + (f" {r.label} ({size(*r.outline.size)}) is {what}." if what else ""))      # the box, as every line of the report
+                 + (f" {r.label} ({size(*r.outline.own)}) is {what}." if what else ""))      # its own size, as every line of the report
         F.append(Finding("A12", "INFO", title, [f"Step {s.n}: the blade tilted {float(s.angle or 0):g}°, along {r.label}'s {side} edge." for side, s in rows],
                          piece=r.label, numbers=dict(miters=[dict(side=side, step=s.n, length=round(s.length, 4), angle=s.angle) for side, s in rows],
                                                      purpose=what)))

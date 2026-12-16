@@ -44,6 +44,7 @@ class Cutout:
     r: float = 0.0               # corner radius
     round: bool = False          # a round hole, w across, in the square at (x, y)
     pierce: float = 1.2          # how far from the edge the pierce sits (an outline cut by the waterjet alone)
+    turn: float = 0.0            # degrees: the rectangle turned round its centre (a sink turned with its piece, Task 56)
 
 
 @dataclass
@@ -159,7 +160,11 @@ def polygon(ch):
 def cutout_chain(c):
     if c.round:
         return circle_chain(c.x + c.w / 2, c.y + c.w / 2, c.w / 2)
-    return chain(rect(c.x, c.y, c.w, c.h), {i: c.r for i in range(4)} if c.r > 0 else None)
+    pts = rect(c.x, c.y, c.w, c.h)
+    if c.turn:
+        cx, cy, a = c.x + c.w / 2, c.y + c.h / 2, math.radians(c.turn)
+        pts = [(cx + (x - cx) * math.cos(a) - (y - cy) * math.sin(a), cy + (x - cx) * math.sin(a) + (y - cy) * math.cos(a)) for x, y in pts]
+    return chain(pts, {i: c.r for i in range(4)} if c.r > 0 else None)
 
 
 class Ring:

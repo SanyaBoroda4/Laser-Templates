@@ -43,8 +43,15 @@ def both(x: float) -> str:
 
 
 def size(w: float, h: float) -> str:
-    """A piece's size as drawn on the layout: across by up, each to the nearest 1/16"."""
+    """A piece's size as drawn on the layout: across by up, each to the nearest 1/16". Give it an outline's own size
+    (`Outline.own`, Task 56), never its box on the slab, when the words name the piece."""
     return f"{_sixteenth(w)} × {_sixteenth(h)}"
+
+
+def turned(turn: float, least: float) -> str:
+    """' (turned 0.2°)' for an outline that lies more than `least` degrees off the slab's axes (Task 56: the report's
+    piece list only, never a message); '' otherwise."""
+    return f" (turned {abs(turn):.1f}°)" if abs(turn) > least else ""
 
 
 def _sixteenth(x: float) -> str:

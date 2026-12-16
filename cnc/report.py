@@ -5,9 +5,10 @@ program was sent is the program's own header).
 """
 from __future__ import annotations
 
+from cnc import limits
 from cnc.checks import LEVELS, gone_when
 from cnc.template_checks import fit_text, tall_what, turn_text
-from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size
+from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size, turned
 
 KIND_WORD = {"blade": "blade", "miter": "miter", "pierce": "pierce", "jet": "waterjet"}
 STARTS = {"slot": "starts in a slot already cut", "pierce": "starts at its pierce", "stone": "STARTS IN SOLID STONE"}
@@ -67,7 +68,7 @@ def text(res) -> str:
     out.append(f"PIECES AND CUT-OUTS ({plural(len(pieces), 'piece')}, {plural(len(cutouts), 'cut-out')})")
     if not pieces:
         out.append("  none: " + ("no layout" if lay is None else "no outline of the layout is cut by this program"))
-    width = max((len(size(*r.outline.size)) for r in pieces + cutouts), default=0)
+    width = max((len(_size_text(r)) for r in pieces + cutouts), default=0)
     for r in pieces:
         out.append(_ring_line(r, width))
         for c in [c for c in cutouts if c.parent is r]:
@@ -76,11 +77,11 @@ def text(res) -> str:
         out.append(_ring_line(c, width))
     for r in st.no_cuts:
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
-        out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label"
+        out.append(f"  not cut by this program: an outline of {_size_text(r)}, no label"
                    + (f": a {tall_what(r)}, by a black outline of a template" if r.tall else "")
                    + (f": already cut{gone_when(gone)}" if gone else _later_text(r)))
     for r in st.layout_only:
-        out.append(f"  not cut by this program: a shape of {size(*r.outline.size)}, labelled \"For Layout Only\"" + _later_text(r))
+        out.append(f"  not cut by this program: a shape of {_size_text(r)}, labelled \"For Layout Only\"" + _later_text(r))
 
     # ---- which piece of which template each outline is, and where each area stands
     store = res["job"].store
@@ -127,8 +128,14 @@ def text(res) -> str:
     return "\n".join(out) + "\n"
 
 
+def _size_text(r) -> str:
+    """An outline's own size for the piece list, and its turn when it lies more than TURN_SHOWN off the slab's axes
+    (Task 56): '74 5/8" × 40 9/16" (turned 0.2°)'. The report and the record only: a message never says the turn."""
+    return size(*r.outline.own) + turned(r.outline.turn, limits.TURN_SHOWN)
+
+
 def _ring_line(r, width) -> str:
-    what = f"{r.label:<4}{size(*r.outline.size):<{width}}"
+    what = f"{r.label:<4}{_size_text(r):<{width}}"
     if r.kind == "cut-out":
         what += f"  cut-out of {r.parent.label}" if r.parent is not None else "  a hole cut on its own"
     if r.outline.part:
@@ -158,9 +165,9 @@ def _link_line(r) -> str:
     if r.label:
         who = f"{r.label:<4}"
     elif r.kind == "layout only":
-        who = f"a shape of {size(*r.outline.size)} (\"For Layout Only\"): "
+        who = f"a shape of {size(*r.outline.own)} (\"For Layout Only\"): "
     else:
-        who = f"an outline of {size(*r.outline.size)} (no cuts): "
+        who = f"an outline of {size(*r.outline.own)} (no cuts): "
     m = r.match
     if m is None:
         return f"  {who}no template of this shape is stored"
@@ -211,7 +218,8 @@ def _path(pts, nd=4):
 
 def _outline(o) -> dict:
     b = o.poly.bounds
-    return dict(width=round(o.size[0], 4), height=round(o.size[1], 4), area=round(o.poly.area, 3), bounds=[round(v, 4) for v in b],
+    w, h = o.own                                    # its own size (Task 56); `bounds` is its box on the slab, where it lies
+    return dict(width=round(w, 4), height=round(h, 4), turn=round(o.turn, 3), area=round(o.poly.area, 3), bounds=[round(v, 4) for v in b],
                 at=_pt(o.at), outline=_path(o.poly.exterior.coords), edges=[e.as_dict() for e in o.edges], closed_for_check=o.closed_for_check,
                 part=o.part)
 

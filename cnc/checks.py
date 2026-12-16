@@ -95,9 +95,9 @@ class Job:
 def name(r, cap: bool = False) -> str:
     """'piece A (91 9/16" × 22 7/16")', 'cut-out A1 (17" × 12 1/2")', 'the 62" × 23" outline'."""
     if r.label:
-        txt = f"{'cut-out' if r.kind == 'cut-out' else 'piece'} {r.label} ({size(*r.outline.size)})"
+        txt = f"{'cut-out' if r.kind == 'cut-out' else 'piece'} {r.label} ({size(*r.outline.own)})"
     else:
-        txt = f"the {size(*r.outline.size)} outline"
+        txt = f"the {size(*r.outline.own)} outline"
     return txt[0].upper() + txt[1:] if cap else txt
 
 
@@ -290,7 +290,7 @@ def gone(job) -> list:
                 same = next((e for e in rec.get("pieces") or [] if e.get("cut") and e.get("at")
                              and math.dist(e["at"], (c.x, c.y)) <= limits.GONE_AT and _key_area(e.get("key"), a)), None)
             if same is not None:
-                r.gone = dict(program=rec.get("program"), sent=rec.get("sent"), label=same.get("label"), size=size(*r.outline.size))
+                r.gone = dict(program=rec.get("program"), sent=rec.get("sent"), label=same.get("label"), size=size(*r.outline.own))
                 hit = True
         if hit and cut:
             polys = []
@@ -342,8 +342,7 @@ def a11(job) -> list:
                 if r.poly.intersection(g.buffer(-kerf)).area <= 0.01:
                     continue                             # touching, or within a blade's width: the old cut's own slot
                 over = r.poly.intersection(g)
-                b = o["bbox"]
-                old = size(b[2] - b[0], b[3] - b[1])
+                old = record_size(o)
                 if over.area >= limits.GONE_AGAIN * max(r.poly.area, g.area):
                     F.append(Finding("A11", "INFO", f"Piece {r.label} is where a {old} piece was cut{when}: taken for the same piece "
                                      "programmed again, that one not cut.", piece=r.label,
@@ -424,7 +423,7 @@ def later(job) -> None:
     first = "first" in parts
     only_second = bool(parts) and all(p == "second" for p in parts)
     for r in st.no_cuts + st.layout_only:
-        sz = size(*r.outline.size)
+        sz = size(*r.outline.own)
         if getattr(r, "gone", None):
             r.later = dict(cls="cut before", size=sz)
             continue
@@ -451,7 +450,7 @@ def later(job) -> None:
 def later_words(r) -> str:
     """'the 56" × 16" piece left for the second part of the job' and the like: stone still to cut, for C1's title."""
     lt = getattr(r, "later", None) or {}
-    sz = lt.get("size") or size(*r.outline.size)
+    sz = lt.get("size") or size(*r.outline.own)
     how = lt.get("how")
     if how == "note":
         return f"the {sz} piece {PROGRAMMER} marked \"{lt.get('note')}\""
@@ -471,6 +470,22 @@ def _sizes(words: list) -> str:
 
 
 def _left_size(o) -> str:
+    return record_size(o)
+
+
+def record_size(o: dict) -> str:
+    """An outline of a record (areas.record) in words, by its own size (Task 56): worked out from its points when the
+    record keeps them (a record made before Task 56 says its box in `size`), else the size the record says, else its
+    box (a record keeps the box alone for a rectangle on the slab's axes: then the box is its size)."""
+    from cnc import layout
+    pts = o.get("outline")
+    if pts and len(pts) >= 4:
+        try:
+            g = Polygon(pts)
+            if g.is_valid and g.area > 0:
+                return size(*layout.own_size(g, layout.own_turn(layout.poly_lines(g))))
+        except (TypeError, ValueError):
+            pass
     if o.get("size"):
         return o["size"]
     b = o["bbox"]
@@ -563,7 +578,7 @@ def _stop_advice(s, r, past: str | None, into: float, stop: float) -> str:
     when the cut itself runs in the piece (no stop helps there)."""
     if past is None:
         return ""
-    who = f"piece {r.label}" if r.label else f"the {size(*r.outline.size)} outline"
+    who = f"piece {r.label}" if r.label else f"the {size(*r.outline.own)} outline"
     short = r.label or "it"
     if past == "end":
         return (f"Step {s.n} runs to {point(s.end)}; the slot reaches {inch(s.reach_top)} past it, {inch(into)} into {who}. "
@@ -879,18 +894,18 @@ def order(job) -> list:
         if r.tall:
             continue                     # a tall splash, known by a black outline of the templater's drawing: A6 speaks of it
         if getattr(r, "gone", None):     # stone an earlier program on this slab cut (Task 49)
-            F.append(Finding("S7", "INFO", f"The outline of {size(*r.outline.size)} with no cuts in this program was cut{gone_when(r.gone)}: "
+            F.append(Finding("S7", "INFO", f"The outline of {size(*r.outline.own)} with no cuts in this program was cut{gone_when(r.gone)}: "
                              "that stone is gone.", numbers=dict(gone=r.gone["program"]), at=r.outline.at))
             continue
         lt = getattr(r, "later", None) or {}         # Task 54: still to cut, or taken as cut before
         cls = lt.get("cls") or "still to cut"
-        F.append(Finding("S7", "INFO", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program: {cls}, "
+        F.append(Finding("S7", "INFO", f"An outline of {size(*r.outline.own)} in the layout has no cuts in this program: {cls}, "
                          f"{lt.get('why') or 'nothing on record says it was cut'}.",
                          ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "") + "."]
                          + (["Not proven: the record keeps it as taken, not as cut."] if cls == "taken as cut before" else
                             ["The record keeps it, by slab: a later program that cuts it is told so, one that covers it is asked."])
                          + ([job.unknown_note.strip()] if job.unknown_note else []),
-                         numbers=dict(width=r.outline.size[0], height=r.outline.size[1], later=cls, how=lt.get("how")), at=r.outline.at))
+                         numbers=dict(width=r.outline.own[0], height=r.outline.own[1], later=cls, how=lt.get("how")), at=r.outline.at))
     return F
 
 
@@ -935,7 +950,7 @@ def a2(job) -> list:
     F = []
     for r, first, d, in_drop, verdict in _jet_first(job):
         p = Point(first.start)
-        across = min(r.outline.size)
+        across = min(r.outline.own)
         started = {"pierce": "at a pierce", "slot": "in a slot already cut", "stone": "in solid stone, with no pierce"}[first.starts_in]
         fact = (f"{name(r, True)} is cut by the waterjet alone. Its first run (step {first.n}) starts {started}, {both(d)} from its edge"
                 + ("" if in_drop is None else ", inside the drop" if in_drop else ", outside the drop") + ".")

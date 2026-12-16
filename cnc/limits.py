@@ -202,7 +202,13 @@ COUNTER_DEEP = 18.0         # in deep or more: a counter, the first part of a jo
 LATER_WORDS = ("later",)    # a word of the CNC programmer's note inside an outline that leaves it for later ("BCK Later")
 LATER_WITHIN = 0.9          # a piece this share of whose area lies on stone left for later is cut from that stone, as meant
 TURNED_MAX = 5.0            # degrees: a piece this little off the slab's axes is named by its own size, not its box on the slab
-MITER_NEAR = 0.3            # in: a cut runs along an edge of the templater's drawing when its line is this near it ...
+# Task 56 (the shop, 2026-12-16: "ok" to naming every piece by its own size): a piece laid a little turned on the slab is
+# named by its size turned with it, never by its box on the slab's axes (its box reads bigger: 0.2 degrees on a 74 5/8"
+# piece adds 1/4" across)
+OWN_EDGE_MIN = 1.0          # in: the straight edges this long or longer tell which way an outline lies (arcs never do)
+OWN_SAME_WAY = 0.05         # degrees: edges this near one direction run the same way
+TURN_SHOWN = 0.1            # degrees: an outline turned more than this has its turn in the report's piece list and the record
+MITER_NEAR = 0.3           # in: a cut runs along an edge of the templater's drawing when its line is this near it ...
 MITER_MIN = 3.0             # ... along this much of it or more (a tilted blade's line lies off the top edge by up to its half slot)
 
 # ---------------------------------------------------------------------------------------------------------------------

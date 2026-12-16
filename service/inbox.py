@@ -1459,7 +1459,7 @@ def _noted(f: dict) -> bool:
 
 def miter_lines(data: dict) -> list[str]:
     """Task 53: one line per mitered piece (A12), in every message about the program, clean or not: '<b>Miters</b> ·
-    A's right edge, 45 1/16", step 1 (45.5°). A (37" × 31 3/4") is a waterfall or panel.'"""
+    A's right edge, 45 1/16", step 1 (45.5°). A (36 7/8" × 31 9/16") is a waterfall or panel.' (its own size, Task 56)"""
     return [f"<b>{_e(f.get('topic') or 'Miters')}</b> · {_e(_short((f.get('title') or '').removeprefix('Miters: '), 400))}"
             for f in data.get("findings") or [] if f.get("rule") == "A12" and f.get("level") == "INFO"]
 

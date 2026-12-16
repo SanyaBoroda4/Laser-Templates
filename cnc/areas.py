@@ -22,6 +22,7 @@ import json
 import math
 
 from cnc import limits
+from cnc.words import size
 
 
 def signature(st) -> str:
@@ -36,9 +37,16 @@ def _outline(poly) -> list:
     return [[round(x, 3), round(y, 3)] for x, y in g.exterior.coords]
 
 
+def _turn(r) -> dict:
+    """An outline's turn for its record (Task 56), when it lies more than TURN_SHOWN off the slab's axes."""
+    t = r.outline.turn
+    return dict(turn=round(t, 2)) if abs(t) > limits.TURN_SHOWN else {}
+
+
 def record(prog, st) -> dict:
     """What one program holds of which template: the entry this program adds to "what has been cut so far". Since Task 49
-    also every outline it cuts, template or not (`outlines`: label, box, area, its points), so that a later program on
+    also every outline it cuts, template or not (`outlines`: label, box, area, its points; since Task 56 its own size in
+    words and, past TURN_SHOWN, its turn), so that a later program on
     the same slab knows that stone is gone (service/inbox.py keeps them in the PC's cut index)."""
     pieces = []
     for r in st.rings:
@@ -52,7 +60,7 @@ def record(prog, st) -> dict:
     outlines = []
     for r in st.pieces:
         b = r.poly.bounds
-        o = dict(label=r.label, bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2))
+        o = dict(label=r.label, bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2), size=size(*r.outline.own), **_turn(r))
         if r.poly.area < 0.999 * (b[2] - b[0]) * (b[3] - b[1]):
             o["outline"] = _outline(r.poly)          # a rectangle is kept as its box alone
         outlines.append(o)
@@ -62,7 +70,8 @@ def record(prog, st) -> dict:
         if lt.get("cls") not in ("still to cut", "taken as cut before"):
             continue
         b = r.poly.bounds
-        o = dict(bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2), size=lt.get("size"), how=lt.get("how"), why=lt.get("why"))
+        o = dict(bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2), size=lt.get("size"), how=lt.get("how"), why=lt.get("why"),
+                 **_turn(r))
         if r.poly.area < 0.999 * (b[2] - b[0]) * (b[3] - b[1]):
             o["outline"] = _outline(r.poly)
         if lt.get("note"):

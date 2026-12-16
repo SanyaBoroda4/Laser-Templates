@@ -20,8 +20,10 @@ import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import shapely
+from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
@@ -95,6 +97,47 @@ class Seg:
         return d
 
 
+def _fold(a: float) -> float:
+    """An angle in degrees, folded to (-45, 45]: a direction and the one at right angles to it are one way of lying."""
+    a = a % 90.0
+    return a - 90.0 if a > 45.0 else a
+
+
+def own_turn(lines) -> float:
+    """How far an outline lies turned off the slab's axes, in degrees (Task 56): the direction most of its straight edges
+    run in, by their length, folded to (-45, 45]. lines: [(p0, p1)]; edges under OWN_EDGE_MIN do not count, so a round
+    shape is not turned. 0.0 when nothing tells, or when it lies more than TURNED_MAX off the axes (then it is not a
+    piece laid a little turned, and its box is its size)."""
+    weight = {}
+    for p0, p1 in lines:
+        length = math.dist(p0, p1)
+        if length < limits.OWN_EDGE_MIN:
+            continue
+        k = round(_fold(math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))), 2)
+        weight[k] = weight.get(k, 0.0) + length
+    if not weight:
+        return 0.0
+    keys = sorted(weight)
+    best = max(keys, key=lambda k: sum(weight[j] for j in keys if abs(j - k) <= limits.OWN_SAME_WAY))
+    near = [j for j in keys if abs(j - best) <= limits.OWN_SAME_WAY]
+    turn = sum(j * weight[j] for j in near) / sum(weight[j] for j in near)
+    return 0.0 if round(abs(turn), 2) > limits.TURNED_MAX else turn         # read to 0.01 degree: TURNED_MAX itself counts
+
+
+def own_size(poly: Polygon, turn: float) -> tuple:
+    """An outline's width and height in its own frame: turned back by `turn` degrees round its centre (width along the
+    slab's x, as for its box). Its box on the slab when it is not turned."""
+    g = affinity.rotate(poly, -turn, origin="centroid") if turn else poly
+    b = g.bounds
+    return (b[2] - b[0], b[3] - b[1])
+
+
+def poly_lines(poly: Polygon) -> list:
+    """The sides of a polygon as [(p0, p1)]: an outline kept as points alone (a record) tells its turn by them."""
+    pts = list(poly.exterior.coords)
+    return list(zip(pts, pts[1:]))
+
+
 @dataclass
 class Outline:
     """A closed outline of the layout: a piece, a cut-out in a piece, or a shape that is only there for the layout."""
@@ -120,8 +163,21 @@ class Outline:
 
     @property
     def size(self) -> tuple:
+        """Its box on the slab's axes: where it lies. Never its size in words: that is `own`."""
         b = self.poly.bounds
         return (b[2] - b[0], b[3] - b[1])
+
+    @cached_property
+    def turn(self) -> float:
+        """How far it lies turned off the slab's axes, in degrees (Task 56), by its straight edges as drawn."""
+        lines = [(e.p0, e.p1) for e in self.edges if e.kind == "line"] or poly_lines(self.poly)
+        return own_turn(lines)
+
+    @cached_property
+    def own(self) -> tuple:
+        """Its own width and height, turned with it (Task 56): what every line that names it by its size says. Job A's
+        island lies 0.2 degrees off the slab's axes: its own size is 74 5/8" x 40 9/16", its box 74 3/4" x 40 13/16"."""
+        return own_size(self.poly, self.turn)
 
     @property
     def at(self) -> tuple:
