@@ -29,6 +29,7 @@ for _p in (ROOT, HERE, os.path.join(ROOT, "checker")):
 import cnc_synthetic as syn  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
+from cnc.cnc_check import CNC_VERSION  # noqa: E402
 from service import app as svc  # noqa: E402
 from service import inbox  # noqa: E402
 from service import store as js  # noqa: E402
@@ -1095,7 +1096,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.12\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith(f"CNC check v{CNC_VERSION}\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -1332,6 +1333,32 @@ def test_a_template_that_comes_in_after_the_program(sorting, tmp_path):
     world.tick(minutes=31 * 24 * 60)
     template(world, tmp_path / "t4", [dict(VANITY, pts=syn.rect(0, 0, 33, 21), boxes=[], sinks=[])], "late - bath", mark=True)
     assert world.sweep()["checked"] == 0 and world.store.get("state/skipped.json")["programs"] == {}
+
+
+def test_a_program_named_with_the_customers_name_in_moraware_is_the_shops(sorting, tmp_path):
+    """Task 63 (the shop, 2026-12-16: "[the CNC programmer] dropp [a job] to CNC folder but agents never worked on this one"): the
+    templater wrote the customer as "jane r"; Moraware matched his email to "Jane Roesmith"; the CNC programmer's file
+    name has that name. A file name with every word of it is the shop's, also when the program came before the template."""
+    world = sorting
+    nothing = [syn.Piece(syn.rect(10, 10, 40, 20))]          # fits no template: only the name can make it the shop's
+    program(world, tmp_path / "p0", "Roesmith Jane bath", nothing, "2026-03-02 09:30:00.000")
+    world.beat()
+    assert world.sweep()["skipped"] == 1 and decided(world, "Roesmith Jane bath")["skipped"] == NOT_MINE
+    os.makedirs(str(tmp_path / "t"))
+    path = synthetic.shaped(str(tmp_path / "t"), [L_TOP, RUN, END], (), "jane r - kitchen")
+    item = dict(name=os.path.basename(path), data=open(path, "rb").read(), result=tc.to_dict(tc.run(path)),
+                crm=dict(status="match", name="Jane Roesmith", job_id=7))
+    world.store.store_templates([item], dict(subject="Jane r - kitchen"), by="template-check " + tc.VERSION, route="check-json", mark=True)
+    program(world, tmp_path / "p1", "3012 Jane Roesmith kitchen 2", nothing, "2026-03-02 09:41:07.000")
+    program(world, tmp_path / "p2", "Jane Doe kitchen", nothing, "2026-03-02 09:45:00.000")
+    world.beat()
+    out = world.sweep()
+    assert (out["checked"], out["skipped"]) == (2, 1)                            # the first again, by its name now, and the new one
+    for stem in ("Roesmith Jane bath", "3012 Jane Roesmith kitchen 2"):
+        ver = decided(world, stem)
+        assert (ver["mine"], ver["named"], ver["skipped"]) == ("name", "Jane Roesmith", None), stem
+    assert decided(world, "Jane Doe kitchen")["skipped"] == NOT_MINE
+    assert status_of(world)[0]["3012 Jane Roesmith kitchen 2"] == "the shop's (by name)"
 
 
 def test_a_program_alone_with_no_layout_is_skipped_until_its_layout_comes(sorting, tmp_path):

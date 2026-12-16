@@ -1323,8 +1323,11 @@ def a7(job) -> list:
     if job.lay.loose_more:
         F.append(Finding("A7", "WARNING", f"The layout has {job.lay.loose_more} more open ends, not listed one by one.", []))
     n = len(job.lay.segs)
+    rem = len(getattr(job.lay, "slab_loose", []) or [])
     if not F and n:
-        F.append(Finding("A7", "INFO", f"No open line: {plural(n, 'line or arc', 'lines and arcs')} on the piece layers, every end meets another end."))
+        F.append(Finding("A7", "INFO", f"No open line on a piece: {plural(n, 'line or arc', 'lines and arcs')} on the piece layers; the only open "
+                         f"{'end is' if rem == 1 else 'ends are'} in the remnant's own drawing ({plural(rem, 'end')} on its outline and the boxes on it)."
+                         if rem else f"No open line: {plural(n, 'line or arc', 'lines and arcs')} on the piece layers, every end meets another end."))
     return F
 
 

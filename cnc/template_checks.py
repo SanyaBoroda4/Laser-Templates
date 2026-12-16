@@ -320,7 +320,8 @@ def _a1_way(r, m, way, job):
         if cut.kind == "unknown":
             continue                     # added outside every sink cabinet: A10 says so (Task 46)
         if cut.kind != "sink":
-            what = {"cooktop": "the cooktop's cut-out", "drop-in": "a drop-in sink's cut-out", "outlet": "an outlet"}[cut.kind]
+            what = {"cooktop": "the cooktop's cut-out", "drop-in": "a drop-in sink's cut-out", "outlet": "an outlet",
+                    "hole": "a round hole"}[cut.kind]
             F.append(Finding("A1", "INFO", f"{name(c, True)} is {what} ({'drawn red' if cut.drawn is not None else 'in the cabinet of the cooktop'}): "
                              "not checked against the cabinet or the wall.", piece=c.label, at=c.outline.at))
             continue
@@ -447,7 +448,7 @@ def a1(job) -> list:
 # ---------------------------------------------------------------------------------------------------------------------
 # A10: the cut-outs as the templater drew them, and his notes about them (Task 46)
 # ---------------------------------------------------------------------------------------------------------------------
-CUTOUT_WORD = {"outlet": "outlet", "sink": "sink cut-out", "cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out",
+CUTOUT_WORD = {"outlet": "outlet", "sink": "sink cut-out", "cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out", "hole": "hole",
                "cut-out": "cut-out", "library": "sink cut-out"}     # as the template check names them (its cutout_number)
 
 

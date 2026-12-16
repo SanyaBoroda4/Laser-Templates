@@ -389,9 +389,9 @@ def test_a_template_of_the_templaters_emails_is_marked_and_only_those_count(stor
     idx = store.index()
     assert {r["template"]: r["mine"] for r in idx["pieces"]} == {sha(kitchen): True, sha(bath): False}
     assert idx["templates"] == [dict(template=sha(kitchen), job="demo - kitchen", customer="demo", received="2026-01-04T14:30:00Z", mine=True,
-                                     mail="1"),                         # Task 58: the email it came in (its Gmail id)
+                                     mail="1", crm=None),               # Task 58: the email it came in (its Gmail id); Task 63: Moraware's name
                                 dict(template=sha(bath), job="jane roe - master", customer="jane roe", received="2026-01-04T14:30:00Z", mine=False,
-                                     mail="2")]
+                                     mail="2", crm=None)]
     changed = store.get("state/templates.json")["changed"]
     assert changed == "2026-01-05T14:00:00.000000Z"
     # the customers a program can be told by: of the templates that count, of the last 90 days
@@ -419,6 +419,22 @@ def test_a_template_of_the_templaters_emails_is_marked_and_only_those_count(stor
     assert store.mark_all("marked by hand") == 0
     assert {p: store.b.read(p)[0] for p in store.b.names("") if not p.startswith("events/")} == before
     assert len(store.index()["templates"]) == 3 and all(r["mine"] for r in store.index()["pieces"])
+
+
+def test_the_index_keeps_each_templates_customer_name_in_moraware(store, tmp_path):
+    """Task 63: the customer's name in Moraware, when the email was matched to one job there, is the shop's customer too
+    (the templater wrote "jane r"; Moraware has "Jane Roesmith", and so may the CNC programmer's file name)."""
+    kitchen, bath = shaped(tmp_path / "1", [L_TOP], "jane r - kitchen"), shaped(tmp_path / "2", [VANITY, STRIP], "jane r - bath")
+    store.store_templates([dict(item(kitchen), crm=dict(status="match", name="Jane  Roesmith", job_id=7))], dict(MAIL, message_id="1"), BY,
+                          route="check-json", mark=True)
+    store.store_templates([dict(item(bath), crm=dict(status="no sure match", name="Jane Other"))], dict(MAIL, message_id="2"), BY,
+                          route="check-json", mark=True)
+    idx = store.index()
+    assert {t["job"]: t["crm"] for t in idx["templates"]} == {"jane r - kitchen": "Jane Roesmith", "jane r - bath": None}
+    assert store.crm_names(idx, 90) == ["Jane Roesmith"] and store.customers(idx, 90) == ["jane r"]
+    assert store.rebuild_index()["templates"] == idx["templates"]                  # the same when made again from the records
+    store.time = datetime(2026, 4, 5, 14, 0, 0, tzinfo=timezone.utc)                # 91 days after the email
+    assert store.crm_names(store.index(), 90) == []
 
 
 def test_an_index_from_before_the_mark_picks_nothing_that_counts_until_it_is_made_again(store, tmp_path):

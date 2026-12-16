@@ -1174,7 +1174,8 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
 
     With CNC_SCOPE `mine` it also says whose job the program is. Only the templates the templater emailed to the shop are
     asked for, and the program is the shop's by shape (an outline fits one of them) or by name (its file name holds the
-    name of a customer of such a template of the last 90 days). A program that can be neither stops after the first pass.
+    name of a customer of such a template of the last 90 days, or every word of that customer's name in Moraware, Task
+    63). A program that can be neither stops after the first pass.
 
     Returns dict(data: the checker's answer, or None when it stopped after the first pass; picture: PNG bytes or None;
     seconds; templates: how many were given; mine: "shape", "name" or None; skipped: the reason, or None; named: the
@@ -1202,7 +1203,8 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
         t1 = time.monotonic()
         idx = store.index()
         shapes = asked.get("shapes") or []
-        named = link.customer_in(store.customers(idx, NAMED_DAYS), name) if sorting else None
+        named = ((link.customer_in(store.customers(idx, NAMED_DAYS), name) or link.crm_in(store.crm_names(idx, NAMED_DAYS), name))
+                 if sorting else None)       # Task 63: the customer's name in Moraware counts too
         templates, total = store.candidates(shapes, str(asked.get("program") or name), mine=sorting, idx=idx)
         out = dict(templates=len(templates), named=named, shapes=shapes, tried=[t["source"] for t in templates], mine=None, skipped=None)
         if sorting and not named and (layout is None or not templates):      # it can be neither: no check
@@ -1706,6 +1708,7 @@ def redecide(store, part: str) -> int:
         return 0
     idx = store.index()
     customers = store.customers(idx, NAMED_DAYS)
+    crm_names = store.crm_names(idx, NAMED_DAYS)     # Task 63: the customers' names in Moraware
     since = (store.utc() - timedelta(days=REDECIDE_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     back = []
     for pk, e in sorted(listed["programs"].items()):
@@ -1713,7 +1716,7 @@ def redecide(store, part: str) -> int:
             continue
         name = str(e.get("name") or "")
         picked = store.picked(idx, e.get("shapes") or [], name, mine=True) if e.get("layout") else []
-        if not (link.customer_in(customers, name) or {sha[:12] for sha in picked} - set(e.get("tried") or [])):
+        if not (link.customer_in(customers, name) or link.crm_in(crm_names, name) or {sha[:12] for sha in picked} - set(e.get("tried") or [])):
             continue
         hold = {}
 

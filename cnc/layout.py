@@ -198,6 +198,9 @@ class Layout:
     slab_problem: str | None = None                      # why there is no slab outline, when there should be one
     slab_id: str | None = None
     slab_id_at: tuple | None = None                      # where the slab ID is written
+    slab_marks: list = field(default_factory=list)       # boxes drawn on a remnant's edge with its outline (Task 63):
+                                                         # polygons, never pieces
+    slab_loose: list = field(default_factory=list)       # open ends of the remnant's own drawing (Task 63): not A7's
     outlines: list = field(default_factory=list)         # the top outlines: pieces and layout-only shapes (cut-outs inside)
     loose_ends: list = field(default_factory=list)       # A7: dict(at, gap, to, on_line, n)
     loose_more: int = 0                                  # open ends beyond the first MAX_LOOSE: counted, not looked at
@@ -408,7 +411,7 @@ def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
         lay.problem = f"the layout has more than {MAX_LINES:,} lines and arcs, too many to work out its outlines"
         return lay
     _dimensions(lay, cuts)
-    _shapes(lay)
+    _shapes(lay, cuts)
     if not lay.problem:
         _template_holes(lay, jets)
     return lay
@@ -729,7 +732,32 @@ def _chain(edges):
     return out + left
 
 
-def _shapes(lay):
+def _slab_marks(big, others, cuts) -> list:
+    """Task 63: the boxes drawn on a remnant's edge with its outline (a job of the CNC programmer's of 2026-12-16: a 132" x
+    38 1/2" remnant on the piece layer with five boxes on its edge, which the outline of the biggest face goes round): every
+    other top outline that lies outside the biggest one, shares SLAB_MARK_SHARED of its outline with it, and along which
+    the program cuts less than SLAB_MARK_CUT of its own. With the program's cuts not known (None): none."""
+    if cuts is None:
+        return []
+    cands = []
+    for o in others:
+        if o.poly.intersection(big.poly).area >= 0.5 * o.poly.area:
+            continue                                 # inside it: a piece on the remnant
+        zone = o.ring.buffer(limits.DIM_CUT_NEAR)
+        along = sum(c.intersection(zone).length for c in cuts if c.intersects(zone))
+        if along >= limits.SLAB_MARK_CUT * o.ring.length:
+            continue                                 # the program cuts it: a piece
+        cands.append(o)
+    out, edges = [], [big.poly.exterior.buffer(limits.SAME_END * 2)]
+    while True:                                      # on the remnant's outline, or on a box already found (boxes side by side)
+        more = [o for o in cands if o not in out and any(o.ring.intersection(e).length >= limits.SLAB_MARK_SHARED for e in edges)]
+        if not more:
+            return out
+        out += more
+        edges += [o.ring.buffer(limits.SAME_END * 2) for o in more]
+
+
+def _shapes(lay, cuts=None):
     tol = limits.SAME_END
     segs = [s for s in lay.segs if s.length > 1e-9]
     pts_of, ends, corners = _snap(segs, tol)
@@ -753,7 +781,8 @@ def _shapes(lay):
             j = order[0] if order else min((j for j in range(len(corners)) if j != k), key=lambda j: (math.dist(p, corners[j]), j))
             to = corners[j]
         on = any(int(j) != i for j in tree.query(Point(p), predicate="dwithin", distance=tol))
-        lay.loose_ends.append(dict(at=p, gap=(math.dist(p, to) if to else None), to=to, on_line=on, n=segs[i].n, seg=i, corner=k))
+        lay.loose_ends.append(dict(at=p, gap=(math.dist(p, to) if to else None), to=to, on_line=on, n=segs[i].n, seg=i, corner=k,
+                                   line=(segs[i].p0, segs[i].p1)))
     # ---- outlines: each group of lines that hang together, closed where a small gap leaves it open
     faces = []                           # (polygon, the group's seg indices, closed for the check)
     for g in _groups(geoms, tol):
@@ -804,16 +833,23 @@ def _shapes(lay):
     if lay.slab is None and not lay.slab_segs and len(outs) > 1:
         top = [o for o in outs if o.parent is None]
         big = max(top, key=lambda o: o.poly.area)
-        rest = [o for o in outs if o is not big]
+        marks = _slab_marks(big, [o for o in top if o is not big], cuts)        # Task 63: boxes on a remnant's edge
+        rest = [o for o in outs if o is not big and o not in marks]
         mostly_in = all(o.poly.intersection(big.poly).area >= 0.5 * o.poly.area for o in rest)
         at_origin = abs(big.poly.bounds[0]) <= 0.05 and abs(big.poly.bounds[1]) <= 0.05
-        deep = max(depth(o) for o in outs) >= 2 and len(top) == 1
+        deep = max(depth(o) for o in outs) >= 2 and len(top) - len(marks) == 1
         # its slab ID written inside it, and in none of the outlines it holds (Task 49: a slab drawn 0.17" left of 0,0,
         # with pieces that have no cut-outs, was known only by the CNC programmer's dimension marks inside its pieces)
         named = (len(top) == 1 and lay.slab_id_at is not None and big.poly.contains(Point(lay.slab_id_at))
                  and not any(o.poly.contains(Point(lay.slab_id_at)) for o in rest))
         if mostly_in and (at_origin or deep or named):
             lay.slab, lay.slab_source = big.poly, "drawn"
+            if marks:                                # the stone is the remnant's outline without the boxes on its edge
+                lay.slab_marks = [m.poly for m in sorted(marks, key=lambda m: (round(m.poly.bounds[0], 3), round(m.poly.bounds[1], 3)))]
+                # an open line of the remnant's own drawing (an end on its outline or on a box marked on it) is no open piece
+                drawing = unary_union([lay.slab.exterior] + [m.exterior for m in lay.slab_marks]).buffer(2 * tol)
+                lay.slab_loose = [e for e in lay.loose_ends if any(drawing.contains(Point(q)) for q in e["line"])]
+                lay.loose_ends = [e for e in lay.loose_ends if e not in lay.slab_loose]
             outs = rest
             for o in outs:
                 if o.parent is big:

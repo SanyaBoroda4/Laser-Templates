@@ -1086,6 +1086,7 @@ def shaped(folder, pieces, black=(), name="demo - kitchen"):
         radius    {corner: radius}: that corner drawn as an arc (in green, or the colour in `arc`)
         sinks     [(x, y, w, h, r)]: cut-outs drawn green, with corner radius r (0: square)
         cooktops  [(x, y, w, h)]: cut-outs drawn red
+        holes     [(x, y, d)]: round holes d across, centred at (x, y), drawn red (Task 63)
         boxes     [(x, y, w, h)]: sink cabinet boxes, drawn blue
         lines     [((x, y), (x, y))]: black lines inside it (cabinet lines)
     black: closed black outlines outside the pieces (lists of corners): the rough tall splashes to come.
@@ -1106,6 +1107,8 @@ def shaped(folder, pieces, black=(), name="demo - kitchen"):
             _rounded(m, x, y, x + w, y + h, r, G) if r else _box(m, x, y, x + w, y + h, G)
         for x, y, w, h in p.get("cooktops", ()):
             _box(m, x, y, x + w, y + h, R)
+        for x, y, dia in p.get("holes", ()):
+            m.add_circle((x, y), dia / 2, dxfattribs=R)
         for x, y, w, h in p.get("boxes", ()):
             _box(m, x, y, x + w, y + h, B)
         for a, b in p.get("lines", ()):

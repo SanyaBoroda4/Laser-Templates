@@ -175,6 +175,12 @@ ARROW_SHAPE = (1.0, 6.0, 0.1, 0.6)    # an arrowhead with a number: long within 
 DIM_CUT_NEAR = 0.25         # in: a cut of the program this near an arrow's shaft, along half of it, runs along it
 DIM_LEADER = 3              # lines, and
 DIM_LEADER_LONG = 12.0      # in at most: a shaft goes on as a leader toward its number (an elbow) that ends free
+# a remnant drawn on the piece layers (Task 63, a job of the CNC programmer's of 2026-12-16: a remnant with no slab
+# number, its outline and five boxes on its edge drawn with the pieces): a closed outline that shares this much of its
+# outline with the biggest one's, and along which the program cuts less than this share of its own, is a box marked on
+# the remnant (`lay.slab_marks`), never a piece
+SLAB_MARK_SHARED = 1.0      # in
+SLAB_MARK_CUT = 0.25
 
 # ---------------------------------------------------------------------------------------------------------------------
 # stone already cut from this slab (Task 49): an outline of this layout that an earlier program had at the same place and cut

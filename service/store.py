@@ -316,12 +316,21 @@ def mail_key(record: dict) -> str | None:
     return f"subject: {subjects[0]}" if subjects else None
 
 
+def crm_name(record: dict) -> str | None:
+    """Task 63: the customer's name in Moraware when the template's email was matched to one job there (`crm`, status
+    "match"): the shop's customer goes by it too ("Jane Roesmith" for the templater's "jane r")."""
+    crm = record.get("crm") if isinstance(record.get("crm"), dict) else {}
+    name = " ".join(str(crm.get("name") or "").split())
+    return name if crm.get("status") == "match" and name else None
+
+
 def template_row(record: dict) -> dict:
     """The line of the index for the template itself: also a template with no piece has one. `mail` (Task 58): the
-    email it came in, so that the CNC check gets every drawing of that email."""
+    email it came in, so that the CNC check gets every drawing of that email. `crm` (Task 63): the customer's name in
+    Moraware, when there is one."""
     job = record.get("job") or {}
     return dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
-                mine=bool(record.get("mine")), mail=mail_key(record))
+                mine=bool(record.get("mine")), mail=mail_key(record), crm=crm_name(record))
 
 
 def _put_in_index(idx: dict | None, records: list) -> dict:
@@ -595,6 +604,13 @@ class Store:
         since = (self.utc() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
         return sorted({str(t["customer"]) for t in idx.get("templates") or []
                        if t.get("customer") and (t.get("mine") or not mine) and str(t.get("received") or "") >= since})
+
+    def crm_names(self, idx: dict, days: int, mine: bool = True) -> list:
+        """Task 63: the Moraware names of the same templates as customers(): a program whose file name holds every word
+        of one is the shop's too (cnc/link.py: crm_in)."""
+        since = (self.utc() - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return sorted({str(t["crm"]) for t in idx.get("templates") or []
+                       if t.get("crm") and (t.get("mine") or not mine) and str(t.get("received") or "") >= since})
 
     def picked(self, idx: dict, shapes: list, program: str, mine: bool = False) -> list:
         """Which templates the index picks for a layout's outlines (their SHA-256, in order); with `mine` only among

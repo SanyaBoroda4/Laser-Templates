@@ -310,11 +310,11 @@ class Cut:
 
     @property
     def kind(self) -> str:
-        """'sink' (drawn polished, or added inside a sink cabinet), 'cooktop', 'drop-in', 'outlet', or 'unknown': added
-        outside every sink cabinet."""
+        """'sink' (drawn polished, or added inside a sink cabinet), 'cooktop', 'drop-in', 'outlet', 'hole' (a round hole
+        the templater drew, Task 63), or 'unknown': added outside every sink cabinet."""
         if self.drawn is not None:
             k = self.drawn.fact.get("kind")
-            return k if k in ("cooktop", "drop-in", "outlet") else "sink"
+            return k if k in ("cooktop", "drop-in", "outlet", "hole") else "sink"
         if self.box is not None:
             return "cooktop" if self.box.get("cooktop") else "sink"
         return "unknown"
@@ -428,6 +428,21 @@ def customer_in(customers, program: str) -> str | None:
     """The customer, of these, whose name a program's file name holds; of several the longest name."""
     found = [c for c in customers if in_name(c, program)]
     return max(found, key=lambda c: (len(_words(c)), len(c), c)) if found else None
+
+
+def every_word(name: str, program: str) -> bool:
+    """Task 63: a program's file name holds every word of a name, in any order ("Jane Roesmith" in "Jane Roesmith", and
+    in "Roesmith Jane kitchen_2"). A name with no word of three letters or more names nobody."""
+    want, have = _words(name), set(_words(program))
+    return bool(want) and any(len(w) >= 3 and not w.isdigit() for w in want) and all(w in have for w in want)
+
+
+def crm_in(names, program: str) -> str | None:
+    """Task 63: the Moraware name, of these (the shop's customers by their name in Moraware, store.crm_names), every word
+    of which a program's file name holds; of several the longest. The templater writes a customer as he likes ("jane
+    r"); the CNC programmer's file name may have the name in Moraware ("Jane Roesmith")."""
+    found = [n for n in names if every_word(n, program)]
+    return max(found, key=lambda n: (len(_words(n)), len(n), n)) if found else None
 
 
 def _alike(ring, piece, notch: bool = False) -> bool:

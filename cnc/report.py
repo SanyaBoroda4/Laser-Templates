@@ -51,8 +51,11 @@ def text(res) -> str:
         if lay.slab is not None:
             b = lay.slab.bounds
             how = "scanned outline" if lay.slab_source == "scan" else "drawn on the piece layers"
+            marks = [size(m.bounds[2] - m.bounds[0], m.bounds[3] - m.bounds[1]) for m in lay.slab_marks]
             out.append(f"  Slab: {size(b[2] - b[0], b[3] - b[1])}, {how}" + (", by hand" if lay.drawn_by_hand() else "")
-                       + (f" · slab ID {clean(lay.slab_id, 30)}" if lay.slab_id else ""))
+                       + (f" · slab ID {clean(lay.slab_id, 30)}" if lay.slab_id else "")
+                       + (f"; with {len(marks)} box{'es' if len(marks) > 1 else ''} drawn on its edge ({', '.join(marks)}): part of its "
+                          "drawing, not pieces" if marks else ""))
         else:
             out.append("  Slab: no slab outline in the layout")
         if lay.notes:
@@ -257,7 +260,8 @@ def to_dict(res) -> dict:
         if lay.slab is not None:
             b = lay.slab.bounds
             slab = dict(source=lay.slab_source, width=round(b[2] - b[0], 4), height=round(b[3] - b[1], 4), bounds=[round(v, 4) for v in b],
-                        outline=_path(lay.slab.exterior.coords), drawn_by_hand=lay.drawn_by_hand(), id=lay.slab_id)
+                        outline=_path(lay.slab.exterior.coords), drawn_by_hand=lay.drawn_by_hand(), id=lay.slab_id,
+                        marks=[_path(m.exterior.coords) for m in lay.slab_marks])         # Task 63: boxes drawn on a remnant's edge
         layout = dict(file=res["layout_file"], slab=slab, slab_problem=lay.slab_problem, notes=[dict(text=s, count=n) for s, n in lay.notes],
                       pierce_marks=len(lay.pierce_marks), lines=len(lay.segs), problem=lay.problem,
                       dimensions=[dict(value=d["value"], text=d["text"], tips=[_pt(t) for t in d["tips"]],

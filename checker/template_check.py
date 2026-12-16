@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.39, beta).
+Laser-Templates: countertop template checker (v0.40, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.39"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.40"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -5619,15 +5619,19 @@ def strip_corners(p):
 
 
 CUTOUT_WORD = {"outlet": "outlet", "sink": "sink cut-out", "cooktop": "cooktop cut-out", "drop-in": "drop-in sink cut-out",
-               "cut-out": "cut-out", "library": "sink cut-out"}
+               "cut-out": "cut-out", "library": "sink cut-out", "hole": "hole"}
 
 
 def cutout_loops(data, p):
     """Every cut-out of a piece as the facts list it, in their order (the order gives their ids, p1c1 ...): the closed
-    loops drawn inside it, then the sinks placed from the library: [(kind, label, segs, polygon, colours)]."""
+    loops drawn inside it, then the sinks placed from the library, then the round holes drawn as circles (Task 63: the
+    templater's four 1 3/8" holes on a niche, which the CNC programmer cut; before, the CNC check took them for cut-outs
+    the templater had not drawn): [(kind, label, segs, polygon, colours)]."""
     loops = [(lp["kind"], CUTOUT_LABEL[lp["kind"]], lp["segs"], lp["poly"], lp["colors"]) for lp in p.inner_loops]
     loops += [("library", f"library sink '{layer.replace('_', ' ')}'", ch, chain_polygon(ch), sorted({s.color for s in ch}))
               for layer, ch in library_loops(data, p)]
+    loops += [("hole", f"hole {inch(2 * h.r)} round", [h], Point(h.center).buffer(h.r, quad_segs=32), [h.color])
+              for h in sorted(p.holes, key=lambda h: (round(h.center[0], 3), round(h.center[1], 3)))]
     return loops
 
 
@@ -5699,7 +5703,8 @@ def facts(res):
             c = poly.centroid
             sb = next((r for r in setbacks if r["piece"] is p and dist(r["at"], (c.x, c.y)) < 1e-6), None)
             front = front_for(p, poly)
-            cuts.append(dict(id=f"{pid}c{j}", kind=kind, name=name, colors=list(colors), polished=kind not in RED_CUTOUTS,
+            cuts.append(dict(id=f"{pid}c{j}", kind=kind, name=name, colors=list(colors),
+                             polished=kind not in RED_CUTOUTS and not (kind == "hole" and set(colors) == {"red"}),
                              area=round(poly.area, 3), size=rect_size(poly), at=_xy((c.x, c.y)),
                              into=_xy((-front.normal[0], -front.normal[1])) if front is not None else None,
                              setback=dict(front=side(sb["front"]), back=side(sb["back"]), island=bool(sb["island"])) if sb else None,
