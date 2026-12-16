@@ -6,6 +6,10 @@ What a program holds, in the order the machine runs it:
   - the blade section (`T1 D1`, `S1700 M3`): each cut is a rapid to its start, a plunge (`G1 ... Z-0.125 F = 10.0`) and
     one straight cut (`G1 ... F = 110.0`); a miter cut is one line,
     `SJ11_MITERCUT_BLADE(x1, y1, x2, y2, plunge feed, cut feed, thickness, angle, ?, depth)`
+  - the waterjet tilted to finish a mitered corner (Task 62): one line, `SJ12_MITERCUT_WATERJET("G41", x1, y1, x2, y2,
+    feed, angle, ?, ?, thickness)`, a straight run from (x1, y1) to (x2, y2) on that side, at that angle, through; and in
+    a waterjet run `SJ15_MITER_ANGLE(45.5)`, its tilt, between `SJ16_ARC_MITER_SET(1)` and `SJ16_ARC_MITER_SET(0)` (a
+    setting: 1 right before such a run, 0 right after it)
   - the waterjet section (`T2 D1`): `SJ2_PIERCE` at the head's place is a pre-pierce; `SJ4_WATERJET_CUT_ON` to
     `SJ5_WATERJET_CUT_OFF` is one run of G1, G2 and G3 moves (arc centres as `I = AC(...) J = AC(...)`), with G41, G42
     or G40. The programmed path is the stone's edge; the control offsets the jet to the left (G41) or the right (G42)
@@ -80,7 +84,7 @@ class Op:
     depths: list = field(default_factory=list)   # every Z of a blade cut's lines, when they differ
     feed: float | None = None            # along the cut
     plunge_feed: float | None = None
-    angle: float = 0.0                   # a miter cut: how far the blade leans
+    angle: float = 0.0                   # a miter cut: how far the blade leans; a waterjet run: how far the jet leans (Task 62)
     thickness: float | None = None       # a miter cut: the thickness its line gives
     extra: float | None = None           # a miter cut: the ninth value, whose meaning is not known
     plunged: bool = True                 # a blade cut: False when it has no plunge line of its own
@@ -183,6 +187,18 @@ def _classify(code):
     return out
 
 
+def _jet_miter(args):
+    """Task 62: the values of SJ12_MITERCUT_WATERJET("G41", x1, y1, x2, y2, feed, angle, ?, ?, thickness): (side, the
+    nine numbers), or None when it is not that."""
+    if len(args) != 10 or args[0].strip().strip('"') not in ("G41", "G42"):
+        return None
+    try:
+        nums = [float(a) for a in args[1:]]
+    except ValueError:
+        return None
+    return args[0].strip().strip('"'), nums
+
+
 def read(path: str, name: str | None = None) -> Program:
     with open(path, "r", encoding="latin-1", newline="") as fh:
         text = fh.read()
@@ -255,6 +271,22 @@ def parse(text: str, name: str = "") -> Program:
                 op.moves.append(Move("line", op.start, op.end, "G40", vals[5], n))
                 prog.ops.append(op)
                 x, y = op.end
+            elif macro == "SJ12_MITERCUT_WATERJET" and _jet_miter(args) is not None:
+                # Task 62: the waterjet tilted, finishing a corner the miter blade stops short of (the CAM draws it
+                # yellow): one straight run from (x1, y1) to (x2, y2), on the side G41 or G42, at the angle, cut through
+                side, nums = _jet_miter(args)
+                close_blade()
+                if jet_on:
+                    close_jet(n, missing_off=True)
+                op = Op(kind="jet", line=n, start=(nums[0], nums[1]), end=(nums[2], nums[3]), feed=nums[4], angle=nums[5],
+                        extra=nums[6], thickness=nums[8], end_line=n)
+                op.moves.append(Move("line", op.start, op.end, side, nums[4], n))
+                prog.ops.append(op)
+                x, y = op.end
+            elif macro == "SJ16_ARC_MITER_SET" and vals is not None and len(vals) == 1 and vals[0] in (0.0, 1.0):
+                pass                     # Task 62: a setting, 1 right before a tilted waterjet run and 0 right after it
+            elif macro == "SJ15_MITER_ANGLE" and vals is not None and len(vals) == 1 and cur is not None and cur.kind == "jet":
+                cur.angle = vals[0]      # the tilt of the waterjet run it stands in (its moves carry A45.5 too)
             else:
                 unknown(n, raw, "a macro the reader does not know")
             continue

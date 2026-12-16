@@ -46,7 +46,7 @@ from cnc.checks import _day
 from cnc.report import step_counts
 from cnc.template import seg_points
 from cnc.template_checks import tall_what
-from cnc.words import TEMPLATER, cap, clean, inch, size
+from cnc.words import TEMPLATER, cap, clean, dec, inch, listing, size
 
 W_IN, H_IN, DPI = mk.W_IN, mk.H_IN, mk.DPI
 SEV = mk.SEV
@@ -391,6 +391,10 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
     key = [(BLADE, "blade cut"), (SLOT, "its slot on the top face, past both ends of the cut")]
     key += [(MITER, "miter cut")] if miter else []
     key += [(JET, "waterjet run; dot: a pierce"), (TEXT, "the numbers: the order of the cuts")]
+    tilted = [s for s in res["st"].steps if s.kind == "jet" and s.angle]
+    for a in sorted({s.angle for s in tilted}):     # Task 62: the waterjet tilted to finish a mitered corner
+        ns = [s.n for s in tilted if s.angle == a]
+        key += [(JET, f"waterjet at {dec(a)}°: step{'s' if len(ns) > 1 else ''} {listing(ns)}, tilted to finish a mitered corner")]
     key += [(UNCUT, "orange: outline not cut through at the end")] if uncut else []
     key += [(KEPT, "dashed grey: in the layout, not cut by this program")] if kept else []
     key += [(LEFTOVER, "dashed green: a left-over that can be saved")] if leftover else []

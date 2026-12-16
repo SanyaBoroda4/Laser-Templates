@@ -194,7 +194,7 @@ def _span(s) -> str:
 
 
 def _step_line(s, w_span=0, w_len=0) -> str:
-    kind = KIND_WORD[s.kind] + (f" {dec(s.angle)}°" if s.kind == "miter" else "")
+    kind = KIND_WORD[s.kind] + (f" {dec(s.angle)}°" if s.kind == "miter" or (s.kind == "jet" and s.angle) else "")   # Task 62: tilted
     txt = f"  {s.n:>3}  {kind:<12} {_span(s):<{w_span}}"
     if s.kind == "pierce":
         return f"{txt}  {'':<{w_len}}  " + (f"for step {s.pierce}" if s.pierce else "for no run")
@@ -287,6 +287,8 @@ def to_dict(res) -> dict:
                      reach_through=round(s.reach_through, 4))
         elif s.kind == "jet":
             d.update(starts_in=s.starts_in, pierce=s.pierce, comp=sorted({mv.comp for mv in s.op.moves}))
+            if s.angle:                  # Task 62: the waterjet tilted (a mitered corner finished by the jet)
+                d.update(angle=s.angle)
         else:
             d.update(run=s.pierce)
         steps.append(d)

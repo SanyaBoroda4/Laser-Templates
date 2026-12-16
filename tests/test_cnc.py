@@ -1320,3 +1320,53 @@ def test_a2_the_cut_outs_own_pierces_and_c2_are_as_before(tmp_path):
     res = run(tmp_path / "on", job, ops)
     assert any("the pierce is on piece A" in f.title for f in found(res, "C2", "CRITICAL"))
     assert not [f for f in found(res, "A2") if f.numbers.get("waste") and f.level == "WARNING"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 62: the waterjet miter cut (SJ12_MITERCUT_WATERJET) and the tilted run's setting (SJ16_ARC_MITER_SET)
+# ---------------------------------------------------------------------------------------------------------------------
+def test_the_waterjet_miter_cut_is_a_tilted_run_and_its_setting_no_p8():
+    text = "\r\n".join(["N1 SJ1_THICKNESS(1.25)", "N2 T2 D1", 'N3 SJ12_MITERCUT_WATERJET("G41",10.0,5.0,10.0,9.5,12,45.5,0,0,1.25)',
+                        "N4 G90 G0 X20.0 Y5.0 Z3.25 A0.0", "N5 SJ16_ARC_MITER_SET(1)", "N6 SJ4_WATERJET_CUT_ON", "N7 SJ15_MITER_ANGLE(45.5)",
+                        "N8 G90  G42 G1 X20.0 Y9.0 A45.5 C-90.0 F = 5.0", "N9 SJ16_ARC_MITER_SET(0)", "N10 SJ5_WATERJET_CUT_OFF",
+                        'N11 SJ12_MITERCUT_WATERJET("G40",1,2,3,4,12,45.5,0,0,1.25)'])
+    prog = mpf.parse(text)
+    first, second = [o for o in prog.ops if o.kind == "jet"]
+    assert (first.start, first.end, first.angle, first.moves[0].comp, first.thickness, first.line) == ((10.0, 5.0), (10.0, 9.5), 45.5, "G41", 1.25, 3)
+    assert second.angle == 45.5 and second.moves[0].comp == "G42"               # the tilt of the run it stands in
+    assert [(n, why) for n, _, why in prog.unknown] == [(11, "a macro the reader does not know")]   # only a side it does not know
+
+
+def tilted_top(tmp_path, with_run=True):
+    """The vanity without its splash, the blade cut along its back edge left out; with_run: that edge cut instead by the
+    waterjet tilted at 45.5 degrees, started in the right edge's slot."""
+    job = syn.vanity(splash=False)
+    ops = syn.plan(job)
+    top = blade(ops, piece=0, edge=2)
+    ops = [o for o in ops if o is not top]
+    run_line = 'SJ12_MITERCUT_WATERJET("G42",73.03,30.0,12.97,30.0,12,45.5,0,0,1.25)'
+    return run(tmp_path, job, ops, edit_program=(lambda body: body[:-6] + [run_line] + body[-6:]) if with_run else None)
+
+
+def test_an_edge_cut_by_the_tilted_waterjet_is_cut_through(tmp_path):
+    os.makedirs(str(tmp_path / "none"))
+    assert found(tilted_top(tmp_path / "none", with_run=False), "S6", "WARNING")      # the back edge left uncut
+    res = tilted_top(tmp_path)
+    assert not found(res, "S6") and not found(res, "S2") and not found(res, "P8") and not found(res, "P3")
+    (s,) = [s for s in res["st"].steps if s.kind == "jet" and s.angle]
+    assert s.starts_in == "slot" and [r.label for r in s.frees] == ["A"]
+    assert any(ln.startswith(f"  {s.n:>3}  waterjet 45.5° (73.03, 30.00) -> (12.97, 30.00)") for ln in report.text(res).splitlines())
+    (d,) = [x for x in report.to_dict(res)["steps"] if x["n"] == s.n]
+    assert (d["kind"], d["angle"], d["comp"]) == ("jet", 45.5, ["G42"])
+    from cnc import picture
+    import matplotlib.pyplot as plt
+    fig, ax, lay = picture.draw(res)
+    try:
+        assert f"waterjet at 45.5°: step {s.n}, tilted to finish a mitered corner" in {t.get_text() for t in fig.findobj(matplotlib_text())}
+    finally:
+        plt.close(fig)
+
+
+def matplotlib_text():
+    from matplotlib.text import Text
+    return Text
