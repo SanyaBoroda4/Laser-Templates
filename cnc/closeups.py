@@ -706,7 +706,7 @@ def _jet(sc, f):
             t = f"{inch(d)} inside the edge of {who}"
         elif rule == "A2":
             d, lim = _n(f, "distance"), _n(f, "limit")
-            t = f"{inch(d)} from the edge" + (f" (at least {inch(lim)})" if lim is not None else "")
+            t = f"{inch(d)} from the edge" + (f" of piece {who}" if n.get("waste") else "") + (f" (at least {inch(lim)})" if lim is not None else "")
         elif rule == "C3":
             t = f"offset onto {who}: {inch(_n(f, 'undersize'))} too small" if _n(f, "undersize") is not None else f"offset onto {who}"
         else:

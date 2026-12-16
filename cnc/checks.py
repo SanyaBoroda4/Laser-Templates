@@ -987,6 +987,47 @@ def a2(job) -> list:
             F.append(Finding("A2", "INFO", fact + " S2 reports the missing pierce.", piece=r.label, step=first.n, numbers=nums, at=first.start))
         else:
             F.append(Finding("A2", "INFO", fact + f" At least {inch(limits.PIERCE_MIN)}: ok.", piece=r.label, step=first.n, numbers=nums, at=first.start))
+    return F + _a2_waste(job)
+
+
+def _a2_waste(job) -> list:
+    """Task 61 (the shop, 2026-12-16: "when we start cutting with waterjet right away it can chip the stone as it is kind
+    shooting into the stone. And with cut outs it is clear but also we need to avoid start cutting with waterjet anything
+    without pierce (not cut outs), anything. it shall start with pierce and then approach the stone cut"): A2's distance
+    for every pierce in the waste, not only inside a cut-out's drop: at least PIERCE_MIN from the finished edge of every
+    piece this program cuts; nearer, a WARNING with the distance. A pierce on a piece or a shape kept for later is C2's,
+    one inside a cut-out (its drop) is A2's own above, and one in a slot the blade already cut through pierces nothing."""
+    st = job.st
+    pieces = [r for r in st.pieces if r.label]
+    if not pieces:
+        return []
+    slots = _blade_through(job).buffer(0.005)
+    taken = [r.poly for r in st.pieces + st.cutouts + job.kept()]
+    F, ok = [], []
+    for s in st.steps:
+        if s.kind != "pierce":
+            continue
+        p = Point(s.start)
+        if any(g.contains(p) for g in taken) or slots.contains(p):
+            continue
+        d, r = min(((q.ring.distance(p), q) for q in pieces), key=lambda t: (t[0], t[1].label))
+        e = nearest_points(r.ring, p)[0]
+        nums = dict(distance=d, limit=limits.PIERCE_MIN, waste=True, edge_at=[e.x, e.y])
+        if d < limits.PIERCE_MIN - limits.UNDER:
+            F.append(Finding("A2", "WARNING", f"Step {s.n}: the waterjet pierces {both(d)} from piece {r.label}'s edge. Pierce at least "
+                             f"{inch(limits.PIERCE_MIN)} away in the waste and lead in, or the stone can chip there.",
+                             [f"At {point(s.start)} (line {s.op.line}) the pierce is in the waste, {both(d)} from the nearest finished edge, "
+                              f"piece {r.label}'s. A waterjet cut starts at a pierce {inch(limits.PIERCE_MIN)} or more away and comes to the "
+                              "stone slowly (the shop, 2026-12-16)."],
+                             piece=r.label, step=s.n, numbers=nums, at=s.start,
+                             advice=f"Move the pierce {inch(limits.PIERCE_MIN)} or more into the waste and lead in to the edge."))
+        else:
+            ok.append((d, s, r))
+    if ok and not F:
+        d, s, r = min(ok, key=lambda t: (t[0], t[1].n))
+        F.append(Finding("A2", "INFO", f"Every pierce in the waste is {inch(limits.PIERCE_MIN)} or more from a piece's edge: the nearest "
+                         f"{both(d)} (step {s.n}, piece {r.label}).", piece=r.label, step=s.n,
+                         numbers=dict(distance=d, limit=limits.PIERCE_MIN, waste=True)))
     return F
 
 

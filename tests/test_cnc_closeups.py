@@ -333,3 +333,12 @@ def test_a10_each_outlet_marked_as_the_templater_wanted(tmp_path):
     ask = closeups.default_ask(data)
     assert ask["show"][0] == line["id"] and added["id"] in ask["show"] and ask["more"] == 0
     assert data["drawing"]["templates"][0]["cutouts"] and len(data["drawing"]["templates"][0]["cutouts"]) == 4
+
+
+def test_a_pierce_in_the_waste_is_drawn_with_its_distance_to_the_edge(tmp_path):
+    """Task 61: the pierce, the piece's edge and the distance written on the picture."""
+    job, ops = T.waste_pierce(73.25)
+    data = run(tmp_path, job, ops)
+    f = next(x for x in data["findings"] if x["rule"] == "A2" and x["level"] == "WARNING")
+    text = shown(data, f)
+    assert '1/4" from the edge of piece A (at least 1/2")' in text and "pierce" in text

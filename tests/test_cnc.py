@@ -1274,3 +1274,49 @@ def test_the_left_for_later_list_follows_the_records_in_the_order_they_were_sent
     (left,) = areas.still_to_cut([two, one])
     assert (left["from"], left["sent"], left["slab"]) == ("one", "2026-01-04 10:00:00", "9")       # left once, by the first one
     assert areas.still_to_cut([one, two, three]) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 61: every pierce in the waste, at least 1/2" from a finished edge
+# ---------------------------------------------------------------------------------------------------------------------
+def waste_pierce(x):
+    """The vanity, its first corner run started at a pierce in the waste at (x, 9), right of the top's right edge (x = 73)."""
+    job = syn.vanity()
+    ops = syn.plan(job)
+    first = jets(ops)[0]
+    start_at(first, (x, 9.0))
+    ops.insert(ops.index(first), dict(kind="pierce", at=(x, 9.0), piece=0, cutout=None))
+    return job, ops
+
+
+def test_a2_a_pierce_in_the_waste_near_a_finished_edge_is_a_warning(tmp_path):
+    """The shop (2026-12-16): "we need to avoid start cutting with waterjet anything without pierce (not cut outs),
+    anything. it shall start with pierce and then approach the stone cut and start cutting actual cuts"."""
+    job, ops = waste_pierce(73.25)
+    res = run(tmp_path, job, ops)
+    (w,) = [f for f in found(res, "A2") if f.numbers.get("waste")]
+    assert (w.level, w.piece, w.step) == ("WARNING", "A", 13)
+    assert w.title == ("Step 13: the waterjet pierces 1/4\" (0.25) from piece A's edge. Pierce at least 1/2\" away in the waste and lead "
+                       "in, or the stone can chip there.")
+    assert w.numbers["distance"] == pytest.approx(0.25) and w.numbers["edge_at"] == pytest.approx([73.0, 9.0]) and w.advice
+    # its clean twin: 3/4" off the edge, one INFO line with the nearest
+    job, ops = waste_pierce(73.75)
+    os.makedirs(str(tmp_path / "far"))
+    (i,) = [f for f in found(run(tmp_path / "far", job, ops), "A2") if f.numbers.get("waste")]
+    assert i.level == "INFO" and i.title.startswith('Every pierce in the waste is 1/2" or more from a piece\'s edge: the nearest 3/4" (0.75)')
+
+
+def test_a2_the_cut_outs_own_pierces_and_c2_are_as_before(tmp_path):
+    """A pierce inside a cut-out is judged as before; one on the piece is C2's, never also a waste pierce."""
+    job = syn.backsplash()
+    ops = syn.plan(job)
+    res = run(tmp_path, job, ops)
+    assert not [f for f in found(res, "A2") if f.numbers.get("waste") and f.level != "INFO"]
+    assert [f.level for f in found(res, "A2") if not f.numbers.get("waste")] == ["INFO", "INFO", "INFO"]
+    pierce = next(o for o in ops if o["kind"] == "pierce" and o["cutout"] == 0)
+    pierce["at"] = (20.0, 20.0)
+    start_at(jets(ops, cutout=0)[0], (20.0, 20.0))
+    os.makedirs(str(tmp_path / "on"))
+    res = run(tmp_path / "on", job, ops)
+    assert any("the pierce is on piece A" in f.title for f in found(res, "C2", "CRITICAL"))
+    assert not [f for f in found(res, "A2") if f.numbers.get("waste") and f.level == "WARNING"]
