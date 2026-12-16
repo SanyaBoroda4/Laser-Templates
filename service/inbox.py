@@ -1394,21 +1394,27 @@ def noted_report(store, part: str, kept: dict, missed: list) -> str | None:
     return store.put_file(old.rstrip(b"\n") + note.encode("utf-8"), part)[0]
 
 
+def _noted(f: dict) -> bool:
+    """An A10 line about the templater's notes: a piece's with notes of its own or of the whole email, or the program's
+    one line about those of the whole email (Task 50)."""
+    n = f.get("numbers") or {}
+    return f.get("rule") == "A10" and f.get("level") == "INFO" and bool(n.get("notes") or n.get("wide"))
+
+
 def note_lines(data: dict) -> list[str]:
     """Task 46: one line per piece with the templater's notes about its cut-outs (A10), in every message about the
-    program, clean or not: '✓ <b>Cut-outs</b> · Outlets on piece A (…): 4 of 4 as the templater drew them, nothing added (…).'"""
-    out = []
-    for f in data.get("findings") or []:
-        n = f.get("numbers") or {}
-        if f.get("rule") == "A10" and f.get("level") == "INFO" and n.get("notes"):
-            out.append(f"{'✓' if n.get('ok') else '✗'} <b>{_e(f.get('topic') or 'Cut-outs')}</b> · {_e(_short(f.get('title') or '', 400))}")
-    return out
+    program, clean or not: '✓ <b>Cut-outs</b> · Outlets on piece A (…): 4 of 4 as the templater drew them, nothing added.'
+    Task 50: first the program's one line about his notes of the whole email (a box he left out of the drawing on
+    purpose): '✓ <b>Cut-outs</b> · The templater left one box out of the drawing on purpose ("…"): nothing added on A, B
+    or C.', then the line of each piece it covers."""
+    rows = sorted((f for f in data.get("findings") or [] if _noted(f)), key=lambda f: (f.get("numbers") or {}).get("scope") != "email")
+    return [f"{'✓' if (f.get('numbers') or {}).get('ok') else '✗'} <b>{_e(f.get('topic') or 'Cut-outs')}</b> · {_e(_short(f.get('title') or '', 400))}"
+            for f in rows]
 
 
 def note_ids(data: dict) -> list[str]:
-    """The ids of those lines' findings, for their pictures (Task 44's close-ups)."""
-    return [f["id"] for f in data.get("findings") or [] if f.get("rule") == "A10" and f.get("level") == "INFO"
-            and (f.get("numbers") or {}).get("notes") and f.get("at") and f.get("id")]
+    """The ids of the pieces' lines, for their pictures (Task 44's close-ups); the program's line has no place."""
+    return [f["id"] for f in data.get("findings") or [] if _noted(f) and f.get("at") and f.get("id")]
 
 
 def program_text(name: str, data: dict, post: tuple, rows: list, late: str | None = None) -> str:

@@ -937,26 +937,42 @@ def note(**over):
 EMAIL = "Ignored red outlet in the drawing.\n\nWe need to remove the trim prior to install."
 
 
+def kept_box(**over):
+    """A box left out of the drawing as the gate keeps it (Task 50): the whole email's, on no drawing or piece."""
+    n = dict(note(drawing=None, piece=None), scope="email")
+    n.update(over)
+    return n
+
+
 def test_the_readers_cut_out_notes_go_through_the_gate():
     """Task 46: a note is kept only with the templater's own words, a drawing, piece and cut-out that exist, and no
-    measurement; one tied to no drawn cut-out becomes a question to him, unless it is a box left out on purpose."""
+    measurement; one tied to no drawn cut-out becomes a question to him. Task 50: a box left out of the drawing on
+    purpose is the whole email's: a drawing or piece the reader gives it is dropped, and said so."""
     files = [splash_file()]
     out = review.check_reading(reading(cutout_notes=[
-        note(),                                                                        # kept: a box left out on purpose
+        note(drawing=None, piece=None),                                                # kept: a box left out on purpose, the email's
         note(quote="Ignored the red outlet."),                                         # not his words
         note(cutout="p1c9", action="do not cut"),                                      # no such cut-out
-        note(piece='48" top'),                                                         # no such piece
-        note(drawing="D2"),                                                            # no such drawing
-        note(where="12 inches from the corner"),                                       # a measurement
+        note(piece='48" top', cutout="p1c4", action="do not cut"),                     # no such piece
+        note(drawing="D2", cutout="p1c4", action="do not cut"),                        # no such drawing
+        note(drawing=None, piece=None, where="12 inches from the corner"),             # a measurement
         note(action="do not cut"),                                                     # tied to nothing: asked instead
-        note(cutout="p1c4", action="do not cut", quote="ignored  RED outlet in the drawing", photo="P7")]), files, PHOTOS, EMAIL)
-    assert out["cutout_notes"] == [note(),
-                                   note(cutout="p1c4", action="do not cut", quote="ignored RED outlet in the drawing", photo=None)]
+        note(cutout="p1c4", action="do not cut", quote="ignored  RED outlet in the drawing", photo="P7"),
+        note(),                                                                        # the same box, put on a piece: once
+        note(where="framed red, by the door", photo="P1")]), files, PHOTOS, EMAIL)     # another box, put on a piece: the email's
+    assert out["cutout_notes"] == [kept_box(),
+                                   note(cutout="p1c4", action="do not cut", quote="ignored RED outlet in the drawing", photo=None),
+                                   kept_box(where="framed red, by the door")]
     assert out["cutout_questions"] == ['Which outlet do you mean by "Ignored red outlet in the drawing"?']
     reasons = [r["reason"] for r in out["rejected"] if r["item"] == "cutout_notes"]
+    dropped = "a box left out of the drawing belongs to the email: its drawing, piece and cut-out are dropped"
     assert reasons == ["the quote is not the templater's words in the email", "no such cut-out on that piece", "no such drawing or piece",
-                       "no such drawing or piece", "its words hold a measurement", "tied to no drawn cut-out: asked instead"]
+                       "no such drawing or piece", "its words hold a measurement", "tied to no drawn cut-out: asked instead",
+                       dropped, "the same note twice", dropped]
+    assert [r["text"] for r in out["rejected"] if r["reason"] == dropped] == ['D1 110" splash'] * 2
     assert review.check_reading(reading(cutout_notes=[note()]), files, PHOTOS, None)["cutout_notes"] == []     # no email: no quote
+    boxed = review.check_reading(reading(cutout_notes=[note(cutout="p1c4")]), files, PHOTOS, EMAIL)
+    assert boxed["cutout_notes"] == [kept_box()] and boxed["rejected"][-1]["text"] == 'D1 110" splash p1c4'
 
 
 def test_a_cut_out_question_of_the_code_comes_first_and_the_notes_reach_the_result(split, monkeypatch, tmp_path):
@@ -964,13 +980,16 @@ def test_a_cut_out_question_of_the_code_comes_first_and_the_notes_reach_the_resu
                                            reviewer=judging(questions_for_templater=["Is the trim removed before install?"]))))
     rev = review.run([splash_file()], EMAIL, [], tmp_path)
     assert fake.call("reader") and rev["ok"]
-    assert rev["cutout_notes"] == [note(photo=None)]                                  # no photo was sent: none kept
+    assert rev["cutout_notes"] == [kept_box(photo=None)]                            # no photo was sent: none kept
     assert rev["questions"] == ['Which outlet do you mean by "Ignored red outlet in the drawing"?', "Is the trim removed before install?"]
     system, content = reader.build_request([splash_file()], EMAIL, [], [], [])
     text = content[0]["text"]
     assert 'Cut-outs drawn (tie a cut-out note to one by its id only when the words or a photo make clear which):' in text
     assert '"110\" splash": outlet 1 (id p1c4, 2 1/2" × 4", centre 7 1/2" from the left end, bottom 7" above the counter)' in text
     assert "7. cutout_notes:" in system and "Never guess an id." in system
+    assert "both null for a box left out of the drawing" in system
+    props = reader.SCHEMA["properties"]["cutout_notes"]["items"]["properties"]
+    assert props["drawing"] == props["piece"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
 
 
 def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_path):

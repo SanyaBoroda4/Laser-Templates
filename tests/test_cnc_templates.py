@@ -503,8 +503,10 @@ def test_a10_a_drawn_cut_out_the_layout_lacks_and_one_it_adds_are_warnings_now(t
 OUTLETS = [(6.75, 7.0), (22.75, 7.0), (43.0, 7.0), (52.75, 7.0)]            # lower left corners; outlet 3 is the wide one
 SPLASH = dict(pts=syn.rect(0, 0, 60, 18), colors="rrrg",
               cooktops=[(x, y, 4.3125 if k == 2 else 2.5, 4.0) for k, (x, y) in enumerate(OUTLETS)])
-LEFT_OUT = dict(piece_id="p1", piece="60\" × 18\" splash", cutout=None, name=None, action="left out of the drawing",
-                where="framed red at the far left, next to the corner", quote="Ignored red outlet in the drawing.", photo="P2")
+LEFT_OUT = dict(piece=None, piece_id=None, cutout=None, name=None, action="left out of the drawing",
+                where="framed red at the far left, next to the corner", quote="Ignored red outlet in the drawing.", photo="P2", scope="email")
+NOT_TO_CUT = dict(piece="60\" × 18\" splash", piece_id="p1", cutout="p1c1", name="outlet 1", action="do not cut", where="",
+                  quote="Leave the left outlet out.", photo=None)
 
 
 def outlets(skip=(), extra=(), shift=None):
@@ -526,8 +528,15 @@ def splash_check(tmp_path, notes=(), **kw):
     return check(tmp_path, [laid(SPLASH, sinks=outlets(**kw))], [tpl])
 
 
-def a10_line(res):
-    (line,) = [x for x in found(res, "A10") if x.level == "INFO"]
+def a10_line(res, piece="A"):
+    """A10's line of one piece (INFO)."""
+    (line,) = [x for x in found(res, "A10") if x.level == "INFO" and x.piece == piece]
+    return line
+
+
+def email_line(res):
+    """A10's one line of the program about the templater's notes of the whole email (Task 50)."""
+    (line,) = [x for x in found(res, "A10") if x.level == "INFO" and x.numbers.get("scope") == "email"]
     return line
 
 
@@ -535,22 +544,41 @@ def test_a10_every_outlet_as_drawn_and_nothing_added_with_his_note(tmp_path):
     res = splash_check(tmp_path, [LEFT_OUT])
     assert flagged(res, "A10") == []
     line = a10_line(res)
-    assert line.title == ('Outlets on piece A (full-height splash 60" × 18"): 4 of 4 as the templater drew them, nothing added '
-                          '(the templater left one box out of the drawing on purpose).')
-    assert line.numbers["notes"] == 1 and line.numbers["ok"] and line.numbers["as_drawn"] == 4
+    assert line.title == 'Outlets on piece A (full-height splash 60" × 18"): 4 of 4 as the templater drew them, nothing added.'
+    assert line.numbers["notes"] == 0 and line.numbers["wide"] == 1 and line.numbers["ok"] and line.numbers["as_drawn"] == 4
     assert [c["name"] for c in line.numbers["cutouts"]] == ["outlet 1", "outlet 2", "outlet 3", "outlet 4"]
-    assert line.lines[0] == ('The templater\'s note: "Ignored red outlet in the drawing." (left out of the drawing, framed red at the far left, '
-                             'next to the corner).')
+    assert line.lines[0] == "outlet 1: as drawn."
+    every = email_line(res)
+    assert every.title == ('The templater left one box out of the drawing on purpose ("Ignored red outlet in the drawing."): '
+                           'nothing added on A.')
+    assert every.piece == "" and every.at is None and every.numbers["ok"] and every.numbers["pieces"] == ["A"]
+    assert every.lines[0] == ('The templater\'s note of the whole email: "Ignored red outlet in the drawing." (left out of the drawing, '
+                              'framed red at the far left, next to the corner, P2).')
+    assert found(res, "A10").index(every) < found(res, "A10").index(line)       # the program's line first
 
 
 def test_a10_an_outlet_added_where_he_left_a_box_out_on_purpose_is_critical(tmp_path):
     res = splash_check(tmp_path, [LEFT_OUT], extra=[(1.5, 11.0)])            # a fifth, near the far left
     (c,) = flagged(res, "A10")
-    assert c.level == "CRITICAL" and 'is not in the templater\'s drawing' in c.title and c.title.endswith(
-        'The templater left a box out of the drawing on purpose: "Ignored red outlet in the drawing".')
+    assert c.level == "CRITICAL" and c.title == ('Cut-out A1 (2 1/2" × 4") on piece A is not in the templater\'s drawing, and the templater '
+                                                 'left a box out of the drawing on purpose: "Ignored red outlet in the drawing." '
+                                                 'Don\'t cut it until the templater says so.')
     assert not a10_line(res).numbers["ok"]
+    every = email_line(res)
+    assert every.title == ('The templater left one box out of the drawing on purpose ("Ignored red outlet in the drawing."): '
+                           'cut-out A1 added on A.') and not every.numbers["ok"] and every.numbers["added"] == ["A1"]
     (w,) = flagged(splash_check(tmp_path / "plain", extra=[(1.5, 11.0)]), "A10")       # with no note: a WARNING
     assert w.level == "WARNING"
+
+
+def test_a10_a_note_kept_on_one_piece_before_task_50_covers_the_whole_template(tmp_path):
+    """A box left out of the drawing, kept with a piece by the first version (Task 46): read as the whole email's."""
+    old = dict(LEFT_OUT, piece='60" × 18" splash', piece_id="p1")
+    del old["scope"]
+    res = splash_check(tmp_path, [old], extra=[(1.5, 11.0)])
+    (c,) = flagged(res, "A10")
+    assert c.level == "CRITICAL" and email_line(res).numbers["pieces"] == ["A"]
+    assert a10_line(res).numbers["notes"] == 0
 
 
 def test_a10_a_drawn_outlet_the_program_lacks_is_a_warning(tmp_path):
@@ -561,12 +589,14 @@ def test_a10_a_drawn_outlet_the_program_lacks_is_a_warning(tmp_path):
 
 
 def test_a10_an_outlet_he_said_not_to_cut(tmp_path):
-    note = dict(LEFT_OUT, cutout="p1c1", name="outlet 1", action="do not cut", quote="Leave the left outlet out.")
-    res = splash_check(tmp_path, [note], skip=(1,))
+    """A "do not cut" note stays on its piece (Task 50 changes only the box left out of the drawing)."""
+    res = splash_check(tmp_path, [NOT_TO_CUT], skip=(1,))
     assert flagged(res, "A10") == []
     assert a10_line(res).title == ('Outlets on piece A (full-height splash 60" × 18"): 3 of 3 as the templater drew them, outlet 1 not cut, '
                                    'as the templater wrote, nothing added.')
-    (c,) = flagged(splash_check(tmp_path / "cut", [note]), "A10")          # cut all the same
+    assert a10_line(res).numbers["notes"] == 1 and a10_line(res).numbers["wide"] == 0
+    assert [x for x in found(res, "A10") if x.numbers.get("scope") == "email"] == []
+    (c,) = flagged(splash_check(tmp_path / "cut", [NOT_TO_CUT]), "A10")          # cut all the same
     assert c.level == "CRITICAL" and c.title == ('Piece A: outlet 1 (2 1/2" × 4", centre 8" from the left end) is cut, and the templater '
                                                  'wrote not to cut it: "Leave the left outlet out".')
 
@@ -576,6 +606,47 @@ def test_a10_an_outlet_cut_off_its_place(tmp_path):
     (c,) = flagged(res, "A10")
     assert c.level == "WARNING" and c.title.startswith("Piece A: outlet 2 is cut 1/8\" from where the templater drew it")
     assert flagged(splash_check(tmp_path / "close", shift=(2, 1 / 32)), "A10") == []       # within 1/16": as drawn
+
+
+# Task 50: two splashes of one email, both templates with his note of the whole email
+RANGE = dict(pts=syn.rect(0, 0, 48, 18), colors="rrrg", cooktops=[(10.0, 7.0, 2.5, 4.0), (36.0, 7.0, 2.5, 4.0)])
+
+
+def two_splashes(tmp_path, notes=(LEFT_OUT,), sink_extra=(), range_extra=()):
+    sink = dict(facts=facts(tmp_path / "t1", [SPLASH], name="demo - sink splash"), source="sink", cutout_notes=list(notes))
+    rng = dict(facts=facts(tmp_path / "t2", [RANGE], name="demo - range splash"), source="range", cutout_notes=list(notes))
+    cuts = [(x, y, w, h, 0.0) for x, y, w, h in RANGE["cooktops"]] + [(x, y, 2.5, 4.0, 0.0) for x, y in range_extra]
+    return check(tmp_path, [laid(SPLASH, sinks=outlets(extra=sink_extra)), laid(RANGE, at=(10.0, 45.0), sinks=cuts)], [sink, rng])
+
+
+def test_a10_his_note_of_the_whole_email_covers_both_splashes(tmp_path):
+    res = two_splashes(tmp_path)
+    assert flagged(res, "A10") == []
+    assert [match(res, p).template.name for p in "AB"] == ["demo - sink splash", "demo - range splash"]
+    every = email_line(res)
+    assert every.title == ('The templater left one box out of the drawing on purpose ("Ignored red outlet in the drawing."): '
+                           'nothing added on A or B.')
+    assert every.numbers["pieces"] == ["A", "B"] and every.numbers["notes"] == 1 and every.numbers["ok"]
+    assert a10_line(res, "A").title == 'Outlets on piece A (full-height splash 60" × 18"): 4 of 4 as the templater drew them, nothing added.'
+    assert a10_line(res, "B").title.endswith(": 2 of 2 as the templater drew them, nothing added.")
+    assert a10_line(res, "B").numbers["wide"] == 1
+
+
+@pytest.mark.parametrize("where", ["sink", "range"])
+def test_a10_a_cut_out_he_did_not_draw_on_either_splash_is_critical(tmp_path, where):
+    res = two_splashes(tmp_path, sink_extra=[(1.5, 11.0)] if where == "sink" else (), range_extra=[(22.0, 11.0)] if where == "range" else ())
+    (c,) = flagged(res, "A10")
+    on = "A" if where == "sink" else "B"
+    assert c.level == "CRITICAL" and c.piece.startswith(on) and f"on piece {on} is not in the templater's drawing, and the templater left a box" in c.title
+    assert c.title.endswith('"Ignored red outlet in the drawing." Don\'t cut it until the templater says so.')
+    other = "B" if on == "A" else "A"
+    assert email_line(res).title.endswith(f"cut-out {c.piece} added on {on}, nothing added on {other}.")
+
+
+def test_a10_a_note_with_no_full_stop_still_ends_its_sentence(tmp_path):
+    res = splash_check(tmp_path, [dict(LEFT_OUT, quote="ignored red outlet")], extra=[(1.5, 11.0)])
+    (c,) = flagged(res, "A10")
+    assert c.title.endswith('on purpose: "ignored red outlet". Don\'t cut it until the templater says so.')
 
 
 def test_a1_gives_both_ends_when_the_wall_is_not_parallel(tmp_path):

@@ -29,6 +29,7 @@ FACTS_VERSIONS = (1,)       # the versions of the facts this reader knows
 ARC_TOL = 0.0005            # in: an arc of a template is drawn with chords no further than this from it
 MAX_TEMPLATES = 5000        # more than this is not a store of templates (untrusted input)
 MAX_BYTES = 8_000_000       # a facts file bigger than this is not read
+LEFT_OUT = "left out of the drawing"     # the templater's note about a box he did not draw: the whole email's (Task 50)
 
 
 def seg_points(s: dict, tol: float = ARC_TOL) -> list:
@@ -145,13 +146,25 @@ class Template:
     site: dict | None = None     # what the job reader saw of the site (the job record keeps it beside the facts): bare
                                  # studs behind a sink, whether the templater said he allowed for the sheetrock
     cutout_notes: list = field(default_factory=list)     # the templater's instructions about cut-outs (Task 46), as kept
-                                                         # beside the facts: piece_id, cutout, name, action, where, quote, photo
+                                                         # beside the facts: piece_id, cutout, name, action, where, quote, photo;
+                                                         # scope "email" for a note of his whole email (Task 50)
     pieces: list = field(default_factory=list)
     blacks: list = field(default_factory=list)
 
     def __post_init__(self):
         self.pieces = [Piece(p, self) for p in self.facts.get("pieces") or []]
         self.blacks = [Piece(b, self, black=True) for b in self.facts.get("black_outlines") or []]
+
+    @property
+    def email_notes(self) -> list:
+        """The templater's notes of the whole email this template came in (Task 50): a box he left out of the drawing on
+        purpose is on no piece, so its note covers every piece of the template (`scope` "email"; a note of that kind
+        kept before, with a piece, is read the same way)."""
+        return [n for n in self.cutout_notes if n.get("scope") == "email" or n.get("action") == LEFT_OUT]
+
+    def piece_notes(self, piece_id: str) -> list:
+        """The templater's notes about the cut-outs of one piece (Task 46), without those of the whole email."""
+        return [n for n in self.cutout_notes if n.get("piece_id") == piece_id and n not in self.email_notes]
 
     @property
     def job(self) -> dict:

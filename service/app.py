@@ -345,7 +345,8 @@ def templater_email(subject: str | None, files: list[dict], review: dict, pictur
         test = mail is not None and mail["mode"] == "test"  # a test email ends with what the AI's calls took (Task 26)
         note = email_note.build(subject, files, review, pictures, ai.settings()["templater"],
                                 test_line=ai.footer_line(review) if test else None,
-                                crm=(moraware.line(crm), moraware.link(crm)) if crm else None)
+                                crm=(moraware.line(crm), moraware.link(crm)) if crm else None,
+                                top=cutouts.top_rows(review))       # a box left out of the drawing: the whole email's (Task 50)
         out.update(subject=note["subject"], html=note["html"], text=note["text"], counts=note["counts"])
         if mail is not None:
             out.update(mode=mail["mode"], thread_id=mail["thread_id"], raw=email_note.raw(note, pictures, mail))
@@ -547,8 +548,9 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
                 again = markup_pictures(checked, email, tmp / "pictures-crossed", phone=block is not None, crosses=marked)
                 if again[0]:
                     pictures, drawn, phones = again[0], again[1], again[2]
-            if said["notes"]:
-                log.info("cut-out notes: %d on the drawings, %d crossed out", said["notes"], sum(len(v) for v in marked.values()))
+            if said["notes"] or said["email"]:
+                log.info("cut-out notes: %d on the drawings, %d crossed out, %d of the whole email", said["notes"],
+                         sum(len(v) for v in marked.values()), said["email"])
         except Exception as exc:                  # never fails the request
             log.warning("cut-out notes: not applied (%s)", type(exc).__name__)
         notes = cutouts.for_store(files, review)
@@ -711,6 +713,9 @@ def telegram_html(subject: str | None, files: list[dict], review: dict | None = 
     said, url = moraware.line(crm), moraware.link(crm)
     if said:
         head.append(f'<a href="{html.escape(url, quote=True)}">{_e(_short(said, 300))}</a>' if url else _e(_short(said, 300)))
+    for line in cutouts.email_lines(review, ai.settings()["templater"]):     # a box left out of the drawing (Task 50)
+        row, _, rest = line.partition(": ")
+        head.append(f"<b>{_e(row)}:</b> {_e(_short(rest, 400))}")
     status = ai.status_line(review)
     if status:
         head.append(f"<i>{_e(status)}</i>")
@@ -812,7 +817,8 @@ def _review_txt(review: dict, files: list[dict]) -> str:
 
 def report_txt(subject: str | None, files: list[dict], review: dict | None = None) -> str:
     bar = "=" * 78
-    parts = [f"Template check, checker v{VERSION}" + (f"\nSubject: {subject}" if subject else "")]
+    parts = [f"Template check, checker v{VERSION}" + (f"\nSubject: {subject}" if subject else "")
+             + "".join(f"\nCut-out note of the whole email ({line})" for line in cutouts.email_lines(review, ai.settings()["templater"]))]
     if not files:
         parts.append("No DXF drawing in this email, so nothing was checked.")
     for f in files:

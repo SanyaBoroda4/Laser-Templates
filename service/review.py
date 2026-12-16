@@ -83,6 +83,7 @@ MAX_POINTS = 8
 MAX_UNCLEAR = 5                    # the reader's list of what the photos and the note do not settle
 MAX_CUTOUT_NOTES = 8               # the templater's instructions about cut-outs in one email (Task 46)
 CUTOUT_ACTIONS = ("do not cut", "left out of the drawing", "cut, not drawn", "move")
+LEFT_OUT = "left out of the drawing"    # a box not drawn: the note covers the whole email, never one piece (Task 50)
 # questions for the templater that are dropped (Task 24, the shop, 2026-12-11: "It always clear the door casing so such
 # kind of question should not be asked"): one that names a finding of this email (its checklist row asks already), one
 # about a door or window casing, one about a seating overhang (by design, never questioned)
@@ -983,9 +984,13 @@ def check_cutout_notes(raw, files: list[dict], photos: list[dict], email_text: s
     """The reader's cutout_notes (Task 46), in code. A note is kept only when its quote is the templater's own words (it
     is in the email), its drawing and piece are ones the reader was given, its action is one of CUTOUT_ACTIONS, its
     cut-out (when it names one) is one of that piece's, its photo one that was sent, and its words hold no measurement.
-    A note tied to no drawn cut-out becomes a question to the templater and is dropped, unless it is a box left out of
-    the drawing on purpose: the code never guesses which cut-out he meant. Returns (notes, questions)."""
-    notes, asks = [], []
+    A note tied to no drawn cut-out becomes a question to the templater and is dropped: the code never guesses which
+    cut-out he meant.
+    A box he left out of the drawing on purpose (LEFT_OUT, Task 50, the shop, 2026-12-15) is not drawn, so it is on no
+    piece: the note belongs to the email (`scope` "email", drawing, piece and cut-out None) and needs only his words and
+    a `where` with no measurement. A drawing, piece or cut-out the reader gives it anyway is dropped, and the log says
+    so; the same note twice is kept once. Returns (notes, questions)."""
+    notes, asks, wide = [], [], set()
     said = _plain(email_text)
     sent = {p["id"] for p in photos}
     for n in _list(raw):
@@ -997,6 +1002,24 @@ def check_cutout_notes(raw, files: list[dict], photos: list[dict], email_text: s
         f = files[int(m.group(1)) - 1] if m and 0 < int(m.group(1)) <= len(files) else None
         if not quote or not said or _plain(quote) not in said:
             reject("cutout_notes", "the quote is not the templater's words in the email", quote)
+            continue
+        photo = n.get("photo") if isinstance(n.get("photo"), str) and n.get("photo") in sent else None
+        if action == LEFT_OUT:                       # the whole email's (Task 50)
+            if drawing or piece or cut is not None:
+                reject("cutout_notes", "a box left out of the drawing belongs to the email: its drawing, piece and cut-out are dropped",
+                       " ".join(str(x) for x in (drawing, piece, cut) if x))
+            if unmade(where, set()):
+                reject("cutout_notes", "its words hold a measurement", where)
+                continue
+            same = (_plain(quote), _plain(where), photo)
+            if same in wide:
+                reject("cutout_notes", "the same note twice", quote)
+                continue
+            if len(notes) >= MAX_CUTOUT_NOTES:
+                reject("cutout_notes", f"more than {MAX_CUTOUT_NOTES}", quote)
+                continue
+            wide.add(same)
+            notes.append(dict(drawing=None, piece=None, cutout=None, action=action, where=where, quote=quote, photo=photo, scope="email"))
             continue
         if f is None or not f.get("ok") or piece not in piece_names(f):
             reject("cutout_notes", "no such drawing or piece", f"{drawing} {piece}")
@@ -1011,7 +1034,7 @@ def check_cutout_notes(raw, files: list[dict], photos: list[dict], email_text: s
         if unmade(where, set()):
             reject("cutout_notes", "its words hold a measurement", where)
             continue
-        if cut is None and action != "left out of the drawing":
+        if cut is None:
             q = cutout_question(quote)
             if q not in asks:
                 asks.append(q)
@@ -1020,7 +1043,6 @@ def check_cutout_notes(raw, files: list[dict], photos: list[dict], email_text: s
         if len(notes) >= MAX_CUTOUT_NOTES:
             reject("cutout_notes", f"more than {MAX_CUTOUT_NOTES}", quote)
             continue
-        photo = n.get("photo") if isinstance(n.get("photo"), str) and n.get("photo") in sent else None
         notes.append(dict(drawing=drawing, piece=piece, cutout=cut, action=action, where=where, quote=quote, photo=photo))
     return notes, asks
 

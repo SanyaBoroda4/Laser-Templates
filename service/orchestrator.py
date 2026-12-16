@@ -99,7 +99,8 @@ def _tool(name: str, description: str, arg: str, arg_text: str) -> dict:
 TOOLS = [
     _tool("template", "The templater's current template for one area, as the template check read it: the job, when it came in, "
           "its pieces and cut-outs with their sizes and their distances to the front edge and to the wall, the sink cabinets, what is "
-          "on the wall, what the site showed, the templater's notes about its cut-outs (left out, not to cut, to move), and the template "
+          "on the wall, what the site showed, the templater's notes about its cut-outs (not to cut, to move; scope \"email\": a box he "
+          "left out of the drawing on purpose, a note of his whole email that covers every piece of its templates), and the template "
           "check's own findings on it. READ ONLY.", "area",
           "an area id exactly as listed in the message (customer/area)"),
     _tool("cnc", "One program as the CNC check read it: its findings with their numbers, its pieces and cut-outs with their sizes, "
@@ -206,8 +207,9 @@ class Tools:
                     older_versions=sum(1 for x in rec.get("templates") or [] if not x.get("current")),
                     wall=facts.get("wall"), site=t.get("site"), pieces=pieces,
                     cutout_notes=[dict(piece=n.get("piece"), cutout=n.get("name") or n.get("cutout"), action=n.get("action"),
-                                       where=_short(n.get("where") or "", 200), quote=_short(n.get("quote") or "", 300))
-                                  for n in t.get("cutout_notes") or [] if isinstance(n, dict)],
+                                       where=_short(n.get("where") or "", 200), quote=_short(n.get("quote") or "", 300),
+                                       scope="email" if n.get("scope") == "email" or n.get("action") == "left out of the drawing" else "piece")
+                                  for n in t.get("cutout_notes") or [] if isinstance(n, dict)],     # the whole email's too (Task 50)
                     template_check_findings=[dict(level=f.get("severity"), rule=f.get("rule"), piece=f.get("piece"), title=f.get("title"),
                                                   lines=[_short(x, 300) for x in (f.get("lines") or [])[:4]])
                                              for f in t.get("findings") or []])

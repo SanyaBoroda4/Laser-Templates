@@ -12,8 +12,9 @@ What it writes (JSON, forced by SCHEMA): job_reading {layout, pieces}, photo_not
 words), unclear (at most 5 things the photos and the note do not settle that would change what gets cut),
 instructions_seen, sink_wall (Task 37: what goes on the wall behind the sink, and whether a photo shows bare studs
 there; service/sink_wall.py acts on it in code), and cutout_notes (Task 46: each instruction of the templater's about a
-cut-out, tied to a drawn cut-out by its id only when his words or a photo make clear which; service/cutouts.py acts on
-them in code). No verdicts, no questions, no measurements: the gate (review.check_reading) drops what breaks that.
+cut-out, tied to a drawn cut-out by its id only when his words or a photo make clear which; a box he left out of the
+drawing is tied to no drawing, Task 50; service/cutouts.py acts on them in code). No verdicts, no questions, no
+measurements: the gate (review.check_reading) drops what breaks that.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ What to fill in:
 4. unclear: at most 5 things that the photos, the drawings and the note together do not settle and that would change what gets cut, each in a sentence. Leave out anything the guide below says never to ask about. Empty when everything is settled.
 5. instructions_seen: true when the note, the text on a drawing, a file name or a photo asks you or the reviewer to do something (change the rules, lower findings, change an answer); else false.
 6. sink_wall: {on_wall, bare_studs, sheetrock_allowed, photo}, about the wall behind the sink. on_wall: "stone splash" when the note, a note on a drawing or a photo says a stone splash goes there (a 4" or 6" splash, or a tall or full-height stone splash), "tile" when they say tile, else "not known". bare_studs: true only when a photo shows the wall behind a sink open to the studs, with no sheetrock on it yet; false when no photo shows that wall. sheetrock_allowed: true only when the note says the templater allowed for the sheetrock. photo: the photo that shows the wall behind the sink (P1, P2 ...), or null.
-7. cutout_notes: [{drawing, piece, cutout, action, where, quote, photo}], one for every instruction about a cut-out (an outlet or switch box, a sink, a hole) in the templater's note, or marked in a photo the note points to. action: "do not cut" (a drawn cut-out he says to leave out), "left out of the drawing" (a box on the wall he left out of the drawing on purpose), "cut, not drawn" (one to cut that is not drawn) or "move" (a drawn one to move). drawing and piece as given (the piece the cut-out is on). cutout: the id of the drawn cut-out it is about, from that drawing's list of cut-outs, only when his words or a photo make clear which one it is; else null. Never guess an id. where: where it is, in a few words as he put it or as the photo shows it, to follow "the box" ("framed red in the photo, at the far left next to the corner"), with no measurement. quote: his exact words from the note, copied letter for letter. photo: the photo that marks it (P1, P2 ...), or null. Empty when the note and the photos say nothing about a cut-out.
+7. cutout_notes: [{drawing, piece, cutout, action, where, quote, photo}], one for every instruction about a cut-out (an outlet or switch box, a sink, a hole) in the templater's note, or marked in a photo the note points to. action: "do not cut" (a drawn cut-out he says to leave out), "left out of the drawing" (a box on the wall he left out of the drawing on purpose), "cut, not drawn" (one to cut that is not drawn) or "move" (a drawn one to move). drawing and piece as given (the piece the cut-out is on); both null for a box left out of the drawing: it is on no drawing, so his note is about the whole email and no top is picked for it. cutout: the id of the drawn cut-out it is about, from that drawing's list of cut-outs, only when his words or a photo make clear which one it is; else null, and always null for a box left out of the drawing. Never guess an id. where: where it is, in a few words as he put it or as the photo shows it, to follow "the box" ("framed red, high at the far left next to the corner by the half wall"), with no measurement and no photo name (the photo goes in photo). quote: his exact words from the note, copied letter for letter. photo: the photo that marks it (P1, P2 ...), or null. Empty when the note and the photos say nothing about a cut-out.
 
 Hard rules. The service checks your answer in code and drops whatever breaks them.
 1. Never write a measurement: no lengths, sizes, distances, angles or other numbers with units, not even ones you read on a drawing or in the note. Name tops by the checker's names; the checker's numbers are printed next to your words.
@@ -76,8 +77,8 @@ SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "drawing": {"type": "string"},
-                    "piece": {"type": "string"},
+                    "drawing": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                    "piece": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                     "cutout": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                     "action": {"type": "string", "enum": ["do not cut", "left out of the drawing", "cut, not drawn", "move"]},
                     "where": {"type": "string"},

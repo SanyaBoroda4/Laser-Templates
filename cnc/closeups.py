@@ -136,9 +136,10 @@ def problems(data: dict) -> list:
 
 
 def note_lines(data: dict) -> list:
-    """A10's line of each piece with the templater's notes about its cut-outs (Task 46): its picture comes first."""
+    """A10's line of each piece with the templater's notes about its cut-outs (Task 46), his own or those of the whole
+    email (Task 50: a box he left out of the drawing on purpose): its picture comes first."""
     return [f for f in data.get("findings") or [] if f.get("rule") == "A10" and f.get("level") == "INFO"
-            and (f.get("numbers") or {}).get("notes") and f.get("at")]
+            and ((f.get("numbers") or {}).get("notes") or (f.get("numbers") or {}).get("wide")) and f.get("at")]
 
 
 def default_ask(data: dict) -> dict:

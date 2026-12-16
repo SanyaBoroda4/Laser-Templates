@@ -423,6 +423,19 @@ def _said(n) -> str:
     return clean(n.get("quote"), 200).rstrip(" .")
 
 
+def _quoted(n) -> str:
+    """'"Ignored red outlet in the drawing."': his words in quotes, closing a sentence (a full stop after them when they
+    end with none)."""
+    q = clean(n.get("quote"), 200)
+    return f'"{q}"' + ("" if q.endswith((".", "!", "?")) else ".")
+
+
+def _or(items) -> str:
+    """'A', 'A or B', 'A, B or C'."""
+    items = [str(i) for i in items]
+    return ", ".join(items[:-1]) + " or " + items[-1] if len(items) > 1 else "".join(items)
+
+
 def _sides(g) -> list:
     q = list(g.minimum_rotated_rectangle.exterior.coords)[:4]
     return sorted((math.dist(q[0], q[1]), math.dist(q[1], q[2])))
@@ -433,9 +446,9 @@ def _a10_way(r, m, way):
     t, tp = m.template, m.piece
     pl = link.placed(m, way)
     names = cutout_names(tp)
-    notes = [n for n in t.cutout_notes if n.get("piece_id") == tp.id]
+    notes = t.piece_notes(tp.id)
+    every = t.email_notes            # the whole email's (Task 50): a box he left out of the drawing on purpose, on no piece
     said = {n.get("cutout"): n for n in notes if n.get("cutout")}
-    left_out = [n for n in notes if n.get("action") == "left out of the drawing"]
     moved = [n for n in notes if n.get("action") == "move"]
     on = {cut.drawn.id: cut for cut in pl.cuts if cut.drawn is not None}
     F, rows, problems = [], [], 0
@@ -503,9 +516,14 @@ def _a10_way(r, m, way):
         c = cut.ring
         problems += 1
         rows.append(dict(name=f"cut-out {c.label}", at=tuple(c.outline.at), state=f"not in {poss(T)} drawing", ok=False))
-        if left_out:                     # he left a box out of the drawing on purpose: one cut there is the mistake he warned of
-            level, why = "CRITICAL", f" {cap(T)} left a box out of the drawing on purpose: \"{_said(left_out[0])}\"."
-        elif moved:
+        if every:                        # he left a box out of the drawing on purpose: a cut-out he did not draw may be that box
+            F.append(Finding("A10", "CRITICAL", f"{name(c, True)} on piece {r.label} is not in {poss(T)} drawing, and {T} left a box out "
+                             f"of the drawing on purpose: {_quoted(every[0])} Don't cut it until {T} says so.",
+                             [f"Piece {r.label} is {tp.name} of \"{t.name}\". {cap(T)} drew no cut-out there, and it lies in none of his "
+                              f"sink cabinets."] + [_email_line(n) for n in every],
+                             piece=c.label, numbers=dict(cutout=f"cut-out {c.label}", state="added"), at=c.outline.at))
+            continue
+        if moved:
             level, why = "CHECK", f" {cap(T)} wrote to move one: \"{_said(moved[0])}\". Is this it, where he wants it?"
         else:
             level, why = "WARNING", ""
@@ -519,25 +537,65 @@ def _a10_way(r, m, way):
     parts = [f"{as_drawn} of {to_cut} as {T} drew {'it' if to_cut == 1 else 'them'}"] if to_cut else []
     parts += [f"{x['name']} not cut, as {T} wrote" for x in rows if x["state"] == f"not cut, as {T} wrote"]
     parts.append("nothing added" if not added else f"{plural(len(added), 'cut-out')} added")
-    tail = (f" ({T} left {'one box' if len(left_out) == 1 else plural(len(left_out), 'box', 'boxes')} out of the drawing on purpose)"
-            if left_out else "")
-    title = f"{what} on piece {r.label} ({tp.name}): " + ", ".join(parts) + tail + "."
+    title = f"{what} on piece {r.label} ({tp.name}): " + ", ".join(parts) + "."
     lines = [f"{cap(poss(T))} note: \"{clean(n.get('quote'), 300)}\" ({n.get('action')}" + (f", {n['name']}" if n.get("name") else "")
              + (f", {clean(n.get('where'), 120)}" if n.get("where") else "") + ")." for n in notes]
     lines += [f"{x['name']}: {x['state']}." for x in rows]
     line = Finding("A10", "INFO", title, lines, piece=r.label,
-                   numbers=dict(notes=len(notes), ok=problems == 0, drawn=len(tp.cutouts), to_cut=to_cut, as_drawn=as_drawn, added=len(added),
-                                left_out=len(left_out), cutouts=[dict(name=x["name"], at=list(x["at"]), state=x["state"], ok=x["ok"]) for x in rows]),
+                   numbers=dict(notes=len(notes), wide=len(every), ok=problems == 0, drawn=len(tp.cutouts), to_cut=to_cut, as_drawn=as_drawn,
+                                added=len(added), cutouts=[dict(name=x["name"], at=list(x["at"]), state=x["state"], ok=x["ok"]) for x in rows]),
                    at=r.outline.at)
     return F, line
+
+
+def _email_line(n) -> str:
+    """A detail line of the templater's note of the whole email: 'The templater's note of the whole email: "…" (left out
+    of the drawing, framed red, high at the far left, P2).'"""
+    return (f"{cap(poss(T))} note of the whole email: \"{clean(n.get('quote'), 300)}\" ({n.get('action')}"
+            + (f", {clean(n.get('where'), 120)}" if n.get("where") else "") + (f", {n['photo']}" if n.get("photo") else "") + ").")
+
+
+def _same_note(a, b) -> bool:
+    return all(clean(a.get(k) or "", 300).lower() == clean(b.get(k) or "", 300).lower() for k in ("action", "quote", "where"))
+
+
+def _email_wide(job, judged: dict) -> list:
+    """The program's one line about the templater's notes of the whole email (Task 50): every piece found in a template
+    of that email is covered by them; was anything he did not draw added on any of them? judged: {piece label: the
+    labels of the cut-outs added on it}, or None for a piece not judged (it fits more than one way)."""
+    every, covered = [], []
+    for r in job.st.pieces:
+        m = r.match
+        if m is None or m.black or not m.template.email_notes:
+            continue
+        covered.append(r.label)
+        every += [n for n in m.template.email_notes if not any(_same_note(n, x) for x in every)]
+    if not every:
+        return []
+    added = {p: judged[p] for p in covered if judged.get(p)}
+    unjudged = [p for p in covered if p in judged and judged[p] is None]
+    clear = [p for p in covered if p not in added and p not in unjudged]
+    parts = [f"{'cut-out' if len(cs) == 1 else 'cut-outs'} {listing(cs)} added on {p}" for p, cs in added.items()]
+    parts += [f"nothing added on {_or(clear)}"] if clear else []
+    parts += [f"{'piece' if len(unjudged) == 1 else 'pieces'} {listing(unjudged)} not judged"] if unjudged else []
+    quotes = list(dict.fromkeys(clean(n.get("quote"), 200) for n in every))
+    boxes = "one box" if len(every) == 1 else plural(len(every), "box", "boxes")
+    title = f"{cap(T)} left {boxes} out of the drawing on purpose (" + "; ".join(f'"{q}"' for q in quotes) + "): " + ", ".join(parts) + "."
+    lines = [_email_line(n) for n in every]
+    lines.append(f"It covers every piece of the program found in a template of that email: {listing(covered)}. A cut-out "
+                 f"{T} did not draw on {'it' if len(covered) == 1 else 'any of them'} is CRITICAL until he says it is not that box.")
+    return [Finding("A10", "INFO", title, lines, piece="",
+                    numbers=dict(notes=len(every), scope="email", ok=not added and not unjudged, pieces=covered,
+                                 added=[c for cs in added.values() for c in cs], unjudged=unjudged))]
 
 
 def a10(job) -> list:
     """Every piece of the program found in a template: is each cut-out the templater drew cut, as he drew it (the same
     size and place within CUTOUT_SAME), is one he said not to cut left out, and is anything cut that he did not draw? A
     piece with his notes about its cut-outs always gets a line (INFO, with the count): the chat shows it, also when the
-    program is clean (service/inbox.py)."""
-    F = []
+    program is clean (service/inbox.py). A box he left out of the drawing on purpose covers his whole email (Task 50):
+    every piece found in a template that carries the note, with one line for the program first (`_email_wide`)."""
+    F, judged = [], {}
     if job.store is None:
         return F
     for r in job.st.pieces:
@@ -546,14 +604,16 @@ def a10(job) -> list:
             continue
         got = each_way(m, lambda w: _a10_way(r, m, w))
         if got is None:
+            judged[r.label] = None
             if m.piece.cutouts:
                 F.append(Finding("A10", "INFO", f"The cut-outs of piece {r.label} are not judged against {poss(T)} drawing: {_more_ways(m)}.",
                                  piece=r.label, at=r.outline.at))
             continue
+        judged[r.label] = [f.piece for f in got[0] if f.numbers.get("state") == "added"]
         F += got[0]
         if got[1] is not None:
             F.append(got[1])
-    return F
+    return _email_wide(job, judged) + F
 
 
 # ---------------------------------------------------------------------------------------------------------------------

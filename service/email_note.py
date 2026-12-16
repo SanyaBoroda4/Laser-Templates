@@ -131,13 +131,15 @@ def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tupl
 
 
 def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
-          templater: str | None = None, test_line: str | None = None, crm: tuple | None = None) -> dict:
+          templater: str | None = None, test_line: str | None = None, crm: tuple | None = None, top: list[dict] | None = None) -> dict:
     """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the top,
     the checklist (every drawing's rows, then the questions), the drawings, the footer.
     files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
     ({png, pieces, findings, turned}); templater: the name for the questions ('for <name>'), or None; test_line: one
     small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line); crm: (the
-    Moraware line, its link or None) under the summary (Task 38)."""
+    Moraware line, its link or None) under the summary (Task 38); top: rows of the whole email ({row, mark, refs, value}),
+    after the Moraware line and before the first drawing (Task 50: a box the templater left out of the drawing on
+    purpose, service/cutouts.py `top_rows`)."""
     title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
     ok = bool(review and review.get("ok"))
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
@@ -176,6 +178,9 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         head += f'<tr><td colspan="3" style="font-size:13px;color:#57606a;padding-bottom:4px;">{shown}</td></tr>'
     body = [f"<tr><td>{_table(head, 560)}</td></tr>"]
     text = [f"AI template check — {title}", AI_LINE, text_sum] + ([said + (f" {url}" if url else "")] if said else []) + [""]
+    if top:                                          # the whole email's rows, before the first drawing (Task 50)
+        body.append(f"<tr><td>{_table(''.join(_row_html(r) for r in top), 560)}</td></tr>")
+        text += [f"{MARK[r['mark']][0]} {r['row']}: {_plain(r.get('value') or r.get('note') or '')}" for r in top] + [""]
     for name, rows in sections:                      # the checklist: every drawing's rows, then the questions
         inner = _section_html(name)
         text.append(name.upper())

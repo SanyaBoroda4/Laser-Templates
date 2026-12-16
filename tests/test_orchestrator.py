@@ -126,6 +126,23 @@ def test_a_template_mistake_carried_into_the_program_is_routed_to_the_templater(
     assert '"template_check_findings"' in tool_text and "(R3w)" in tool_text and '"wall":{"behind":null' in tool_text
 
 
+def test_the_template_tool_gives_the_templaters_note_of_the_whole_email(agent, tmp_path):
+    """Task 50: a box left out of the drawing is kept on every template of the email with no piece; the tool says so."""
+    os.makedirs(str(tmp_path / "t"))
+    path = synthetic.shaped(str(tmp_path / "t"), [dict(WALL_KITCHEN, sinks=[(23, 5.375, 30, 16, 1.0)])], (), "demo - kitchen")
+    res = tc.to_dict(tc.run(path))
+    box = dict(piece=None, piece_id=None, cutout=None, name=None, action="left out of the drawing", where="framed red by the window",
+               quote="Ignored red outlet in the drawing.", photo="P2", scope="email")
+    old = dict(box, piece='top 96" × 60"', piece_id="p1", scope=None)          # kept on a piece before Task 50
+    agent.store.store_templates([dict(name=os.path.basename(path), data=open(path, "rb").read(), result=res, cutout_notes=[box, old])],
+                                dict(subject="demo"), by="template-check", route="check", mark=True)
+    got = orchestrator.Tools(agent.store, "", {"demo/kitchen": ("demo", "kitchen")}, {}).template("demo/kitchen")
+    assert got["cutout_notes"] == [dict(piece=None, cutout=None, action="left out of the drawing", where="framed red by the window",
+                                        quote="Ignored red outlet in the drawing.", scope="email"),
+                                   dict(piece='top 96" × 60"', cutout=None, action="left out of the drawing", where="framed red by the window",
+                                        quote="Ignored red outlet in the drawing.", scope="email")]
+
+
 def test_unclear_says_so_and_asks_the_shop(agent):
     agent.use(Script([("answer", dict(whose="unclear", why="No template was found for piece A, so the drawing cannot be compared.",
                                       question="Which template is piece A cut from?", urgency="note", findings=[]))]))

@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.5\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.6\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -2049,6 +2049,25 @@ def test_the_cut_out_line_of_a_piece_with_his_notes_is_in_every_message_and_its_
     assert lines[2] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[3] == "✗ <b>Cut-outs</b> · " + added["title"]
     assert world.asked_photos[-1]["show"] == ["F2", "F1"]                    # the piece's picture, then the problem's
     assert inbox.note_lines(dict(findings=[dict(A10_LINE, numbers=dict(notes=0, ok=True))])) == []    # no note: no line
+
+
+EMAIL_LINE = dict(F("INFO", 'The templater left one box out of the drawing on purpose ("Ignored red outlet in the drawing."): nothing added '
+                    'on A or B.', rule="A10", topic="Cut-outs", piece=""), numbers=dict(notes=1, scope="email", ok=True, pieces=["A", "B"]))
+PIECE_LINE = dict(A10_LINE, title='Outlets on piece A (full-height splash 60" × 18"): 4 of 4 as the templater drew them, nothing added.',
+                  numbers=dict(notes=0, wide=1, ok=True))
+
+
+def test_his_note_of_the_whole_email_is_one_line_first_then_the_lines_of_the_pieces(world, monkeypatch):
+    """Task 50: a box left out of the drawing covers the whole email: the program's one line, first, then the line of
+    each piece it covers, in every message; the pieces' pictures, none for the program's line."""
+    monkeypatch.delenv("CNC_POST")
+    saved(world.known(), b"v1", [PIECE_LINE, EMAIL_LINE])                    # the program's line second: shown first all the same
+    (msg,) = world.sent
+    assert msg["text"].splitlines()[2:4] == ["✓ <b>Cut-outs</b> · " + EMAIL_LINE["title"], "✓ <b>Cut-outs</b> · " + PIECE_LINE["title"]]
+    assert world.asked_photos[-1]["show"] == ["F1"]
+    data = dict(findings=[dict(EMAIL_LINE, id="F1", numbers=dict(EMAIL_LINE["numbers"], ok=False),
+                               title=EMAIL_LINE["title"].replace("nothing added on A or B", "cut-out B3 added on B, nothing added on A"))])
+    assert inbox.note_lines(data) == ["✗ <b>Cut-outs</b> · " + data["findings"][0]["title"]] and inbox.note_ids(data) == []
 
 
 def test_what_was_cut_so_far_holds_every_outline_the_pcs_other_programs_cut(world):
