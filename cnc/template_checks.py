@@ -853,8 +853,8 @@ def _miter_side(r, s) -> str:
 
 
 def own_size(r) -> tuple:
-    """A piece's own width and height: its box turned with it when it lies a little off the slab's axes (Task 53: Elaine
-    Speck _2's island, 74 5/8" x 40 9/16" as the templater drew it, lies 0.2 degrees off them, and its box on the slab's
+    """A piece's own width and height: its box turned with it when it lies a little off the slab's axes (Task 53: Job A's
+    island, 74 5/8" x 40 9/16" as the templater drew it, lies 0.2 degrees off them, and its box on the slab's
     axes is 74 3/4" x 40 13/16"). Width along the slab's x. What a mitered piece is for is judged on it; the words keep
     the box, as every other line of the report does."""
     w, h = r.outline.size
