@@ -147,7 +147,7 @@ def queries(subject: str | None, customers=(), email_text: str | None = None) ->
                 if street:
                     add(addresses, f"{m.group(1)} {' '.join(street)}")
                 rest = rest.replace(m.group(0), " ")
-            words = _words(rest)                       # room words come off the ends only: "Bob and Carol" stays whole
+            words = _words(rest)                       # room words come off the ends only: "Pat and Lou" stays whole
             while len(words) > 1 and words[-1].lower().strip(".") in AREA_WORDS:
                 words.pop()
             while len(words) > 1 and words[0].lower().strip(".") in AREA_WORDS:
