@@ -25,6 +25,8 @@ ROW = {"outlet": "Outlets", "sink": "Sink", "library": "Sink", "drop-in": "Sink"
 LEFT_OUT = "left out of the drawing"
 TOP_ROW = "Left out on purpose"                  # the email's row, and the post's and the report's line (Task 50)
 IN_THE_PHOTO = re.compile(r",?\s*\bin (?:the|this) photo\b,?", re.I)
+ARTICLE = re.compile(r"(?:the|a|an)\s+", re.I)
+NAMES_BOX = re.compile(r"(?:[\w-]+\s+){0,2}box\b", re.I)     # the reader's words name the box already: "blue box framed red"
 
 
 def notes(review: dict | None) -> list[dict]:
@@ -51,11 +53,17 @@ def _photo(p: str | None) -> str:
 
 def box_words(n: dict) -> str:
     """'the box framed red high at the far left next to the corner in photo 2': where the box he left out is, in the
-    reader's words (an "in the photo" of theirs taken out when the photo is named), and the photo that frames it."""
+    reader's words (an "in the photo" of theirs taken out when the photo is named), and the photo that frames it. Words
+    that name the box themselves ("blue box framed red …", "the outlet box …") get no "the box" of their own (the 03c
+    run of 2026-12-16 wrote "the box blue box framed red")."""
     where = (n.get("where") or "").strip().rstrip(".")
     shown = _photo(n.get("photo"))
     if shown:
         where = " ".join(IN_THE_PHOTO.sub("", where).split()).strip(" ,")
+    lead = ARTICLE.match(where)
+    bare = where[lead.end():] if lead else where
+    if bare and (lead or NAMES_BOX.match(bare)):
+        return f"the {bare}{shown}"
     return f"the box {where}{shown}" if where else f"a box{shown}"
 
 

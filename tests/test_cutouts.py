@@ -109,6 +109,12 @@ def test_the_box_s_words_name_the_photo_once():
     assert cutouts.box_words(n) == "the box framed red high at the far left next to the corner by the half wall in photo 2"
     assert cutouts.box_words(dict(n, photo=None)) == "the box framed red in the photo, high at the far left next to the corner by the half wall"
     assert cutouts.box_words(dict(BOX, where="")) == "a box in photo 2"
+    # words that name the box already (the reader's words of a real run: "blue box framed red, high at the left …")
+    assert cutouts.box_words(dict(BOX, where="blue box framed red, high at the left next to the corner")) == \
+        "the blue box framed red, high at the left next to the corner in photo 2"
+    assert cutouts.box_words(dict(BOX, where="the outlet box framed red")) == "the outlet box framed red in photo 2"
+    assert cutouts.box_words(dict(BOX, where="box framed red")) == "the box framed red in photo 2"
+    assert cutouts.box_words(dict(BOX, where="at the far left, next to the boxes")) == "the box at the far left, next to the boxes in photo 2"
 
 
 def test_two_splashes_and_a_reader_that_names_the_wrong_one(tmp_path):
