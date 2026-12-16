@@ -196,6 +196,11 @@ MITER_STRIP = 8.0           # in: narrower than this, mitered along its long sid
 MITER_PANEL_MIN = 12.0      # in: this or more each way, no longer than MITER_PANEL_MAX, one mitered edge: a waterfall or panel
 MITER_PANEL_MAX = 48.0
 MITER_COUNTER = 18.0        # in deep or more, mitered at an end: the counter's end of a miter joint
+# Task 54 (the shop, 2026-12-16): "wherever the job is done in 2 parts (first counters and then backsplashes) then we cut it in
+# 2 steps. First counters always, Then backsplashes. ... Another scenario is when we do waterfalls"
+COUNTER_DEEP = 18.0         # in deep or more: a counter, the first part of a job (a strip up to STRIP_WIDE deep is a splash)
+LATER_WORDS = ("later",)    # a word of the CNC programmer's note inside an outline that leaves it for later ("BCK Later")
+LATER_WITHIN = 0.9          # a piece this share of whose area lies on stone left for later is cut from that stone, as meant
 TURNED_MAX = 5.0            # degrees: a piece this little off the slab's axes is named by its own size, not its box on the slab
 MITER_NEAR = 0.3            # in: a cut runs along an edge of the templater's drawing when its line is this near it ...
 MITER_MIN = 3.0             # ... along this much of it or more (a tilted blade's line lies off the top edge by up to its half slot)

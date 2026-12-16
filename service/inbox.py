@@ -1107,10 +1107,13 @@ def so_far(store, part: str, templates: list, own: str) -> list:
             r = recs.setdefault(pk, dict(program=e["program"], sent=e.get("sent"), layout=e.get("layout"), pieces=[]))
             r["pieces"] += e.get("pieces") or []
     for pk, e in ((store.get(cut_path(part, own.split("/", 1)[0])) or {}).get("programs") or {}).items():
-        if pk == own or not isinstance(e, dict) or not e.get("program") or not e.get("outlines"):
+        if pk == own or not isinstance(e, dict) or not e.get("program") or not (e.get("outlines") or e.get("later") or e.get("used")):
             continue                                     # every outline the other programs of this PC cut (Task 49)
         r = recs.setdefault(pk, dict(program=e["program"], sent=e.get("sent"), layout=None, pieces=[]))
-        r["outlines"] = e["outlines"]
+        r["outlines"] = e.get("outlines") or []
+        for k in ("later", "used", "slab"):              # what they left still to cut and used, by slab (Task 54)
+            if e.get(k):
+                r[k] = e[k]
     return [recs[k] for k in sorted(recs)]
 
 
@@ -1461,6 +1464,14 @@ def miter_lines(data: dict) -> list[str]:
             for f in data.get("findings") or [] if f.get("rule") == "A12" and f.get("level") == "INFO"]
 
 
+def later_lines(data: dict) -> list[str]:
+    """Task 54: the stone earlier programs left for later that this program cuts, one line per program that left it, in
+    every message about the program: '✓ <b>Left for later</b> · Cuts the 4 pieces left for later on Nov 17 ("…"): 56" ×
+    16", 12" × 40" twice, 32" × 4".'"""
+    return [f"✓ <b>{_e(f.get('topic') or 'Left for later')}</b> · {_e(_short(f.get('title') or '', 400))}"
+            for f in data.get("findings") or [] if f.get("rule") == "A13" and f.get("level") == "INFO" and (f.get("numbers") or {}).get("ok")]
+
+
 def note_lines(data: dict) -> list[str]:
     """Task 46: one line per piece with the templater's notes about its cut-outs (A10), in every message about the
     program, clean or not: '✓ <b>Cut-outs</b> · Outlets on piece A (…): 4 of 4 as the templater drew them, nothing added.'
@@ -1484,7 +1495,8 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
     kind = post[0]
     head = f"{TITLE} · {_e(_short(name, 150))}"
     areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
-    notes = note_lines(data) + miter_lines(data)     # the templater's notes about cut-outs (Task 46) and the miters (Task 53): always
+    notes = note_lines(data) + miter_lines(data) + later_lines(data)     # the templater's notes about cut-outs (Task 46), the miters
+    #                                                  (Task 53) and the stone left for later that it cuts (Task 54): always
     if kind == "clean now":
         return "\n".join([f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")] + notes)
     if kind == "clean":
@@ -1693,19 +1705,24 @@ def _note_cuts(store, part: str, pk: str, version: str, record: dict):
     def old_one(e) -> bool:
         return str((e or {}).get("sent") or "9999")[:10] < oldest
     outlines = [o for o in record.get("outlines") or [] if isinstance(o, dict) and o.get("bbox")]
-    entry = dict(program=record.get("program"), sent=record.get("sent"), version=version, outlines=outlines)
+    later = [o for o in record.get("later") or [] if isinstance(o, dict) and o.get("bbox")]           # Task 54: still to cut
+    assumed = [o for o in record.get("assumed") or [] if isinstance(o, dict) and o.get("bbox")]       # taken as cut before
+    used = [o for o in record.get("used") or [] if isinstance(o, dict) and o.get("bbox")]             # stone left for later it used
+    entry = dict(program=record.get("program"), sent=record.get("sent"), version=version, outlines=outlines, later=later,
+                 assumed=assumed, used=used, slab=record.get("slab"))
     if old_one(entry):
-        outlines = []
+        outlines = later = []
+    keep = bool(outlines or later or used)
 
     def change(old):
         rec = old or dict(schema=SCHEMA, programs={})
         progs = rec.setdefault("programs", {})
         stale = [k for k, e in progs.items() if k != pk and old_one(e)]
-        if (progs.get(pk) == entry if outlines else pk not in progs) and not stale:
+        if (progs.get(pk) == entry if keep else pk not in progs) and not stale:
             return None                              # nothing changes
         for k in stale:
             del progs[k]
-        if outlines:
+        if keep:
             progs[pk] = entry
         else:
             progs.pop(pk, None)

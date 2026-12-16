@@ -138,6 +138,8 @@ def standing(job) -> list:
     job.record = areas.record(job.prog, st)
     if job.blade:                        # Task 53: the record keeps the blade the checks used, and where it was read
         job.record["blade"] = {k: job.blade.get(k) for k in ("name", "kerf", "radius", "source")}
+    job.record["slab"] = getattr(job.lay, "slab_id", None)       # Task 54: what is still to cut is kept by slab
+    job.record["used"] = job._cache.get("used", [])               # ... and the stone left for later it cut its pieces from
     if job.store is None:
         return F
     job.areas, twice, reposts = areas.stand(job.store, job.so_far, job.record)

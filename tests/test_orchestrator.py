@@ -89,7 +89,7 @@ def test_a_finding_is_routed_to_the_programmer_with_why_and_the_drafted_question
     # Claude got the findings, the tools and the gate's rules; the tool read the program from the job record
     first = script.calls[0]
     assert first["model"] == "claude-opus-5-5" and first["output_config"]["effort"] == "low" and [t["name"] for t in first["tools"]] == [
-        "template", "cnc", "area_checklist", "history"]
+        "template", "cnc", "area_checklist", "history", "still_to_cut"]
     text = first["messages"][0]["content"]
     assert "F1 CRITICAL A8 on A: Step 1: the blade runs along the right edge" in text and '"Demo kitchen"' in text
     tool_result = script.calls[1]["messages"][2]["content"][0]
@@ -272,3 +272,23 @@ def test_the_replay_answers_for_the_stored_programs_and_sends_nothing(agent):
     assert len(agent.sent) == sent and agent.store.get("state/outbox.json")["waiting"] == []        # nothing was sent
     orchestrator.replay_pending(agent.store)          # done already: not again
     assert len(script.calls) == 2
+
+
+def test_the_record_tool_says_what_is_still_to_cut(agent):
+    """Task 54: what was left for later on a program's slab and in its job, and not cut since, from the PC's cut index."""
+    pk1, pk2, pk3 = (f"saw-pc/{inbox.program_key(n)}" for n in ("Demo slab 1", "Demo slab 2", "Other job"))
+    strip = dict(bbox=[82.0, 4.0, 114.0, 8.0], area=128.0, size='32" × 4"', how="second part", why="a strip 4\" deep, a splash")
+    cut = dict(bbox=[10.0, 10.0, 70.0, 32.0], area=1320.0, size='60" × 22"', how="not known", why="nothing on record says it was cut")
+    index = dict(schema=1, programs={
+        pk1: dict(program="Demo slab 1", sent="2026-03-02 09:41:07", outlines=[], later=[strip], assumed=[], slab="9000001"),
+        pk2: dict(program="Demo slab 2", sent="2026-03-03 09:41:07", outlines=[], later=[], slab="9000001",
+                  assumed=[dict(bbox=[0.0, 0.0, 40.0, 20.0], area=800.0, size='40" × 20"', how="first part", why="a counter 20\" deep")]),
+        pk3: dict(program="Other job", sent="2026-03-01 09:00:00", outlines=[], later=[cut], assumed=[], slab="9000002")})
+    agent.store.update("index/cut-saw-pc.json", lambda old: index)
+    tools = orchestrator.Tools(agent.store, "", {}, {"Demo slab 2": pk2, "Demo slab 1": pk1})
+    text, err = tools.run("still_to_cut", {"program": "Demo slab 2"})
+    got = json.loads(text)
+    assert not err and got["slab"] == "9000001"
+    assert [(r["size"], r["left_by"], r["left_on"]) for r in got["on_this_slab"]] == [('32" × 4"', "Demo slab 1", "2026-03-02 09:41:07")]
+    assert [r["size"] for r in got["for_this_job"]] == ['32" × 4"']                         # not the other job's
+    assert [r["size"] for r in got["taken_as_cut_before"]] == ['40" × 20"']

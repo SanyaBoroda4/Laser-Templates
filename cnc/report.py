@@ -78,9 +78,9 @@ def text(res) -> str:
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
         out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label"
                    + (f": a {tall_what(r)}, by a black outline of a template" if r.tall else "")
-                   + (f": already cut{gone_when(gone)}" if gone else ""))
+                   + (f": already cut{gone_when(gone)}" if gone else _later_text(r)))
     for r in st.layout_only:
-        out.append(f"  not cut by this program: a shape of {size(*r.outline.size)}, labelled \"For Layout Only\"")
+        out.append(f"  not cut by this program: a shape of {size(*r.outline.size)}, labelled \"For Layout Only\"" + _later_text(r))
 
     # ---- which piece of which template each outline is, and where each area stands
     store = res["job"].store
@@ -140,6 +140,17 @@ def _ring_line(r, width) -> str:
     else:
         free = "no cuts"
     return f"  {what}  {free}"
+
+
+def _later_text(r) -> str:
+    """Task 54: ': still to cut, the second part of the job' and the like, for the list of outlines with no cuts."""
+    lt = getattr(r, "later", None) or {}
+    if lt.get("cls") == "taken as cut before":
+        return ": taken as cut before (not proven)"
+    if lt.get("cls") != "still to cut":
+        return ""
+    return ": still to cut" + {"note": f", marked \"{lt.get('note')}\"", "second part": ", the second part of the job",
+                               "left before": f", {lt.get('why')}"}.get(lt.get("how"), "")
 
 
 def _link_line(r) -> str:
@@ -252,7 +263,7 @@ def to_dict(res) -> dict:
     cutouts = [dict(label=r.label, piece=(r.parent.label if r.parent is not None else None), freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
                for r in st.cutouts]
     others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
-                   gone=getattr(r, "gone", None), **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
+                   gone=getattr(r, "gone", None), later=getattr(r, "later", None), **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
     job = res["job"]
     templates = None if job.store is None else dict(stored=job.store.stored, given=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])
     steps = []

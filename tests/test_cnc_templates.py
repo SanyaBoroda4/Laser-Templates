@@ -809,8 +809,9 @@ def test_s7_stays_for_an_outline_with_no_label_and_no_template(tmp_path):
     res = check(tmp_path, [laid(dict(RUN, pts=syn.rect(0, 0, 60, 25.5))), syn.Piece(syn.rect(10, 45, 50, 18), cut=False)], [f], slab=(110, 80))
     (c,) = found(res, "S7")
     assert c.level == "INFO" and found(res, "A6") == []                  # never in a message (Task 51)
-    assert c.lines == ['It has no "For Layout Only" label, and no stored template has a black outline of its shape. Is it a piece that was left '
-                       'out, or stone kept for later?']
+    assert c.title == 'An outline of 50" × 18" in the layout has no cuts in this program: still to cut, nothing on record says it was cut.'
+    assert c.lines == ['It has no "For Layout Only" label, and no stored template has a black outline of its shape.',
+                       "The record keeps it, by slab: a later program that cuts it is told so, one that covers it is asked."]
 
 
 # ---------------------------------------------------------------------------------------------------------------------

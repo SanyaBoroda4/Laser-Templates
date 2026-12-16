@@ -92,7 +92,8 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | ID | Finding | Level |
 |---|---|---|
 | C1 | The blade's slot on the top face cuts into a piece | CRITICAL |
-| | The slot cuts into a shape that is in the layout and not cut by this program: stone kept for later | WARNING |
+| | The slot cuts into a shape that is in the layout and not cut by this program and is still to cut (Task 54, below): "Step 4's slot runs 3" into the 56" × 16" piece left for the second part of the job (not cut in this program): it would be spoiled." | CRITICAL |
+| | ... into stone an earlier program on this slab cut (Task 49), or taken as cut before (Task 54) | INFO: in the report and the record, never in a message |
 | | The slot runs into stone an earlier program already cut from this slab (Task 49) | INFO |
 | | The least room straight ahead of a slot's end, and beside a slot | INFO |
 | C2 | A waterjet start or a pierce on a piece | CRITICAL |
@@ -116,7 +117,7 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | S3 | A cut-out finished after its piece is already cut free | WARNING (the shop, 2026-12-16: "This should be a rule"; a CHECK before) |
 | S5 | A piece cut free by the blade, before the waterjet starts | NOTE |
 | S6 | An outline that is not cut free when the program ends: where, and how many inches are left | WARNING |
-| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template | INFO: in the report and the record, never in a message (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"; a CHECK before) |
+| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template; since Task 54 with what it is: cut before, still to cut (and why) or taken as cut before | INFO: in the report and the record, never in a message (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"; a CHECK before) |
 | | A cut-out of a piece this program cuts, with no cuts of its own | INFO, as above |
 | | An outline with no cuts that an earlier program cut at the same place (stone already cut, Task 49) | INFO |
 | | (An outline with the label, or one that fits a black outline of a template, is a tall splash: A6 speaks of it.) | |
@@ -169,6 +170,17 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - **What it is for:** the templater's template it is (its name says waterfall; he drew the edge purple), else its shape: narrower than 8", mitered along its long side: a mitered edge strip; mitered on every side: mitered all round (to its aprons); 12" or more each way, no longer than 48", one mitered edge: a waterfall or panel; 18" or deeper, mitered at an end: the counter's end of a miter joint.
 - **Against the templater's drawing** (a piece found in his template): a 45° cut along an edge he did not draw purple → CRITICAL (that edge cannot be made square again); a purple edge the program cuts square, with no tilted cut along it → WARNING (it can still be mitered). A rectangle can lie more ways than one in his template: a finding stands only when every way gives it. So on a strip that fits both ways round (an apron), a miter on the wrong long edge is not caught (turned round, that edge is the purple one); two mitered long edges where he drew one are.
 - **Sizes:** what a mitered piece is for is judged on its own size, its box turned with it when it lies a little off the slab's axes (`own_size`, up to `TURNED_MAX`, 5°); the words keep its box on the slab's axes, as every other line of the report does.
+
+**A13. The job's memory: what was cut, and what is still to cut** (Task 54, 2026-12-16; the shop: "I need agent to keep some kind of memory of what is cutted for the job what will be cutted"; "wherever the job is done in 2 parts (first counters and then backsplashes) then we cut it in 2 steps. First counters always, Then backsplashes. ... Another scenario is when we do waterfalls"; "Regarding pieces that are not cut they were just a part of layout so no any notes at all should be given").
+
+- **Each outline this program does not cut is one of three** (`checks.later`, `r.later`):
+  - **cut before:** an earlier program on this slab cut it (A11's `gone`);
+  - **still to cut:** a note of the CNC programmer's inside it says later ("BCK Later"); or an earlier program left it for later; or it is the second part of the job while this program cuts the first. The second part is a splash (a strip up to 8" deep, a tall splash, a piece of the templater's splash template) or a waterfall (its template's name, or a piece this program miters as a waterfall or panel); the first part is a counter (a top of his template, or 18" deep or more). Anything else is still to cut too: the safe side;
+  - **taken as cut before:** a counter while this program cuts only the second part ("First counters always"). It is not proven, and the record says so.
+- **What the message says:** nothing about an outline with no cuts. A blade slot into stone still to cut is a C1 CRITICAL; into stone cut before or taken as cut before, an INFO the record keeps. The left-over (A4) leaves out every outline with no cuts, as before.
+- **The record** keeps, by slab, what this program left still to cut (`later`: each outline's box, area, size, why, and the program that first left it), what it took as cut before (`assumed`) and its slab ID (`slab`); the inbox keeps them in the PC's cut index.
+- **A later program** that cuts stone left for later (the same outline at the same place, as A11 matches): one INFO line per program that left it, which the chat shows with a tick: "✓ Cuts the 4 pieces left for later on Dec 3 ("…"): 56" × 16", 12" × 40" twice, 32" × 4"." One that lays a piece over such stone and does not cut that outline: WARNING, "Piece A lies over the 56" × 16" piece left for later on Dec 3 ("…"). Was the plan changed?", only for a program shown to be on this slab (one of its outlines is in this layout, or the same slab ID). A piece the operator takes off the table mid-program is not known to the check (the shop: rare).
+- **The orchestrator's record tool** `still_to_cut(program)` answers what is still to cut on that program's slab and in its job.
 
 **A11. A piece over stone already cut out** (Task 49, 2026-12-15).
 

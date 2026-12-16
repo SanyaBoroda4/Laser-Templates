@@ -109,6 +109,11 @@ TOOLS = [
           "programmed yet. READ ONLY.", "area", "an area id exactly as listed in the message (customer/area)"),
     _tool("history", "One program's earlier versions: when each was checked and what it found, and what changed since. READ ONLY.",
           "program", "a program name exactly as listed in the message"),
+    _tool("still_to_cut", "What is still to cut, from the job record's memory of what each program of the saw's PC cut and left "
+          "uncut for later: the outlines left for later on this program's slab and on the slabs of the other programs of its job "
+          "(the same areas), that no program has cut since, each with its size, its box on the slab, the program that left it and "
+          "why; and what this program took as cut before (a counter, while it cuts only the second part of the job). READ ONLY.",
+          "program", "a program name exactly as listed in the message"),
 ]
 
 
@@ -173,7 +178,8 @@ class Tools:
         """(text for Claude, is_error). Every answer is kept for the gate's measurement check."""
         self.called.append(f"{name}({_short(next(iter(args.values()), ''), 60)})")
         try:
-            fn = {"template": self.template, "cnc": self.cnc, "area_checklist": self.area_checklist, "history": self.history}[name]
+            fn = {"template": self.template, "cnc": self.cnc, "area_checklist": self.area_checklist, "history": self.history,
+                  "still_to_cut": self.still_to_cut}[name]
             out = _clip_json(fn(**args))
             self.texts.append(out)
             return out, False
@@ -250,6 +256,24 @@ class Tools:
         return dict(area=area, as_of_program=stand.get("program"), areas=stand.get("areas"),
                     programs={k: dict(program=e.get("program"), sent=e.get("sent"), pieces=e.get("pieces"))
                               for k, e in (rec.get("programs") or {}).items()})
+
+    def still_to_cut(self, program):
+        """Task 54: the stone left for later and not cut since, from the PC's cut index (`index/cut-<pc>.json`)."""
+        from cnc import areas
+        from service import inbox
+        pk, _ = self._program(program)
+        progs = (self.store.get(inbox.cut_path(self.part, pk.split("/", 1)[0])) or {}).get("programs") or {}
+        left = areas.still_to_cut([e for e in progs.values() if isinstance(e, dict) and e.get("program")])
+        mine = progs.get(pk) or {}
+        slab, job = mine.get("slab"), set(self.programs)
+
+        def row(o):
+            return dict(size=o.get("size"), box=o.get("bbox"), left_by=o.get("from"), left_on=o.get("sent"), why=o.get("why"),
+                        note=o.get("note"), slab=o.get("slab"))
+        return dict(program=program, slab=slab,
+                    on_this_slab=[row(o) for o in left if o.get("from") == program or (slab and o.get("slab") == slab)],
+                    for_this_job=[row(o) for o in left if o.get("from") in job],
+                    taken_as_cut_before=[dict(size=o.get("size"), box=o.get("bbox"), why=o.get("why")) for o in mine.get("assumed") or []])
 
     def history(self, program):
         pk, rec = self._program(program)

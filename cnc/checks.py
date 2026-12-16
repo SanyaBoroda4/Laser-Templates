@@ -35,7 +35,8 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "C5": "Outside the slab", "C6": "Blade line", "S1": "Order", "S2": "Waterjet start", "S3": "Order", "S5": "Order",
           "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over", "P9": "Blade", "A12": "Miters",
           "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
-          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone"}
+          "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone",
+          "A13": "Left for later"}
 
 
 @dataclass
@@ -358,6 +359,199 @@ def a11(job) -> list:
     return F
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 54: the job's memory: what was cut, and what is still to cut (the shop, 2026-12-16: "I need agent to keep some
+# kind of memory of what is cutted for the job what will be cutted"; "wherever the job is done in 2 parts (first counters
+# and then backsplashes) then we cut it in 2 steps. First counters always, Then backsplashes."; "Regarding pieces that are
+# not cut they were just a part of layout so no any notes at all should be given")
+# ---------------------------------------------------------------------------------------------------------------------
+def _own(r) -> tuple:
+    """(how deep, how long) of an outline: its own size, its box turned with it when it lies a little off the slab's axes."""
+    from cnc.template_checks import own_size
+    w, h = own_size(r)
+    return min(w, h), max(w, h)
+
+
+def part_of(job, r) -> tuple:
+    """Which part of a job an outline is: ('second', what) for a splash (a tall splash, a piece of the templater's splash
+    template, a strip up to STRIP_WIDE deep) or a waterfall (its template's name, or a piece this program miters as a
+    waterfall or panel); ('first', what) for a counter (a top of his template, or COUNTER_DEEP deep or more); (None, '')
+    when nothing tells."""
+    m = getattr(r, "match", None)
+    if getattr(r, "tall", False):
+        return "second", "a tall splash"
+    known = m is not None and not m.black
+    if known:
+        name, kind = str(m.template.name or "").lower(), str(getattr(m.piece, "kind", "") or "").lower()
+        if "waterfall" in name:
+            return "second", "a waterfall by its template"
+        if "splash" in kind or "splash" in name:
+            return "second", "a splash by its template"
+    deep, long_ = _own(r)
+    mitered = bool(r.label) and any(job.st.steps[n - 1].kind == "miter" for n in getattr(r, "steps", []) or [])
+    if mitered and deep >= limits.MITER_PANEL_MIN and long_ <= limits.MITER_PANEL_MAX:
+        return "second", "a mitered waterfall or panel"
+    if deep <= limits.STRIP_WIDE:
+        return "second", f"a strip {inch(deep)} deep, a splash"
+    if known and str(getattr(m.piece, "kind", "")) == "top":
+        return "first", "a counter, a top of its template"
+    if deep >= limits.COUNTER_DEEP:
+        return "first", f"a counter {inch(deep)} deep"
+    return None, ""
+
+
+def _note_in(job, r) -> str | None:
+    """The CNC programmer's note inside an outline that leaves it for later ("BCK Later"), or None."""
+    for t in (job.lay.texts if job.lay is not None else []):
+        if t.get("x") is None or t.get("y") is None:
+            continue
+        s = str(t.get("text") or "")
+        if any(w in s.lower() for w in limits.LATER_WORDS) and r.poly.contains(Point(t["x"], t["y"])):
+            return clean(s, 60)
+    return None
+
+
+def later(job) -> None:
+    """What each outline of this layout that this program does not cut is (`r.later`): 'cut before' (an earlier program
+    on this slab cut it: `gone`); 'still to cut' (a note of the CNC programmer's says later; an earlier program left it
+    for later; the second part of the job while this program cuts the first; or nothing tells: the safe side); or 'taken
+    as cut before' (a counter, while this program cuts only the second part: "First counters always"; not proven, and
+    the record says so)."""
+    from cnc import areas
+    st = job.st
+    left = areas.still_to_cut(areas.before(job.so_far, dict(program=job.prog.name, sent=job.prog.sent)))
+    parts = [part_of(job, r)[0] for r in st.pieces]
+    first = "first" in parts
+    only_second = bool(parts) and all(p == "second" for p in parts)
+    for r in st.no_cuts + st.layout_only:
+        sz = size(*r.outline.size)
+        if getattr(r, "gone", None):
+            r.later = dict(cls="cut before", size=sz)
+            continue
+        note = _note_in(job, r)
+        if note:
+            r.later = dict(cls="still to cut", how="note", note=note, size=sz, why=f"{PROGRAMMER} marked it \"{note}\"")
+            continue
+        o = next((o for o in left if _same_outline(r.poly, o)), None)
+        if o is not None:
+            r.later = dict(cls="still to cut", how="left before", size=sz, since=o.get("sent"),
+                           why=f"left for later{gone_when(dict(program=o['from'], sent=o.get('sent')))}", **{"from": o["from"]})
+            continue
+        part, what = part_of(job, r)
+        if part == "second" and first:
+            r.later = dict(cls="still to cut", how="second part", size=sz,
+                           why=f"{what}, the second part of the job, while this program cuts the first")
+        elif part == "first" and only_second:
+            r.later = dict(cls="taken as cut before", how="first part", size=sz,
+                           why=f"{what}, while this program cuts only the second part of the job: counters are cut first")
+        else:
+            r.later = dict(cls="still to cut", how="not known", size=sz, why="nothing on record says it was cut")
+
+
+def later_words(r) -> str:
+    """'the 56" × 16" piece left for the second part of the job' and the like: stone still to cut, for C1's title."""
+    lt = getattr(r, "later", None) or {}
+    sz = lt.get("size") or size(*r.outline.size)
+    how = lt.get("how")
+    if how == "note":
+        return f"the {sz} piece {PROGRAMMER} marked \"{lt.get('note')}\""
+    if how == "left before":
+        return f"the {sz} piece left for later{gone_when(dict(program=lt.get('from'), sent=lt.get('since')))}"
+    if how == "second part":
+        return f"the {sz} piece left for the second part of the job"
+    return f"the {sz} outline, still to cut as far as the record shows"
+
+
+def _sizes(words: list) -> str:
+    """'56" × 16", 12" × 40" twice, 32" × 4"'."""
+    counts = {}
+    for w in words:
+        counts[w] = counts.get(w, 0) + 1
+    return ", ".join(w + ("" if n == 1 else " twice" if n == 2 else f" {n} times") for w, n in counts.items())
+
+
+def _left_size(o) -> str:
+    if o.get("size"):
+        return o["size"]
+    b = o["bbox"]
+    return size(b[2] - b[0], b[3] - b[1])
+
+
+def _left_poly(o):
+    try:
+        g = Polygon(o["outline"]) if o.get("outline") else box(*o["bbox"])
+        return g if g.is_valid else g.buffer(0)
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def a13(job) -> list:
+    """The stone earlier programs left for later (Task 54). A piece this program cuts that is such an outline (the same
+    place, matched as A11 matches): one INFO line per program that left them, which the chat shows with a tick. Pieces cut
+    from such stone as it was meant (each within it, LATER_WITHIN of its own area or more; or a piece of the second part
+    of the job over stone left for the second part, the templater's tall splash to come cut where the programmer had
+    laid its outline): an INFO line with a tick too, and the record keeps that stone as used. Any other piece over such
+    stone: WARNING, was the plan changed? Only stone of a program shown to be on this slab: one of its outlines is one
+    of this layout's, or the slab IDs are the same."""
+    from cnc import areas
+    st, F = job.st, []
+    recs = areas.before(job.so_far, dict(program=job.prog.name, sent=job.prog.sent))
+    left = areas.still_to_cut(recs)
+    if not left:
+        return F
+    slab = getattr(job.lay, "slab_id", None)
+    proven = {rec.get("program") for rec, _ in gone(job)} | {rec.get("program") for rec in recs if slab and rec.get("slab") == slab}
+    done, matched = {}, set()
+    for k, o in enumerate(left):
+        r = next((r for r in st.pieces if _same_outline(r.poly, o)), None)
+        if r is not None:
+            done.setdefault((o["from"], o.get("sent")), []).append((o, r))
+        if r is not None or any(_same_outline(x.poly, o) for x in st.no_cuts + st.layout_only):
+            matched.add(k)
+            proven.add(o["from"])
+    used, users = [], {}
+    kerf = job.machine.blade_kerf
+    for k, o in enumerate(left):
+        if k in matched or o["from"] not in proven:
+            continue
+        g = _left_poly(o)
+        if g is None or g.is_empty:
+            continue
+        for r in st.pieces:
+            if not r.poly.intersects(g) or r.poly.intersection(g.buffer(-kerf)).area <= 0.01:
+                continue
+            over = r.poly.intersection(g)
+            meant = (over.area >= limits.LATER_WITHIN * r.poly.area
+                     or (o.get("how") in ("second part", "note") and part_of(job, r)[0] == "second"))
+            if meant:
+                if not any(u is o for u in used):
+                    used.append(o)
+                users.setdefault((o["from"], o.get("sent")), []).append((o, r))
+                continue
+            F.append(Finding("A13", "WARNING", f"Piece {r.label} lies over the {_left_size(o)} piece left for later"
+                             f"{gone_when(dict(program=o['from'], sent=o.get('sent')))}. Was the plan changed?",
+                             [f"\"{clean(o['from'], 80)}\" left that outline uncut" + (f" ({o['why']})" if o.get("why") else "")
+                              + f"; this program does not cut it, and piece {r.label} covers {_sq_in(over.area)} sq in of it."],
+                             piece=r.label, numbers=dict(over=over.area, program=o["from"], sent=o.get("sent")), at=_at(over)))
+    job._cache["used"] = [{k: o.get(k) for k in ("bbox", "area", "size", "from", "sent")} for o in used]
+    for (prog, sent), rows in users.items():
+        labels = sorted(dict.fromkeys(r.label for _, r in rows), key=lambda x: (len(x), x))
+        stones = list({id(o): o for o, _ in rows}.values())
+        F.append(Finding("A13", "INFO", f"Cuts {listing(labels)} from the stone left for later{gone_when(dict(program=prog, sent=sent))}: "
+                         f"{_sizes([_left_size(o) for o in stones])}.",
+                         [f"Piece {r.label} lies on the {_left_size(o)} outline that \"{clean(prog, 80)}\" left uncut"
+                          + (f" ({o['why']})" if o.get("why") else "") + ": the stone left for it, as laid out now." for o, r in rows],
+                         piece=", ".join(labels), numbers=dict(ok=True, program=prog, sent=sent, pieces=labels, used=True)))
+    for (prog, sent), rows in done.items():
+        n = len(rows)
+        F.append(Finding("A13", "INFO", f"Cuts {'the piece' if n == 1 else f'the {n} pieces'} left for later{gone_when(dict(program=prog, sent=sent))}: "
+                         f"{_sizes([_left_size(o) for o, _ in rows])}.",
+                         [f"{r.label}: the {_left_size(o)} outline that \"{clean(prog, 80)}\" left uncut"
+                          + (f" ({o['why']})" if o.get("why") else "") + "." for o, r in rows],
+                         piece=", ".join(r.label for _, r in rows), numbers=dict(ok=True, program=prog, sent=sent, pieces=[r.label for _, r in rows])))
+    return F
+
+
 def _blade_stop(reach_top: float) -> float:
     """How far before a piece the blade has to stop so that its slot on the top face ends short of the piece: the slot's
     reach, with SLOT_STOP_CLEAR to spare, rounded up to the next SLOT_STOP_STEP (a slot of 4 5/16": 4 1/2")."""
@@ -404,6 +598,11 @@ def c1(job) -> list:
                     F.append(Finding("C1", "INFO", f"Step {s.n}'s slot runs {inch(_extent(hit, u))} into {gone_words(r.gone)}: that stone is gone.",
                                      piece=r.label, step=s.n, numbers=dict(into=_extent(hit, u), gone=r.gone["program"]), at=_at(hit)))
                     continue
+                lt = getattr(r, "later", None) or {}
+                if level == "WARNING" and lt.get("cls") == "taken as cut before":    # Task 54: nothing in the message
+                    F.append(Finding("C1", "INFO", f"Step {s.n}'s slot runs {inch(_extent(hit, u))} into the {lt['size']} outline taken as cut before: "
+                                     f"{lt['why']}.", piece=r.label, step=s.n, numbers=dict(into=_extent(hit, u), later=lt["cls"]), at=_at(hit)))
+                    continue
                 into = {k: part.intersection(g).area > limits.SLOT_INTO for k, part in (("along", body), ("start", runs[0]), ("end", runs[1]))}
                 parts = [words for k, words in (("along", "along the cut itself"), ("start", "past the start of the cut"),
                                                 ("end", "past the end of the cut")) if into[k]]
@@ -412,14 +611,20 @@ def c1(job) -> list:
                 what = name(r) if r.label else f"{name(r)}, which this program does not cut"
                 past = None if into["along"] else "both" if into["start"] and into["end"] else "end" if into["end"] else "start" if into["start"] else None
                 stop = _blade_stop(s.reach_top)
-                F.append(Finding("C1", level, f"Step {s.n}: the blade's slot on the top face cuts into {what}: {inch(reach)} of it, {where}.",
+                kept_one = level == "WARNING"            # stone of this layout this program does not cut: still to cut (Task 54)
+                title = (f"Step {s.n}'s slot runs {inch(reach)} into {later_words(r)} (not cut in this program): it would be spoiled."
+                         if kept_one else f"Step {s.n}: the blade's slot on the top face cuts into {what}: {inch(reach)} of it, {where}.")
+                F.append(Finding("C1", "CRITICAL", title,
+                                 ([f"Still to cut: {lt.get('why') or 'nothing on record says it was cut'}. The slot runs into it {where}."]
+                                  if kept_one else []) +
                                  [f"The slot runs {both(s.reach_top)} past each end of the programmed cut ({dec(job.thickness)} thick"
                                   + (f", a {dec(s.angle)} degree miter" if s.kind == "miter" else "") + f"). It covers {dec(hit.area)} sq in of the piece.",
                                   f"The programmed cut: {point(s.start)} to {point(s.end)}."],
                                  piece=r.label, step=s.n, at=_at(hit),
                                  numbers=dict(into=reach, area=hit.area, reach=s.reach_top, **({"past": past, "stop": stop} if past else {}),
                                               **({"to_piece": gap} if (gap := _to_piece(s, hit, past)) is not None else {}),
-                                              start=list(s.start), end=list(s.end)),
+                                              start=list(s.start), end=list(s.end),
+                                              **({"later": lt.get("how") or "not known"} if kept_one else {})),
                                  advice=_stop_advice(s, r, past, reach, stop)))
         on = {id(r) for r, _ in s.on} | {id(r.parent) for r, _ in s.on if r.parent is not None}
         for tip, d in s.tips():          # the room straight ahead of each end of the slot: a probe as wide as the slot
@@ -677,10 +882,15 @@ def order(job) -> list:
             F.append(Finding("S7", "INFO", f"The outline of {size(*r.outline.size)} with no cuts in this program was cut{gone_when(r.gone)}: "
                              "that stone is gone.", numbers=dict(gone=r.gone["program"]), at=r.outline.at))
             continue
-        F.append(Finding("S7", "INFO", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program.",
-                         ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "")
-                          + ". Is it a piece that was left out, or stone kept for later?" + job.unknown_note],
-                         numbers=dict(width=r.outline.size[0], height=r.outline.size[1]), at=r.outline.at))
+        lt = getattr(r, "later", None) or {}         # Task 54: still to cut, or taken as cut before
+        cls = lt.get("cls") or "still to cut"
+        F.append(Finding("S7", "INFO", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program: {cls}, "
+                         f"{lt.get('why') or 'nothing on record says it was cut'}.",
+                         ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "") + "."]
+                         + (["Not proven: the record keeps it as taken, not as cut."] if cls == "taken as cut before" else
+                            ["The record keeps it, by slab: a later program that cuts it is told so, one that covers it is asked."])
+                         + ([job.unknown_note.strip()] if job.unknown_note else []),
+                         numbers=dict(width=r.outline.size[0], height=r.outline.size[1], later=cls, how=lt.get("how")), at=r.outline.at))
     return F
 
 
@@ -1294,7 +1504,7 @@ def layout_notes(job) -> list:
 
 
 WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S", order), ("A2", a2), ("A3", a3), ("A4", a4), ("A7", a7),
-               ("A8", a8), ("A11", a11), ("LAYOUT", layout_notes))
+               ("A8", a8), ("A11", a11), ("A13", a13), ("LAYOUT", layout_notes))
 
 
 def run(job) -> list:
@@ -1312,6 +1522,14 @@ def run(job) -> list:
             F.append(Finding("A11", "NOTE", f"The check of stone already cut could not run ({type(exc).__name__}).",
                              ["The other checks ran as if no stone had been cut from this slab before. Tell the developer: this is a fault "
                               "in the checker, not in the program."]))
+        try:
+            later(job)                   # what each outline with no cuts is: cut before, still to cut, taken as cut before (Task 54)
+        except Exception as exc:          # noqa: BLE001
+            if os.environ.get("CNC_DEBUG"):
+                raise
+            F.append(Finding("A13", "NOTE", f"The check of what is still to cut could not run ({type(exc).__name__}).",
+                             ["Every outline with no cuts was taken as still to cut. Tell the developer: this is a fault in the checker, "
+                              "not in the program."]))
     for rule, fn in todo:
         try:
             F += fn(job)

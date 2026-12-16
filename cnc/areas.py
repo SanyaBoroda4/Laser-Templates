@@ -56,7 +56,46 @@ def record(prog, st) -> dict:
         if r.poly.area < 0.999 * (b[2] - b[0]) * (b[3] - b[1]):
             o["outline"] = _outline(r.poly)          # a rectangle is kept as its box alone
         outlines.append(o)
-    return dict(program=prog.name, sent=prog.sent, layout=signature(st), pieces=pieces, outlines=outlines)
+    later, assumed = [], []                          # Task 54: what this program leaves still to cut, and takes as cut before
+    for r in st.no_cuts + st.layout_only:
+        lt = getattr(r, "later", None) or {}
+        if lt.get("cls") not in ("still to cut", "taken as cut before"):
+            continue
+        b = r.poly.bounds
+        o = dict(bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2), size=lt.get("size"), how=lt.get("how"), why=lt.get("why"))
+        if r.poly.area < 0.999 * (b[2] - b[0]) * (b[3] - b[1]):
+            o["outline"] = _outline(r.poly)
+        if lt.get("note"):
+            o["note"] = lt["note"]
+        if lt.get("from"):                           # left for later by an earlier program: it keeps that program's name
+            o.update({"from": lt["from"], "since": lt.get("since")})
+        (later if lt["cls"] == "still to cut" else assumed).append(o)
+    return dict(program=prog.name, sent=prog.sent, layout=signature(st), pieces=pieces, outlines=outlines, later=later, assumed=assumed)
+
+
+def same_box(a: dict, b: dict) -> bool:
+    """Two outlines of records are one: the box within GONE_SAME each side, the area within GONE_AREA (as A11 matches)."""
+    try:
+        aa, ab = float(a.get("area") or 0), float(b.get("area") or 0)
+        return all(abs(x - y) <= limits.GONE_SAME for x, y in zip(a["bbox"], b["bbox"])) and abs(aa - ab) <= limits.GONE_AREA * max(aa, 1.0)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def still_to_cut(records) -> list:
+    """Task 54: the outlines the programs left for later and no program cut since, from their records in the order they
+    were sent: each as its record keeps it (bbox, area, outline, size, how, why, note), with `from` and `sent` (the
+    program that first left it, and when) and `slab` (that program's slab ID, when its layout has one)."""
+    open_ = []
+    for h in in_order(records):
+        cut = [o for o in (h.get("outlines") or []) + (h.get("used") or []) if isinstance(o, dict) and o.get("bbox")]
+        open_ = [x for x in open_ if not any(same_box(x, o) for o in cut)]          # cut, or its pieces cut from it
+        for o in h.get("later") or []:
+            if not isinstance(o, dict) or not o.get("bbox") or any(same_box(x, o) for x in open_):
+                continue
+            open_.append(dict(o, **{"from": o.get("from") or h["program"], "sent": o.get("since") if o.get("from") else h.get("sent"),
+                                    "slab": h.get("slab")}))
+    return open_
 
 
 def in_order(records) -> list:

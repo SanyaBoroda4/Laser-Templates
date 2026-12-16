@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.9\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.10\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -2133,3 +2133,29 @@ def test_the_miters_are_in_every_message(world, monkeypatch):
     saved(world.known(), b"v1", [a12])
     (msg,) = world.sent
     assert '<b>Miters</b> · A\'s right edge, 45 1/16", step 1 (45.5°). A (37" × 31 3/4") is a waterfall or panel.' in msg["text"]
+
+
+def test_the_stone_left_for_later_that_a_program_cuts_is_ticked_in_its_message(world, monkeypatch):
+    """Task 54: one line per program that left stone for later which this one cuts, clean or not."""
+    monkeypatch.delenv("CNC_POST")
+    a13 = dict(F("INFO", 'Cuts the 4 pieces left for later on Nov 17 ("Demo slab 0"): 56" × 16", 12" × 40" twice, 32" × 4".', rule="A13",
+                 topic="Left for later", piece="A, B, C, D"),
+               numbers=dict(ok=True, program="Demo slab 0", sent="2026-11-17 10:09:05", pieces=["A", "B", "C", "D"]))
+    saved(world.known(), b"v1", [a13])
+    (msg,) = world.sent
+    assert ('✓ <b>Left for later</b> · Cuts the 4 pieces left for later on Nov 17 ("Demo slab 0"): 56" × 16", 12" × 40" twice, 32" × 4".'
+            in msg["text"].splitlines())
+
+
+def test_the_cut_index_keeps_what_each_program_left_for_later(world):
+    """Task 54: the PC's cut index keeps what a program left still to cut and took as cut before, with its slab, also when
+    it cut nothing; the next check of that PC gets it."""
+    left = dict(bbox=[82.0, 4.0, 114.0, 8.0], area=128.0, size='32" × 4"', how="second part", why="a strip 4\" deep, a splash")
+    taken = dict(bbox=[0.0, 0.0, 40.0, 20.0], area=800.0, size='40" × 20"', how="first part", why="a counter 20\" deep")
+    rec = dict(program="Demo slab 1", sent="2026-03-02 09:41:07", outlines=[], later=[left], assumed=[taken], slab="9000001")
+    pk = f"saw-pc/{inbox.program_key('Demo slab 1')}"
+    inbox._note_cuts(world.store, "", pk, "v1", rec)
+    got = world.store.get("index/cut-saw-pc.json")["programs"][pk]
+    assert (got["later"], got["assumed"], got["slab"], got["outlines"]) == ([left], [taken], "9000001", [])
+    (r,) = inbox.so_far(world.store, "", [], f"saw-pc/{inbox.program_key('Demo slab 2')}")
+    assert (r["program"], r["later"], r["slab"], r["outlines"]) == ("Demo slab 1", [left], "9000001", [])

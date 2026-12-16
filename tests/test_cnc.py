@@ -247,13 +247,15 @@ def test_c1_and_c6_a_blade_line_moved_onto_the_piece(tmp_path):
     assert w[0].numbers["off"] == pytest.approx(-0.135, abs=1e-6)
 
 
-def test_c1_a_slot_into_stone_kept_for_later_is_a_warning(tmp_path):
+def test_c1_a_slot_into_stone_still_to_cut_is_critical(tmp_path):
+    """Task 54: a shape this program does not cut is still to cut unless something says otherwise; a slot into it spoils it."""
     job = syn.with_kept()
     ops = syn.plan(job)
     lengthen(blade(ops, edge=0), 6.0)                # the front edge's cut, on toward the shape that is not cut
     res = run(tmp_path, job, ops)
-    w = found(res, "C1", "WARNING")
-    assert len(w) == 1 and "does not cut" in w[0].title and not found(res, "C1", "CRITICAL")
+    (c,) = [f for f in found(res, "C1", "CRITICAL") if "not cut in this program" in f.title]
+    assert c.title.endswith('into the 40" × 20" piece left for the second part of the job (not cut in this program): it would be spoiled.')
+    assert c.numbers["later"] == "second part" and c.advice and not found(res, "C1", "WARNING")
 
 
 def test_c1_reports_the_least_room(tmp_path):
@@ -961,7 +963,7 @@ def test_a_slot_into_stone_an_earlier_program_cut_from_this_slab_is_info(tmp_pat
     ops = syn.plan(job)
     lengthen(blade(ops, edge=0), 6.0)                # the front edge's cut, on toward the shape that is not cut
     alone = checked(tmp_path, job, ops)
-    assert [f.level for f in found(alone, "C1") if "does not cut" in f.title] == ["WARNING"] and found(alone, "S7", "INFO")
+    assert [f.level for f in found(alone, "C1") if "not cut in this program" in f.title] == ["CRITICAL"] and found(alone, "S7", "INFO")
     res = checked(tmp_path, job, ops, so_far=[rec])
     assert not flagged(res)
     (c1,) = [f for f in found(res, "C1", "INFO") if "gone" in f.title]
@@ -1024,7 +1026,7 @@ def test_a_layout_moved_as_a_whole_is_not_the_stone_cut_before(tmp_path):
     lengthen(blade(ops, edge=0), 6.0)
     res = checked(tmp_path, job, ops, so_far=[rec])
     assert [f.title.startswith("An outline of") for f in found(res, "S7")] == [True]
-    assert [f.level for f in found(res, "C1") if "does not cut" in f.title] == ["WARNING"]
+    assert [f.level for f in found(res, "C1") if "not cut in this program" in f.title] == ["CRITICAL"]
     assert not found(res, "A11") and not getattr(res["st"].no_cuts[0], "gone", None)
 
 
@@ -1176,3 +1178,97 @@ def test_another_blade_in_the_asd_is_a_note_and_the_checks_use_it(tmp_path):
     fake_asd(os.path.splitext(prog)[0] + ".asd", [("TERMINATOR", 0.135, 7.4685)])
     (same,) = found(cnc_check.check(prog, lay), "P9", "INFO")
     assert same.title == 'Blade in the CNC programmer\'s file: TERMINATOR, kerf 0.135", radius 7.4685", the usual one.'
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 54: the job's memory: what was cut, and what is still to cut
+# ---------------------------------------------------------------------------------------------------------------------
+def mine(res):
+    """The flags of the checks Task 54 changed (a made-up slab this wide has a left-over warning of its own)."""
+    return [f for f in flagged(res) if f.rule in ("C1", "S7", "A13")]
+
+
+def test_an_outline_with_no_cuts_is_still_to_cut_or_taken_as_cut_before(tmp_path):
+    """The shop, 2026-12-16: "First counters always, Then backsplashes." A splash strip beside a counter this program
+    cuts is still to cut (the second part); a counter beside a program that cuts only a splash is taken as cut before."""
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+    job = syn.vanity(slab=syn.scan(126, 40))
+    job.pieces.append(syn.Piece(syn.rect(82, 4, 32, 4), cut=False))
+    res = run(tmp_path / "a", job)
+    (s7,) = found(res, "S7")
+    assert s7.title == ('An outline of 32" × 4" in the layout has no cuts in this program: still to cut, a strip 4" deep, a splash, '
+                        'the second part of the job, while this program cuts the first.')
+    rec = res["job"].record
+    assert [(o["size"], o["how"], o["bbox"]) for o in rec["later"]] == [('32" × 4"', "second part", [82.0, 4.0, 114.0, 8.0])]
+    assert rec["assumed"] == [] and rec["slab"] == "9000001" and not mine(res)
+    assert '  not cut by this program: an outline of 32" × 4", no label: still to cut, the second part of the job' in report.text(res).splitlines()
+    # a splash strip alone, its front cut run on into the counter it does not cut: taken as cut before, nothing to look at
+    only = syn.Job(name="made-up splash program", slab=syn.scan(126, 40),
+                   pieces=[syn.Piece(syn.rect(13, 8, 60, 4)), syn.Piece(syn.rect(82, 4, 40, 20), cut=False)])
+    ops = syn.plan(only)
+    lengthen(blade(ops, edge=0), 6.0)
+    res = run(tmp_path / "b", only, ops)
+    assert not mine(res)
+    (c1,) = [f for f in found(res, "C1", "INFO") if "taken as cut before" in f.title]
+    assert c1.title.endswith('into the 40" × 20" outline taken as cut before: a counter 20" deep, while this program cuts only the second part '
+                             'of the job: counters are cut first.')
+    (s7,) = found(res, "S7")
+    assert "taken as cut before" in s7.title and s7.lines[-1] == "Not proven: the record keeps it as taken, not as cut."
+    assert [o["size"] for o in res["job"].record["assumed"]] == ['40" × 20"'] and res["job"].record["later"] == []
+
+
+def test_a_note_of_the_programmers_leaves_an_outline_for_later(tmp_path):
+    """Three real programs have "BCK Later" written inside a backsplash they do not cut."""
+    job = syn.vanity(slab=syn.scan(126, 40))
+    job.pieces.append(syn.Piece(syn.rect(82, 4, 40, 20), cut=False))
+    job.notes.append(("BCK Later", 95.0, 12.0))
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=0), 6.0)
+    res = run(tmp_path, job, ops)
+    (c,) = [f for f in found(res, "C1", "CRITICAL") if "not cut in this program" in f.title]
+    assert c.title.endswith('into the 40" × 20" piece the CNC programmer marked "BCK Later" (not cut in this program): it would be spoiled.')
+    assert c.lines[0].startswith('Still to cut: the CNC programmer marked it "BCK Later".')
+    assert [(o["how"], o["note"]) for o in res["job"].record["later"]] == [("note", "BCK Later")]
+
+
+def test_a13_a_later_program_cuts_what_was_left_for_later_or_lays_a_piece_over_it(tmp_path):
+    for d in "1234567":
+        (tmp_path / d).mkdir()
+    first = syn.vanity(slab=syn.scan(126, 40))
+    first.pieces.append(syn.Piece(syn.rect(82, 4, 32, 4), cut=False))
+    rec = run(tmp_path / "1", first, sent="2026-01-04 10:00:00.000")["job"].record
+    # the second program cuts that strip: one line, which the chat shows with a tick
+    second = syn.Job(name="made-up second part", slab=syn.scan(126, 40), pieces=[syn.Piece(syn.rect(82, 4, 32, 4))])
+    res = checked(tmp_path / "2", second, so_far=[rec])
+    (a,) = found(res, "A13")
+    assert a.level == "INFO" and a.title == 'Cuts the piece left for later on Jan 4 ("made-up vanity"): 32" × 4".'
+    assert a.numbers["ok"] and a.numbers["pieces"] == ["A"] and not mine(res)
+    # one that lays a piece over it instead and does not cut it: was the plan changed?
+    third = syn.Job(name="made-up changed plan", slab=syn.scan(126, 40), pieces=[syn.Piece(syn.rect(80, 2, 30, 10))])
+    (w,) = found(checked(tmp_path / "3", third, so_far=[rec]), "A13")
+    assert w.level == "WARNING" and w.title == 'Piece A lies over the 32" × 4" piece left for later on Jan 4 ("made-up vanity"). Was the plan changed?'
+    assert w.numbers["over"] == pytest.approx(112.0, abs=0.01)
+    # its clean twin on another slab (no slab ID, no outline of that program in it): nothing
+    twin = syn.Job(name="made-up other slab", slab=syn.rect(0, 0, 126, 40), slab_kind="drawn", pieces=[syn.Piece(syn.rect(80, 2, 30, 10))])
+    assert not found(checked(tmp_path / "4", twin, so_far=[rec]), "A13")
+    # once a program has cut it, a later one is told nothing more about it
+    assert not found(checked(tmp_path / "5", third, so_far=[rec, res["job"].record]), "A13")
+    # a piece cut from that stone as it was meant (within it): a tick too, and the record keeps that stone as used
+    inside = syn.Job(name="made-up splash cut smaller", slab=syn.scan(126, 40), pieces=[syn.Piece(syn.rect(83, 4.25, 30, 3.5))])
+    got = checked(tmp_path / "6", inside, so_far=[rec])
+    (u,) = found(got, "A13")
+    assert u.level == "INFO" and u.title == 'Cuts A from the stone left for later on Jan 4 ("made-up vanity"): 32" × 4".' and u.numbers["used"]
+    assert [o["size"] for o in got["job"].record["used"]] == ['32" × 4"']
+    assert not found(checked(tmp_path / "7", third, so_far=[rec, got["job"].record]), "A13")
+
+
+def test_the_left_for_later_list_follows_the_records_in_the_order_they_were_sent():
+    from cnc import areas
+    strip = dict(bbox=[82.0, 4.0, 114.0, 8.0], area=128.0, size='32" × 4"', how="second part")
+    one = dict(program="one", sent="2026-01-04 10:00:00", outlines=[], later=[strip], slab="9")
+    two = dict(program="two", sent="2026-01-05 10:00:00", outlines=[], later=[dict(strip, **{"from": "one", "since": one["sent"]})])
+    three = dict(program="three", sent="2026-01-06 10:00:00", outlines=[dict(label="A", bbox=[82.0, 4.0, 114.0, 8.0], area=128.0)])
+    (left,) = areas.still_to_cut([two, one])
+    assert (left["from"], left["sent"], left["slab"]) == ("one", "2026-01-04 10:00:00", "9")       # left once, by the first one
+    assert areas.still_to_cut([one, two, three]) == []
