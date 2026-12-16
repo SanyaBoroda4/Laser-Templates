@@ -737,6 +737,14 @@ def _file_text(f: dict) -> str:
     return "\n".join(parts)
 
 
+def drawn_black(x: dict) -> bool:
+    """A part of the outline drawn black (R0) or of an edge past the wall end (R5): a WARNING since Task 60 (the shop,
+    2026-12-16: "this type of note ... must be classified as a regualr warnings (Yellow color)"). The review never
+    lowers it."""
+    title = str(x.get("title"))
+    return (x.get("rule") == "R0" and "no finish colour (drawn black)" in title) or (x.get("rule") == "R5" and title.endswith("is drawn black"))
+
+
 def check(raw: dict, files: list[dict], photos: list[dict]) -> dict:
     """Validate Claude's answer against the checker's result. Returns job_reading ({layout, pieces} or None),
     summary, findings, photo_notes, email_points, questions and rejected (each with the reason)."""
@@ -780,6 +788,9 @@ def check(raw: dict, files: list[dict], photos: list[dict]) -> dict:
                 continue
             if x["rule"] == "R0" and x["severity"] == "CHECK" and x["title"].endswith("where the panel ends: polished?"):
                 reject(ref, "the end of an overhang left open is asked as it is: never lowered (the shop, 2026-12-12)", note)
+                continue
+            if drawn_black(x):
+                reject(ref, "a stretch drawn black is a warning as it is: never lowered (the shop, 2026-12-16)", note)
                 continue
             if new not in rank or rank[new] <= rank[old]:
                 reject(ref, f"new level {new} is not below {old}: only lowering is allowed", note)

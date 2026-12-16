@@ -89,6 +89,35 @@ def square_corners(folder, jog_radius=0.0, name="demo - kitchen square corners")
     return _save(d, folder, name)
 
 
+def three_levels(folder, name="demo - kitchen three levels"):
+    """Task 60: a CRITICAL, a WARNING and a CHECK on one top: square_corners' run with no cabinet line along its right
+    end (R1: overhang not added), its square polished outside corner (R6) and no wall line behind it (R4)."""
+    d, m = _doc()
+    m.add_line((0, 0), (60, 0), dxfattribs=G)
+    m.add_line((60, 0), (60, 25.5), dxfattribs=G)
+    m.add_line((60, 25.5), (30, 25.5), dxfattribs=R)
+    m.add_line((30, 25.5), (30, 22), dxfattribs=R)
+    m.add_line((30, 22), (0, 22), dxfattribs=R)
+    m.add_line((0, 22), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (59, 1.5), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def black_corner(folder, name="demo - vanity black corner"):
+    """Task 60: a vanity whose back right corner is cut by a short black line between the red back and the green right
+    end (R0: part of the outline drawn black, not between two green edges): the templater's question, a WARNING."""
+    d, m = _doc()
+    m.add_line((0, 0), (47.75, 0), dxfattribs=G)
+    m.add_arc((47.75, 0.25), 0.25, 270, 0, dxfattribs=G)              # R 1/4"
+    m.add_line((48, 0.25), (48, 21.5), dxfattribs=G)
+    m.add_line((48, 21.5), (47.5, 22), dxfattribs=K)                  # the back right corner, drawn black
+    m.add_line((47.5, 22), (0, 22), dxfattribs=R)
+    m.add_line((0, 22), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (47, 1.5), dxfattribs=K)
+    m.add_line((47, 1.5), (47, 22), dxfattribs=K)
+    return _save(d, folder, name)
+
+
 def range_end(folder, name="demo - kitchen range"):
     """A run ending at a range: walls at the back and on the left, polished front, and a yellow (flat polish, appliance)
     right end meeting the front at a square corner."""

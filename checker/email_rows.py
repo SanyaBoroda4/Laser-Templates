@@ -44,13 +44,17 @@ def final_level(x: dict, notes: dict, i: int) -> str:
     return note["new_severity"] if note.get("verdict") == "lower" and note.get("new_severity") else x["severity"]
 
 
-def _say(x: dict, tops: int) -> str:
-    """One finding's note, with its piece when the drawing has several tops: '41 7/16" top, right end: **2"** · max 1"'."""
+def say(x: dict, tops: int, upper: bool = True) -> str:
+    """One finding's note, with its piece when the drawing has several tops: '41 7/16" top, right end: **2"** · max 1"';
+    its first letter a capital (a row's note), or as written (upper=False: after the row's name on a close-up, Task 60)."""
     e = x["email"]
     text = (f"{e['edge']}: " if e.get("edge") else "") + e["note"]
     if e.get("label", True) and tops > 1 and x["piece"] not in ("job", "drawing"):
         text = f"{x['piece']}{', ' if e.get('edge') else ': '}{text}"
-    return text[:1].upper() + text[1:]
+    return text[:1].upper() + text[1:] if upper else text
+
+
+_say = say
 
 
 def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:

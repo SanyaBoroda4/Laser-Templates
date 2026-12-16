@@ -71,7 +71,7 @@ def test_anchors_point_at_the_right_place(tmp_path):
     r6 = sorted(tuple(round(v, 3) for v in f.at) for f in res["findings"] if f.rule == "R6" and f.severity == "WARNING")
     assert r6 == flagged                                                   # R6: the corner itself
     res = tc.run(synthetic.bar_knee_wall(str(tmp_path)))
-    (check,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "CHECK"]
+    (check,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "WARNING"]      # a WARNING since Task 60
     assert check.at == next(r["point"] for r in res["returns"] if r["black"])   # R5: where the wall ends
     res = tc.run(synthetic.no_area(str(tmp_path)))
     (r3,) = [f for f in res["findings"] if f.rule == "R3" and not f.title.startswith("cut-out setbacks")]

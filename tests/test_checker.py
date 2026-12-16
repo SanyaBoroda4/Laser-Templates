@@ -278,7 +278,7 @@ def test_bar_on_a_knee_wall(tmp_path):
     assert black["depth"] == pytest.approx(1.0, abs=0.01) and black["corner"] == "black"
     assert black["match"] == "right edge, at the bottom edge"
     assert not [f for f in res["findings"] if f.severity == "CRITICAL"]
-    (check,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "CHECK"]
+    (check,) = [f for f in res["findings"] if f.rule == "R5" and f.severity == "WARNING"]      # a WARNING since Task 60
     assert check.title == "part of an edge past the wall end is drawn black"
     assert 'If it is polished: polish 1" (1.000).' in check.lines[0]
     assert 'Likely the same as the right edge, at the bottom edge, which is polished 1" (1.000).' in check.lines[0]

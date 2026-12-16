@@ -23,7 +23,7 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - an overhang over 8" as a large dimension from the cabinet line to the edge (R1b); the range opening as three
     arrows across it, with the standard range width it is for (R7); the installation gap written along each red edge with a wall line (R4); every splash's
     height written across it
-  - polish where the wall ends (orange ring), stretches drawn black (purple), corners with no radius (red ring), and a
+  - polish where the wall ends (orange ring), stretches drawn black (a band in the warning colour), corners with no radius (red ring), and a
     small `R 1/4"` just off every corner drawn with a radius, outline and cut-outs alike (R6, 2026-12-10)
   - at a customer's sink, what the fit used: "1/8" reveal · 1" lip", or "lip not given" (R3f)
   - every piece label over its own piece: left-aligned, on two lines when the piece is narrower than it
@@ -38,7 +38,7 @@ Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 22
   - a title line, and on the right the findings list and a key
 
 Detail sheet, one per email (detail.png), made only when there is something to see up close: a corner with no radius
-where one is needed (R6 WARNING), a stretch drawn black (R5 or R0 CHECK), or a sink that does not fit or barely fits
+where one is needed (R6 WARNING), a stretch drawn black (R5 or R0 WARNING), or a sink that does not fit or barely fits
 between the cabinet panels (R3f CRITICAL or WARNING; for a drop-in sink, only a cut-out wider than the space). Up to 6 zoomed panels, each titled with its F number. Never for
 corners that are fine (a radius, between walls, at an appliance edge). The same rule: no text on a line.
 
@@ -57,9 +57,16 @@ Since Task 22: never cropped (a group's frame takes every line it draws whole, a
 tops joins the two groups); a setback or the sink cabinet's size only by its arrows, else in the close-up; the
 templater's own labels only where they make the picture no taller.
 
+Close-ups for the email (Task 60, --email-pictures, focus_picture(); email-<n>-<g>-closeup-<F>.png): one per CRITICAL
+and WARNING with a place, FOCUS_MAX in one email at most (CRITICAL first), right after its group's pictures: zoomed to
+the finding, its own lines thick and bright, the rest faded, its label, level and the email's words on top. CHECKs and
+NOTEs get none (the shop, 2026-12-16: "Notes - I dont need separated zoomed in pics in the email but for all types of
+warnings I need").
+
 Prints one JSON object: {"markups": [{"dxf", "png", "error"}], "detail": <path or null>, "panels": <n>}, and with
 --email-pictures also "email": [{"dxf", "png", "pieces", "findings", "size", "turned", "group", "closeup", "inner",
-"crowd", "cut", "error"}] (cut: lines past the picture's edge, 0; null on a close-up).
+"crowd", "cut", "error"}] (cut: lines past the picture's edge, 0; null on a close-up; a finding's close-up also has
+"focus", its F number, and "level", and the last one "more": how many have none) and "focus_more".
 A drawing that fails is reported in its entry; the others are still drawn.
 """
 from __future__ import annotations
@@ -98,7 +105,8 @@ SEV = {"CRITICAL": "#c00000", "WARNING": "#e07000", "CHECK": "#6a3fb5"}
 OH = "#0b6b0b"                       # overhang numbers
 SINK = "#1f4fd1"
 POL = "#d97a00"                      # polish where the wall ends
-BLK = "#7a00cc"                      # drawn black
+BLK = SEV["WARNING"]                 # drawn black: a warning since Task 60 (the shop, 2026-12-16: "regualr warnings
+                                     # (Yellow color)"); purple before
 SET = "#00838f"                      # setbacks (R3s): cut-out to the front edge and to the wall
 RNG = "#8a6d00"                      # range opening (R7)
 FLAT = "#8a6d00"                     # flat edge on a fireplace piece (R8); never on the same sheet as a range opening
@@ -1830,7 +1838,7 @@ def turned(res, g, marked, deg):
     return r2, g2, [(i, memo[id(f)]) for i, f in marked]
 
 
-def email_pictures(res, out_dir, stem="email", first=0):
+def email_pictures(res, out_dir, stem="email", first=0, focus=None):
     """The drawing for the email to the templater (2026-12-10): one picture per group of tops (groups()), drawn for a
     phone rather than cut from the sheet. The drawing only (no title, findings or key), the group's own labels and F
     markers (the same numbers as the sheet and the report), every label at least EMAIL_MIN_PT (about 25 px when shown
@@ -1846,7 +1854,8 @@ def email_pictures(res, out_dir, stem="email", first=0):
     Every finding with a marker or a checklist row gets a label (label_order, number_labels): its picture's letter and its
     number among that letter's findings, in the checklist's order; one on no picture takes the first picture's letter. A
     group split into one picture per top gives each its own letter. Sets res["labels"] ({F number: label}), which the
-    sheet then uses."""
+    sheet then uses. focus (Task 60): the F numbers whose finding gets a close-up of its own (pick_focus), each right
+    after its group's pictures (focus_picture(); its entry has `focus`, its F number, and `level`)."""
     os.makedirs(out_dir, exist_ok=True)
     gs = groups(res)
     rows = checklist_rows(res)
@@ -1857,6 +1866,7 @@ def email_pictures(res, out_dir, stem="email", first=0):
     mine = {j: [(i, f) for i, f in nf.items() if f.severity in SEV and f.at is not None and home.get(i) == j]
             for j in range(len(gs))}
     out, labels, k = [], {}, first
+    words = focus_words(res, focus) if focus else {}
     for j, g in enumerate(gs):
         ids = [i for i in order if home[i] == j or (j == 0 and i in lost)]
         labs = number_labels(ids, {i: letter(k) for i in ids})
@@ -1877,6 +1887,8 @@ def email_pictures(res, out_dir, stem="email", first=0):
         else:
             k += 1
         labels.update(labs)
+        if focus:                                    # Task 60: a close-up of each CRITICAL and WARNING, after its group
+            pics = _with_focus(res, pics, [i for i in ids if i in focus], labs, words, nf, out_dir, f"{stem}-{j + 1}")
         out += pics
     if not gs:                                       # nothing grouped: every label on the drawing's one letter
         labels = number_labels(order, {i: letter(first) for i in order})
@@ -2192,17 +2204,236 @@ def _email_drawing(res, g, marked, sty, scale, W, Wd, top):
 
 
 # ----------------------------------------------------------------------------
+# a close-up of every CRITICAL and WARNING, for the email (Task 60)
+# ----------------------------------------------------------------------------
+FOCUS_LEVELS = ("CRITICAL", "WARNING")   # the shop (2026-12-16): "Notes - I dont need separated zoomed in pics in the
+                                         # email but for all types of warnings I need"
+FOCUS_MAX = 10                       # close-ups in one email at most, CRITICAL first; the email says how many more
+FOCUS_W, FOCUS_H = 8.0, 6.0          # in at EMAIL_DPI: 1200 x 900 px. Gmail shows it 1000 px wide on a computer and the
+                                     # whole width on a phone: a 24 pt text is about 42 px there, about 16 px on a phone
+FOCUS_FS = 24                        # its labels and its marker
+FOCUS_HEAD_FS = 24                   # its title: "A1 · WARNING · Polish: part of the outline is drawn black: polished?"
+FOCUS_DIM_FS = 17                    # the templater's own labels, grey, only where they are free
+FOCUS_K = 1.6                        # line widths, arrow heads and margins, as on the email's group pictures
+FOCUS_FADE = 0.22                    # the rest of the drawing, faded (as on the chat's close-ups of the CNC check)
+FOCUS_LW = 7.0                       # the finding's own lines, thick
+FOCUS_SPAN = (12.0, 50.0)            # in of drawing across the picture: at least, and at most (a longer edge runs off it)
+FOCUS_MARGIN = 6.0                   # in round the finding's own lines (a sink's wall behind it, at 5 3/4", is in sight)
+
+
+def focus_items(res):
+    """The findings that get a close-up in the email (Task 60): every CRITICAL and WARNING with a place, in report order:
+    [(F number, finding)]."""
+    return [(i, f) for i, f in numbered(res) if f.severity in FOCUS_LEVELS and f.at is not None]
+
+
+def pick_focus(results):
+    """Which findings of the whole email get a close-up: CRITICAL first, then in drawing and report order, FOCUS_MAX at
+    most. results: the checker's result of each drawing, None where it failed. Returns ({drawing index: {F numbers}},
+    how many more CRITICALs and WARNINGs have none)."""
+    rank = {lvl: n for n, lvl in enumerate(FOCUS_LEVELS)}
+    every = sorted((rank[f.severity], k, i) for k, res in enumerate(results) if res is not None for i, f in focus_items(res))
+    out = {}
+    for _, k, i in every[:FOCUS_MAX]:
+        out.setdefault(k, set()).add(i)
+    return out, max(0, len(every) - FOCUS_MAX)
+
+
+def focus_words(res, ids):
+    """{F number: the email's words for that one finding}: its checklist row and its note, as the checklist says it
+    ('Polish: part of the outline is drawn black: polished?'); the finding's title when it has no email form."""
+    d = tc.to_dict(res)
+    tops = sum(1 for p in d.get("pieces") or [] if p["kind"] == "top") + len(d.get("tall_splashes") or [])
+    out = {}
+    for x in d["findings"]:
+        i = int(x["id"][1:])
+        if i in ids:
+            e = x.get("email")
+            out[i] = f"{e['row']}: " + email_rows.say(x, tops, upper=False).replace("**", "") if e else x["title"]
+    return out
+
+
+def _focus_kind(res, f):
+    """What a close-up draws for this finding beyond its lines, as the chat's detail sheet does (detail_items): a corner
+    with no radius, a stretch drawn black, a sink and its fit; else nothing ('line'). Returns (kind, item)."""
+    item = next((it for it in detail_items(res) if it["finding"] is f), None)
+    return (item["kind"], item) if item else ("line", dict(finding=f, kind="line"))
+
+
+def focus_segs(res, f, kind):
+    """The finding's own lines, thick and bright on its close-up: the stretch drawn black nearest its place, the edges
+    that meet at its corner (a cut-out's too), the edge (side) whose middle it is at, else every outline line through its
+    place (a cut-out's too), else the cut-out it lies in (a sink and its wall), else the outline of the piece it lies in."""
+    a, data = f.at, res["data"]
+    pieces = res.get("pieces", [])
+    here = Point(a)
+    if kind == "black":
+        greened = {id(path) for path in data.get("greened", [])}
+        paths = [path for path in data.get("bridged", []) if path and id(path) not in greened]
+        if not paths:
+            return []
+        return list(min(paths, key=lambda path: min(LineString(s.points(0.1)).distance(here) for s in path)))
+    loops = [lp for p in pieces for lp in p.inner_loops]
+    lines = [s for p in pieces for sd in p.sides for s in sd.segs] + [s for lp in loops for s in lp["segs"]]
+    if kind == "corner":                             # an outline's corner or a cut-out's
+        return [s for s in lines if s.kind != "CIRCLE" and min(math.dist(s.p0, a), math.dist(s.p1, a)) < 0.02]
+    for p in pieces:
+        for sd in p.sides:
+            if math.dist(sd.middle, a) < 1e-6:
+                return list(sd.segs)
+    near = [s for s in lines if LineString(s.points(0.1)).distance(here) <= 0.05]
+    if near or kind == "sink":
+        return near
+    lp = next((lp for lp in loops if lp["poly"].contains(here)), None)
+    if lp is not None:                               # a finding about a cut-out (a sink and its wall): its outline
+        return list(lp["segs"])
+    p = next((p for p in pieces if p.poly.buffer(0.05).contains(here)), None)
+    return [s for sd in p.sides for s in sd.segs] if p is not None else []
+
+
+def focus_window(res, f, kind, item, segs, aspect):
+    """The close-up's frame (x0, x1, y0, y1) in drawing inches, `aspect` (width / height) as the picture's drawing:
+    the finding's own lines with FOCUS_MARGIN round them (a sink: its cabinet; a corner: FOCUS_SPAN[0] round it), at
+    least FOCUS_SPAN[0] wide; one wider than FOCUS_SPAN[1] (a long edge) is the part round the finding's place."""
+    a = f.at
+    if kind == "sink":
+        x0, x1, y0, y1 = _window(res, item)
+    elif kind == "corner" or not segs:
+        x0, x1, y0, y1 = a[0] - FOCUS_SPAN[0] / 2, a[0] + FOCUS_SPAN[0] / 2, a[1] - FOCUS_SPAN[0] / 2, a[1] + FOCUS_SPAN[0] / 2
+    else:
+        xs, ys = seg_bounds(segs)
+        xs, ys = xs + [a[0]], ys + [a[1]]
+        x0, x1, y0, y1 = min(xs) - FOCUS_MARGIN, max(xs) + FOCUS_MARGIN, min(ys) - FOCUS_MARGIN, max(ys) + FOCUS_MARGIN
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    w, h = x1 - x0, y1 - y0
+    w, h = max(w, h * aspect), max(h, w / aspect)            # the picture's shape
+    if w > FOCUS_SPAN[1]:                                    # too far: the part round the finding's place
+        w, h, (cx, cy) = FOCUS_SPAN[1], FOCUS_SPAN[1] / aspect, a
+    elif w < FOCUS_SPAN[0]:
+        w, h = FOCUS_SPAN[0], FOCUS_SPAN[0] / aspect
+    return cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
+
+
+def focus_picture(res, i, f, png, label_=None, words=None):
+    """Task 60: the close-up of one CRITICAL or WARNING for the email to the templater (the shop, 2026-12-16: "In
+    email it send just one general pic and I think it is better to send detailed pics in email as well ... for all
+    types of warnings I need"). Zoomed to the finding like the chat's close-ups: its own lines thick and bright
+    (focus_segs), the rest of the drawing faded, what the chat's detail sheet draws there (the red ring and angle at a
+    corner, the stretch drawn black with its length if polished, the sink's fit), its marker, and the templater's own
+    labels where they are free; on top its label, level and the email's words ("A1 · WARNING · Polish: part of the
+    outline is drawn black: polished?") in the level's colour. FOCUS_W x FOCUS_H at EMAIL_DPI, every text FOCUS_FS
+    (the templater's labels FOCUS_DIM_FS), no text on a line. Returns dict(size (px), crowd)."""
+    kind, item = _focus_kind(res, f)
+    segs = focus_segs(res, f, kind)
+    col = SEV[f.severity]
+    fig = plt.figure(figsize=(FOCUS_W, FOCUS_H), dpi=EMAIL_DPI, facecolor="white")
+    pad = 14.0                                       # pt round the edge of the picture
+    title = " · ".join(x for x in (label_ or f"F{i}", f.severity, words or f.title) if x)
+    lines = _wrap(fig, title, FOCUS_HEAD_FS, "bold", FOCUS_W * 72 - 2 * pad)[:3]
+    lh = _tsize(fig, "Ag|()", FOCUS_HEAD_FS, "bold")[1] * 1.18
+    for n, ln in enumerate(lines):
+        fig.text(pad / 72 / FOCUS_W, 1 - (pad + n * lh) / 72 / FOCUS_H, ln, fontsize=FOCUS_HEAD_FS, weight="bold", color=col,
+                 ha="left", va="top")
+    top = (2 * pad + len(lines) * lh) / 72 / FOCUS_H           # the title's share of the height
+    side = pad / 72 / FOCUS_W
+    ax = fig.add_axes([side, pad / 72 / FOCUS_H, 1 - 2 * side, 1 - top - pad / 72 / FOCUS_H])
+    aw, ah = (1 - 2 * side) * FOCUS_W, (1 - top - pad / 72 / FOCUS_H) * FOCUS_H
+    x0, x1, y0, y1 = focus_window(res, f, kind, item, segs, aw / ah)
+    ax.set_xlim(x0, x1)
+    ax.set_ylim(y0, y1)
+    ax.set_aspect("equal")
+    ax.apply_aspect()                                # the axes' final shape, before any text is measured
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spn in ax.spines.values():
+        spn.set_color(PANEL_LINE)
+    tr = ax.transData
+    ppu = abs(tr.transform((1, 0))[0] - tr.transform((0, 0))[0]) * 72 / fig.dpi
+    lay = Layout(ppu, bounds=(x0, x1, y0, y1), ax=ax, k=FOCUS_K, rel=1 / 3)
+    lay.reach = LEAD_MAX_PT / lay.ppu
+    win = (x0 - 2, x1 + 2, y0 - 2, y1 + 2)
+    n0 = len(ax.lines)
+    draw_template(ax, res, lw=2.4 * FOCUS_K, thin=0.9 * FOCUS_K, texts=False, window=win)
+    for ln in list(ax.lines)[n0:]:                   # the rest of the drawing, faded
+        ln.set_alpha(FOCUS_FADE)
+    a = f.at
+    if kind == "black":                              # the stretch drawn black, in its band, the warning's colour
+        for s in segs:
+            x, y = seg_xy(s)
+            ax.plot(x, y, color=BLK, lw=11 * FOCUS_K, alpha=0.45, zorder=4, solid_capstyle="round")
+    for s in segs:                                   # the finding's own lines, thick and bright
+        x, y = seg_xy(s)
+        ax.plot(x, y, color=colour(s.color), lw=FOCUS_LW * (0.6 if s.color == "black" else 1.0), zorder=5,
+                solid_capstyle="round")
+    near = [(a[0], a[1] - (y1 - y0) * 0.25), (a[0], a[1] + (y1 - y0) * 0.25), (a[0] - (x1 - x0) * 0.25, a[1]),
+            (a[0] + (x1 - x0) * 0.25, a[1])]
+    if kind == "corner":
+        rad = (x1 - x0) * 0.05
+        ax.add_patch(Circle(a, rad, fc="none", ec=SEV["CRITICAL"], lw=2.6 * FOCUS_K, zorder=8))
+        lay.keepout.append(Point(a).buffer(rad))
+        c = next((c for c in res["corners"] if c["verdict"] == "flag" and math.dist(c["at"], a) < 1e-6), None)
+        if c is not None:
+            label(ax, lay, *near[0], f"{c['angle']:.0f}°, no radius\n{c['colors'][0]} / {c['colors'][1]}", SEV["CRITICAL"],
+                  FOCUS_FS, ec=SEV["CRITICAL"], z=9, anchor=a, near=near[1:])
+    elif kind == "black":
+        ret = next((r for r in res["returns"] if r["black"] and math.dist(r["point"], a) < 1e-6), None)
+        txt = f"drawn black\n{tc.inch(ret['depth'])} if polished" if ret and ret["depth"] is not None else "drawn black"
+        label(ax, lay, *near[0], txt, BLK, FOCUS_FS, ec=BLK, z=9, anchor=segs[0].mid if segs else a, near=near[1:],
+              always_lead=True)
+    elif kind == "sink":
+        draw_sink_fit(ax, lay, item["fit"], FOCUS_FS - 4, space=True)
+    f_marker(ax, lay, i, f, FOCUS_FS, res.get("pieces", []), a, txt=label_)
+    draw_dims(ax, lay, res, FOCUS_DIM_FS, window=(x0, x1, y0, y1))
+    fig.savefig(png, dpi=EMAIL_DPI, metadata={"Software": None}, facecolor="white")
+    size = fig.canvas.get_width_height()
+    plt.close(fig)
+    return dict(size=size, crowd=dict(lay.crowd))
+
+
+def _with_focus(res, pics, ids, labels, words, nf, out_dir, stem):
+    """A group's pictures with the close-up of each of its CRITICALs and WARNINGs (`ids`, Task 60) right after the last
+    picture of its letter (a group's picture, or the close-up of its sinks), in label order."""
+    if not ids:
+        return pics
+    ids = sorted(ids, key=lambda n: label_key(labels.get(n)))
+    last = {p.get("letter"): k for k, p in enumerate(pics)}
+    out = []
+
+    def add(n, after):
+        lab = labels.get(n)
+        png = os.path.join(out_dir, f"{stem}-closeup-{n}.png")
+        pic = focus_picture(res, n, nf[n], png, lab, words.get(n))
+        out.append(dict(png=png, pieces=list(after["pieces"]) if after else [], findings=[n], size=pic["size"], turned=0,
+                        closeup=f"close-up of {lab or f'F{n}'}", inner=None, crowd=pic["crowd"], cut=None,
+                        letter=after.get("letter") if after else None, labels=[], focus=n, level=nf[n].severity))
+    done = set()
+    for k, p in enumerate(pics):
+        out.append(p)
+        if last.get(p.get("letter")) == k:
+            for n in ids:
+                lab = labels.get(n) or ""
+                if n not in done and re.sub(r"\d+$", "", lab) == (p.get("letter") or ""):
+                    add(n, p)
+                    done.add(n)
+    for n in ids:                                    # a label with no picture of its letter (none should be): at the end
+        if n not in done:
+            add(n, pics[-1] if pics else None)
+    return out
+
+
+# ----------------------------------------------------------------------------
 # the detail sheet
 # ----------------------------------------------------------------------------
 def detail_items(res):
-    """What deserves a close-up: corners with no radius where one is needed, and stretches drawn black."""
+    """What deserves a close-up: corners with no radius where one is needed, and stretches drawn black (a WARNING since
+    Task 60)."""
     out = []
     for i, f in numbered(res):
         if f.at is None:
             continue
         if f.rule == "R6" and f.severity == "WARNING":
             out.append(dict(n=i, finding=f, kind="corner"))
-        elif f.severity == "CHECK" and (f.rule == "R5" or (f.rule == "R0" and "no finish colour" in f.title)):
+        elif f.severity == "WARNING" and (f.rule == "R5" or (f.rule == "R0" and "no finish colour" in f.title)):
             out.append(dict(n=i, finding=f, kind="black"))
         elif f.rule == "R3" and f.severity in ("CRITICAL", "WARNING") and f.title.startswith("sink "):
             fit = next((r["fit"] for r in res["survey"] if r.get("fit") and r["fit"]["sink"] is not None
@@ -2239,7 +2470,7 @@ def detail_sheet(entries, out_png):
     fig = plt.figure(figsize=(W_IN, H_IN), dpi=DPI, facecolor="white")
     fig.text(0.01, 0.965, "Close-ups: only what needs a look", fontsize=24, weight="bold", va="center", color=TEXT)
     more = f"   {len(entries)} of {total} shown; all are on the markup and in the report." if total > len(entries) else ""
-    fig.text(0.01, 0.93, "Red ring: a corner with no radius where one is needed.   Purple: drawn black, polished or not?   "
+    fig.text(0.01, 0.93, "Red ring: a corner with no radius where one is needed.   Orange band: drawn black, polished or not?   "
              "Red band: sink past a panel line.   Labels (A1 …) as in the post, the email and on the markup." + more,
              fontsize=15, va="center", color="#333")
     gw, gh = 0.98 / cols, 0.86 / rows
@@ -2315,18 +2546,25 @@ def main(argv):
     if pictures:
         result["email"] = []
     first = 0                                        # the next picture's letter, one sequence for the email (Task 27)
-    for k, dxf in enumerate(rest):
-        png = os.path.join(out_dir, f"markup-{k}.png")
+    checked = []
+    for dxf in rest:
         try:
             res = tc.run(dxf, email, subject)
             res["do_not_cut"] = [str(x) for x in crosses.get(dxf) or []]
+            checked.append((res, None))
         except Exception as exc:                     # one bad drawing does not stop the others
+            checked.append((None, exc))
+    # Task 60: which CRITICALs and WARNINGs of the whole email get a close-up of their own in it
+    focus, more = pick_focus([r for r, _ in checked]) if pictures else ({}, 0)
+    for k, (dxf, (res, exc)) in enumerate(zip(rest, checked)):
+        png = os.path.join(out_dir, f"markup-{k}.png")
+        if exc is not None:
             result["markups"].append(dict(dxf=dxf, png=None, labels={}, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
             continue
         drawn = False
         if pictures:                                 # first: the pictures give the letters, so the labels
             try:
-                pics = email_pictures(res, out_dir, f"email-{k}", first)
+                pics = email_pictures(res, out_dir, f"email-{k}", first, focus=focus.get(k))
                 result["email"] += [dict(dxf=dxf, error=None, **e) for e in pics]
                 first += len({e["letter"] for e in pics}) or 1
                 drawn = True
@@ -2346,6 +2584,11 @@ def main(argv):
         except Exception as exc:
             plt.close("all")
             result["markups"].append(dict(dxf=dxf, png=None, labels=labels, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
+    if pictures:                                     # how many CRITICALs and WARNINGs have no close-up (Task 60)
+        result["focus_more"] = more
+        shown = [e for e in result["email"] if e.get("focus")]
+        if shown and more:
+            shown[-1]["more"] = more
     if panels:
         path = os.path.join(out_dir, "detail.png")
         try:

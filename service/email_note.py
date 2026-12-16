@@ -10,7 +10,9 @@ finding's own short form (Finding.email), grouped when the same thing is on seve
 ✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question). Other notes and
 information get no row. Up to three of the review's questions for the templater follow the last drawing's rows. Then
 "Drawings": every picture, in drawing order, each under a small grey caption ('Kitchen 1/3 · 110 5/16" top · F2, F5'); the
-shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo".
+shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo". Since Task 60 (2026-12-16) a
+close-up of each CRITICAL and WARNING follows its group's picture ('A · Kitchen 1/3 · close-up of A2'), ten at most, and a
+line says how many more there are; one whose finding the AI review lowered below a WARNING is left out.
 
 message() wraps it into the complete MIME message for the Gmail API (multipart/related: the text and the HTML as
 alternatives, and one inline picture per group of tops), because n8n's Gmail node cannot put a picture inside the body.
@@ -130,12 +132,29 @@ def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tupl
     return text, marked
 
 
+FOCUS_LEVELS = ("CRITICAL", "WARNING")           # the findings with a close-up of their own (Task 60)
+
+
+def _still_shown(f: dict, pic: dict, notes: dict, i: int) -> bool:
+    """A finding's close-up (Task 60) stays only while its finding is a CRITICAL or WARNING after the AI review (the
+    picture says its level)."""
+    x = next((x for x in f.get("findings") or [] if x.get("id") == f"F{pic['focus']}"), None)
+    return x is not None and final_level(x, notes, i) in FOCUS_LEVELS
+
+
+def more_line(n: int) -> str:
+    """Under the pictures when not every CRITICAL and WARNING has its close-up (Task 60: ten at most)."""
+    return (f"{n} more {'warning is' if n == 1 else 'warnings are'} marked on the drawings above, without a close-up "
+            "(ten close-ups at most).")
+
+
 def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
           templater: str | None = None, test_line: str | None = None, crm: tuple | None = None, top: list[dict] | None = None) -> dict:
     """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the top,
     the checklist (every drawing's rows, then the questions), the drawings, the footer.
     files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
-    ({png, pieces, findings, turned}); templater: the name for the questions ('for <name>'), or None; test_line: one
+    ({png, pieces, findings, turned}; a finding's close-up, Task 60, also focus, level and more: one whose finding the
+    review lowered below a WARNING is left out); templater: the name for the questions ('for <name>'), or None; test_line: one
     small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line); crm: (the
     Moraware line, its link or None) under the summary (Task 38); top: rows of the whole email ({row, mark, refs, value}),
     after the Moraware line and before the first drawing (Task 50: a box the templater left out of the drawing on
@@ -145,7 +164,7 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
     templater = templater if templater and templater != "the templater" else None
     sections, cids, shots = [], [], []
-    look = asks = 0
+    look = asks = more = 0
     for i, f in enumerate(files, 1):
         if f.get("ok"):
             rows = drawing_rows(f, i, notes)
@@ -156,6 +175,9 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         name, pics = heading(f), (pictures or {}).get(i, [])
         groups = sum(1 for p in pics if not p.get("closeup"))           # a close-up of the sinks takes its group's number
         for k, pic in enumerate(pics, 1):
+            more += pic.get("more") or 0
+            if pic.get("focus") and not _still_shown(f, pic, notes, i):
+                continue                             # Task 60: the review lowered its finding below a warning
             cid = f"d{i}-{k}@template-check"
             cids.append((i, k, cid))
             shots.append((cid, caption(name, pic.get("group") or k, groups, pic), pic.get("letter")))
@@ -201,6 +223,10 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         for cid, cap, letter in shots:
             body += [_caption_html(cap, letter), _picture_html(cid, cap)]
             text.append(f"[{cap}]")
+        if more:                                     # Task 60: past FOCUS_MAX close-ups, how many more there are
+            line = more_line(more)
+            body.append(f'<tr><td style="padding:10px 0 0;font-size:13px;color:#57606a;">{html.escape(line)}</td></tr>')
+            text.append(line)
         text.append("")
     lettered = any(letter for _, _, letter in shots) or any(x.get("label") for f in files for x in f.get("findings") or [])
     footer = FOOTER_LABELS if lettered else FOOTER

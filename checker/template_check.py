@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.38, beta).
+Laser-Templates: countertop template checker (v0.39, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.38"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.39"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -4374,7 +4374,9 @@ def rule_polish(data, pieces, findings, returns=(), fireplace=False, profile=Non
                                     [return_line(r) for r in mine if not r["black"]],
                                     at=next(r["point"] for r in mine if not r["black"])))
         for r in (x for x in mine if x["black"]):
-            findings.append(Finding("R5", "CHECK", p.label, "part of an edge past the wall end is drawn black", [black_return_line(r)],
+            # a WARNING since Task 60 (the shop, 2026-12-16: "this type of note ... must be classified as a regualr
+            # warnings (Yellow color)"); the words still ask the templater
+            findings.append(Finding("R5", "WARNING", p.label, "part of an edge past the wall end is drawn black", [black_return_line(r)],
                                     at=r["point"], email=mail("Polish", (f"**{inch(r['depth'])}** " if r["depth"] is not None else "")
                                                               + "drawn black: polished?", r["side"])))
         pm = polish_map(p)
@@ -5075,7 +5077,8 @@ def outline_findings(data, pieces, open_chains, returns=()):
             continue
         a, b = path[0].p0, path[-1].p1
         kinds = " + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
-        out.append(Finding("R0", "CHECK", "drawing", "part of the outline has no finish colour (drawn black)", [
+        # a WARNING since Task 60 (the shop, 2026-12-16), like R5's black return: the question to the templater stays
+        out.append(Finding("R0", "WARNING", "drawing", "part of the outline has no finish colour (drawn black)", [
             f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"], at=a,
             email=mail("Polish", "part of the outline is drawn black: polished?", label=False,
                        many="{n} parts of the outline are drawn black: polished?")))

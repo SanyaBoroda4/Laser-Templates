@@ -267,7 +267,8 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
     close. checker/markup.py runs in its own process (it reads the untrusted DXFs again), with a time limit.
     Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); with
     phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings, letter,
-    labels}]; and the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}.
+    labels, and for the close-up of a CRITICAL or WARNING (Task 60) focus (its F number), level and more (on the last
+    one: how many have none)}]; and the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}.
     crosses: {file name: [cut-out id]}, the drawn cut-outs the templater said not to cut (Task 46): a red cross on them."""
     drawn, phones, labels = [], {}, {}
     if not dxfs:
@@ -296,7 +297,8 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
             phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"],
                                                                 turned=e.get("turned", 0), group=e.get("group"),
                                                                 closeup=e.get("closeup", False), letter=e.get("letter"),
-                                                                labels=e.get("labels") or []))
+                                                                labels=e.get("labels") or [], focus=e.get("focus"),
+                                                                level=e.get("level"), more=e.get("more") or 0))
         elif e.get("error"):
             log.warning("email picture not drawn: %s", e["error"][:120])
     out = []
