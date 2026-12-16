@@ -685,9 +685,11 @@ def test_a_machine_file_the_checker_cannot_take_is_refused(tmp_path, content):
 # the report, the data and the command
 # ---------------------------------------------------------------------------------------------------------------------
 def test_lengths_are_written_as_fractions_with_the_decimal_beside():
-    assert words.inch(0.0795) == '5/64"' and words.inch(0.066) == '1/16"' and words.inch(44.52) == '44 1/2"'
+    assert words.inch(0.0795) == '3/32"' and words.inch(0.066) == '1/16"' and words.inch(44.52) == '44 1/2"'    # Task 59: 1/32, never 1/64
+    assert words.inch(0.022) == 'under 1/32" (0.022)' and words.both(0.022) == 'under 1/32" (0.022)' and words.inch(0) == '0"'
+    assert words.against(0.49, 0.5) == '1/2" (0.49)' and words.against(0.3, 0.5) == '5/16"' and words.against(0.51, 0.5) == '1/2" (0.51)'
     assert words.inch(0.999) == '1"' and words.inch(1.04) == '1 1/16"' and words.inch(0) == '0"' and words.inch(-0.0675) == '-1/16"'
-    assert words.both(0.0795) == '5/64" (0.0795)' and words.both(8.953) == '8 15/16" (8.953)' and words.both(43.0) == '43" (43)'
+    assert words.both(0.0795) == '3/32" (0.0795)' and words.both(8.953) == '8 15/16" (8.953)' and words.both(43.0) == '43" (43)'
     assert words.size(91.547, 22.46) == '91 9/16" × 22 7/16"'
     assert words.clean("a\tb\x00c" + "x" * 100, 20) == "a b c" + "x" * 14 + "…"
 
@@ -1037,7 +1039,7 @@ def test_a3_two_passes_are_named_with_how_far_apart_they_run(tmp_path):
     (c,) = found(run(tmp_path, syn.strips(gap=0.20)), "A3", "CRITICAL")
     a, b = c.numbers["steps"]
     assert len(a) == len(b) == 1 and a != b
-    assert c.title == (f'Pieces A and B are 13/64" apart for 40". The CNC programmer cuts each edge with its own pass (steps {min(a + b)} and '
+    assert c.title == (f'Pieces A and B are 3/16" apart for 40". The CNC programmer cuts each edge with its own pass (steps {min(a + b)} and '
                        f'{max(a + b)}), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common '
                        'cut would be one pass, with the pieces 0.135" apart.')
     assert c.numbers["passes_apart"] == pytest.approx([0.065, 0.065], abs=0.002)
@@ -1170,7 +1172,7 @@ def test_another_blade_in_the_asd_is_a_note_and_the_checks_use_it(tmp_path):
     fake_asd(os.path.splitext(prog)[0] + ".asd", [("NEW BLADE", 0.125, 7.0), ("WATER JET12", 0.08, 3.0)])
     res = cnc_check.check(prog, lay)
     (note,) = found(res, "P9", "NOTE")
-    assert note.title == ('Blade in the CNC programmer\'s file: NEW BLADE, kerf 0.125", radius 7" (usual: 9/64" kerf, 7.4685" radius). '
+    assert note.title == ('Blade in the CNC programmer\'s file: NEW BLADE, kerf 0.125", radius 7" (usual: 0.135" kerf, 7.4685" radius). '
                           "The checks use the CNC programmer's.")
     assert res["machine"].blade_radius == 7.0 and res["machine"].blade_kerf == 0.125 and "blade_radius" in res["overridden"]
     assert res["machine"].reach_top(1.25) < usual["machine"].reach_top(1.25)      # a smaller blade: a shorter slot past each cut

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.37, beta).
+Laser-Templates: countertop template checker (v0.38, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.37"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.38"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -5668,6 +5668,9 @@ def facts(res):
                         corner (where, inside or outside, its radius, the colours of its two edges, and whether R6 asks
                         for a radius there); every cut-out with its outline, its colours, what it is taken for and its
                         corners; the sink cabinet boxes with their lines as drawn and the way they face; centre marks
+        seams           per piece, the seams the templater drew across it (Task 58): p0 and p1 as drawn (a seam may stop
+                        short of an edge), its length and what it crosses; the CNC check splits the piece there, so the
+                        CNC programmer's pieces cut at the seams are found in it
         black_outlines  the closed black outlines that are not pieces: a tall splash to come, a knee wall
         wall            what goes on the wall behind the sinks, as the drawing and the email tell it (R3w): behind
                         ("stone", "tile" or None: not known) and how it is known
@@ -5718,7 +5721,9 @@ def facts(res):
                         size=rect_size(p.poly), bbox=[round(v, 4) for v in p.bbox], at=_xy(centre(p)), ccw=chain_ccw(p.segs),
                         outline=[seg_json(s) for s in p.segs], corners=[corner_json(c) for c in corners], cutouts=cuts,
                         sink_boxes=boxes, centre_marks=[_xy(pt["p"]) for pt in data["points"] if p.poly.contains(Point(pt["p"]))],
-                        centre_lines=[[_xy(s.p0), _xy(s.p1)] for s in p.centerlines]))
+                        centre_lines=[[_xy(s.p0), _xy(s.p1)] for s in p.centerlines],
+                        seams=[dict(p0=_xy(sm["seg"].p0), p1=_xy(sm["seg"].p1), length=round(sm["length"], 4), crosses=list(sm["crosses"]))
+                               for sm in res.get("seams") or [] if sm.get("piece") is p]))
     blacks = []
     for k, o in enumerate(data.get("loose", []), 1):
         c = o["poly"].centroid

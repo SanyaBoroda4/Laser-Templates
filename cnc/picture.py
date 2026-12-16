@@ -278,12 +278,14 @@ def draw(res):
     lay.shapes = [(r.poly, r.label or f"kept {k}") for k, r in enumerate(st.pieces + st.no_cuts + st.layout_only)]
     many = len({r.match.template.name for r in st.rings if r.match is not None}) > 1
     listed = []                                      # template pieces with no room under their letter: named on the right
+    named = {lb: nm for j in getattr(res["job"], "jobs", None) or [] for lb, nm in (j.get("labels") or {}).items()}
     for r in st.pieces:
         w, h = r.outline.own                    # its own size (Task 56), never its box on the slab
         tall = h > 1.4 * w
-        spot = _label(ax, lay, r.outline.solid, r.outline.at, f"{r.label}  ·  {size(w, h)}", PIECE_EDGE, (PIECE_FS, 12.5, 10.5, 9), tall=tall)
+        title = f"{r.label}  ·  {named[r.label]}" if r.label in named else f"{r.label}  ·  {size(w, h)}"   # Task 58: its name
+        spot = _label(ax, lay, r.outline.solid, r.outline.at, title, PIECE_EDGE, (PIECE_FS, 12.5, 10.5, 9), tall=tall)
         m = r.match
-        if m is not None and not m.black:
+        if m is not None and not m.black and r.label not in named:
             line, under = _template_line(r, many), None
             if spot is not None:                     # under the letter: the template piece it is, on two lines when one is too long
                 x, y, rot, fs = spot
@@ -295,16 +297,18 @@ def draw(res):
                         break
             if under is None:
                 listed.append(f"{r.label} = {line}")
-            if m.flipped and not m.piece.strip:
-                _label(ax, lay, r.outline.solid, r.outline.at, "FLIPPED", SEV["CRITICAL"], (40, 30, 22, 16), tall=tall)
+        if m is not None and not m.black and m.flipped and not m.piece.strip:
+            _label(ax, lay, r.outline.solid, r.outline.at, "FLIPPED", SEV["CRITICAL"], (40, 30, 22, 16), tall=tall)
     for r in st.cutouts:
         w, h = r.outline.own
         _label(ax, lay, r.poly, r.outline.at, f"{r.label}  {size(w, h)}", PIECE_EDGE, (CUTOUT_FS, 9.5), weight="normal", tall=h > 1.4 * w)
     for r in st.no_cuts + st.layout_only:
         w, h = r.outline.own
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
+        cls = (getattr(r, "later", None) or {}).get("cls")             # Task 54's class; Task 58: "later" and its size
         what = ("For Layout Only" if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
-                f"cut {_day(gone['sent'])}".strip() if gone else "no cuts")
+                f"cut {_day(gone['sent'])}".strip() if gone else "later" if cls == "still to cut" else
+                "taken as cut" if cls == "taken as cut before" else "no cuts")
         _label(ax, lay, r.poly, r.outline.at, f"{what}  ·  {size(w, h)}", KEPT, (12, 10), weight="normal", tall=h > 1.4 * w)
     if leftover is not None:
         n = leftover.numbers

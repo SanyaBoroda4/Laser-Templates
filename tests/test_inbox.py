@@ -599,6 +599,7 @@ def test_a_program_with_a_mistake_is_one_message_with_its_picture_and_report(wor
     (msg,) = world.sent
     assert msg["text"].splitlines() == [
         "<b>CNC check (beta)</b> · Demo kitchen",
+        "2 CRITICAL and 1 WARNING in the cuts. Cuts 2 pieces.",          # Task 58: the headline says what happened
         "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
         "✗ <b>Slab edge</b> · " + EDGE_1["title"],
         "✗ <b>Slab edge</b> · " + EDGE_2["title"],
@@ -625,6 +626,7 @@ def test_a_program_saved_again(world):
     saved(world, b"v3", [edge_moved, SINK_W, close])
     assert world.sent[1]["text"].splitlines() == [
         "<b>CNC check (beta)</b> · Demo kitchen · saved again",
+        "1 CRITICAL and 2 WARNINGs in the cuts. Cuts 2 pieces.",
         "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
         "<b>Fixed:</b>",
         "✓ <b>Slab edge</b> · " + inbox._short(EDGE_2["title"], 200),
@@ -637,7 +639,7 @@ def test_a_program_saved_again(world):
     assert len(world.sent[1]["pictures"]) == 1 and world.sent[1]["id"].endswith("-3")
     # clean: one short line, with the sheet and the report (Task 43: the report and the picture every time)
     saved(world, b"v4", [OPEN_C])
-    assert world.sent[2]["text"] == "<b>CNC check (beta)</b> · Demo kitchen is clean now (sent 03-02 09:41)."
+    assert world.sent[2]["text"] == "<b>CNC check (beta)</b> · Demo kitchen is clean now (sent 03-02 09:41).\nNo problems in the cuts. Cuts 2 pieces."
     assert len(world.sent[2]["pictures"]) == 1 and world.sent[2]["report"]["name"] == "Demo kitchen - CNC report.txt"
     # clean again: nothing. With a mistake again: a message as for a new program
     saved(world, b"v5", [])
@@ -646,7 +648,7 @@ def test_a_program_saved_again(world):
     assert world.sent[3]["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Demo kitchen" and "saved again" not in world.sent[3]["text"]
     # the very first bytes again: checked before, so only what to post is decided, against the last message
     saved(world, b"v1", [EDGE_1, EDGE_2, SINK_W])
-    assert len(world.calls) == 6 and world.sent[4]["text"].splitlines()[2:5] == ["<b>Still there:</b>", "! <b>Sink</b> · " + SINK_W["title"], "<b>New:</b>"]
+    assert len(world.calls) == 6 and world.sent[4]["text"].splitlines()[3:6] == ["<b>Still there:</b>", "! <b>Sink</b> · " + SINK_W["title"], "<b>New:</b>"]
 
 
 def test_what_is_fixed_what_is_still_there_and_what_is_new(monkeypatch):
@@ -674,7 +676,8 @@ def test_what_is_fixed_what_is_still_there_and_what_is_new(monkeypatch):
 def test_by_default_every_checked_program_gets_a_message_with_its_sheet_and_report(world, monkeypatch):
     monkeypatch.delenv("CNC_POST")
     saved(world.known(), b"v1", [NOTE_N])
-    assert world.sent[0]["text"] == "<b>CNC check (beta)</b> · Demo kitchen: nothing to look at.\nSent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\""
+    assert world.sent[0]["text"] == ("<b>CNC check (beta)</b> · Demo kitchen\nNo problems in the cuts. Cuts 2 pieces.\n"     # Task 58: the headline
+                                     "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"")
     assert [p["name"] for p in world.sent[0]["pictures"]] == ["Demo kitchen - CNC check.png"]
     assert world.sent[0]["report"]["name"] == "Demo kitchen - CNC report.txt"
     saved(world, b"v2", [SINK_W])
@@ -685,16 +688,16 @@ def test_by_default_every_checked_program_gets_a_message_with_its_sheet_and_repo
     assert [t.splitlines()[0] for t in world.texts()[1:]] == [
         "<b>CNC check (beta)</b> · Demo kitchen",
         "<b>CNC check (beta)</b> · Demo kitchen is clean now (sent 03-02 09:41).",
-        "<b>CNC check (beta)</b> · Demo kitchen: nothing to look at.",
+        "<b>CNC check (beta)</b> · Demo kitchen",
         "<b>CNC check (beta)</b> · Demo kitchen",
         "<b>CNC check (beta)</b> · Demo kitchen · saved again, nothing changed"]
-    assert world.texts()[5].splitlines()[1:5] == ["Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"", "<b>Still there:</b>",
-                                                  "! <b>Sink</b> · " + SINK_W["title"], "? <b>Corner radius</b> · " + OPEN_C["title"]]
+    assert world.texts()[5].splitlines()[1:6] == ["1 WARNING in the cuts. Cuts 2 pieces.", "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
+                                                  "<b>Still there:</b>", "! <b>Sink</b> · " + SINK_W["title"], "? <b>Corner radius</b> · " + OPEN_C["title"]]
     assert all(len(m["pictures"]) == 1 and m["report"] for m in world.sent)
     # the areas line rides along on a clean message too
     data = answer("Demo kitchen", [])
     data["areas"] = [dict(line="demo - kitchen: this program cuts 1 of the 4 tops. 3 are not programmed yet.")]
-    assert inbox.program_text("Demo kitchen", data, ("clean", []), []).splitlines()[2] == data["areas"][0]["line"]
+    assert inbox.program_text("Demo kitchen", data, ("clean", []), []).splitlines()[3] == data["areas"][0]["line"]
 
 
 def test_a_long_message_is_cut_to_whole_lines(world):
@@ -1080,22 +1083,29 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
         assert world.sweep()["checked"] == 1
     first, second = world.sent[1], world.sent[2]
     lines = first["text"].splitlines()
-    assert lines[0] == "<b>CNC check (beta)</b> · Demo slab 1" and lines[1] == "Sent 03-02 09:41 · 1 piece, 1 cut-out · " + lines[1].split(" · ", 2)[2]
-    assert lines[1].endswith("steps · 1 1/4\"")
+    assert lines[:2] == ["<b>CNC check (beta)</b> · Demo slab 1", "3 WARNINGs in the cuts. Cuts 1 top."]          # Task 58: the headline
+    assert lines[2] == "Sent 03-02 09:41 · 1 piece, 1 cut-out · " + lines[2].split(" · ", 2)[2] and lines[2].endswith("steps · 1 1/4\"")
     assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in lines
-    assert all(ln.startswith("! <b>Left-over</b> · Step ") for ln in lines[2:-2] if "Sink" not in ln)    # the slab is far bigger than the job
-    assert lines[-2] == "demo - kitchen: this program cuts 1 of the 3 tops. 2 are not programmed yet." and lines[-1] == inbox.CLOSING
+    k = lines.index("<b>Chris's email of Mar 2 (demo - kitchen):</b> 3 tops.")                 # Task 58: the job block
+    assert all(ln.startswith("! <b>Left-over</b> · Step ") for ln in lines[3:k] if "Sink" not in ln)    # the slab is far bigger than the job
+    assert lines[k + 1:] == ["✓ Cut here: A kitchen L-top 96\" × 60\".",
+                             "Still to program: kitchen 40\" × 25 1/2\"; kitchen 36\" × 25 1/2\".",
+                             "Programs for this job so far: Demo slab 1 (slab 9000001, this one).", inbox.CLOSING]
     assert tags(first["text"]) <= {"<b>", "</b>", "<i>", "</i>"}
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.11\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.12\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
     assert "! <b>Area</b> · Piece A (top 96\" × 60\" of \"demo - kitchen\") was already cut in program \"Demo slab 1\", sent 2026-03-02 09:41:07." \
         in second["text"].splitlines()
-    assert "demo - kitchen: this program cuts 2 of the 3 tops. 1 is not programmed yet." in second["text"].splitlines()
+    assert second["text"].splitlines()[-5:-1] == [
+        "✓ Cut here: A kitchen L-top 96\" × 60\"; B kitchen 40\" × 25 1/2\".",
+        "Programmed before in Demo slab 1 (slab 9000001, Mar 2 09:41): kitchen L-top 96\" × 60\".",
+        "Still to program: kitchen 36\" × 25 1/2\".",
+        "Programs for this job so far: Demo slab 1 (slab 9000001, Mar 2 09:41), Demo slab 2 (slab 9000001, this one)."]
     area = world.store.get("areas/demo/kitchen.json")
     keys = [f"saw-pc/{inbox.program_key(n)}" for n in ("Demo slab 1", "Demo slab 2")]
     assert sorted(area["programs"]) == sorted(keys) and len(area["templates"]) == 1
@@ -1111,10 +1121,12 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     world.beat()
     world.sweep()
     again = world.texts()[3].splitlines()
-    assert again[0] == "<b>CNC check (beta)</b> · Demo slab 2 · saved again" and again[1].startswith("Sent 03-02 10:30 · 1 piece, 0 cut-outs · ")
-    assert again[2] == "<b>Fixed:</b>" and any(ln.startswith("✓ <b>Area</b> · Piece A (top 96\" × 60\" of \"demo - kitchen\") was already cut")
-                                               for ln in again[3:again.index("<b>Still there:</b>")])
-    assert "demo - kitchen: this program cuts 1 of the 3 tops. 1 was cut in \"Demo slab 1\" (sent 2026-03-02 09:41:07). 1 is not programmed yet." in again
+    assert again[0] == "<b>CNC check (beta)</b> · Demo slab 2 · saved again" and again[2].startswith("Sent 03-02 10:30 · 1 piece, 0 cut-outs · ")
+    assert again[3] == "<b>Fixed:</b>" and any(ln.startswith("✓ <b>Area</b> · Piece A (top 96\" × 60\" of \"demo - kitchen\") was already cut")
+                                               for ln in again[4:again.index("<b>Still there:</b>")])
+    assert again[-5:-1] == ["✓ Cut here: A kitchen 40\" × 25 1/2\".", "Programmed before in Demo slab 1 (slab 9000001, Mar 2 09:41): kitchen L-top 96\" × 60\".",
+                            "Still to program: kitchen 36\" × 25 1/2\".",
+                            "Programs for this job so far: Demo slab 1 (slab 9000001, Mar 2 09:41), Demo slab 2 (slab 9000001, this one)."]
     assert [e["piece"] for e in world.store.get("areas/demo/kitchen.json")["programs"][keys[1]]["pieces"]] == ['top 40" × 25 1/2"']
     # every outline each program cut, in the PC's cut index (Task 49): the second one saved again holds the run alone
     cut = world.store.get("index/cut-saw-pc.json")["programs"]
@@ -1157,7 +1169,7 @@ def test_a_program_with_no_layout_and_one_the_checker_cannot_read(world, tmp_pat
     rec = world.program("Demo vanity")
     assert rec["versions"][rec["decided"]]["dxf"] is None
     text = next(t for t in world.texts() if "Demo vanity" in t)
-    assert "no layout" in text.splitlines()[1]
+    assert text.splitlines()[1] == "No problems in the cuts. No layout came with the program." and "no layout" in text.splitlines()[2]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1275,7 +1287,10 @@ def test_two_jobs_on_one_slab_one_of_them_the_shops(sorting, tmp_path):
     assert world.sweep()["checked"] == 1
     lines = world.sent[0]["text"].splitlines()
     assert any(ln.startswith("! <b>Pieces too close</b>") for ln in lines)       # the whole program is checked: one slab, one cut
-    assert "demo - kitchen: this program cuts 1 of the 3 tops. 2 are not programmed yet." in lines and "other - bath" not in world.sent[0]["text"]
+    assert lines[1] == "3 WARNINGs in the cuts. Cuts 1 top and 1 more piece (60\" × 22\")."  # Task 58: the job block, the shop's job only
+    k = next(i for i, ln in enumerate(lines) if ln.endswith("(demo - kitchen):</b> 3 tops."))
+    assert lines[k + 1:k + 3] == ["✓ Cut here: B kitchen 40\" × 25 1/2\".", "Still to program: kitchen L-top 96\" × 60\"; kitchen 36\" × 25 1/2\"."]
+    assert "other - bath" not in world.sent[0]["text"]
     ver = decided(world, "Slab 9")
     assert ver["mine"] == "shape" and [k["template"] for k in ver["links"]] == ["demo - kitchen"]
     assert world.program("Slab 9")["areas"] == ["areas/demo/kitchen.json"] and "programs" not in world.store.get("areas/other/bath.json")
@@ -1766,6 +1781,7 @@ def test_a_critical_of_the_first_day_saved_in_the_last_14_days_is_posted_on_its_
     assert late["text"].splitlines() == [
         "<b>CNC check (beta)</b> · Recent kitchen · came late",
         "<b>Saved Feb 28, 10:00 am, before the checker was watching: check it before it is cut.</b>",
+        "1 CRITICAL and 1 WARNING in the cuts. Cuts 2 pieces.",
         "Sent 02-28 10:00 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
         "✗ <b>Blade slot</b> · " + C1_B["advice"],                           # the cut and where the blade should stop
         "! <b>Sink</b> · " + SINK_W["title"],
@@ -1827,7 +1843,7 @@ def test_a_clean_new_program_of_the_shops_gets_one_message_with_its_sheet_and_re
     world.verdicts[sha(b"clean")] = "shape"
     saved(world, b"clean", [NOTE_N], name="Demo vanity")
     (msg,) = world.sent
-    assert msg["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Demo vanity: nothing to look at."
+    assert msg["text"].splitlines()[:2] == ["<b>CNC check (beta)</b> · Demo vanity", "No problems in the cuts. Cuts 2 pieces."]   # Task 58
     assert [p["name"] for p in msg["pictures"]] == ["Demo vanity - CNC check.png"] and msg["report"]["name"] == "Demo vanity - CNC report.txt"
     assert orchestrated(world)[msg["id"]] == "plain"                         # no AI for a clean one
     # another manager's job: nothing, clean or not
@@ -1891,6 +1907,29 @@ def test_the_service_runs_an_open_one_off_when_it_starts(world):
     assert world.kicks == [False]
 
 
+def test_programs_asked_to_be_posted_again_are_checked_again_and_posted_as_new_ones_once(world, monkeypatch):
+    """Task 59 (`job_store.py repost` in the shop's own repo): the programs named are checked again by the service as
+    it is now and posted as new messages, not as "saved again"; once."""
+    monkeypatch.delenv("CNC_POST")
+    saved(world.known(), b"v1", [EDGE_1, SINK_W])
+    saved(world, b"w1", [SINK_W], name="Demo vanity")
+    assert len(world.sent) == 2 and len(world.calls) == 2
+    pk = f"saw-pc/{inbox.program_key('Demo kitchen')}"
+    world.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r-59", programs=[pk, "saw-pc/no-such-program"], names=["Demo kitchen"],
+                                                   by="a test", asked=world.store.now()))
+    assert inbox.late_pending(world.store) is True
+    world.findings[sha(b"v1")] = [EDGE_1]                                    # the checker as it is now: one problem fewer
+    world.sweep()
+    assert len(world.calls) == 3 and len(world.sent) == 3                    # checked again, and posted
+    again = world.sent[2]["text"].splitlines()
+    assert again[:2] == ["<b>CNC check (beta)</b> · Demo kitchen", "1 CRITICAL in the cuts. Cuts 2 pieces."] and "saved again" not in world.sent[2]["text"]
+    req = world.store.get(inbox.REPOST_REQUEST)
+    assert req["done"] and req["back"] == [pk] and inbox.late_pending(world.store) is False
+    assert world.program("Demo kitchen")["posted"]["message"] == world.sent[2]["id"]
+    world.sweep()
+    assert len(world.sent) == 3 and len(world.calls) == 3                    # once
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the pictures for the chat (Task 44): photos after the text, before the files
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1921,11 +1960,14 @@ def test_a_program_message_carries_its_pictures_as_photos_before_its_files(world
     assert ask == dict(name="Demo kitchen", kind="problems", show=["F1"], more=1, fixed=[])
 
 
-def test_six_close_ups_at_most_critical_first_and_the_rest_is_counted():
+def test_ten_close_ups_at_most_critical_first_and_the_rest_is_counted():
+    """Task 59 (the shop: "all warnings separate pics"): every CRITICAL and WARNING, ten at most."""
     rows = [inbox._row(placed(dict(F("CRITICAL" if k in (5, 9) else "WARNING", f"Problem {k}.", step=k), id=f"F{k}"), (k, 1.0)))
-            for k in range(1, 10)]
+            for k in range(1, 13)]
+    ask = inbox.photo_ask("Demo kitchen", ("problems", rows[:9]), None)
+    assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4", "F6", "F7", "F8"] and ask["more"] == 0 and ask["kind"] == "problems"
     ask = inbox.photo_ask("Demo kitchen", ("problems", rows), None)
-    assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4"] and ask["more"] == 3 and ask["kind"] == "problems"
+    assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4", "F6", "F7", "F8", "F10"] and ask["more"] == 2
 
 
 def test_saved_again_close_ups_of_what_is_still_there_and_new_and_a_tick_where_fixed(monkeypatch):
@@ -1944,13 +1986,14 @@ def test_saved_again_close_ups_of_what_is_still_there_and_new_and_a_tick_where_f
     assert inbox.photo_ask("Demo kitchen", ("clean", []), None) == dict(name="Demo kitchen", kind="clean", show=[], more=0, fixed=[])
 
 
-def test_a_clean_program_asks_for_the_overview_alone(world, monkeypatch):
+def test_a_clean_program_draws_no_picture_of_its_own(world, monkeypatch):
+    """Task 59: no overview any more; the sheet goes with every message, and a clean program has nothing to close in on."""
     monkeypatch.delenv("CNC_POST")
-    world.photos_back = lambda data, ask: dict(photos=[dict(id=None, caption="Demo kitchen: the slab. Nothing to look at.", png=SLAB_PNG)], failed=[])
+    world.photos_back = lambda data, ask: dict(photos=[dict(id=None, caption="Demo kitchen: the slab.", png=SLAB_PNG)], failed=[])
     saved(world.known(), b"v1", [OPEN_C])
     (msg,) = world.sent
-    assert [p["caption"] for p in msg["photos"]] == ["Demo kitchen: the slab. Nothing to look at."]
-    assert world.asked_photos == [dict(name="Demo kitchen", kind="clean", show=[], more=0, fixed=[])]
+    assert msg["photos"] == [] and [p["name"] for p in msg["pictures"]] == ["Demo kitchen - CNC check.png"]
+    assert world.asked_photos == []                                          # not even asked
 
 
 @pytest.mark.parametrize("how", ["one close-up", "all of them", "the drawer breaks"])
@@ -2017,11 +2060,13 @@ def test_the_real_pictures_of_a_made_up_job_go_with_its_message(world, tmp_path,
     from PIL import Image
     import io as _io
     shots = msg["photos"]
-    assert shots and shots[0]["name"] == "Demo slab 1 - the slab.png" and shots[0]["caption"].startswith("Demo slab 1: the slab, every problem marked")
+    assert msg["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"         # Task 59: the sheet, which n8n posts first
+    assert shots and all(p["caption"].startswith("WARNING F") for p in shots)  # no overview: a close-up of each problem
+    assert [p["name"] for p in shots] == [f"Demo slab 1 - {p['caption'].split()[1]}.png" for p in shots]
     for p in shots:
         with Image.open(_io.BytesIO(base64.b64decode(p["content_base64"]))) as im:
             assert im.size[0] == 1080 and im.size[1] >= 1080
-    sink = next(p for p in shots[1:] if "· Sink:" in p["caption"])
+    sink = next(p for p in shots if "· Sink:" in p["caption"])
     assert sink["caption"].endswith("from the back wall: under 5 3/4\" (kitchen, a stone splash assumed).")
 
 
@@ -2037,7 +2082,7 @@ def test_the_cut_out_line_of_a_piece_with_his_notes_is_in_every_message_and_its_
     monkeypatch.delenv("CNC_POST")
     saved(world.known(), b"v1", [A10_LINE])                                   # a clean program: the line all the same
     (msg,) = world.sent
-    assert msg["text"].splitlines()[:3] == ["<b>CNC check (beta)</b> · Demo kitchen: nothing to look at.",
+    assert msg["text"].splitlines()[:4] == ["<b>CNC check (beta)</b> · Demo kitchen", "No problems in the cuts. Cuts 2 pieces.",
                                             "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"", "✓ <b>Cut-outs</b> · " + A10_LINE["title"]]
     assert world.asked_photos[-1]["show"] == ["F1"] and world.asked_photos[-1]["more"] == 0
     bad = dict(A10_LINE, title="Outlets on piece A (full-height splash 60\" × 18\"): 4 of 4 as the templater drew them, 1 cut-out added "
@@ -2046,7 +2091,7 @@ def test_the_cut_out_line_of_a_piece_with_his_notes_is_in_every_message_and_its_
                    piece="A5"), at=[3.0, 9.0])
     saved(world, b"v2", [added, bad])
     lines = world.sent[1]["text"].splitlines()
-    assert lines[2] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[3] == "✗ <b>Cut-outs</b> · " + added["title"]
+    assert lines[3] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[4] == "✗ <b>Cut-outs</b> · " + added["title"]
     assert world.asked_photos[-1]["show"] == ["F2", "F1"]                    # the piece's picture, then the problem's
     assert inbox.note_lines(dict(findings=[dict(A10_LINE, numbers=dict(notes=0, ok=True))])) == []    # no note: no line
 
@@ -2063,7 +2108,7 @@ def test_his_note_of_the_whole_email_is_one_line_first_then_the_lines_of_the_pie
     monkeypatch.delenv("CNC_POST")
     saved(world.known(), b"v1", [PIECE_LINE, EMAIL_LINE])                    # the program's line second: shown first all the same
     (msg,) = world.sent
-    assert msg["text"].splitlines()[2:4] == ["✓ <b>Cut-outs</b> · " + EMAIL_LINE["title"], "✓ <b>Cut-outs</b> · " + PIECE_LINE["title"]]
+    assert msg["text"].splitlines()[3:5] == ["✓ <b>Cut-outs</b> · " + EMAIL_LINE["title"], "✓ <b>Cut-outs</b> · " + PIECE_LINE["title"]]
     assert world.asked_photos[-1]["show"] == ["F1"]
     data = dict(findings=[dict(EMAIL_LINE, id="F1", numbers=dict(EMAIL_LINE["numbers"], ok=False),
                                title=EMAIL_LINE["title"].replace("nothing added on A or B", "cut-out B3 added on B, nothing added on A"))])

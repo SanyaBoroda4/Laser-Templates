@@ -346,6 +346,37 @@ def test_the_link_opens_only_the_templates_that_can_fit(store, tmp_path):
     assert [t["source"] for t in few] == [t["source"] for t in picked] and total == 3
 
 
+def test_a_seamed_top_has_a_line_per_part_and_the_drawings_of_one_email_come_together(store, tmp_path):
+    """Task 58: the index has a line per part of a top cut at the templater's seams, so the link picks its template for
+    either part alone; and the CNC check gets every drawing of the email that drawing came in (the job block), each
+    with the email's subject and key."""
+    os.makedirs(str(tmp_path / "s"))
+    seam_path = synthetic.seam_top(str(tmp_path / "s"))
+    seam = (os.path.basename(seam_path), open(seam_path, "rb").read(), tc.to_dict(tc.run(seam_path)))
+    bath = shaped(tmp_path / "b", [VANITY], "demo - bath")
+    other = shaped(tmp_path / "o", [STRIP], "someone else - bath")
+    store.store_templates([item(seam), item(bath)], dict(MAIL, subject="Demo kitchen and bath", message_id="m-7"), BY)
+    store.store_templates([item(other)], dict(MAIL, subject="Someone else", message_id="m-8"), BY)
+    idx = store.index()
+    sha = lambda d: __import__("hashlib").sha256(d[1]).hexdigest()           # noqa: E731
+    parts = [r for r in idx["pieces"] if r.get("part_of")]
+    assert [(r["template"], r["notch"], r["size"]) for r in parts] == [(sha(seam), 0.0, [48.0, 25.5]), (sha(seam), 0.0, [48.0, 25.5])]
+    assert {r["template"]: r["mail"] for r in idx["templates"]} == {sha(seam): "m-7", sha(bath): "m-7", sha(other): "m-8"}
+    # the program cuts one part of the seamed top: its template comes with the other drawing of the same email
+    job = syn.Job(name="Demo slab", slab=syn.scan(150, 90),
+                  pieces=[syn.Piece([(x + 10, y + 10) for x, y in [(0, 0), (48, 0), (48, 3), (33, 3), (33, 23), (48, 23), (48, 25.5), (0, 25.5)]])])
+    prog, lay_path = syn.write(str(tmp_path), job)
+    shapes = [list(s) for s in link.shapes_of(layout.read(lay_path))]
+    got, _ = store.candidates(shapes, "Demo slab")
+    assert sorted(t["facts"]["job"]["name"] for t in got) == ["demo - bath", "demo - kitchen seam"]
+    assert {t["mail"] for t in got} == {"m-7"} and {t["subject"] for t in got} == {"Demo kitchen and bath"}
+    res = cnc_check.check(prog, lay_path, templates=got)
+    assert res["st"].by_label("A").match.piece.name == 'top 96" × 25 1/2" (part 1 of 2, at the seams)'
+    (j,) = res["job"].jobs
+    assert j["lines"][0] == "The templater's email of Jan 4 (Demo kitchen and bath): 2 tops." and sorted(j["todo"]) == [
+        'bath 60" × 22"', 'kitchen seam 96" × 25 1/2", part 2 of 2']
+
+
 def test_a_template_of_the_templaters_emails_is_marked_and_only_those_count(store, tmp_path):
     kitchen, bath, strip = (shaped(tmp_path / "1", [L_TOP], "demo - kitchen"), shaped(tmp_path / "2", [VANITY, STRIP], "jane roe - master"),
                             shaped(tmp_path / "3", [STRIP], "someone else - bath"))
@@ -357,8 +388,10 @@ def test_a_template_of_the_templaters_emails_is_marked_and_only_those_count(stor
     assert "mine" not in store.get(f"templates/{sha(bath)}.json")
     idx = store.index()
     assert {r["template"]: r["mine"] for r in idx["pieces"]} == {sha(kitchen): True, sha(bath): False}
-    assert idx["templates"] == [dict(template=sha(kitchen), job="demo - kitchen", customer="demo", received="2026-01-04T14:30:00Z", mine=True),
-                                dict(template=sha(bath), job="jane roe - master", customer="jane roe", received="2026-01-04T14:30:00Z", mine=False)]
+    assert idx["templates"] == [dict(template=sha(kitchen), job="demo - kitchen", customer="demo", received="2026-01-04T14:30:00Z", mine=True,
+                                     mail="1"),                         # Task 58: the email it came in (its Gmail id)
+                                dict(template=sha(bath), job="jane roe - master", customer="jane roe", received="2026-01-04T14:30:00Z", mine=False,
+                                     mail="2")]
     changed = store.get("state/templates.json")["changed"]
     assert changed == "2026-01-05T14:00:00.000000Z"
     # the customers a program can be told by: of the templates that count, of the last 90 days

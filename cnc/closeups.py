@@ -7,12 +7,16 @@ program's slab and a close-up of each problem, made for a phone.
 `drawing` block. The pictures are drawn from it alone: this never reads a program or a layout and never measures. Every
 number on a picture is a finding's own (`numbers`), every mark stands where the check put it (`at`, `drawing`).
 <ask.json>: what to draw. {"name": the program's name, "kind": the message's kind (service/inbox.py: what_to_post),
-"show": ["F1", ...] the close-ups, in this order, "fixed": [{"at": [x, y], "topic": ...}] the problems of the last message
-that are gone (a green tick on the overview), "more": how many problems of the message get no close-up}. Without it:
-every CRITICAL and WARNING with a place, CRITICAL first, six at most.
+"show": ["F1", ...] the close-ups, in this order, "more": how many problems of the message get no close-up}. Without it:
+every CRITICAL and WARNING with a place, CRITICAL first, ten at most.
 
-Prints {"photos": [{"file", "caption", "id"}], "failed": [{"id", "why"}]} as JSON. The overview comes first. A picture
-that fails is left out and named under "failed"; the others are still drawn.
+Prints {"photos": [{"file", "caption", "id"}], "failed": [{"id", "why"}]} as JSON. Task 59 (the shop, 2026-12-16: "first
+these 2 files attached like main reports. Then all warnings separate pics zoomed in and lines highlighted even better for
+clarity"): the sheet is the message's main picture now (service/inbox.py sends it first), so there is no overview here:
+one close-up per CRITICAL and WARNING, ten at most (a piece not cut free in more than one place: one per place), each
+caption starting with its level and number ("WARNING F2"); the finding's own cuts bright and thick with their step
+numbers, everything else thin and faded. Two pieces too close (A3): two panels, the whole run measured above and a
+section across the gap below. A picture that fails is left out and named under "failed"; the others are still drawn.
 
 Made for a phone: 1080 px wide (7.2 in at 150 dpi), square or upright; every text 15 pt (31 px) or more, and a third of its
 size clear of every line and every other text: the template pictures' rule and their layout code (checker/markup.py:
@@ -54,9 +58,11 @@ DPI = 150
 W_IN = 7.2                   # 1080 px
 MIN_PT = 15.0                # 31 px at 150 dpi: no text is smaller (Task 44: "every text 30 px or more")
 REL = 1 / 3                  # every text keeps a third of its size clear of every line and every other text
-TITLE_PT, SUB_PT, TEXT_PT, F_PT = 19.0, 15.0, 15.0, 16.0
+TITLE_PT, SUB_PT, TEXT_PT, F_PT = 22.0, 16.0, 17.0, 18.0        # Task 59: bigger, for a phone
+STEP_PT = 19.0               # the step number of each of the finding's own cuts
+FADE = 0.22                  # everything that is not the finding's own: this much of its colour
 LETTER_PT = (34.0, 28.0, 22.0, 18.0, 15.0)
-SHOWN_MAX = 6                # close-ups in one message ("six at most")
+SHOWN_MAX = 10               # close-ups in one message (Task 59: every warning, ten at most; the sheet has the rest)
 BUDGET_S = 45.0              # no picture is begun after this long: the service gives the drawing 60 s in all
 SPAN_MIN = 12.0              # in: the least a close-up shows across
 SPAN_SMALL = 6.0             # in: ... when what was measured is a fraction of an inch (a slab edge, two pieces too close)
@@ -129,6 +135,18 @@ class Scene:
         return min(xs), max(xs), min(ys), max(ys)
 
 
+def focus_of(f: dict) -> tuple:
+    """Task 59: the finding's own steps and pieces, drawn bright; the rest is faded."""
+    n = f.get("numbers") or {}
+    steps = set()
+    for v in [f.get("step"), n.get("step")] + list(n.get("steps") or []):
+        for k in (v if isinstance(v, (list, tuple)) else [v]):
+            if isinstance(k, int) and not isinstance(k, bool):
+                steps.add(k)
+    pieces = {x.strip() for x in str(f.get("piece") or "").split(",") if x.strip()}
+    return steps, pieces
+
+
 def problems(data: dict) -> list:
     """The CRITICALs and WARNINGs of the check, CRITICAL first, in the report's order."""
     F = [f for f in data.get("findings") or [] if f.get("level") in LEVEL_WORD]
@@ -144,12 +162,12 @@ def note_lines(data: dict) -> list:
 
 def default_ask(data: dict) -> dict:
     """The picture of each piece with the templater's notes about its cut-outs, then every CRITICAL and WARNING with a
-    place, CRITICAL first; six at most."""
+    place, CRITICAL first; SHOWN_MAX (10) at most (Task 59; six before)."""
     P = problems(data)
     notes = [f["id"] for f in note_lines(data)]
     placed = notes + [f["id"] for f in P if f.get("at")]
     show = placed[:SHOWN_MAX]
-    return dict(name=(data.get("program") or {}).get("name") or "", kind="problems" if P else "clean", show=show, fixed=[],
+    return dict(name=(data.get("program") or {}).get("name") or "", kind="problems" if P else "clean", show=show,
                 more=len(P) - len([x for x in show if x not in notes]))
 
 
@@ -209,8 +227,25 @@ def _say(ctx, anchor, text, color, near=(), target=None, fs=TEXT_PT, weight="bol
         if target is not None:
             target = target.intersection(inner)
             target = None if target.is_empty else target
-    return mk.put(ctx.ax, ctx.lay, anchor, text, color, fs, near=list(near), weight=weight, box=box, ec=ec, lead_color=color,
-                  target=target, always_lead=always, optional=optional)
+    kw = dict(near=list(near), weight=weight, box=box, ec=ec, lead_color=color, target=target, always_lead=always)
+    if not optional and "\n" not in text and len(text) > 12 and " " in text:
+        got = mk.put(ctx.ax, ctx.lay, anchor, text, color, fs, optional=True, **kw)
+        if got is not None:
+            return got
+        text = _two_lines(text)                      # Task 59's big letters: a long text with no room on one line, on two
+    return mk.put(ctx.ax, ctx.lay, anchor, text, color, fs, optional=optional, **kw)
+
+
+def _fd(v: float) -> str:
+    """A fraction and its decimal, on the A3 section: '9/32" (0.285")', 'under 1/32" (0.022")'."""
+    return f'under 1/32" ({v:.3f}")' if 0 < abs(v) < 1 / 32 else f'{inch(v)} ({v:.3f}")'
+
+
+def _two_lines(text: str) -> str:
+    """The text broken at the space nearest its middle."""
+    spaces = [k for k, ch in enumerate(text) if ch == " "]
+    k = min(spaces, key=lambda i: abs(i - len(text) / 2))
+    return text[:k] + "\n" + text[k + 1:]
 
 
 def _beside(ctx, a, b, text, fs=TEXT_PT, weight="bold"):
@@ -221,7 +256,7 @@ def _beside(ctx, a, b, text, fs=TEXT_PT, weight="bold"):
     u = _unit(a, b)
     n = (-u[1], u[0])
     out = []
-    for t in (0.5, 0.25, 0.75, 0.0, 1.0):
+    for t in (0.5, 0.25, 0.75, 0.0, 1.0, 0.125, 0.875, 0.375, 0.625):
         m = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
         for k in (1, -1):
             out.append(mk.off(m, (n[0] * k, n[1] * k), w, h, gap))
@@ -250,8 +285,16 @@ def _dim(ctx, a, b, color=DIM, lw=1.8):
 
 
 def _dim_text(ctx, a, b, text, color=DIM):
-    _say(ctx, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), text, color, near=_beside(ctx, a, b, text),
-         target=LineString([a, b]) if math.dist(a, b) > 1e-9 else None)
+    """A measurement's words beside its line: on one line, else on two (each with spots of its own size), else as any
+    text is put (further out with a leader)."""
+    mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    target = LineString([a, b]) if math.dist(a, b) > 1e-9 else None
+    got = _say(ctx, mid, text, color, near=_beside(ctx, a, b, text), target=target, optional=True)
+    if got is None and " " in text and "\n" not in text:
+        two = _two_lines(text)
+        got = _say(ctx, mid, two, color, near=_beside(ctx, a, b, two), target=target, optional=True)
+    if got is None:
+        _say(ctx, mid, text, color, near=_beside(ctx, a, b, text), target=target)
     ctx.said.append(text)
 
 
@@ -275,6 +318,8 @@ def _base(ctx, thin: bool):
     only), the cuts: thin on the overview; on a close-up each blade cut as wide as its slot, with the slot on the top
     face past both ends, the waterjet runs, the pierces, and what is left uncut."""
     sc, bg, ax, win = ctx.sc, ctx.bg, ctx.ax, ctx.win
+    steps_in, pieces_in = getattr(ctx, "focus", None) or (None, None)
+    fade = (lambda n: steps_in is not None and n not in steps_in) if not thin else (lambda n: False)
     if sc.slab is not None:
         _fill(bg, sc.slab, win, fc=pic.SLAB_FILL, ec="none", zorder=0)
     for p in sc.pieces:
@@ -288,7 +333,7 @@ def _base(ctx, thin: bool):
             if a and b:
                 _line(ax, LineString([a, b]), win, color=pic.DIMENSION, lw=0.8 if thin else 1.2, zorder=2)
     for o in sc.others:
-        _ring(ax, o.poly, win, color=pic.KEPT, lw=1.3, ls=(0, (5, 3)), zorder=2)
+        _ring(ax, o.poly, win, color=pic.KEPT, lw=1.3, ls=(0, (5, 3)), zorder=2, alpha=0.5 if steps_in is not None else 1.0)
     if not thin:                                     # the templater's edges, laid on the pieces found in his drawings
         for t in sc.drawing.get("templates") or []:
             for s in t.get("laid") or []:
@@ -296,23 +341,28 @@ def _base(ctx, thin: bool):
                 if col in pic.EDGE_BAND and len(s.get("path") or []) >= 2:
                     _line(ax, LineString(s["path"]), win, color=mk.EDGE[col], lw=4.5, alpha=0.55, zorder=2)
     for p in sc.pieces + sc.cutouts:
-        _ring(ax, p.poly, win, color=pic.PIECE_EDGE, lw=1.2 if thin else 1.6, zorder=3)
+        mine = pieces_in is None or p.label in pieces_in or getattr(p, "piece", None) in pieces_in
+        _ring(ax, p.poly, win, color=pic.PIECE_EDGE, lw=(1.2 if thin else 2.2 if pieces_in and p.label in pieces_in else 1.4),
+              alpha=1.0 if mine or thin else 0.55, zorder=3)
     for s in sc.steps:
         path = [tuple(q) for q in s.get("path") or []]
         kind = s.get("kind")
+        faded = fade(s.get("n"))
         if kind == "pierce":
             at = _pt(s.get("start"))
             if at is not None and (win is None or win.contains(Point(at))):
-                ax.add_patch(Circle(at, (2.6 if thin else 4.5) / ctx.lay.ppu, fc=pic.JET, ec="white", lw=0.6, zorder=6))
+                ax.add_patch(Circle(at, (2.6 if thin else 3.0 if faded else 4.5) / ctx.lay.ppu, fc=pic.JET, ec="white", lw=0.6,
+                                    alpha=FADE * 2 if faded else 1.0, zorder=6))
             continue
         if len(path) < 2:
             continue
         if kind == "jet":                            # on a close-up dashed: solid red is what a cut does inside a piece
-            _line(ax, LineString(path), win, color=pic.JET, lw=1.1 if thin else 2.0, zorder=5, **({} if thin else {"ls": (0, (4, 2.5))}))
+            _line(ax, LineString(path), win, color=pic.JET, lw=1.1 if thin else 1.2 if faded else 2.6, zorder=5,
+                  alpha=FADE if faded else 1.0, **({} if thin else {"ls": (0, (4, 2.5))}))
             continue
         col = pic.MITER if kind == "miter" else pic.BLADE
-        if thin:
-            _line(ax, LineString(path), win, color=col, lw=1.2, zorder=4)
+        if thin or faded:                            # Task 59: what is not the finding's own is a thin, faded line
+            _line(ax, LineString(path), win, color=col, lw=1.2, zorder=4, alpha=FADE if faded else 1.0)
             continue
         half = float(s.get("half_slot") or 0.07)
         tips = sc.slots.get(str(s.get("n"))) or []
@@ -330,11 +380,33 @@ def _base(ctx, thin: bool):
         for a, b in zip(path, path[1:]):
             g = _band(a, b, half)
             if g is not None:
-                _fill(ax, g, win, fc=col, ec="none", alpha=0.7, zorder=4)
+                _fill(ax, g, win, fc=col, ec="none", alpha=0.95 if steps_in else 0.7, zorder=4)
     for u in sc.drawing.get("uncut") or []:          # what is left uncut when the program ends
         for line in u.get("lines") or []:
             if len(line) >= 2:
                 _line(ax, LineString(line), win, color=pic.UNCUT, lw=3.0 if thin else 5.0, zorder=6)
+
+
+def _step_numbers(ctx):
+    """Task 59: the step number of each of the finding's own cuts, big, by the middle of the part of it in the picture."""
+    steps_in, _ = getattr(ctx, "focus", None) or (None, None)
+    for s in ctx.sc.steps:
+        if not steps_in or s.get("n") not in steps_in or s.get("kind") == "pierce":
+            continue
+        path = [tuple(q) for q in s.get("path") or []]
+        if len(path) < 2:
+            continue
+        g = LineString(path).intersection(ctx.win.buffer(-12.0 / ctx.lay.ppu)) if ctx.win is not None else LineString(path)
+        parts = _parts(g, ("LineString",))
+        seg = max(parts, key=lambda q: q.length, default=None)
+        if seg is None or seg.length <= 0:
+            continue
+        m = seg.interpolate(0.5, normalized=True)
+        a, b = seg.coords[0], seg.coords[-1]
+        t = f"step {s['n']}"
+        col = pic.JET if s.get("kind") == "jet" else pic.MITER if s.get("kind") == "miter" else pic.BLADE
+        if _say(ctx, (m.x, m.y), t, col, near=_beside(ctx, a, b, t, fs=STEP_PT), fs=STEP_PT, target=seg, optional=True) is not None:
+            ctx.said.append(t)
 
 
 def _letters(ctx, sizes=LETTER_PT, only_inside=False):
@@ -650,15 +722,31 @@ def _jet(sc, f):
     return SimpleNamespace(focus=focus, lines=lines, texts=texts)
 
 
-def _s6(sc, f):
-    """The stretch left uncut, marked, with its length."""
+def stretches(f: dict) -> list:
+    """S6: the places left uncut, each (x, y, inches)."""
+    return [(float(r[0]), float(r[1]), float(r[2])) for r in (f.get("numbers") or {}).get("stretches") or [] if len(r) == 3]
+
+
+def _s6(sc, f, part=None):
+    """The stretch left uncut, marked, with its length. Task 59: `part` (from 1): one place of several, alone in its
+    picture, its uncut line thick and bright."""
     n = f.get("numbers") or {}
     at = _pt(f.get("at"))
-    rows = [(float(r[0]), float(r[1]), float(r[2])) for r in n.get("stretches") or [] if len(r) == 3]
+    rows = stretches(f)
+    if part is not None and 1 <= part <= len(rows):
+        rows = [rows[part - 1]]
+        at = (rows[0][0], rows[0][1])
     focus = Point(at).buffer(5.0)
+    own = []                                         # the uncut lines of this place
+    for u in sc.drawing.get("uncut") or []:
+        for line in u.get("lines") or []:
+            if len(line) >= 2 and LineString(line).distance(Point(at)) <= (rows[0][2] if rows else 3.0):
+                own.append(LineString(line))
 
     def lines(ctx):
-        _hoop(ctx, at, pic.UNCUT, r_pt=18.0)
+        for g in own:
+            _line(ctx.ax, g, ctx.win, color=pic.UNCUT, lw=9.0, zorder=9)
+        _hoop(ctx, at, pic.UNCUT, r_pt=22.0 if own else 18.0)
 
     def texts(ctx):
         for x, y, L in rows:
@@ -798,12 +886,15 @@ def _title(fig, lines, top_in, height_in):
         y += fs * 1.45 / 72
 
 
-def closeup(data: dict, f: dict):
-    """One close-up: (figure, axes, Layout, the texts with numbers it shows). Raises when the finding has no place."""
+def closeup(data: dict, f: dict, part: int | None = None, of: int | None = None):
+    """One close-up: (figure, axes, Layout, the texts with numbers it shows). Raises when the finding has no place.
+    Task 59: two pieces too close (A3) get the two-panel picture; `part` of `of`: one place of a piece not cut free."""
     if not f.get("at"):
         raise ValueError("the finding has no place")
+    if f.get("rule") == "A3" and (f.get("numbers") or {}).get("narrow"):
+        return a3_picture(data, f)
     sc = Scene(data)
-    shot = SHOTS.get(f.get("rule"), _other)(sc, f)
+    shot = _s6(sc, f, part) if f.get("rule") == "S6" and part else SHOTS.get(f.get("rule"), _other)(sc, f)
     b = shot.focus.bounds
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     span = max(b[2] - b[0], b[3] - b[1], getattr(shot, "span", SPAN_MIN))
@@ -822,11 +913,12 @@ def closeup(data: dict, f: dict):
         a.set_aspect("equal")
     win = sbox(cx - hw, cy - hh, cx + hw, cy + hh)
     lay = mk.Layout(72 * scale, bounds=(cx - hw, cx + hw, cy - hh, cy + hh), ax=ax, rel=REL)
-    ctx = SimpleNamespace(fig=fig, bg=bg, ax=ax, lay=lay, win=win, sc=sc, f=f, said=[], dims=[])
+    ctx = SimpleNamespace(fig=fig, bg=bg, ax=ax, lay=lay, win=win, sc=sc, f=f, said=[], dims=[], focus=focus_of(f))
     _base(ctx, thin=False)
     shot.lines(ctx)
     lay.keepout.append(Point(_pt(f["at"])).buffer(6.0 / lay.ppu))
     shot.texts(ctx)
+    _step_numbers(ctx)
     _letters(ctx, only_inside=True)
     col = mk.SEV.get(f["level"], DIM)
     holes = {c.label for c in sc.cutouts}
@@ -837,7 +929,143 @@ def closeup(data: dict, f: dict):
         ok = bool((f.get("numbers") or {}).get("ok"))
         col = TICK if ok else mk.SEV["CRITICAL"]
         where = [("✓ as " if ok else "✗ not as ") + f"{TEMPLATER} wanted"] + ([f"piece {f['piece']}"] if f.get("piece") else [])
-    _title(fig, [(f"{f['id']} · {f.get('topic') or f.get('rule')}", TITLE_PT, col, True), (" · ".join(where), SUB_PT, GREY, False)], 0.12, W_IN)
+    head = f"{f['level']} {f['id']}" + (f" ({part} of {of})" if part and of else "") + f" · {f.get('topic') or f.get('rule')}"
+    if f.get("rule") == "A10" and f["level"] == "INFO":
+        head = f"{f['id']} · {f.get('topic') or f.get('rule')}"
+    _title(fig, [(head, TITLE_PT, col, True), (" · ".join(where), SUB_PT, GREY, False)], 0.12, W_IN)
+    return fig, ax, lay, ctx.said
+
+
+def _strip(ax, x0, x1, y0, y1, fc, ec="none", hatch=None, z=2):
+    ax.add_patch(Patch([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], closed=True, fc=fc, ec=ec, hatch=hatch, lw=1.4, zorder=z))
+
+
+def a3_picture(data: dict, f: dict):
+    """Task 59 (the shop, 2026-12-16: "in case piece are too close I want to see more clearly it, like the whole run where
+    blade passed to close with measurements on the photo"): two pieces too close, in two panels. Above, the whole run:
+    both pieces' facing edges along the close stretch, bright; both passes with their step numbers; the stretch's
+    length; the gap at its narrow end and at its wide end. Below, a section across the gap at its narrow end, magnified:
+    each piece's edge, each pass's slot (the blade's width) and the strip of stone left between the two slots, each
+    width written on it: that strip is the point of the warning. Returns (figure, the upper axes, its Layout, texts)."""
+    n = f.get("numbers") or {}
+    sc = Scene(data)
+    narrow = [_pt(q) for q in n.get("narrow") or []]
+    wide = [_pt(q) for q in n.get("wide") or []] or narrow
+    gap, gmax, side, limit = _n(f, "gap"), _n(f, "gap_max"), _n(f, "side"), _n(f, "limit")
+    gmax = gmax if gmax is not None else gap
+    apart = [float(v) for v in n.get("passes_apart") or [] if isinstance(v, (int, float))]
+    kerf = float((data.get("machine") or {}).get("blade_kerf") or 0.135)
+    pieces = [x.strip() for x in str(f.get("piece") or "").split(",") if x.strip()]
+    groups = [g if isinstance(g, list) else [g] for g in n.get("steps") or []]
+    col = mk.SEV.get(f["level"], DIM)
+    H_IN = round(W_IN * 1.3, 2)
+    fig = plt.figure(figsize=(W_IN, H_IN), dpi=DPI, facecolor="white")
+    _title(fig, [(f"{f['level']} {f['id']} · {f.get('topic') or 'Pieces too close'}", TITLE_PT, col, True),
+                 (f"pieces {' and '.join(pieces)}: the whole run, then a section across the gap", SUB_PT, GREY, False)], 0.12, H_IN)
+    # ---- above: the run
+    top_h = (H_IN - TITLE_IN - 0.3) * 0.56
+    aw = W_IN - 0.3
+    rect = [0.15 / W_IN, (H_IN - TITLE_IN - top_h) / H_IN, aw / W_IN, top_h / H_IN]
+    bg, ax = fig.add_axes(rect), fig.add_axes(rect)
+    for a in (bg, ax):
+        a.axis("off")
+    ax.patch.set_alpha(0.0)
+    a0, b0 = narrow[0], wide[0]
+    u = _unit(a0, b0)
+    nv = (-u[1], u[0])
+    first = next((p.poly for p in sc.pieces if pieces and p.label == pieces[0]), None)
+    mx, my = (a0[0] + b0[0]) / 2, (a0[1] + b0[1]) / 2
+    away, off = 1, 2.6                               # the run's length, drawn along it, clear of the two edges
+    if first is not None:                            # on the first piece's side of the run
+        c = first.centroid
+        away = 1 if (c.x - mx) * nv[0] + (c.y - my) * nv[1] >= 0 else -1
+        depth = max(((x - a0[0]) * nv[0] + (y - a0[1]) * nv[1]) * away for x, y in first.exterior.coords)
+        if depth < 9.0:                              # a narrow piece (a strip): the line goes just beyond it, its letter in it
+            off = depth + 1.5
+    d0 = (a0[0] + nv[0] * off * away, a0[1] + nv[1] * off * away)
+    d1 = (b0[0] + nv[0] * off * away, b0[1] + nv[1] * off * away)
+    ends = [a0, b0, d0, d1] + narrow[1:2] + wide[1:2]          # the stretch on both pieces' edges, and its length line
+    xs, ys = [q[0] for q in ends], [q[1] for q in ends]
+    cx, cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+    # the whole stretch in the panel, whichever way it runs, 3" to spare all round; never closer than 10" across
+    scale = min(aw / (max(xs) - min(xs) + 6.0), top_h / (max(ys) - min(ys) + 6.0), aw / 10.0)
+    hw, hh = aw / scale / 2, top_h / scale / 2
+    for a in (bg, ax):
+        a.set_xlim(cx - hw, cx + hw)
+        a.set_ylim(cy - hh, cy + hh)
+        a.set_aspect("equal")
+    win = sbox(cx - hw, cy - hh, cx + hw, cy + hh)
+    lay = mk.Layout(72 * scale, bounds=(cx - hw, cx + hw, cy - hh, cy + hh), ax=ax, rel=REL)
+    ctx = SimpleNamespace(fig=fig, bg=bg, ax=ax, lay=lay, win=win, sc=sc, f=f, said=[], dims=[], focus=focus_of(f))
+    _base(ctx, thin=False)
+    edges = []
+    if len(narrow) == 2 and len(wide) == 2:
+        edges = [LineString([narrow[0], wide[0]]), LineString([narrow[1], wide[1]])]
+        for g in edges:
+            _line(ax, g, win, color=col, lw=6.0, zorder=8)
+    _dim(ctx, d0, d1, color=DIM, lw=2.0)
+    if gap is not None and len(narrow) == 2:
+        t = f"{inch(gap)} apart"
+        _say(ctx, narrow[0], t, col, near=_round(ctx, narrow[0], t, d=26.0 / lay.ppu), always=True)
+        ctx.said.append(t)
+    if gmax is not None and len(wide) == 2 and (gap is None or abs(gmax - gap) > 1e-4):
+        t = f"{inch(gmax)} apart"
+        _say(ctx, wide[0], t, col, near=_round(ctx, wide[0], t, d=26.0 / lay.ppu), always=True)
+        ctx.said.append(t)
+    if side is not None:                             # the length after the gaps: they are the point of the warning
+        _dim_text(ctx, d0, d1, f"side by side {inch(side)}")
+    _step_numbers(ctx)
+    _letters(ctx, only_inside=True)
+    # ---- below: the section across the gap at its narrow end, magnified
+    low_h = H_IN - TITLE_IN - top_h - 0.45
+    sx = fig.add_axes([0.15 / W_IN, 0.15 / H_IN, aw / W_IN, low_h / H_IN])
+    sx.axis("off")
+    g0 = gap if gap is not None else kerf * 2
+    gw = gmax if gmax is not None else g0
+    # each pass cuts along its piece's edge: its slot is flush with that edge; what lies between the two slots is stone
+    lo = (apart[0] - kerf) if apart else g0 - 2 * kerf            # at the narrow end (below 0: the two slots overlap)
+    hi = (apart[-1] - kerf) if apart else gw - 2 * kerf           # at the wide end
+    pad = max(0.12, g0 * 0.45)
+    sx.set_xlim(-pad, g0 + pad)
+    sx.set_ylim(-0.86, 1.0)
+    top_, bot = 0.62, 0.0                             # the stone's top face and its bottom, not to scale
+    ink = mk.SEV.get(f["level"], DIM)
+    s1, s2 = (0.0, min(kerf, g0)), (max(g0 - kerf, 0.0), g0)
+    _strip(sx, -pad, 0.0, bot, top_, pic.PIECE_FILL, ec=pic.PIECE_EDGE)
+    _strip(sx, g0, g0 + pad, bot, top_, pic.PIECE_FILL, ec=pic.PIECE_EDGE)
+    _strip(sx, s1[0], s1[1], bot, top_, "#d9e3f5", ec=pic.BLADE)
+    _strip(sx, s2[0], s2[1], bot, top_, "#d9e3f5", ec=pic.BLADE)
+    if lo > 1e-4:                                     # the strip of stone left between the two slots
+        _strip(sx, s1[1], s2[0], bot, top_, "#f3d9b1", ec=ink, hatch="///", z=3)
+    elif s2[0] < s1[1]:                               # the two slots overlap: no stone between them
+        _strip(sx, s2[0], s1[1], bot, top_, "#f2b8b5", ec=ink, hatch="xx", z=3)
+    fs = SUB_PT
+    first, second = (groups + [[], []])[:2]
+    sx.text(-pad / 2, top_ / 2, pieces[0] if pieces else "", ha="center", va="center", fontsize=28, weight="bold", color=pic.PIECE_EDGE)
+    sx.text(g0 + pad / 2, top_ / 2, pieces[1] if len(pieces) > 1 else "", ha="center", va="center", fontsize=28, weight="bold", color=pic.PIECE_EDGE)
+    for (x0, x1), grp, y in ((s1, first, top_ + 0.06), (s2, second, top_ + 0.20)):      # each slot, its step and width
+        sx.text((x0 + x1) / 2, y, "slot" + (f" · step {grp[0]}" if grp else "") + f" · {kerf:g}\"", ha="center", va="bottom",
+                fontsize=fs, color=pic.BLADE, weight="bold")
+    mid = (s1[1] + s2[0]) / 2
+    sx.annotate("", xy=(mid, bot - 0.02), xytext=(mid, -0.24), arrowprops=dict(arrowstyle="->", color=ink, lw=1.8))
+    if lo > 1e-4:
+        head = "stone left between the two slots:"
+        values = _fd(lo) + (f" to {_fd(hi)}" if abs(hi - lo) > 1e-4 else "")
+    else:                                            # -lo: the most they overlap; -hi: the least (below 0: stone there)
+        head = "the two slots overlap" + (": no stone left between them" if hi <= 1e-4 else " at the narrow end")
+        x, y = -hi, -lo
+        if x > 1e-4 and y - x > 1e-4:
+            values = f"by {inch(x)} ({x:.3f}\" to {y:.3f}\")" if inch(x) == inch(y) else f"by {_fd(x)} to {_fd(y)}"
+        else:
+            values = f"by {_fd(y)}"
+    sx.text(g0 / 2, -0.27, head, ha="center", va="top", fontsize=fs + 1, color=ink, weight="bold")
+    sx.text(g0 / 2, -0.41, values, ha="center", va="top", fontsize=fs + 1, color=ink, weight="bold")
+    sx.text(g0 / 2, -0.55, f"at the narrow end {_fd(g0)} apart" + (f", limit {inch(limit)}" if limit else ""),
+            ha="center", va="top", fontsize=fs, color=GREY)
+    if lo <= 1e-4:                                   # the two slots overlap: what two slots need; stone at the wide end
+        last = f"at the wide end {_fd(hi)} of stone" if hi > 1e-4 else f"two slots need {2 * kerf:g}\""
+        sx.text(g0 / 2, -0.69, last, ha="center", va="top", fontsize=fs, color=GREY)
+    ctx.said += [head, values]
     return fig, ax, lay, ctx.said
 
 
@@ -903,7 +1131,7 @@ def overview(data: dict, ask: dict | None = None):
     counts += [plural(c["WARNING"], "warning")] if c["WARNING"] else []
     counts += [plural(c["CHECK"], "check")] if c["CHECK"] else []
     if kind == "clean":
-        sub = "nothing to look at" + (f" · {plural(c['CHECK'], 'check')}" if c["CHECK"] else "")
+        sub = "no problems in the cuts" + (f" · {plural(c['CHECK'], 'check')}" if c["CHECK"] else "")
     elif kind == "clean now":
         sub = "clean now: ✓ where the problems were"
     else:
@@ -931,21 +1159,40 @@ def faults(fig, ax, lay) -> list:
         out.append(f"{mk.cut_count(ax)} line(s) past the edge")
     out += [f"small text: {t.get_text()!r} {t.get_fontsize()} pt" for t in list(ax.texts) + list(fig.texts)
             if t.get_text().strip() and t.get_fontsize() < MIN_PT - 1e-9]
+    out += [f"text past the edge: {t.get_text()!r}" for t in _past_edge(fig)]
     w, h = fig.get_size_inches() * DPI
     if round(w) != 1080 or h < w - 0.5:
         out.append(f"size {round(w)} x {round(h)} px")
     return out
 
 
-def _caption(f) -> str:
-    return clean(f"{f['id']} · {f.get('topic') or f['rule']}: {f.get('title') or ''}", 1000)
+def _past_edge(fig) -> list:
+    """Every text of the picture, in any of its panels, that runs past the picture's edge (Task 59: the A3 section's
+    lines are written by hand, not by the layout)."""
+    fig.canvas.draw()
+    r = fig.canvas.get_renderer()
+    W, H = fig.bbox.width, fig.bbox.height
+    out = []
+    for t in [t for a in fig.axes for t in a.texts] + list(fig.texts):
+        if not t.get_text().strip() or not t.get_visible():
+            continue
+        b = t.get_window_extent(renderer=r)
+        if b.x0 < -0.5 or b.y0 < -0.5 or b.x1 > W + 0.5 or b.y1 > H + 0.5:
+            out.append(t)
+    return out
+
+
+def _caption(f, part=None, of=None) -> str:
+    """'WARNING F2 · Pieces too close: Pieces B and E are …' (Task 59: the level and the number first)."""
+    head = f"{f['level']} {f['id']}" if f.get("level") in LEVEL_WORD else f["id"]
+    return clean(f"{head}" + (f" ({part} of {of})" if part and of else "") + f" · {f.get('topic') or f['rule']}: {f.get('title') or ''}", 1000)
 
 
 def _overview_caption(data, ask, shown) -> str:
     name = clean(ask.get("name") or (data.get("program") or {}).get("name") or "", 200)
     kind = ask.get("kind")
     if kind == "clean":
-        return clean(f"{name}: the slab. Nothing to look at.", 1000)
+        return clean(f"{name}: the slab. No problems in the cuts.", 1000)
     if kind == "clean now":
         return clean(f"{name} is clean now: ✓ where the problems of the last message were.", 1000)
     words = f"{name}: the slab, every problem marked"
@@ -960,39 +1207,41 @@ def _overview_caption(data, ask, shown) -> str:
 
 
 def pictures(data: dict, out_dir: str, ask: dict | None = None, clock=time.monotonic) -> dict:
-    """Draws the overview and the close-ups asked for into out_dir. Returns {"photos": [{"file", "caption", "id"}],
+    """Draws the close-ups asked for into out_dir (Task 59: no overview; the sheet goes first with the message), one per
+    finding and one per place of an S6, SHOWN_MAX at most. Returns {"photos": [{"file", "caption", "id", "part"}],
     "failed": [{"id", "why"}]}: a picture that fails, or that there is no time left for, is named there and left out."""
     t0 = clock()
     ask = dict(default_ask(data), **(ask or {}))
     by_id = {f.get("id"): f for f in data.get("findings") or []}
     os.makedirs(out_dir, exist_ok=True)
-    photos, failed, drawn = [], [], []
-    plans = [("overview", None)] + [(i, by_id.get(i)) for i in ask.get("show") or []]
-    for k, (pid, f) in enumerate(plans):
+    photos, failed = [], []
+    plans = []                                       # (id, finding, place, of): a piece not cut free in more than one place: one each
+    for pid in ask.get("show") or []:
+        f = by_id.get(pid)
+        k = len(stretches(f)) if f is not None and f.get("rule") == "S6" else 0
+        plans += [(pid, f, i, k) for i in range(1, k + 1)] if k > 1 else [(pid, f, None, None)]
+    left_out = {pid for pid, _, _, _ in plans[SHOWN_MAX:]} - {pid for pid, _, _, _ in plans[:SHOWN_MAX]}
+    plans = plans[:SHOWN_MAX]
+    more = int(ask.get("more") or 0) + len(left_out)
+    for k, (pid, f, part, of) in enumerate(plans):
         if clock() - t0 > BUDGET_S:
-            failed += [dict(id=p, why="no time left") for p, _ in plans[k:]]
+            failed += [dict(id=p, why="no time left") for p, _, _, _ in plans[k:]]
             break
         fig = None
         try:
-            if pid == "overview":
-                fig, ax, lay = overview(data, ask)
-            else:
-                if f is None:
-                    raise ValueError("no such finding")
-                fig, ax, lay, _ = closeup(data, f)
-            name = f"{k:02d}-{pid}.png"
+            if f is None:
+                raise ValueError("no such finding")
+            fig, ax, lay, _ = closeup(data, f, part, of)
+            name = f"{k:02d}-{pid}" + (f"-{part}" if part else "") + ".png"
             fig.savefig(os.path.join(out_dir, name), **SAVE)
-            if pid != "overview":
-                drawn.append(pid)
-            photos.append(dict(file=name, id=None if pid == "overview" else pid, caption=None if pid == "overview" else _caption(f)))
+            photos.append(dict(file=name, id=pid, part=part, caption=_caption(f, part, of)))
         except Exception as exc:                     # the others are still drawn
             failed.append(dict(id=pid, why=f"{type(exc).__name__}: {clean(str(exc), 120)}"))
         finally:
             if fig is not None:
                 plt.close(fig)
-    for p in photos:
-        if p["id"] is None:
-            p["caption"] = _overview_caption(data, ask, drawn)
+    if photos and more:
+        photos[-1]["caption"] = clean(photos[-1]["caption"], 940) + f" … and {more} more on the sheet."
     return dict(photos=photos, failed=failed)
 
 

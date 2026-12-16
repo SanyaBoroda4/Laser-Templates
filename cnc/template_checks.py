@@ -28,7 +28,7 @@ from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
 from cnc.words import SHOP
 from cnc.words import TEMPLATER as T
-from cnc.words import both, cap, clean, dec, inch, listing, plural, point, poss, size
+from cnc.words import against, both, cap, clean, dec, inch, listing, plural, point, poss, size
 
 
 def fit_text(fit: float) -> str:
@@ -143,6 +143,11 @@ def standing(job) -> list:
     if job.store is None:
         return F
     job.areas, twice, reposts = areas.stand(job.store, job.so_far, job.record)
+    try:                                 # Task 58: the job block (never fails the check)
+        from cnc.link import named
+        job.jobs = areas.job_block(job.store, job.so_far, job.record, T, named)
+    except Exception:                    # noqa: BLE001
+        job.jobs = []
     by_label = {r.label: r for r in st.pieces}
 
     def where(e):
@@ -328,7 +333,8 @@ def _a1_way(r, m, way, job):
         s.update(wall_limit=lim_w, allowance=allow)
         if s["panels"]:
             a, b = s["panels"]
-            bits.append(f"{inch(a)} and {inch(b)} to the cabinet panels" + (f" (limit {inch(lim_p)})" if lim_p else " (a vanity's are not judged)"))
+            bits.append((f"{against(a, lim_p)} and {against(b, lim_p)}" if lim_p else f"{inch(a)} and {inch(b)}") + " to the cabinet panels"
+                        + (f" (limit {inch(lim_p)})" if lim_p else " (a vanity's are not judged)"))
             width = _span(*s["width"])
             lines.append(f"To the two panels of the sink cabinet as {T} drew them: {both(a)} and {both(b)}. The cabinet is {width} between the panels.")
             anchors = _anchor_room(cut.box or {}, a) if lim_p else None
@@ -338,13 +344,14 @@ def _a1_way(r, m, way, job):
                 side = min(s.get("panel_sides") or [("", a)], key=lambda x: x[1])[0]
                 F.append(Finding("A1", "CRITICAL", f"Sink {c.label} is {inch(a)} from the {side + ' ' if side else ''}panel of the sink cabinet. "
                                  f"{anchors['lip_words']}, with the stone {anchors['over_words']}: the lip "
-                                 + (f"ends {inch(anchors['room'])} from the panel" if anchors["room"] >= 0 else f"reaches {inch(-anchors['room'])} past the panel")
+                                 + (f"ends {against(anchors['room'], limits.ANCHOR_ROOM)} from the panel" if anchors["room"] >= 0
+                                    else f"reaches {inch(-anchors['room'])} past the panel")
                                  + f", and the anchors need {inch(limits.ANCHOR_ROOM)}. Check the sink and the cabinet before cutting.",
                                  [lines[-1], f"The room for the anchors: {both(a)} to the panel, less {both(anchors['over'])} of stone over the sink, "
                                   f"less the lip, {both(anchors['lip'])}: {both(anchors['room'])} (the shop, 2026-12-16)."],
                                  piece=c.label, numbers=dict(nums, limit=limits.ANCHOR_ROOM, side=side), at=c.outline.at))
             elif lim_p and a < lim_p - limits.UNDER:
-                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(a)} from a panel of the sink cabinet: under {inch(lim_p)} ({room}).",
+                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {against(a, lim_p)} from a panel of the sink cabinet: under {inch(lim_p)} ({room}).",
                                  [lines[-1], "The installers need room between the panel and the sink's lip."],
                                  piece=c.label, numbers=dict(nums, limit=lim_p), at=c.outline.at))
         else:
@@ -353,8 +360,8 @@ def _a1_way(r, m, way, job):
             lo, hi = s["ends"] or (s["wall"], s["wall"])
             apart = hi - lo > limits.SINK_ENDS
             fin = s["wall"] - allow                  # from the finished wall
-            bits.append(f"{_span(lo, hi) if apart else inch(s['wall'])} to the back wall"
-                        + (f", {inch(fin)} to the finished wall" if allow else "") + f" (limit {inch(lim_w)}, {room}"
+            bits.append(f"{_span(lo, hi) if apart else inch(s['wall']) if allow else against(s['wall'], lim_w)} to the back wall"
+                        + (f", {against(fin, lim_w)} to the finished wall" if allow else "") + f" (limit {inch(lim_w)}, {room}"
                         + ("" if room == "vanity" else f", {what}") + ")")
             wall_lines = [f"To the red edge behind it in {poss(T)} drawing: {both(s['wall'])} at the closest point"
                           + (f"; the two ends of its back edge are {both(lo)} and {both(hi)} from it." if apart else ".")]
@@ -370,8 +377,8 @@ def _a1_way(r, m, way, job):
             lines += wall_lines
             nums.update(behind=behind, allowance=allow)
             if fin < lim_w - limits.UNDER:
-                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(s['wall'])} from the back wall"
-                                 + (f" as drawn, {inch(fin)} from the finished wall" if allow else "")
+                F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(s['wall']) if allow else against(s['wall'], lim_w)} from the back wall"
+                                 + (f" as drawn, {against(fin, lim_w)} from the finished wall" if allow else "")
                                  + f": under {inch(lim_w)} ({room}" + ("" if room == "vanity" else f", {what}") + ").",
                                  wall_lines + ["The faucet and its handle need room behind the sink."],
                                  piece=c.label, numbers=dict(nums, limit=lim_w), at=c.outline.at))

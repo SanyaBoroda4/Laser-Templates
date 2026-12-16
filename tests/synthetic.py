@@ -311,11 +311,12 @@ def _rounded(m, x0, y0, x1, y1, k, attrs):
     m.add_line((x0, y1 - k), (x0, y0 + k), dxfattribs=attrs); m.add_arc((x0 + k, y0 + k), k, 180, 270, dxfattribs=attrs)
 
 
-def seam_top(folder, short=0.0, stub=False, name="demo - kitchen seam"):
+def seam_top(folder, short=0.0, stub=False, name="demo - kitchen seam", cutout=True):
     """A 96" x 25 1/2" kitchen run drawn as one outline with a red seam across it at 48" (walls at the back and on the
     left, polished front and right end), through a red 30" x 20" cooktop cut-out in a black box. The seam starts at a
     corner of the back wall (the wall is drawn as two lines meeting there) and ends on the front, or `short` before it.
-    stub: a loose 3/16" green line carrying on from the top of the right end."""
+    stub: a loose 3/16" green line carrying on from the top of the right end. cutout=False: the box alone, no cut-out
+    drawn in it (the shop adds it, half in each part: Task 58)."""
     d, m = _doc()
     L, D, r = 96.0, 25.5, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)
@@ -328,7 +329,8 @@ def seam_top(folder, short=0.0, stub=False, name="demo - kitchen seam"):
     m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
     m.add_line((48.0, D), (48.0, short), dxfattribs=R)                                  # the seam
     _box(m, 31.5, 2.0, 64.5, 24.5, K)                                                   # cooktop box
-    _box(m, 33.0, 3.0, 63.0, 23.0, R)                                                   # cooktop cut-out (red)
+    if cutout:
+        _box(m, 33.0, 3.0, 63.0, 23.0, R)                                               # cooktop cut-out (red)
     if stub:
         m.add_line((L, D), (L, D + 0.1875), dxfattribs=G)
     return _save(d, folder, name)

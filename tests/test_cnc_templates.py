@@ -1158,9 +1158,13 @@ def test_the_sheet_with_a_template_crops_nothing_and_puts_no_text_on_a_line(tmp_
         panel = {t.get_text() for t in fig.axes[2].texts}
         assert {str(s.n) for s in res["st"].steps} <= shown
         assert {f.id for f in res["findings"] if f.level in FLAGGED and f.at is not None} <= shown
+        names = {lb: nm for j in res["job"].jobs for lb, nm in (j.get("labels") or {}).items()}
         for r in res["st"].pieces:                                               # each matched piece says which template piece it is
             m = r.match
             if m is not None and not m.black:
+                if r.label in names:                                             # Task 58: by its name in the job block, on its label
+                    assert f"{r.label}  ·  {names[r.label]}" in shown, names[r.label]
+                    continue
                 name = m.piece.name
                 assert any(name in t for t in shown) or any(t.startswith(f"{r.label} = ") and name in t for t in panel), name
         marks = [c["text"] for c in res["job"].corner_marks]

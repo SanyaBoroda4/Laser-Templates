@@ -21,8 +21,12 @@ def poss(name: str) -> str:
 
 
 def inch(x: float) -> str:
-    """Under 1" to the nearest 1/64", from 1" to the nearest 1/16": 0.0795 -> '5/64"', 44.52 -> '44 1/2"'."""
-    den = 64 if abs(x) < 1 else 16
+    """Under 1" to the nearest 1/32", from 1" to the nearest 1/16": 0.0795 -> '3/32"', 44.52 -> '44 1/2"'. Task 59 (the
+    shop, 2026-12-16: "I dont want to fractions in 64. Better in 1/32."): never a 64th; a value under 1/32" is
+    'under 1/32" (0.022)', with its decimal."""
+    if 0 < abs(x) < 1 / 32:
+        return f'under 1/32" ({dec(x)})'
+    den = 32 if abs(x) < 1 else 16
     n = round(abs(x) * den)
     whole, rem = divmod(n, den)
     f = Fraction(rem, den)
@@ -38,8 +42,35 @@ def dec(x: float) -> str:
 
 
 def both(x: float) -> str:
-    """'5/64" (0.0795)': the fraction a person reads and the decimal that was measured."""
-    return f"{inch(x)} ({dec(x)})"
+    """'3/32" (0.0795)': the fraction a person reads and the decimal that was measured (a value under 1/32" has it
+    already)."""
+    a = inch(x)
+    return a if a.startswith("under") else f"{a} ({dec(x)})"
+
+
+def against(x: float, limit: float) -> str:
+    """A measured value beside its limit (Task 59): its fraction, and its decimal too when the two fractions read the
+    same or the rounding puts the value on the other side of the limit: '1/2" (0.492)' against a 1/2" limit."""
+    a, b = inch(x), inch(limit)
+    crossed = (x < limit and _frac_value(a) >= limit) or (x > limit and _frac_value(a) <= limit)
+    return both(x) if a == b or crossed else a
+
+
+def _frac_value(text: str) -> float:
+    """What a fraction of inch() reads as, in inches ('under 1/32"' reads as 0)."""
+    t = text.strip().rstrip('"')
+    if t.startswith("under"):
+        return 0.0
+    neg = t.startswith("-")
+    t = t.lstrip("-").strip()
+    total = 0.0
+    for part in t.split():
+        if "/" in part:
+            a, b = part.split("/")
+            total += float(a) / float(b)
+        else:
+            total += float(part)
+    return -total if neg else total
 
 
 def size(w: float, h: float) -> str:

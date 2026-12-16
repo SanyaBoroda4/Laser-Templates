@@ -20,7 +20,8 @@ import os
 from dataclasses import dataclass, field
 from functools import cached_property
 
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import split as shapely_split
 
 from cnc import limits
 from cnc.words import clean, size
@@ -30,6 +31,8 @@ ARC_TOL = 0.0005            # in: an arc of a template is drawn with chords no f
 MAX_TEMPLATES = 5000        # more than this is not a store of templates (untrusted input)
 MAX_BYTES = 8_000_000       # a facts file bigger than this is not read
 LEFT_OUT = "left out of the drawing"     # the templater's note about a box he did not draw: the whole email's (Task 50)
+SEAM_ON = 0.01              # in: a point of the whole piece lies on a part's outline this near it (Task 58)
+SEAM_PART_MIN = 4.0         # sq in: a sliver smaller than this, left by a seam drawn off the piece's corner, is no part
 
 
 def seg_points(s: dict, tol: float = ARC_TOL) -> list:
@@ -57,6 +60,66 @@ def chain_points(segs: list) -> list:
     for s in segs:
         pts += seg_points(s)[:-1]
     return pts
+
+
+def seam_chord(poly: Polygon, p0, p1):
+    """A seam the templater drew, carried on across the piece to its edges (Task 58: a seam may stop short of an edge,
+    as one of 11/16" did): the stretch of the line through it, inside the piece, that holds its middle; a little longer
+    than the piece at both ends, so that the piece splits cleanly. None when the seam does not lie in the piece."""
+    d = (p1[0] - p0[0], p1[1] - p0[1])
+    length = math.hypot(*d)
+    if length < 1e-6 or poly.is_empty:
+        return None
+    u = (d[0] / length, d[1] / length)
+    mid = ((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2)
+    b = poly.bounds
+    far = (b[2] - b[0]) + (b[3] - b[1]) + 10.0
+    inside = poly.intersection(LineString([(mid[0] - u[0] * far, mid[1] - u[1] * far), (mid[0] + u[0] * far, mid[1] + u[1] * far)]))
+    lines = [g for g in getattr(inside, "geoms", [inside]) if g.geom_type == "LineString" and not g.is_empty]
+    best = min(lines, key=lambda g: g.distance(Point(mid)), default=None)
+    if best is None or best.distance(Point(mid)) > SEAM_ON:
+        return None
+    a, z = best.coords[0], best.coords[-1]
+    if (z[0] - a[0]) * u[0] + (z[1] - a[1]) * u[1] < 0:
+        a, z = z, a
+    return LineString([(a[0] - u[0] * 0.05, a[1] - u[1] * 0.05), (z[0] + u[0] * 0.05, z[1] + u[1] * 0.05)])
+
+
+def seam_parts(poly: Polygon, seams: list, holes=()) -> list:
+    """The parts the seams cut a piece into, largest first (ties by place), each a polygon; [] when they cut it into
+    fewer than two. holes: the cut-outs of the piece. One a seam runs through is a notch in the parts on both sides of
+    the seam (half the cooktop opening on each, as the CNC programmer cuts them), so it is taken out of the stone first;
+    the seams are carried across the whole outline."""
+    chords = [c for c in (seam_chord(poly, sm["p0"], sm["p1"]) for sm in seams) if c is not None]
+    crossed = [h for h in holes if not h.is_empty and any(c.intersects(h) for c in chords)]
+    stone = poly
+    for h in crossed:
+        stone = stone.difference(h)
+    if stone.geom_type != "Polygon":
+        return []
+    parts = [stone]
+    for chord in chords:
+        nxt = []
+        for g in parts:
+            if not g.intersects(chord):
+                nxt.append(g)
+                continue
+            got = [q for q in shapely_split(g, chord).geoms if q.geom_type == "Polygon" and q.area >= SEAM_PART_MIN]
+            nxt += got if len(got) > 1 else [g]
+        parts = nxt
+    if len(parts) < 2:
+        return []
+    return sorted(parts, key=lambda g: (-round(g.area, 1), round(g.bounds[0], 2), round(g.bounds[1], 2)))
+
+
+def rect_size(poly: Polygon) -> list:
+    """The two sides of the smallest rectangle round a shape, the longer first (as the facts give a piece's size)."""
+    mrr = poly.minimum_rotated_rectangle
+    if mrr.geom_type != "Polygon":
+        b = poly.bounds
+        return sorted([b[2] - b[0], b[3] - b[1]], reverse=True)
+    q = list(mrr.exterior.coords)
+    return sorted([math.dist(q[0], q[1]), math.dist(q[1], q[2])], reverse=True)
 
 
 def is_strip(poly) -> bool:
@@ -130,12 +193,80 @@ class Piece(Shape):
         a, b = self.long_short
         return f"{self.kind}|{self.area:.1f}|{a:.2f}|{b:.2f}"
 
+    @cached_property
+    def seams(self) -> list:
+        """The seams the templater drew across this piece (Task 58): [{p0, p1, length, crosses}]."""
+        return [sm for sm in self.fact.get("seams") or [] if isinstance(sm, dict) and sm.get("p0") and sm.get("p1")]
+
+    @cached_property
+    def parts(self) -> list:
+        """The parts his seams cut this piece into (Task 58): the pieces the CNC programmer cuts it in. [] for a piece
+        with no seam (or one whose seams cut nothing off)."""
+        if self.black or not self.seams or self.poly.is_empty:
+            return []
+        holes = [c.poly for c in self.cutouts]
+        polys = seam_parts(self.poly, self.seams, holes)
+        chords = [c for c in (seam_chord(self.poly, sm["p0"], sm["p1"]) for sm in self.seams) if c is not None]
+        open_boxes = []                  # sink cabinets a seam runs through with no cut-out drawn: the shop adds the sink
+        for b in self.boxes:             # cut-out there, half in each part ("cut-out added by the shop")
+            pts = [tuple(ln[0]) for ln in b.get("lines") or [] if ln]
+            g = Polygon(pts).buffer(0) if len(pts) >= 3 else Polygon()
+            if not g.is_empty and any(c.intersects(g) for c in chords) and not any(g.buffer(0.05).contains(h) for h in holes if not h.is_empty):
+                open_boxes.append(g)
+        return [Part(self, g, i, len(polys), open_boxes) for i, g in enumerate(polys, 1)]
+
     @property
     def never_asked(self) -> str | None:
         """Why no corner of this piece is asked for a radius, or None: a top's corners are judged one by one."""
         return {"splash strip": "a splash strip is drawn as a plain rectangle",
                 "full-height splash": "a full-height splash needs no radius",
                 "fireplace piece": "a fireplace piece has no radius checks"}.get(self.kind)
+
+
+class Part(Piece):
+    """A part of one of the templater's pieces, cut at his seams (Task 58; "Seam on sink and cooktop"): the CNC programmer
+    cuts a seamed top in these pieces, so each of his outlines is found in the top through its part. A part keeps what
+    of the whole lies on it: the edges of its outline, with their colours; the corners; the cut-outs and sink cabinets
+    whole inside it (one a seam runs through belongs to neither part)."""
+
+    def __init__(self, whole: Piece, poly: Polygon, i: int, n: int, open_boxes=()):
+        ring = poly.exterior
+
+        def on(q) -> bool:
+            return q is not None and ring.distance(Point(q)) <= SEAM_ON
+
+        def inside(g) -> bool:
+            return not g.is_empty and g.area > 0 and poly.intersection(g).area >= 0.99 * g.area
+        segs = [sg for sg in whole.segs if on(sg.get("p0")) and on(sg.get("p1"))]
+        corners = [c for c in whole.corners if on(c.get("vertex"))]
+        cuts = [c for c, shape in zip(whole.fact.get("cutouts") or [], whole.cutouts) if inside(shape.poly)]
+        boxes = []
+        for b in whole.boxes:
+            pts = [tuple(ln[0]) for ln in b.get("lines") or [] if ln]
+            if len(pts) >= 3 and inside(Polygon(pts).buffer(0)):
+                boxes.append(b)
+        fact = dict(id=f"{whole.id}-{i}", kind=whole.kind, area=round(poly.area, 3), size=[round(v, 4) for v in rect_size(poly)],
+                    outline=segs, corners=corners, cutouts=cuts, sink_boxes=boxes, what=whole.fact.get("what"),
+                    island=whole.fact.get("island"))
+        super().__init__(fact, whole.template)
+        self.whole, self.i, self.n = whole, i, n
+        self._poly = poly
+        # where the shop's own sink cut-out may take stone out of this part: the sink cabinets across its seam
+        self.notch_boxes = [q for q in (poly.intersection(g) for g in open_boxes) if not q.is_empty and q.area > 1.0]
+        self.notch_area = sum(q.area for q in self.notch_boxes)
+
+    @property
+    def poly(self) -> Polygon:
+        return self._poly
+
+    @property
+    def name(self) -> str:
+        """'top 119 7/16" × 110 3/4" (part 1 of 3, at the seams)'."""
+        return f"{self.whole.name} (part {self.i} of {self.n}, at the seams)"
+
+    @property
+    def key(self) -> str:
+        return f"{self.whole.key}|{self.i}/{self.n}"
 
 
 @dataclass
@@ -150,12 +281,20 @@ class Template:
     cutout_notes: list = field(default_factory=list)     # the templater's instructions about cut-outs (Task 46), as kept
                                                          # beside the facts: piece_id, cutout, name, action, where, quote, photo;
                                                          # scope "email" for a note of his whole email (Task 50)
+    subject: str | None = None   # the subject of the templater's email it came in (Task 58: the job block names it)
+    mail: str | None = None      # that email's id, which the templates of one email share (Task 58)
+    crm: dict | None = None      # what Moraware said of the job when it was checked (Task 38), as kept beside the facts
     pieces: list = field(default_factory=list)
     blacks: list = field(default_factory=list)
 
     def __post_init__(self):
         self.pieces = [Piece(p, self) for p in self.facts.get("pieces") or []]
         self.blacks = [Piece(b, self, black=True) for b in self.facts.get("black_outlines") or []]
+
+    @property
+    def parts(self) -> list:
+        """Every part of its pieces cut at the seams (Task 58)."""
+        return [q for p in self.pieces for q in p.parts]
 
     @property
     def email_notes(self) -> list:
@@ -219,9 +358,15 @@ class Store:
     def shapes(self, black: bool) -> list:
         """(area, running number, piece) of every piece, or of every black outline, by area."""
         if black not in self._index:
-            rows = [(p.area, k, p) for k, p in enumerate(q for t in self.templates for q in (t.blacks if black else t.pieces)) if p.area > 0]
+            rows = [(p.area, k, p) for k, p in enumerate(q for t in self.templates for q in (t.blacks if black else t.pieces + t.parts)) if p.area > 0]
             self._index[black] = sorted(rows, key=lambda r: (r[0], r[1]))
         return self._index[black]
+
+    def notched(self, area: float) -> list:
+        """Task 58: the parts cut at a seam through a sink cabinet with no cut-out drawn, whose stone less the shop's sink
+        cut-out could be `area`: the CNC programmer's piece is the part with half the sink opening taken out of it."""
+        return [q for t in self.templates for q in t.parts
+                if q.notch_area > 0 and q.area - q.notch_area - 1.0 <= area <= q.area * (1 + limits.FIT_AREA)]
 
     def near(self, area: float, black: bool = False) -> list:
         """The pieces whose area is within FIT_AREA of `area`."""
@@ -252,7 +397,11 @@ def from_data(data, source: str = "") -> Template:
     site = data.get("site") if isinstance(data.get("site"), dict) and facts is not data else None
     notes = [n for n in data.get("cutout_notes") or [] if isinstance(n, dict)] if facts is not data and isinstance(data.get("cutout_notes"), list) else []
     crm_wall = data.get("crm_wall") if isinstance(data.get("crm_wall"), dict) and facts is not data else None
-    return Template(facts=facts, source=source, received=received, site=site, cutout_notes=notes, crm_wall=crm_wall)
+    subject = clean(data["subject"], 200) if isinstance(data.get("subject"), str) and facts is not data else None
+    mail = clean(data["mail"], 200) if isinstance(data.get("mail"), str) and facts is not data else None
+    crm = data.get("crm") if isinstance(data.get("crm"), dict) and facts is not data else None
+    return Template(facts=facts, source=source, received=received, site=site, cutout_notes=notes, crm_wall=crm_wall,
+                    subject=subject, mail=mail, crm=crm)
 
 
 def store(items) -> Store:

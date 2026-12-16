@@ -79,7 +79,7 @@ Job A is a real job from December 2026: a kitchen and two bathroom vanities. Eve
 
 <img src="docs/img/job-a-cuts.gif" alt="Job A's master vanity program, cut by cut" width="100%">
 
-**5. When something is off.** The same job's kitchen program had four findings. The L-shaped top was laid 5/64" from the slab's edge, so on steps 1 and 2 part of the blade would run off the stone, and the sink sat 5 3/8" from the back wall.
+**5. When something is off.** The same job's kitchen program had four findings. The L-shaped top was laid 3/32" from the slab's edge, so on steps 1 and 2 part of the blade would run off the stone, and the sink sat 5 3/8" from the back wall.
 
 <img src="docs/img/job-a-kitchen-sheet.png" alt="The CNC check's sheet of Job A's kitchen program, four findings marked" width="100%">
 

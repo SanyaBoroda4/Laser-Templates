@@ -137,11 +137,18 @@ def same_place(a, b) -> bool:
 def checklist(template, records) -> list:
     """The pieces of one template, each with the programs that hold it. `records` in the order they were sent.
     Returns one row per piece and per black outline: dict(piece, cuts, again, shown), each a list of
-    (record, entry): the cuts; the same cut posted again; in a layout but not cut."""
-    rows = [dict(piece=p, cuts=[], again=[], shown=[]) for p in template.pieces + template.blacks]
+    (record, entry): the cuts; the same cut posted again; in a layout but not cut. A top cut at the templater's seams
+    (Task 58) has `parts`: {part number: [(record, entry)]}, the programs that cut each part."""
+    rows = [dict(piece=p, cuts=[], again=[], shown=[], parts={}) for p in template.pieces + template.blacks]
+    part_of = {q.key: (row, q.i) for row in rows for q in getattr(row["piece"], "parts", [])}
     for h in records:
         for e in h.get("pieces") or []:
             if e.get("template") != template.name:
+                continue
+            if e.get("key") in part_of:          # a part of a top cut at the templater's seams (Task 58)
+                if e.get("cut"):
+                    row, i = part_of[e["key"]]
+                    row["parts"].setdefault(i, []).append((h, e))
                 continue
             mine = [row for row in rows if row["piece"].key == e.get("key") and row["piece"].black == bool(e.get("black"))]
             if not mine:
@@ -186,6 +193,14 @@ def stand(store, so_far, rec) -> tuple:
                 reposts += [(e, first) for _, e in again_here]
             if cuts_here and cuts_before:
                 twice += [(e, cuts_before[0][0]) for e in cuts_here]
+            if getattr(p, "parts", None) and row["parts"]:          # a top cut at the templater's seams (Task 58)
+                st_ = seamed(p, row, rec)
+                here += 1 if st_["here"] else 0
+                todo += 0 if st_["done"] else 1
+                for h in st_["before"]:
+                    done.setdefault(h["program"], [h, 0])[1] += 1 if not st_["here"] and st_["done"] else 0
+                out.append(dict(piece=p.name, black=False, status=st_["status"]))
+                continue
             if p.black:
                 shown = [h for h, _ in row["shown"]]
                 cut = [h for h, _ in row["cuts"] + row["again"]]
@@ -219,6 +234,253 @@ def stand(store, so_far, rec) -> tuple:
         line += f" {todo} {'is' if todo == 1 else 'are'} not programmed yet." if todo else " Every piece of this template is now in a program."
         areas.append(dict(template=t.name, line=line, rows=out, cut_here=here, pieces=n, not_programmed=todo))
     return areas, twice, reposts
+
+
+def seamed(p, row, rec) -> dict:
+    """Task 58: where a top cut at the templater's seams stands: its parts cut here (their labels), the other programs
+    that cut parts of it, whether every part is in a program, and the words for the checklist."""
+    n = len(p.parts)
+    here = sorted({e["label"] for i, cuts in row["parts"].items() for h, e in cuts if h is rec and e.get("label")}, key=lambda x: (len(x), x))
+    before = []
+    for i in sorted(row["parts"]):
+        for h, e in row["parts"][i]:
+            if h is not rec and all(h is not b for b in before):
+                before.append(h)
+    done = len(row["parts"]) == n
+    left = [i for i in range(1, n + 1) if i not in row["parts"]]
+    mine = sorted(i for i, cuts in row["parts"].items() if any(h is rec for h, _ in cuts))      # the parts cut here
+    nums = [sorted(i for i, cuts in row["parts"].items() if any(hh is h for hh, _ in cuts)) for h in before]
+    bits = []
+    if here:
+        bits.append("this program: " + ("piece " if len(here) == 1 else "pieces ") + _and(here))
+    for h in before:
+        k = sum(1 for cuts in row["parts"].values() if any(hh is h for hh, _ in cuts))
+        bits.append(f"{k} cut in {_named(h)}")
+    status = f"in {n} pieces at the templater's seams: " + "; ".join(bits)
+    if left:
+        status += f"; part{'' if len(left) == 1 else 's'} {_and([str(i) for i in left])} not programmed yet"
+    return dict(here=here, before=before, done=done, left=left, mine=mine, nums=nums, status=status)
+
+
+def _grouped(items) -> list:
+    """The same piece named twice once, counted: '2 × kitchen apron 40 9/16" × 2 7/8"'."""
+    seen = {}
+    for x in items:
+        seen[x] = seen.get(x, 0) + 1
+    return [x if n == 1 else f"{n} × {x}" for x, n in seen.items()]
+
+
+def _parts(nums, n) -> str:
+    """'part 2 of 3', 'parts 1 and 3 of 3'"""
+    return f"part{'' if len(nums) == 1 else 's'} {_and([str(i) for i in nums])} of {n}"
+
+
+def _and(xs) -> str:
+    xs = list(xs)
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1] if xs else ""
+
+
+def shape_word(p) -> str:
+    """'L-top' for a top shaped like an L (one inside corner between two long edges), else its kind. The turn from one
+    long edge to the next is the sum of the turns between them: a rounded inside corner turns in several short steps,
+    and a step of the wall (a turn in and one back out) is no corner at all."""
+    if p.kind != "top" or p.poly.is_empty:
+        return p.kind
+    g = p.poly.simplify(0.25)
+    pts = list(g.exterior.coords)[:-1]
+    n = len(pts)
+    if n < 6:
+        return "top"
+    ccw = g.exterior.is_ccw
+    vec = [(pts[(k + 1) % n][0] - pts[k][0], pts[(k + 1) % n][1] - pts[k][1]) for k in range(n)]
+    long_ = [k for k, v in enumerate(vec) if math.hypot(*v) >= limits.L_LEG_MIN]
+    if len(long_) < 2:
+        return "top"
+
+    def inward(k):                       # the turn from edge k to edge k + 1, in degrees; above 0: toward the stone's outside
+        u, v = vec[k], vec[(k + 1) % n]
+        t = math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
+        return -t if ccw else t
+    reflex = 0
+    for i, k in enumerate(long_):
+        nxt, total, j = long_[(i + 1) % len(long_)], 0.0, k
+        while True:
+            total += inward(j)
+            j = (j + 1) % n
+            if j == nxt:
+                break
+        if total > 45.0:
+            reflex += 1
+    return "L-top" if reflex == 1 else "top"
+
+
+def job_name(t, p, several: bool) -> str:
+    """A piece of the templater's email in the job block: 'kitchen bar 87 11/16" × 15"', 'kitchen L-top 119 7/16" ×
+    110 3/4"', 'kitchen 39 3/16" × 25 3/4"' (the drawing's area, its shape when that tells it, its size)."""
+    area = (t.area or t.name).strip()
+    word = shape_word(p)
+    lead = area if not several or word == "top" else f"{area} {word}"
+    if p.kind not in ("top",) and word != "L-top":
+        bare = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())          # noqa: E731
+        lead = p.kind if bare(area) and bare(area) in bare(p.kind) else f"{area} {p.kind}"     # "full height": the kind says it
+    return f"{lead} {size(*p.long_short)}"
+
+
+def short_names(names) -> dict:
+    """The programs of one job by what tells them apart: '1234567 Jane Roe 12 Demo Lane_2' and '..._4' are '_2' and
+    '_4'. A name with nothing to tell keeps its own words (less the slab number it starts with)."""
+    import re
+    bare = {n: re.sub(r"^\d{7}\s+", "", n).strip() for n in names}
+    vals = list(dict.fromkeys(bare.values()))
+    if len(vals) >= 2:
+        pre = vals[0]
+        for v in vals[1:]:
+            k = 0
+            while k < min(len(pre), len(v)) and pre[k] == v[k]:
+                k += 1
+            pre = pre[:k]
+        cut = pre.rfind("_")
+        if cut >= 0 and all(len(v) - cut <= 24 for v in vals):
+            return {n: bare[n][cut:] for n in names}
+    out = {}
+    for n in names:
+        m = re.search(r"(_\d+)$", bare[n])
+        out[n] = m.group(1) if m and len(vals) == 1 else bare[n]
+    return out
+
+
+def _when(h) -> str:
+    """'Dec 16 10:03' of a record's send time."""
+    import re
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)", str(h.get("sent") or ""))
+    if not m:
+        return ""
+    mon = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()[int(m.group(2)) - 1]
+    return f"{mon} {int(m.group(3))} {m.group(4)}:{m.group(5)}"
+
+
+def _day(stamp) -> str:
+    """'Sep 19' of a template's received time."""
+    import re
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)", str(stamp or ""))
+    if not m:
+        return ""
+    return f"{'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(m.group(2)) - 1]} {int(m.group(3))}"
+
+
+def job_block(store, so_far, rec, templater: str = "the templater", customer_in=None) -> list:
+    """Task 58 (the shop, 2026-12-16: "Absolutely no info. And I know there must be 2 slabs and more pieces to cut."):
+    what this program means for the templater's whole email, once per email it holds a piece of: every piece of every
+    drawing of the email (also a drawing with no piece in this program), cut here, in another program of the job
+    (before or after this one, with its slab and when it was sent), or still to program; a top cut at his seams counts
+    once all its parts are in programs. And the job's programs: this one and those that hold pieces of the email, or
+    whose name names its customer. Returns [dict(email, date, subject, count, here, others, todo, done, programs,
+    lines)]."""
+    mine = {e["template"] for e in rec.get("pieces") or []}
+    held = [t for t in store.templates if t.name in mine]
+    if not held:
+        return []
+
+    def mail_of(t):
+        return t.mail or t.subject or f"{t.customer}|{t.received}"
+    others = [h for h in in_order(so_far) if h.get("program") and h["program"] != rec["program"]]
+    recs = others + [rec]
+    out, seen = [], set()
+    for t0 in held:
+        key = mail_of(t0)
+        if key in seen:
+            continue
+        seen.add(key)
+        ts, names = [], set()
+        for t in store.templates:
+            if mail_of(t) == key and t.name not in names:
+                names.add(t.name)
+                ts.append(t)
+        here, elsewhere, todo, count, here_kinds = [], {}, [], {}, {}
+        progs, labels, seamed_here = {}, {}, []
+        for t in ts:
+            pieces = [p for p in t.pieces]
+            for row in checklist(t, recs):
+                p = row["piece"]
+                if p.black:
+                    continue
+                count[p.kind] = count.get(p.kind, 0) + 1
+                name = job_name(t, p, len(pieces) > 1)
+                if p.parts and row["parts"]:
+                    st_ = seamed(p, row, rec)
+                    for i, cuts in row["parts"].items():
+                        for h, e in cuts:
+                            if h is rec and e.get("label"):
+                                labels[e["label"]] = f"{name}, part {i} of {len(p.parts)}"
+                    n = len(p.parts)
+                    if st_["here"]:
+                        seamed_here.append(dict(word=shape_word(p), pieces=len(st_["mine"]), of=n))
+                        here_kinds[p.kind] = here_kinds.get(p.kind, 0) + 1
+                        whole = len(st_["mine"]) == n
+                        here.append((min(st_["here"], key=lambda x: (len(x), x)),
+                                     f"{name} in {n} pieces, {_and(st_['here'])} (at {templater}'s seams)" if whole
+                                     else f"{_and(st_['here'])} {name}, {_parts(st_['mine'], n)} (at {templater}'s seams)"))
+                        progs[rec["program"]] = rec
+                    for h, nums in zip(st_["before"], st_["nums"]):
+                        elsewhere.setdefault(h["program"], [h, []])[1].append(name + (f" (in {n} pieces)" if len(nums) == n else f", {_parts(nums, n)}"))
+                        progs[h["program"]] = h
+                    if not st_["done"]:
+                        todo.append(f"{name}, {_parts(st_['left'], n)}")
+                    continue
+                cut = [(h, e) for h, e in row["cuts"] + row["again"]]
+                mine_ = [e for h, e in cut if h is rec]
+                if mine_:
+                    here_kinds[p.kind] = here_kinds.get(p.kind, 0) + 1
+                    here.append((mine_[0].get("label") or "", f"{mine_[0].get('label') or ''} {name}".strip()))
+                    for e in mine_:
+                        if e.get("label"):
+                            labels[e["label"]] = name
+                    progs[rec["program"]] = rec
+                firsts = [h for h, _ in cut if h is not rec]
+                for h in firsts[:1]:
+                    elsewhere.setdefault(h["program"], [h, []])[1].append(name)
+                    progs[h["program"]] = h
+                if not cut:
+                    todo.append(name)
+        if customer_in is not None:          # the programs of the job by their names (the customer's words)
+            for h in others:
+                if customer_in(t0.customer, h["program"]):
+                    progs.setdefault(h["program"], h)
+        progs.setdefault(rec["program"], rec)
+        order = sorted(progs.values(), key=lambda h: (str(h.get("sent") or ""), h["program"]))
+        short = short_names([h["program"] for h in order])
+        words = ", ".join(f"{n} {k if n == 1 else (k + 'es' if k.endswith('h') else k + 's')}" for k, n in sorted(count.items(), key=lambda kv: (-kv[1], kv[0])))
+        day = _day(t0.received)
+        subject = t0.subject or ""
+        first = f"{templater}'s email" + (f" of {day}" if day else "") + (f" ({subject})" if subject else "") + f": {words}."
+        lines = [first[:1].upper() + first[1:]]          # "The templater's email ..." where no name is set
+        if here:
+            lines.append("✓ Cut here: " + "; ".join(n for _, n in sorted(here, key=lambda x: (len(x[0]), x[0]))) + ".")
+        for prog, (h, items) in sorted(elsewhere.items(), key=lambda kv: (str(kv[1][0].get("sent") or ""), kv[0])):
+            slab = f"slab {h['slab']}" if h.get("slab") else ""
+            when = _when(h)
+            tag = ", ".join(x for x in (slab, when) if x)
+            later = str(h.get("sent") or "") > str(rec.get("sent") or "")
+            lines.append(("In " if later else "Programmed before in ") + f"{short.get(prog, prog)}" + (f" ({tag})" if tag else "") + ": " + "; ".join(_grouped(items)) + ".")
+        if todo:
+            lines.append("Still to program: " + "; ".join(_grouped(todo)) + ".")
+        else:
+            lines.append(f"Every {('top' if set(count) == {'top'} else 'piece')} of {templater}'s email is now in a program.")
+        plist = []
+        for h in order:
+            slab = h.get("slab")
+            mark = "this one" if h is rec or h["program"] == rec["program"] else _when(h)
+            plist.append(f"{short.get(h['program'], h['program'])} (" + ", ".join(x for x in (f"slab {slab}" if slab else "", mark) if x) + ")")
+        lines.append("Programs for this job so far: " + ", ".join(plist) + ".")
+        splash = sorted({str(f.get("backsplash")).strip() for t in ts for f in ((t.crm or {}).get("forms") or [])
+                         if isinstance(f, dict) and f.get("backsplash")})
+        out.append(dict(email=key, date=day, subject=subject, count=count, here=[n for _, n in here], here_kinds=here_kinds, labels=labels,
+                        backsplash=splash, seamed=seamed_here,
+                        others=[dict(program=prog, slab=h.get("slab"), sent=h.get("sent"), pieces=items) for prog, (h, items) in elsewhere.items()],
+                        todo=todo, done=not todo, programs=[dict(program=h["program"], short=short.get(h["program"]), slab=h.get("slab"),
+                                                                  sent=h.get("sent"), this=h["program"] == rec["program"]) for h in order],
+                        lines=lines))
+    return out
 
 
 def coverage(store, records) -> list:

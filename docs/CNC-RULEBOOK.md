@@ -118,7 +118,7 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | S3 | A cut-out finished after its piece is already cut free | WARNING (the shop, 2026-12-16: "This should be a rule"; a CHECK before) |
 | S5 | A piece cut free by the blade, before the waterjet starts | NOTE |
 | S6 | An outline that is not cut free when the program ends: where, and how many inches are left | WARNING |
-| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template; since Task 54 with what it is: cut before, still to cut (and why) or taken as cut before | INFO: in the report and the record, never in a message (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"; a CHECK before) |
+| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template; since Task 54 with what it is: cut before, still to cut (and why) or taken as cut before | INFO: in the report and the record, never a warning or a question (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"; a CHECK before). Since Task 58 the message has one plain line of fact for these shapes, with their sizes (see "The message") |
 | | A cut-out of a piece this program cuts, with no cuts of its own | INFO, as above |
 | | An outline with no cuts that an earlier program cut at the same place (stone already cut, Task 49) | INFO |
 | | (An outline with the label, or one that fits a black outline of a template, is a tall splash: A6 speaks of it.) | |
@@ -148,7 +148,7 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 | Two passes, under 5/8", side by side for 12" or more, the blade on both edges along at least half of that | WARNING |
 | 5/8" or more | ok |
 
-- A pass makes an edge where the side of its slot lies within 0.01" of it. Since Task 51 the words say what the program does: "Pieces B and D are 13/64" apart for 25 9/16". The CNC programmer cuts each edge with its own pass (steps 39 and 50), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common cut would be one pass, with the pieces 0.135" apart." The passes' distance is measured where each makes its own edge.
+- A pass makes an edge where the side of its slot lies within 0.01" of it. Since Task 51 the words say what the program does: "Pieces B and D are 3/16" apart for 25 9/16". The CNC programmer cuts each edge with its own pass (steps 39 and 50), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common cut would be one pass, with the pieces 0.135" apart." The passes' distance is measured where each makes its own edge.
 
 **A4. Save the left-over.**
 
@@ -212,6 +212,17 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - **What the check is given:** the facts of every stored template. The template checker writes them in its own run (the `facts` block of its data): each piece with its outline as drawn and the colour of every edge, every corner with its radius and whether rule R6 asks for a radius there, every cut-out and what it is, the sink cabinets with their lines, the closed black outlines. The CNC check reads those facts and never the template's file, and no rule of the template check is written a second time.
 - **A match:** the same area within 1%, then a rigid fit of the outer outline: a turn and a shift. The fit is the mean distance between the two outlines; within 0.01" it is a match. On the samples every match is within 0.001".
 - **Cut-outs are no part of the fit.** The CNC programmer adds sinks the templater left out, and a radius where the templater drew a square corner.
+- **A top cut at the templater's seams** (Task 58, 2026-12-16; the shop: "I know there must be 2 slabs and more pieces to cut").
+  - The template checker writes the seams he drew across a top into its facts.
+  - The CNC check splits the top there, and each part is a template piece of its own: "top 119 7/16" × 110 3/4" (part 1 of 3, at the seams)".
+    - Each seam is carried on across the top to its edges, so a seam that stops 11/16" short of an edge still splits the top.
+    - A cut-out a seam runs through (a cooktop opening) becomes a notch in the parts on both sides, as the CNC programmer cuts them.
+  - **Where a seam runs through a sink cabinet with no cut-out drawn,** the shop adds the sink cut-out at the seam, half in each part. A part then fits a piece that has the part's stone less what lies inside that cabinet:
+    - no stone of the piece outside the part (1 sq in at most);
+    - nothing missing outside the cabinet;
+    - the rest of the outline within 0.01".
+  - A part keeps what of the top lies on it: the edges of its outline with their colours, the corners, and the cut-outs and sink cabinets whole inside it. One a seam runs through belongs to neither part.
+  - A seamed top counts as programmed when all its parts are, in one program or several.
 - **Flipped (T2, CRITICAL):** a piece that fits only as a mirror image was turned over in the layout. It would be cut with its polished face down.
 - **An outline that fits in more than one way** (a true rectangle fits turned half round, and mirrored):
   - of the ways that fit equally well by the mean, the ones with the least of the largest distance are kept. One rounded corner hardly moves the mean; it moves the largest distance by 0.1".
@@ -300,6 +311,18 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 
 - **With each program the report says where each of its areas stands** (T3, INFO), for example: "kitchen: this program cuts 2 of the 4 tops. 1 was cut in "…". 1 is not programmed yet."
 - **The logic takes "what has been cut so far" as its input:** the records of the programs checked before, one per program, written by the check itself (the `record` block of its data). A piece is known in them by its template's name and its shape, not by its number in one file, so a corrected template keeps the pieces that did not change.
+- **The job block** (Task 58, 2026-12-16; the shop: "Absolutely no info. And I know there must be 2 slabs and more pieces to cut."). Every message of a program linked to the templater's templates says what the program means for his whole email. That covers every drawing of the email, also one with no piece in this program:
+  - "the templater's email of Sep 19 (Job A - part 1): 4 tops."
+  - "✓ Cut here: A kitchen bar 87 11/16" × 15"; B kitchen 39 3/16" × 25 3/4"."
+  - "In _4 (slab 1234567, Dec 16 10:07): kitchen L-top 119 7/16" × 110 3/4" (in 3 pieces); wet bar 70 3/16" × 26"." For a program sent before this one: "Programmed before in _2 (…): …".
+  - "Still to program: …", or "Every top of the templater's email is now in a program."
+  - "Programs for this job so far: _2 (slab 1234560, this one), _4 (slab 1234567, Dec 16 10:07)."
+
+  The rules:
+  - **The job's programs:** those that hold pieces of the email, before or after this one, or whose name names its customer. Each is shown by what tells it apart from the others ("_2", "_4"), its slab ID and when it was sent.
+  - **A piece's name:** the drawing's area, the top's shape when that tells it (an L-top: one inside corner between two edges 6" long or more), and the templater's size.
+  - **The service gives the check every drawing of the email:** the templates that share the email of a template the layout's outlines pick.
+  - **The block takes the place of the per-template lines (T3) in the message;** the report keeps them.
 
 ## Whose job a program is
 
@@ -312,7 +335,56 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - "As for now": the service has a switch (`CNC_SCOPE`) that checks every program again without new code.
 - The command itself checks whatever it is given. Whose job a program is belongs to the service: see ARCHITECTURE.md, "Whose job a program is".
 
+## The message
+
+Task 58, 2026-12-16; the shop: "WHat the hell is this. Absolutely no info."
+
+- **The headline says what happened,** never "nothing to look at":
+  - "No problems in the cuts. Cuts 2 tops; 5 shapes kept for later."
+  - With problems: "2 WARNINGs in the cuts. Cuts 2 tops (the L-top in 3 pieces) and 3 more pieces (69 1/2" × 4", 4" × 26", 4" × 25 1/2"); 1 shape kept for later."
+  - It says "tops" when every piece of the templater's it cuts is a top, else "pieces"; the pieces of no drawing of his email follow, by their own size (six at most).
+  - A seamed top with only some of its parts here: "Cuts 1 top (1 of the top's 2 pieces)."
+- **The job block** (above), in every message of a program linked to the templater's templates, clean or not.
+  - The same piece named twice is named once, counted: "2 × kitchen apron 40 9/16" × 2 7/8"".
+  - A seamed top whose parts are in different programs says which part is where: "A kitchen 96" × 25 1/2", part 1 of 2 (at the templater's seams)"; "Still to program: kitchen 96" × 25 1/2", part 2 of 2".
+- **One plain line for the shapes this program does not cut,** by Task 54's class, with their sizes:
+  - "Kept for later on this slab: 5 shapes (119 9/16" × 40 1/4", …); no cut runs into them."
+  - If a slot runs into one: "a slot runs into one: see above" (that is a C1 CRITICAL).
+  - "Taken as cut before on this slab: …".
+  - "Already cut on Dec 10 (…): …".
+  - **A hint for tall splashes:** splash-sized shapes on a job whose Moraware backsplash is Tall add "(the tall splashes? Moraware: backsplash Tall)". Splash-sized means none deeper than 48" and one 24" long or more.
+  - **The shop's Q7 ("no any notes at all") now means** no warning or question about such shapes. This one fact line stays (the shop, 2026-12-16, 10:05).
+- **The sheet names the pieces:**
+  - each piece of the templater's drawings: "A · kitchen bar 87 11/16" × 15"";
+  - each shape kept for later, with its size: "later · 19" × 15"".
+
+## Fractions
+
+Task 59, 2026-12-16; the shop: "I dont want to fractions in 64. Better in 1/32."
+
+- **Under 1",** to the nearest 1/32". **From 1",** to the nearest 1/16". No word or picture of the check has a 64th.
+- **A value under 1/32"** reads "under 1/32"" with its decimal, always: "under 1/32" (0.0225)".
+- **A measured value beside its limit gets its decimal** when its fraction would read as the limit itself, or past it: "1/2" (0.492)" against a 1/2" limit. So do the gap of A3, the stone outside the blade and the piece's distance to the slab's edge of A8, and the distances of A1 to the panels, the wall and the anchors.
+- **The usual blade** is written as a decimal, "0.135" kerf": 1/32" cannot tell 0.135" from 1/8".
+- **Where the two slots of A3 overlap,** the picture says what they need: "two slots need 0.27"".
+
 ## The pictures for the chat
+
+**Since Task 59** (2026-12-16; the shop: "first these 2 files attached like main reports. Then all warnings separate pics zoomed in and lines highlighted even better for clarity"), a message comes in this order:
+1. **The sheet first,** as a file, full size, with the message's text as its caption. A text too long for a caption is posted right above it.
+2. **Then one picture per CRITICAL and WARNING,** ten at most, CRITICAL first; past ten, the last caption says how many more are on the sheet.
+   - Each picture is zoomed to its finding. The finding's own cuts are drawn bright, as wide as their slots, with big step numbers; everything else is thin and faded.
+   - Each caption starts with the level and the number: "WARNING F2 · Pieces too close: …".
+   - The labels are big enough to read on a phone; a long one with no room on one line goes on two.
+   - **A piece not cut free in more than one place** gets one picture per place, its uncut stretch thick and bright, with its length.
+   - **Two pieces too close (A3) get two panels:**
+     - above, the whole run: both pieces' facing edges along the close stretch, both passes with their step numbers, the stretch's length, the gap at its narrow and at its wide end;
+     - below, a section across the gap at its narrow end, magnified: each piece's edge, each pass's slot (the blade's width), and the strip of stone left between the two slots, each width written on it ("stone left between the two slots: under 1/32" (0.022") to 1/16" (0.077")"). That strip is the point of the warning.
+3. **Then the full report.**
+
+The overview of Task 44 is gone: the sheet replaces it.
+
+**Before Task 59:**
 
 Since Task 44 (2026-12-15: "I love to get pictures with details - not only text") every message about a program carries, after its text, pictures made for a phone: the slab with a mark at every CRITICAL and WARNING (a green tick where a problem of the last message is fixed), then a close-up of each CRITICAL and WARNING that has a place, six at most, CRITICAL first, each zoomed to its place with what the check measured drawn in, under the report's own sentence. They are drawn from the check's data alone and never measure: every number on them is a finding's own. Which picture each rule gets: [ARCHITECTURE.md](ARCHITECTURE.md#the-pictures-for-the-chat).
 
@@ -330,13 +402,13 @@ Ten programs from two days of work, nine of them with a layout. Letters stand fo
 |---|---|---|
 | A: a vanity top with two sinks and three splash strips | 36 = 18 / 0 / 5 / 13 | none. A left-over of 139 3/4" × 52 3/4" can be saved; no blade cut runs into it. All four pieces are one vanity template's. A1: the sinks are 5 15/16" and 5 13/16" from the wall → ok |
 | B: a vanity top with one sink and three strips | 30 = 18 / 0 / 3 / 9 | none. NOTE: a 4" strip is cut free by the blade. All four pieces are another vanity template's. A1: 6" to 6 1/16" from the wall → ok |
-| C: an L-shaped kitchen top with a sink, on a remnant | 25 = 15 / 0 / 0 / 10 | **A8 CRITICAL** twice and **A8 WARNING** once: the piece is 5/64" and 1/16" from the slab's edges, and for 18" and 8" part of the blade is off the slab. This is the job where the blade went off. NOTE: the slab outline was drawn by hand. **A1 WARNING:** the sink the CNC programmer added is 5 3/8" to 5 1/2" from the back wall, under 5 1/2" (to the panels 2 5/8" and 3 13/16" → ok). A9: both corners that need a radius have one |
+| C: an L-shaped kitchen top with a sink, on a remnant | 25 = 15 / 0 / 0 / 10 | **A8 CRITICAL** twice and **A8 WARNING** once: the piece is 3/32" and 1/16" from the slab's edges, and for 18" and 8" part of the blade is off the slab. This is the job where the blade went off. NOTE: the slab outline was drawn by hand. **A1 WARNING:** the sink the CNC programmer added is 5 3/8" to 5 1/2" from the back wall, under 5 1/2" (to the panels 2 5/8" and 3 13/16" → ok). A9: both corners that need a radius have one |
 | D: two tops on a remnant, one blade apart | 11 = 9 / 0 / 0 / 2 | none. A3: one shared cut along 25 9/16" → ok. Both tops are the kitchen template's; A9: the one corner that needs a radius has it |
 | E: two pieces, and three outlines with no cuts | 24 = 13 / 0 / 1 / 10 | none. The three outlines with no cuts fit the kitchen template's three black outlines → A6 INFO (they were S7 CHECKs in version 0.1). One of the two pieces is another customer's full-height splash |
 | F: a mitered top with its apron strips, and other pieces | 53 = 25 / 8 / 5 / 15 | **S6 WARNING** twice: the mitered top (8 15/16" of its outline not cut through) and one strip (4 15/16") are not cut free. **A3 WARNING** twice: pieces 17/32" and 9/16" apart for 18 3/4" and 31 5/8". Two shapes are marked "For Layout Only" |
 | G: a backsplash with three outlets | 25 = 10 / 0 / 6 / 9 | **S3 CHECK:** the three outlets are finished after the piece is free. A2: pierced 1.19" to 1.24" from the edge → ok |
 | H: a backsplash with one outlet | 11 = 6 / 0 / 2 / 3 | none. A2: 1.23" → ok |
-| I: a vanity top, a curved piece and three strips | 53 = 28 / 0 / 0 / 25 | **A3 CRITICAL:** two strips 1/4" to 19/32" apart for 44 1/2", the blade on both edges along 40". **A3 WARNING:** the top and the curved piece 9/32" to 25/64" apart. **A8 WARNING:** a strip's end 27/64" from the slab's edge |
+| I: a vanity top, a curved piece and three strips | 53 = 28 / 0 / 0 / 25 | **A3 CRITICAL:** two strips 1/4" to 19/32" apart for 44 1/2", the blade on both edges along 40". **A3 WARNING:** the top and the curved piece 9/32" to 13/32" apart. **A8 WARNING:** a strip's end 13/32" from the slab's edge |
 | J: a kitchen, program only | 34 = 22 / 0 / 0 / 12 | none. NOTE: no layout with this name |
 
 - **C1:** in the nine programs with a layout, no slot cuts into a piece.

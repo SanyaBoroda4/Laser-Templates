@@ -289,7 +289,7 @@ def to_dict(res) -> dict:
     findings = [dict(id=f.id, rule=f.rule, topic=f.topic, level=f.level, piece=f.piece, step=f.step, title=f.title, lines=list(f.lines),
                      numbers=_num(f.numbers), at=_pt(f.at), **({"advice": f.advice} if getattr(f, "advice", "") else {})) for f in F]
     return dict(version=res["version"], program=program, layout=layout, machine=machine, pieces=pieces, cutouts=cutouts, others=others,
-                steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, templates=templates, areas=job.areas,
+                steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, templates=templates, areas=job.areas, jobs=job.jobs,
                 record=job.record, drawing=drawing(res), report=text(res))
 
 

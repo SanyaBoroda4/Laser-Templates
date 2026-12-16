@@ -81,6 +81,9 @@ HAND_DRAWN_POINTS = 9       # a slab outline with this many points or fewer, its
 # ---------------------------------------------------------------------------------------------------------------------
 FIT_AREA = 0.01             # two outlines whose areas differ by more than this share are not looked at
 FIT_MAX = 0.01              # in: the mean distance between the two outlines after the best turn and shift; within this, a match
+L_LEG_MIN = 6.0             # in: an inside corner between two edges this long or longer makes a top an L (Task 58's job block)
+NOTCH_EXTRA = 1.0           # sq in: a part laid on a piece with the shop's sink cut-out at its seam (Task 58): no more stone than
+                            # this may lie outside the part, nor be missing outside the sink cabinet the seam runs through
 SAME_FIT = 0.002            # in: two ways of laying a template piece on a piece that fit within this of each other fit equally well
 SAME_WORST = 0.005          # ... when the largest distance between the two outlines is also the same within this. (The mean
                             # hardly sees one rounded corner; the largest distance does: a 1/4" radius on a square corner is 0.1".)

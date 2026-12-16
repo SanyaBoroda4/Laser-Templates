@@ -26,7 +26,7 @@ from shapely.ops import nearest_points, unary_union
 
 from cnc import limits, mpf
 from cnc.sequence import band, rect, unit
-from cnc.words import PROGRAMMER, TEMPLATER, both, cap, clean, dec, inch, listing, plural, point, poss, size
+from cnc.words import PROGRAMMER, TEMPLATER, against, both, cap, clean, dec, inch, listing, plural, point, poss, size
 
 LEVELS = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
 # two words for each rule, for a short message
@@ -70,6 +70,7 @@ class Job:
     record: dict | None = None   # this program's own record (areas.record), made by the checks
     blade: dict | None = None    # the blade the checks use, and where it was read (Task 53: the CAM's .asd, or the usual numbers)
     areas: list = field(default_factory=list)            # where each area of this program stands (areas.stand)
+    jobs: list = field(default_factory=list)             # Task 58: what it means for the templater's whole email (areas.job_block)
     sinks: list = field(default_factory=list)            # A1: what was measured at each sink, for the picture
     corner_marks: list = field(default_factory=list)     # A9: each corner that needs a radius, for the picture
     _cache: dict = field(default_factory=dict)
@@ -1113,7 +1114,8 @@ def a3(job) -> list:
             if bad:
                 lo, hi = min(f["gap"] for f in bad), max(f["gap_max"] for f in bad)
                 side, blade = sum(f["side"] for f in bad), sum(f["blade"] for f in bad)
-                apart = inch(lo) if hi - lo < 0.02 else f"{inch(lo)} to {inch(hi)}"
+                apart = (against(lo, limits.CLOSE_WARNING) if hi - lo < 0.02           # Task 59: the decimal where the fraction
+                         else f"{inch(lo)} to {against(hi, limits.CLOSE_WARNING)}")    # would read as the limit itself
                 overlap = any(f["verdict"] == "overlap" for f in bad)
                 on_a = sorted({k for f in bad for k in f["passes"][0]})
                 on_b = sorted({k for f in bad for k in f["passes"][1]})
@@ -1136,10 +1138,16 @@ def a3(job) -> list:
                 named = bool(on_a and on_b and seps)
                 if named:
                     s_lo, s_hi = min(seps), max(seps)
-                    gap_words = f"about {inch(s_lo)}" if s_hi - s_lo < 0.02 else f"{inch(s_lo)} to {inch(s_hi)}"
+                    gap_words = ((inch(s_lo) if s_lo < 1 / 32 else f"about {inch(s_lo)}") if s_hi - s_lo < 0.02
+                                 else f"{inch(s_lo)} to {inch(s_hi)}")
                     lines_out.append(f"The two passes run {dec(s_lo)}" + (f" to {dec(s_hi)}" if s_hi - s_lo >= 0.0005 else "") + " apart.")
+                    if not overlap:                  # Task 59: the stone left between the two slots, the point of the warning
+                        k_ = m.blade_kerf
+                        lines_out.append(f"So the stone left between the two slots is {both(max(0.0, s_lo - k_))}"
+                                         + (f" to {both(max(0.0, s_hi - k_))}" if s_hi - s_lo >= 0.0005 else "") + ".")
                 if overlap and named:
-                    strip = f"a {inch(s_lo)} strip" if s_hi - s_lo < 0.02 else f"a strip of {inch(s_lo)} to {inch(s_hi)}"
+                    strip = ((f"a strip of {inch(s_lo)}" if s_lo < 1 / 32 else f"a {inch(s_lo)} strip") if s_hi - s_lo < 0.02
+                             else f"a strip of {inch(s_lo)} to {inch(s_hi)}")
                     title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)}. {cap(PROGRAMMER)} cuts each edge with its own pass ({which}), "
                              f"{gap_words} apart, so the second pass trims {strip} with part of the blade in the first slot. A common cut would "
                              f"be one pass, with the pieces {dec(m.blade_kerf)}\" apart.")
@@ -1433,12 +1441,12 @@ def a8(job) -> list:
         who = f"Piece {label}" if label else "The piece"
         title = f"Step {s.n}: the blade runs along {_side_words(h['side'])} for {inch(round(along))}"
         if crit:
-            title += (f". {who} is {inch(piece_gap)} from the slab's edge there" if piece_gap is not None else "")
+            title += (f". {who} is {against(piece_gap, limit)} from the slab's edge there" if piece_gap is not None else "")
             if h["off"] >= limits.EDGE_OFF_SAY:
                 title += f"; for {inch(round(h['off']))} part of the blade is off the slab"
             title += f". Limit {inch(limit)}."
         else:
-            title += (f" with {inch(max(h['least'], 0.0))} of stone outside it at the least"
+            title += (f" with {against(max(h['least'], 0.0), limit)} of stone outside it at the least"
                       + (f" ({who[0].lower() + who[1:]} is {inch(piece_gap)} from the slab's edge on that side)" if piece_gap is not None else "")
                       + f". Limit {inch(limit)}.")
         lines = [f"Along {both(along)} of this cut the piece's edge is less than {inch(limit)} from the slab's edge. The least stone outside "
@@ -1474,7 +1482,7 @@ def blade_note(job) -> list:
     NOTE, with its numbers and the usual ones, and the checks use it. No .asd, or no blade in it: the usual numbers."""
     b = job.blade or {}
     usual_r, usual_k = (b.get("usual") or [None, None])[:2]
-    usual = f"{inch(usual_k)} kerf, {usual_r:g}\" radius" if usual_r else "the usual numbers"
+    usual = f"{usual_k:g}\" kerf, {usual_r:g}\" radius" if usual_r else "the usual numbers"     # Task 59: the decimal (1/32 cannot tell 0.135 from 1/8)
     if b.get("source") != "asd":
         why = "no .asd" if not b.get("asd") else f"no blade in {poss(PROGRAMMER)} .asd"
         return [Finding("P9", "INFO", f"Blade: the usual numbers ({why}): {(b.get('kerf') or 0):g}\" kerf, {(b.get('radius') or 0):g}\" radius.",

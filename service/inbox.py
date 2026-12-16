@@ -107,7 +107,7 @@ NOTIFY_TRIES = 5
 NOTIFY_WAITS = (0, 60, 300, 1800, 7200)      # seconds before try 1, 2, ... of one message
 NOTIFY_TIMEOUT_S = 60           # n8n answers after its last node: the text, the photos and the files are all posted by then
 PHOTOS_TIMEOUT_S = 60           # the pictures for the chat (Task 44), drawn in a process of their own
-PHOTOS_MAX = 6                  # close-ups in one message
+PHOTOS_MAX = 10                  # close-ups in one message (Task 59: every CRITICAL and WARNING, ten at most; the sheet has the rest)
 TELEGRAM_PER_MINUTE = 18        # Telegram takes about 20 posts a minute into one group; every photo and file is a post
 NOTIFY_SUFFIX = ".n8n.cloud"     # messages, and the checker key with them, go to such a host only (CNC_NOTIFY_HOSTS adds)
 SILENT_MIN = 20                  # the courier was heard today and then not for this long
@@ -116,6 +116,7 @@ NAMED_DAYS = 90                  # a program is told by its name only from the t
 REDECIDE_DAYS = 30               # a skipped program is looked at again, when a template comes in, for this long
 LATE_DAYS = 14                   # a program of the first-day batch or asked for, with a CRITICAL, saved this recently: posted on its own
 LATE_REQUEST = "state/late-request.json"    # the shop's one-off (Task 43): post every such program saved since a day
+REPOST_REQUEST = "state/repost-request.json"   # the shop's one-off (Task 59): check these programs again and post them anew
 TELEGRAM_MAX = 3500
 LINES_MAX = 8                    # CRITICAL and WARNING lines in one message
 CHECKS_MAX = 3                   # CHECK lines riding along
@@ -1329,6 +1330,103 @@ def _sent(data: dict) -> str | None:
     return f"{m.group(1)} {m.group(2)}" if m else None
 
 
+def headline(data: dict, rows: list) -> str:
+    """Task 58 (the shop, 2026-12-16: "WHat the hell is this. Absolutely no info"): the message's first words, what
+    happened: 'No problems in the cuts. Cuts 2 tops; 5 shapes kept for later.' Never "nothing to look at"."""
+    from cnc.words import plural, size
+    crit = sum(1 for r in rows if r["level"] == "CRITICAL")
+    warn = sum(1 for r in rows if r["level"] == "WARNING")
+    found = " and ".join(b for b in ((f"{crit} CRITICAL" if crit else ""), (plural(warn, "WARNING") if warn else "")) if b)
+    first = f"{found} in the cuts." if found else "No problems in the cuts."
+    jobs = data.get("jobs") or []
+    pieces = data.get("pieces") or []
+    named = {lb for j in jobs for lb in (j.get("labels") or {})}
+    kinds = {}                                       # the kinds of the templater's pieces cut here (a seamed top once)
+    for j in jobs:
+        for k, n in (j.get("here_kinds") or {}).items():
+            kinds[k] = kinds.get(k, 0) + n
+    theirs = sum(kinds.values()) or sum(len(j.get("here") or []) for j in jobs)
+    more = [q for q in pieces if q.get("label") not in named]
+    seamed = [x for j in jobs for x in j.get("seamed") or []]
+    if theirs:
+        what = plural(theirs, "top" if set(kinds) == {"top"} else "piece")
+        if seamed:
+            what += " (" + ", ".join(f"the {x.get('word') or 'top'} in {x.get('of')} pieces" if x.get("pieces") == x.get("of")
+                                     else f"{x.get('pieces')} of the {x.get('word') or 'top'}'s {x.get('of')} pieces" for x in seamed) + ")"
+        if more:                                     # the pieces of no drawing of his email, by their own size
+            sizes = [size(q.get("width") or 0, q.get("height") or 0) for q in more]
+            what += f" and {plural(len(more), 'more piece')} (" + ", ".join(sizes[:6]) + (f" and {len(sizes) - 6} more" if len(sizes) > 6 else "") + ")"
+    else:
+        what = plural(len(pieces), "piece")
+    kept = []
+    later = [o for o in data.get("others") or [] if (o.get("later") or {}).get("cls") == "still to cut"]
+    taken = [o for o in data.get("others") or [] if (o.get("later") or {}).get("cls") == "taken as cut before"]
+    gone = [o for o in data.get("others") or [] if o.get("gone")]
+    if later:
+        kept.append(f"{plural(len(later), 'shape')} kept for later")
+    if taken:
+        kept.append(f"{plural(len(taken), 'shape')} taken as cut before")
+    if gone:
+        kept.append(f"{plural(len(gone), 'shape')} already cut")
+    if data.get("layout") is None:
+        return _e(f"{first} No layout came with the program.")
+    return _e(f"{first} Cuts {what}" + ("; " + "; ".join(kept) if kept else "") + ".")
+
+
+def slab_lines(data: dict) -> list:
+    """Task 58: one plain line per class of the shapes this program does not cut (Task 54's classes), with their sizes:
+    'Kept for later on this slab: 5 shapes (119 9/16" × 40 1/4", …); no cut runs into them.' Never a warning (the shop,
+    2026-12-16, 10:05: the fact stays, no warning or question about such shapes). Splash-sized shapes on a job whose
+    Moraware backsplash is Tall: '(the tall splashes? Moraware: backsplash Tall)'."""
+    from cnc.words import size
+    others = data.get("others") or []
+    slots = {(f.get("numbers") or {}).get("later") for f in data.get("findings") or [] if f.get("rule") == "C1" and f.get("level") == "CRITICAL"}
+    tall = any("tall" in str(b).lower() for j in data.get("jobs") or [] for b in j.get("backsplash") or [])
+
+    def sizes(group):
+        words = [size(o.get("width") or 0, o.get("height") or 0) for o in group]
+        return ", ".join(words[:8]) + (f" and {len(words) - 8} more" if len(words) > 8 else "")
+    out = []
+    later = [o for o in others if (o.get("later") or {}).get("cls") == "still to cut"]
+    if later:
+        n = len(later)
+        hit = any(slots)
+        line = (f"<b>Kept for later on this slab:</b> {n} shape{'' if n == 1 else 's'} ({_e(sizes(later))})"
+                + ("; a slot runs into one: see above." if hit else f"; no cut runs into {'it' if n == 1 else 'them'}."))
+        if (tall and all(min(o.get("width") or 0, o.get("height") or 0) <= 48.0 for o in later)
+                and any(max(o.get("width") or 0, o.get("height") or 0) >= 24.0 for o in later)):
+            line = line[:-1] + " (the tall splashes? Moraware: backsplash Tall)."
+        out.append(line)
+    taken = [o for o in others if (o.get("later") or {}).get("cls") == "taken as cut before"]
+    if taken:
+        out.append(f"<b>Taken as cut before on this slab:</b> {len(taken)} shape{'' if len(taken) == 1 else 's'} ({_e(sizes(taken))}): "
+                   "this program cuts only the second part of the job.")
+    by_prog = {}
+    for o in others:
+        g = o.get("gone") or {}
+        if g:
+            by_prog.setdefault((g.get("program"), g.get("sent")), []).append(o)
+    for (prog, sent), group in sorted(by_prog.items(), key=lambda kv: (str(kv[0][1] or ""), str(kv[0][0] or ""))):
+        day = _sent(dict(program=dict(sent=sent))) or ""
+        out.append(f"<b>Already cut</b> {('on ' + _e(day) + ' ') if day else ''}({_e(_short(prog or 'an earlier program', 80))}): "
+                   f"{len(group)} shape{'' if len(group) == 1 else 's'} ({_e(sizes(group))}).")
+    return out
+
+
+def job_lines(data: dict) -> list:
+    """Task 58: the job block, in every message of a program linked to the templater's templates: his whole email, what
+    is cut here, in the job's other programs, still to program; the job's programs (cnc/areas.py: job_block)."""
+    out = []
+    for j in data.get("jobs") or []:
+        lines = [str(x) for x in j.get("lines") or []]
+        if not lines:
+            continue
+        head, _, rest = lines[0].partition(": ")
+        out.append(f"<b>{_e(head)}:</b> {_e(rest)}" if rest else f"<b>{_e(lines[0])}</b>")
+        out += [_e(_short(x, 500)) for x in lines[1:]]
+    return out
+
+
 def facts_line(data: dict) -> str:
     """'Sent 12-10 10:39 · 1 piece, 1 cut-out · 25 steps · 1 1/4"'"""
     from cnc.words import inch, plural
@@ -1367,9 +1465,9 @@ def program_files(name: str, data: dict, kept: dict, report: str | None = None) 
 
 def photo_ask(name: str, post: tuple, posted: dict | None, data: dict | None = None) -> dict:
     """What the pictures of one message show (Task 44): a close-up of each CRITICAL and WARNING of the message that has a
-    place, CRITICAL first, PHOTOS_MAX at most (saved again: of those still there and new); a green tick on the overview
-    where a problem of the last message is fixed (and, when it is clean now, where each one was). First of all, the
-    picture of each piece with the templater's notes about its cut-outs (Task 46: each cut-out marked ✓ or ✗)."""
+    place, CRITICAL first, PHOTOS_MAX at most (saved again: of those still there and new). First of all, the picture of
+    each piece with the templater's notes about its cut-outs (Task 46: each cut-out marked ✓ or ✗). Task 59: no overview
+    any more (the sheet goes first, as the message's main picture), so what is fixed is told in the text alone."""
     kind = post[0]
     rows, fixed = [], []
     if kind == "problems":
@@ -1408,7 +1506,7 @@ def draw_photos(data: dict, ask: dict) -> dict:
             for p in got.get("photos") or []:
                 f = tmp / "out" / os.path.basename(str(p.get("file") or ""))
                 if f.is_file():
-                    photos.append(dict(id=p.get("id"), caption=str(p.get("caption") or ""), png=f.read_bytes()))
+                    photos.append(dict(id=p.get("id"), part=p.get("part"), caption=str(p.get("caption") or ""), png=f.read_bytes()))
             return dict(photos=photos, failed=list(got.get("failed") or []))
     except Exception as exc:                         # nothing here holds a message back
         return dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
@@ -1423,15 +1521,18 @@ def program_photos(store, part: str, mid: str, name: str, data: dict, post: tupl
     if store.get(f"{part}outbox/{mid}.json") is not None:
         return [], []
     t0 = time.monotonic()
+    ask = photo_ask(name, post, posted, data)
+    if not ask["show"]:                              # Task 59: nothing to draw; the sheet is the message's picture
+        return [], []
     try:
-        got = PHOTOS(data, photo_ask(name, post, posted, data))
+        got = PHOTOS(data, ask)
     except Exception as exc:                         # the message goes out without them
         got = dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
     files = []
     for p in got.get("photos") or []:
         if not p.get("png"):
             continue
-        what = "the slab" if p.get("id") is None else str(p["id"])
+        what = "the slab" if p.get("id") is None else str(p["id"]) + (f"-{p['part']}" if p.get("part") else "")
         files.append(dict(kind="photo", sha256=store.put_file(p["png"], part)[0], name=plain_name(f"{name} - {what}", ".png"),
                           caption=_short(p.get("caption") or what, 1000)))
     missed = [f"{'the pictures' if x.get('id') == 'all' else 'the overview' if x.get('id') == 'overview' else 'the close-up of ' + str(x.get('id'))}"
@@ -1494,16 +1595,18 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
     own because it has a CRITICAL and may not be cut yet: the words of when it was saved ("" when nothing says)."""
     kind = post[0]
     head = f"{TITLE} · {_e(_short(name, 150))}"
-    areas = [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
+    job = job_lines(data) + slab_lines(data)     # Task 58: the templater's whole email, the job's programs, the shapes kept
+    areas = [] if data.get("jobs") else [_e(_short(a.get("line") or "", 400)) for a in data.get("areas") or [] if a.get("line")]
     notes = note_lines(data) + miter_lines(data) + later_lines(data)     # the templater's notes about cut-outs (Task 46), the miters
     #                                                  (Task 53) and the stone left for later that it cuts (Task 54): always
+    what = headline(data, [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS])
     if kind == "clean now":
-        return "\n".join([f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else ".")] + notes)
+        return "\n".join([f"{head} is clean now" + (f" (sent {_sent(data)})." if _sent(data) else "."), what] + notes + job)
     if kind == "clean":
-        return "\n".join([f"{head}: nothing to look at.", facts_line(data)] + notes + areas)
+        return "\n".join([head, what, facts_line(data)] + notes + job + areas)
     checks = [r for r in rows if r["level"] == "CHECK"][:CHECKS_MAX]
     first = [head + " · came late", late_line(late)] if late is not None else [head]
-    for cap, limit in ((LINES_MAX, 600), (LINES_MAX, 300), (5, 200), (3, 150)):
+    for cap, limit in ((LINES_MAX, 600), (LINES_MAX, 300), (LINES_MAX, 240), (5, 200), (3, 150)):
         if kind in ("again", "same"):
             _, problems, fixed, still, new = post
             body, left, shown = [], cap, []
@@ -1519,16 +1622,16 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
                     body += [_line(r, mark, limit if not mark else min(limit, 200)) for r in show]
                 if len(group) > len(show):
                     body.append(f"… and {len(group) - len(show)} more in the full report")
-            top = [first[0] + (" · saved again, nothing changed" if kind == "same" else " · saved again")] + first[1:] + [facts_line(data)]
+            top = [first[0] + (" · saved again, nothing changed" if kind == "same" else " · saved again")] + first[1:] + [what, facts_line(data)]
         else:
             problems = post[1]
             shown = problems[:cap]
             body = [_line(r, limit=limit) for r in shown]
             if len(problems) > cap:
                 body.append(f"… and {len(problems) - cap} more in the full report")
-            top = first + [facts_line(data)]
+            top = first + [what, facts_line(data)]
         todo = [C1_TODO] if any(r["rule"] == "C1" for r in shown) else []
-        text = "\n".join(top + notes + body + [_line(r, limit=limit) for r in checks] + areas + todo + [CLOSING])
+        text = "\n".join(top + notes + body + [_line(r, limit=limit) for r in checks] + job + areas + todo + [CLOSING])
         if len(text) <= TELEGRAM_MAX:
             return text
         checks, areas = checks[:1], areas[:3]
@@ -2126,9 +2229,68 @@ def late_request(store, part: str) -> dict | None:
 
 
 def late_pending(store, part: str = "") -> bool:
-    """A one-off asked for and not run yet (the service looks at the start, so it need not wait for a watch)."""
+    """A one-off asked for and not run yet (the service looks at the start, so it need not wait for a watch): the late
+    posts of Task 43, or the re-post of Task 59."""
     req = store.get(f"{part}{LATE_REQUEST}")
-    return bool(req) and not req.get("done")
+    again = store.get(f"{part}{REPOST_REQUEST}")
+    return (bool(req) and not req.get("done")) or (bool(again) and not again.get("done"))
+
+
+def repost_request(store, part: str) -> dict | None:
+    """The shop's one-off of Task 59 (`job_store.py repost`): the programs it names are checked again by the service as
+    it is now and posted as new messages (their first message came from an older build: the shop wants to see the new
+    one). The sweep that finds the request open puts each back among the programs waiting for a check, once, with its
+    last result and its last message forgotten; the run that follows checks it and posts it as usual. A program of the
+    first day is posted like a new one; one that came asked for stays quiet, as always."""
+    path = f"{part}{REPOST_REQUEST}"
+    st = {}
+
+    def take(old):
+        st.clear()
+        if not old or old.get("done") or (old.get("taken") and _age(store, old["taken"]) < CLAIM_S):
+            return None
+        old["taken"] = store.now()
+        st["req"] = dict(old)
+        return old
+    store.update(path, take)
+    if not st:
+        return None
+    req, back = st["req"], []
+    for pk in [str(x) for x in req.get("programs") or [] if isinstance(x, str) and "/" in x]:
+        hold = {}
+
+        def again(old, pk=pk, hold=hold):
+            hold.clear()
+            if old is None:
+                return None
+            mpf, _, _, v, _ = current(old)
+            ver = (old.get("versions") or {}).get(v)
+            if mpf is None or ver is None:
+                return None
+            ver.update(result=None, report=None, picture=None, tries=0, failed=False, error=None, skipped=None, message=None,
+                       late=True, repost=req.get("id"))
+            old.update(decided=None, posted=None, claim=None)
+            hold["entry"] = dict(pc=pk.split("/", 1)[0], key=pk.split("/", 1)[1], version=v, last_arrival=old["last_arrival"],
+                                 mtime=mpf.get("mtime") or mpf["at"], initial=False)
+            return old
+        store.update(f"{part}programs/{pk}.json", again)
+        if hold.get("entry"):
+            def wait(old, pk=pk, entry=hold["entry"]):
+                pend = old or dict(schema=SCHEMA, programs={})
+                pend["programs"][pk] = entry
+                return pend
+            store.update(f"{part}state/pending.json", wait)
+            back.append(pk)
+
+    def finish(old):
+        if old is None:
+            return None
+        old.update(done=store.now(), back=back)
+        return old
+    store.update(path, finish)
+    store.events([dict(what="programs to post again", request=req.get("id"), programs=len(back))], part)
+    log.info("cnc repost: %d program(s) to check and post again", len(back))
+    return dict(req, back=back)
 
 
 def watch(store) -> None:
@@ -2226,6 +2388,10 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
             for part in PARTS:
                 if scope() == "mine":
                     redecide(store, part)            # a template came in: the skipped programs it could belong to wait again
+                try:
+                    repost_request(store, part)      # the shop's one-off of Task 59: these programs, checked and posted anew
+                except Exception as exc:             # taken again after five minutes
+                    log.warning("cnc sweep: the repost was not made (%s)", type(exc).__name__)
                 entries = (store.get(f"{part}state/pending.json") or {}).get("programs") or {}
                 couriers, ready = {}, []
                 for pk, e in entries.items():

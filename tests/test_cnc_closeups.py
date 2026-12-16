@@ -113,12 +113,24 @@ def test_a8_the_slab_edge_the_cut_and_the_limit(tmp_path):
 
 
 def test_a3_both_pieces_both_cuts_the_gap_and_the_limit(tmp_path):
+    """Task 59: two panels. Above, the run: both pieces, the gap at the narrow end; below, the section across the gap:
+    the two slots (here they overlap: the gap is under two blades' width) and what is between them."""
     data = run(tmp_path, syn.strips(gap=0.2))
     f = the(data, "A3", "CRITICAL")
     n = f["numbers"]
     assert n["narrow"] and n["wide"]
-    text = shown(data, f)
-    assert f'{inch(n["gap"])} apart' in text and f'limit {inch(n["limit"])}' in text and "A" in text and "B" in text
+    fig, ax, lay, said = closeups.closeup(data, f)
+    try:
+        assert closeups.faults(fig, ax, lay) == []
+        assert len(fig.axes) == 3 and fig.get_size_inches()[1] > fig.get_size_inches()[0]        # upright, two panels
+        top = "\n".join(t.get_text() for t in ax.texts)
+        low = "\n".join(t.get_text() for t in fig.axes[2].texts)
+        head = "\n".join(t.get_text() for t in fig.texts)
+    finally:
+        plt.close(fig)
+    assert f'{inch(n["gap"])} apart' in top and "A" in top and "B" in top
+    assert head.startswith("CRITICAL F") and "Pieces too close" in head
+    assert "the two slots overlap: no stone left between them" in low and f'limit {inch(n["limit"])}' in low and "0.135" in low
 
 
 def test_a4_the_left_over_the_slot_that_runs_into_it_and_both_sizes(tmp_path):
@@ -208,7 +220,7 @@ def test_the_overview_marks_every_problem_and_puts_no_text_on_a_line(tmp_path, k
         top = [t.get_text() for t in fig.texts]
         assert top[0] == data["program"]["name"]
         if not closeups.problems(data):
-            assert top[1].startswith("nothing to look at")
+            assert top[1].startswith("no problems in the cuts")
     finally:
         plt.close(fig)
 
@@ -237,32 +249,38 @@ def nine(data) -> dict:
 
 
 def test_nine_problems_get_six_close_ups_critical_first_and_the_rest_is_said(tmp_path):
+    """Task 59: no overview (the sheet goes first); one picture per problem, CRITICAL first, ten at most; past ten the
+    last caption says how many more are on the sheet. Each caption starts with the level and the number."""
     data = nine(c1_past_the_end(tmp_path))
     ask = closeups.default_ask(data)
-    assert ask["show"] == ["F4", "F8", "F1", "F2", "F3", "F5"] and ask["more"] == 3
+    assert ask["show"] == ["F4", "F8", "F1", "F2", "F3", "F5", "F6", "F7", "F9"] and ask["more"] == 0
     got = closeups.pictures(data, str(tmp_path / "out"), ask)
-    assert got["failed"] == [] and [p["id"] for p in got["photos"]] == [None, "F4", "F8", "F1", "F2", "F3", "F5"]
-    assert got["photos"][0]["caption"].endswith("6 close-ups follow (F4, F8, F1, F2, F3, F5); … and 3 more in the full report.")
-    f4 = got["photos"][1]
-    assert f4["caption"].startswith("F4 · Blade slot: Step ") and len(f4["caption"]) <= 1000
+    assert got["failed"] == [] and [p["id"] for p in got["photos"]] == ["F4", "F8", "F1", "F2", "F3", "F5", "F6", "F7", "F9"]
+    f4 = got["photos"][0]
+    assert f4["caption"].startswith("CRITICAL F4 · Blade slot: Step ") and len(f4["caption"]) <= 1000
+    assert got["photos"][2]["caption"].startswith("WARNING F1 · Blade slot: ")
+    twelve = copy.deepcopy(data)                     # twelve problems: ten pictures, and the rest said on the last one
+    twelve["findings"] += [dict(data["findings"][0], id=f"F{k}") for k in (10, 11, 12)]
+    more = closeups.pictures(twelve, str(tmp_path / "out12"))
+    assert len(more["photos"]) == 10 and more["photos"][-1]["caption"].endswith("… and 2 more on the sheet.")
     from PIL import Image
     for p in got["photos"]:
         with Image.open(tmp_path / "out" / p["file"]) as im:
             assert im.size[0] == 1080 and im.size[1] >= 1080
 
 
-def test_a_clean_program_gets_the_overview_alone(tmp_path):
+def test_a_clean_program_gets_no_picture_of_its_own(tmp_path):
+    """Task 59: the sheet goes first with every message; a clean program has no finding to draw."""
     data = run(tmp_path, syn.vanity())
     got = closeups.pictures(data, str(tmp_path / "out"))
-    assert [p["id"] for p in got["photos"]] == [None] and got["failed"] == []
-    assert got["photos"][0]["caption"] == "made-up vanity: the slab. Nothing to look at."
+    assert got["photos"] == [] and got["failed"] == []
 
 
 def test_a_close_up_that_fails_is_named_and_the_others_are_drawn(tmp_path, monkeypatch):
     data = jet_on_the_piece(tmp_path)
     monkeypatch.setitem(closeups.SHOTS, "C3", lambda sc, f: 1 / 0)
     got = closeups.pictures(data, str(tmp_path / "out"))
-    assert [p["id"] for p in got["photos"]] == [None, "F1", "F3"]
+    assert [p["id"] for p in got["photos"]] == ["F1", "F3"]
     assert got["failed"] == [dict(id="F2", why="ZeroDivisionError: division by zero")]
 
 
@@ -295,9 +313,9 @@ def test_the_command_draws_into_a_folder_and_prints_what_it_drew(tmp_path):
                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=180)
     assert done.returncode == 0, done.stderr
     got = json.loads(done.stdout)
-    assert [p["file"] for p in got["photos"]] == ["00-overview.png", "01-F1.png"] and got["failed"] == []
-    assert got["photos"][0]["caption"] == "Demo kitchen: the slab, every problem marked; 1 close-up follows (F1)."
-    assert (tmp_path / "out" / "01-F1.png").read_bytes()[:8] == base64.b64decode("iVBORw0KGgo=")
+    assert [p["file"] for p in got["photos"]] == ["00-F1.png"] and got["failed"] == []
+    assert got["photos"][0]["caption"].startswith("CRITICAL F1 · Blade slot: ")
+    assert (tmp_path / "out" / "00-F1.png").read_bytes()[:8] == base64.b64decode("iVBORw0KGgo=")
 
 
 def test_a10_each_outlet_marked_as_the_templater_wanted(tmp_path):

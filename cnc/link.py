@@ -52,6 +52,7 @@ class Way:
     flipped: bool = False
     fit: float = 0.0
     worst: float = 0.0
+    notched: bool = False        # Task 58: a part laid on a piece that has the shop's sink cut-out taken out at the seam
 
     def matrix(self) -> np.ndarray:
         m = np.array([[self.a, -self.b], [self.b, self.a]])
@@ -234,6 +235,56 @@ def ways(src: Polygon, dst: Polygon) -> list:
     return sorted(out, key=lambda w: (round(w.fit, 5), round(w.worst, 4), w.flipped, w.turn))
 
 
+def _mrr(g):
+    """The middle and the angle (degrees) of the smallest rectangle round a shape."""
+    m = g.minimum_rotated_rectangle
+    q = list(m.exterior.coords)
+    return np.array(m.centroid.coords[0]), math.degrees(math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]))
+
+
+def notched_ways(part, dst: Polygon) -> list:
+    """Task 58: the ways a part of a seamed top fits a piece of the layout whose stone is the part's, less the sink
+    cut-out the shop added at the seam. Laid by their smallest rectangles (eight ways): no stone of the piece may lie
+    outside the part (NOTCH_EXTRA), what is missing must lie inside the sink cabinet the seam runs through, and the two
+    outlines away from that cabinet are as close as for any match (FIT_MAX)."""
+    src = part.poly
+    if src.is_empty or dst.is_empty or not part.notch_boxes:
+        return []
+    from shapely.ops import unary_union
+    boxes = unary_union(part.notch_boxes)
+    cd, ad = _mrr(dst)
+    d_line = _line(dst)
+    found = []
+    for flipped in (False, True):
+        F = np.diag([-1.0, 1.0]) if flipped else np.eye(2)
+        S = shapely.transform(src, lambda X: X @ F.T)
+        cs, as_ = _mrr(S)
+        for k in range(4):
+            R = _rot(math.radians(ad - as_ + 90 * k))
+            M, t = R @ F, cd - R @ cs
+            P = shapely.transform(src, lambda X: X @ M.T + t)
+            B = shapely.transform(boxes, lambda X: X @ M.T + t)
+            if dst.difference(P).area > limits.NOTCH_EXTRA:
+                continue
+            if P.difference(dst).difference(B.buffer(0.05)).area > limits.NOTCH_EXTRA:
+                continue
+            away = B.buffer(0.25)
+            pd = [q for q in _along(d_line, 0.25, 200, 1600) if not away.contains(shapely.points(q))]
+            ps = [q for q in _along(_line(P), 0.25, 200, 1600) if not away.contains(shapely.points(q))]
+            if not pd or not ps:
+                continue
+            there = shapely.distance(_line(P), shapely.points(np.array(pd)))
+            back = shapely.distance(d_line, shapely.points(np.array(ps)))
+            fit = max(float(there.mean()), float(back.mean()))
+            if fit > limits.FIT_MAX:
+                continue
+            flipped_m = float(np.linalg.det(M)) < 0
+            Rm = M @ np.diag([-1.0, 1.0]) if flipped_m else M
+            found.append(Way(a=float(Rm[0, 0]), b=float(Rm[1, 0]), tx=float(t[0]), ty=float(t[1]), flipped=flipped_m, fit=fit,
+                             worst=max(float(there.max()), float(back.max())), notched=True))
+    return sorted(found, key=lambda w: (round(w.fit, 5), round(w.worst, 4), w.flipped, w.turn))
+
+
 def best_ways(ws: list) -> list:
     """Of the ways an outline fits, the ones that fit equally well: the mean distance within SAME_FIT of the best, and of
     those the largest distance within SAME_WORST of the least."""
@@ -379,8 +430,9 @@ def customer_in(customers, program: str) -> str | None:
     return max(found, key=lambda c: (len(_words(c)), len(c), c)) if found else None
 
 
-def _alike(ring, piece) -> bool:
-    """A quick look before the fit: the two smallest rectangles and the two lengths round are about the same."""
+def _alike(ring, piece, notch: bool = False) -> bool:
+    """A quick look before the fit: the two smallest rectangles and the two lengths round are about the same (with
+    `notch`, Task 58, the rectangles alone: the shop's sink cut-out makes the way round longer)."""
     mrr = ring.poly.minimum_rotated_rectangle
     if mrr.geom_type != "Polygon":
         return False
@@ -389,6 +441,8 @@ def _alike(ring, piece) -> bool:
     a, b = piece.long_short
     if abs(max(e1, e2) - a) > ALIKE_SIDE or abs(min(e1, e2) - b) > ALIKE_SIDE:
         return False
+    if notch:
+        return True
     L = ring.poly.exterior.length
     return abs(piece.poly.exterior.length - L) <= ALIKE_ROUND[0] * L + ALIKE_ROUND[1]
 
@@ -417,6 +471,14 @@ def link(st, store, program: str) -> list:
             key = (id(r), id(piece))
             if key not in fits:
                 fits[key] = ways(piece.poly, r.poly) if _alike(r, piece) else []
+            if fits[key]:
+                out.append((piece, fits[key]))
+        for piece in store.notched(r.poly.area):          # a part with the shop's sink cut-out at its seam (Task 58)
+            if (allowed is not None and id(piece.template) not in allowed) or any(p is piece for p, _ in out):
+                continue
+            key = (id(r), id(piece))
+            if key not in fits:
+                fits[key] = notched_ways(piece, r.poly) if _alike(r, piece, notch=True) else []
             if fits[key]:
                 out.append((piece, fits[key]))
         if not out:
@@ -534,8 +596,10 @@ def pick(rows: list, shapes: list, program: str) -> set:
     picked, and in those whose customer's name is in the program's name. Everything link() can match is in the pick."""
     def alike(row, s):
         try:
-            return (abs(float(row["sq_in"]) - s[0]) <= limits.FIT_AREA * s[0]
-                    and abs(float(row["size"][0]) - s[1]) <= ALIKE_SIDE and abs(float(row["size"][1]) - s[2]) <= ALIKE_SIDE)
+            a, notch = float(row["sq_in"]), float(row.get("notch") or 0.0)
+            near = (abs(a - s[0]) <= limits.FIT_AREA * s[0]
+                    or (notch > 0 and a - notch - 1.0 <= s[0] <= a * (1 + limits.FIT_AREA)))      # Task 58: a part with the shop's sink
+            return near and abs(float(row["size"][0]) - s[1]) <= ALIKE_SIDE and abs(float(row["size"][1]) - s[2]) <= ALIKE_SIDE
         except (KeyError, TypeError, ValueError, IndexError):
             return False
     picked = {row["template"] for row in rows for s in shapes if not s[3] and alike(row, s)}

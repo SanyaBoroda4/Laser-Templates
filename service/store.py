@@ -281,7 +281,9 @@ def _dump(record) -> bytes:
 
 
 def index_rows(record: dict) -> list:
-    """The lines of the index for one template record: one per piece and per black outline."""
+    """The lines of the index for one template record: one per piece and per black outline, and since Task 58 one per
+    part of a top cut at the templater's seams (`part_of`; `notch`: how much smaller the CNC programmer's piece may be,
+    with the shop's sink cut-out at the seam), so that the CNC check picks the template for the pieces cut at his seams."""
     facts, job = record.get("facts") or {}, record.get("job") or {}
     rows = []
     for black, shapes in ((False, facts.get("pieces") or []), (True, facts.get("black_outlines") or [])):
@@ -290,14 +292,36 @@ def index_rows(record: dict) -> list:
             rows.append(dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
                              piece=s.get("id"), kind="black outline" if black else s.get("kind"), black=black, mine=bool(record.get("mine")),
                              sq_in=round(float(s.get("area") or 0.0), 3), size=[round(float(size[0]), 4), round(float(size[1]), 4)]))
+    if any(isinstance(s, dict) and s.get("seams") for s in facts.get("pieces") or []):
+        try:
+            from cnc import template as ct
+            for whole in ct.Template(facts=facts).pieces:
+                for q in whole.parts:
+                    rows.append(dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
+                                     piece=q.id, kind=q.kind, black=False, mine=bool(record.get("mine")), part_of=whole.id,
+                                     sq_in=round(float(q.area), 3), size=[round(float(v), 4) for v in q.long_short],
+                                     notch=round(float(q.notch_area), 3)))
+        except Exception:                # noqa: BLE001  (a template whose seams cannot be worked out keeps its pieces' lines)
+            pass
     return rows
 
 
+def mail_key(record: dict) -> str | None:
+    """Task 58: what the templates of one email share: its Gmail id, else its subject."""
+    mails = [e for e in record.get("emails") or [] if isinstance(e, dict)]
+    ids = [str(e["message_id"]) for e in mails if e.get("message_id")]
+    if ids:
+        return ids[0]
+    subjects = [str(e["subject"]).strip() for e in mails if e.get("subject")]
+    return f"subject: {subjects[0]}" if subjects else None
+
+
 def template_row(record: dict) -> dict:
-    """The line of the index for the template itself: also a template with no piece has one."""
+    """The line of the index for the template itself: also a template with no piece has one. `mail` (Task 58): the
+    email it came in, so that the CNC check gets every drawing of that email."""
     job = record.get("job") or {}
     return dict(template=record["sha256"], job=job.get("name"), customer=job.get("customer"), received=record.get("received"),
-                mine=bool(record.get("mine")))
+                mine=bool(record.get("mine")), mail=mail_key(record))
 
 
 def _put_in_index(idx: dict | None, records: list) -> dict:
@@ -586,12 +610,18 @@ class Store:
         by the name of their job; how many templates are stored in all, or how many of them count)."""
         idx = self.index() if idx is None else idx
         out = []
-        for sha in self.picked(idx, shapes, program, mine):
+        picked = self.picked(idx, shapes, program, mine)
+        lines = {t["template"]: t for t in idx.get("templates") or [] if isinstance(t, dict) and t.get("template")}
+        keys = {lines[sha].get("mail") for sha in picked if sha in lines and lines[sha].get("mail")}
+        siblings = sorted(sha for sha, t in lines.items() if t.get("mail") in keys and sha not in picked and (t.get("mine") or not mine))
+        for sha in picked + siblings:            # Task 58: also every other drawing of the same email, for the job block
             rec = self.get(f"templates/{sha}.json")
             if rec is not None and isinstance(rec.get("facts"), dict):
                 name = str((rec["facts"].get("job") or {}).get("name") or "")
                 mails = [e for e in rec.get("emails") or [] if isinstance(e, dict) and e.get("subject")]
+                key = mail_key(rec)
                 out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12],
+                                                                                  **({"mail": key} if key else {}),
                                                                                   **({"site": rec["site"]} if isinstance(rec.get("site"), dict) else {}),
                                                                                   **({"cutout_notes": rec["cutout_notes"]} if isinstance(rec.get("cutout_notes"), list) else {}),
                                                                                   **({"crm": rec["crm"]} if isinstance(rec.get("crm"), dict) else {}),
