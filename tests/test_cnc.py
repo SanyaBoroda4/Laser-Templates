@@ -356,14 +356,14 @@ def test_s3_the_sink_runs_moved_to_the_end(tmp_path):
     sink = jets(ops, cutout=0)
     ops = [o for o in ops if o not in sink] + sink
     res = run(tmp_path, job, ops)
-    c = found(res, "S3", "CHECK")
+    c = found(res, "S3", "WARNING")                  # a WARNING since Task 51 (the shop, 2026-12-16: "This should be a rule")
     assert len(c) == 1 and c[0].piece == "A" and c[0].numbers["piece_free"] == 12 and c[0].numbers["cutouts"] == {"A1": 14}
     assert [f.rule for f in flagged(res)] == ["S3"]
 
 
 def test_s3_cut_outs_cut_after_the_blade_has_freed_the_piece(tmp_path):
     res = run(tmp_path, syn.backsplash(corner=0))
-    c = found(res, "S3", "CHECK")
+    c = found(res, "S3", "WARNING")
     assert len(c) == 1 and "3 cut-outs of piece A" in c[0].title
     assert found(res, "S5", "NOTE")
 
@@ -395,20 +395,22 @@ def test_s6_a_blade_cut_deleted(tmp_path):
     assert found(res, "S2", "CRITICAL")              # and the corner run has no slot to start in
 
 
-def test_s7_an_outline_with_no_cuts_and_no_label_is_a_check(tmp_path):
+def test_s7_an_outline_with_no_cuts_and_no_label_is_info(tmp_path):
+    """Task 51 (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"): in the
+    report and the record, never in a message."""
     res = run(tmp_path, syn.with_kept(label=None))
-    c = found(res, "S7", "CHECK")
-    assert len(c) == 1 and '40" × 20"' in c[0].title and [f.rule for f in flagged(res)] == ["S7"]
+    c = found(res, "S7", "INFO")
+    assert len(c) == 1 and '40" × 20"' in c[0].title and not flagged(res)
     labelled = run(tmp_path, syn.with_kept())            # with its label it is a tall splash: A6 speaks of it, as INFO
     assert not flagged(labelled) and found(labelled, "S7") == []
     assert [(f.level, f.lines) for f in found(labelled, "A6")] == [("INFO", ['It is labelled "For Layout Only".'])]
 
 
-def test_s7_a_cut_out_with_no_cuts_is_a_check(tmp_path):
+def test_s7_a_cut_out_with_no_cuts_is_info(tmp_path):
     job = syn.vanity()
     ops = [o for o in syn.plan(job) if o["cutout"] is None]
     res = run(tmp_path, job, ops)
-    c = found(res, "S7", "CHECK")
+    c = found(res, "S7", "INFO")
     assert len(c) == 1 and c[0].piece == "A1"
 
 
@@ -462,9 +464,9 @@ def test_a3_pieces_too_close_for_two_blade_cuts(tmp_path, gap, length, jet_edge,
     if want:
         assert hits[0].piece == "A, B" and hits[0].numbers["gap"] == pytest.approx(gap, abs=0.002)
         assert hits[0].numbers["side"] == pytest.approx(length, abs=0.01)
-    if gap == 0.135:
-        shared = found(res, "A3", "INFO")
-        assert len(shared) == 1 and "one shared cut" in shared[0].title
+    if gap == 0.135:                     # a common cut (Task 51): a NOTE that names the pass
+        (common,) = found(res, "A3", "NOTE")
+        assert common.title.startswith("A and B are cut by one blade pass, step ") and common.title.endswith(" (a common cut).")
         assert sum(1 for s in res["st"].steps if s.kind == "blade") == 7        # seven cuts for the eight edges
 
 
@@ -476,9 +478,10 @@ def test_a4_a_blade_cut_made_longer_into_a_left_over(tmp_path):
     assert len(info) == 1 and info[0].numbers["width"] >= 36 and info[0].numbers["height"] >= 23 and not flagged(clean)
     lengthen(blade(ops, edge=1), 30.0)               # the right end of the top, 30" on up the slab
     res = run(tmp_path, job, ops)
-    w = found(res, "A4", "WARNING")
-    assert len(w) == 1 and w[0].step == 2 and w[0].numbers["into"] > 20
-    assert w[0].numbers["left"][0] < info[0].numbers["width"]                     # what is left is smaller than what could be saved
+    c = found(res, "A4", "CRITICAL")                 # the cut itself crosses the left-over (Task 51)
+    assert len(c) == 1 and c[0].step == 2 and c[0].numbers["into"] > 20 > c[0].numbers["overrun"]
+    assert c[0].numbers["left"][0] < info[0].numbers["width"]                     # what is left is smaller than what could be saved
+    assert c[0].title.startswith("Step 2 cuts up along A and B, 28 5/8\" through the ") and c[0].title.endswith(" is left in one piece.")
     assert [f.rule for f in flagged(res)] == ["A4"]
 
 
@@ -902,8 +905,8 @@ def test_a_dimension_of_the_cnc_programmer_is_not_an_outline(tmp_path, halves):
     assert d["value"] == 22.0 and len(d["segs"]) == len(lines) == (12 if halves else 10)
     assert shapes_of(res) == shapes_of(clean) and res["lay"].loose_ends == []
     assert not flagged(res) and not found(res, "A7", "WARNING")
-    notes = [f.title for f in found(res, "LAYOUT", "INFO")]
-    assert notes == ['The CNC programmer\'s dimensions: 22.000" on A (right end).']
+    assert not [f for f in found(res, "LAYOUT") if "dimension" in f.title]         # no line at all since Task 51; the record keeps them
+    assert report.to_dict(res)["layout"]["dimensions"] and "dimension" not in report.text(res).split("INFO")[-1]
 
 
 def test_a_dimension_whose_shaft_goes_on_toward_its_number_is_taken_whole(tmp_path):
@@ -923,7 +926,7 @@ def test_an_arrow_with_no_number_on_a_shaft_of_its_own_is_a_dimension_too(tmp_pa
     res = run(tmp_path, job)
     assert [d["value"] for d in res["lay"].dimensions] == [None] and res["lay"].loose_ends == []
     assert not flagged(res) and shapes_of(res) == shapes_of(run(tmp_path, syn.vanity()))
-    assert [f.title for f in found(res, "LAYOUT", "INFO")] == ["The CNC programmer's dimensions: 1 arrow with no number."]
+    assert not [f for f in found(res, "LAYOUT") if "dimension" in f.title]
 
 
 def test_an_arrow_on_a_line_a_cut_runs_along_is_an_open_line(tmp_path):
@@ -958,7 +961,7 @@ def test_a_slot_into_stone_an_earlier_program_cut_from_this_slab_is_info(tmp_pat
     ops = syn.plan(job)
     lengthen(blade(ops, edge=0), 6.0)                # the front edge's cut, on toward the shape that is not cut
     alone = checked(tmp_path, job, ops)
-    assert [f.level for f in found(alone, "C1") if "does not cut" in f.title] == ["WARNING"] and found(alone, "S7", "CHECK")
+    assert [f.level for f in found(alone, "C1") if "does not cut" in f.title] == ["WARNING"] and found(alone, "S7", "INFO")
     res = checked(tmp_path, job, ops, so_far=[rec])
     assert not flagged(res)
     (c1,) = [f for f in found(res, "C1", "INFO") if "gone" in f.title]
@@ -981,7 +984,8 @@ def test_a_record_of_the_older_kind_finds_the_stone_by_its_centre(tmp_path):
                pieces=[dict(template="t", key="top|800.0|40|20", piece="top", black=False, cut=True, label="A", at=[102.0, 14.0], turn=0.0, flipped=False)])
     res = checked(tmp_path, syn.with_kept(label=None), so_far=[old])
     assert [f.level for f in found(res, "S7")] == ["INFO"]
-    assert found(checked(tmp_path, syn.with_kept(label=None), so_far=[dict(old, pieces=[dict(old["pieces"][0], at=[102.5, 14.0])])]), "S7", "CHECK")
+    (s7,) = found(checked(tmp_path, syn.with_kept(label=None), so_far=[dict(old, pieces=[dict(old["pieces"][0], at=[102.5, 14.0])])]), "S7")
+    assert s7.title.startswith("An outline of") and "gone" not in s7.title        # not that stone: no cuts, and not known to be gone
 
 
 def test_a11_a_piece_over_stone_an_earlier_program_cut_out_is_critical(tmp_path):
@@ -1019,5 +1023,104 @@ def test_a_layout_moved_as_a_whole_is_not_the_stone_cut_before(tmp_path):
     ops = syn.plan(job)
     lengthen(blade(ops, edge=0), 6.0)
     res = checked(tmp_path, job, ops, so_far=[rec])
-    assert [f.level for f in found(res, "S7")] == ["CHECK"] and [f.level for f in found(res, "C1") if "does not cut" in f.title] == ["WARNING"]
+    assert [f.title.startswith("An outline of") for f in found(res, "S7")] == [True]
+    assert [f.level for f in found(res, "C1") if "does not cut" in f.title] == ["WARNING"]
     assert not found(res, "A11") and not getattr(res["st"].no_cuts[0], "gone", None)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 51: the shop's answers of Dec 16
+# ---------------------------------------------------------------------------------------------------------------------
+def test_a3_two_passes_are_named_with_how_far_apart_they_run(tmp_path):
+    (c,) = found(run(tmp_path, syn.strips(gap=0.20)), "A3", "CRITICAL")
+    a, b = c.numbers["steps"]
+    assert len(a) == len(b) == 1 and a != b
+    assert c.title == (f'Pieces A and B are 13/64" apart for 40". The CNC programmer cuts each edge with its own pass (steps {min(a + b)} and '
+                       f'{max(a + b)}), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common '
+                       'cut would be one pass, with the pieces 0.135" apart.')
+    assert c.numbers["passes_apart"] == pytest.approx([0.065, 0.065], abs=0.002)
+    (w,) = found(run(tmp_path, syn.strips(gap=0.50, length=20.0)), "A3", "WARNING")
+    assert "each edge cut by its own pass (steps " in w.title and "so little stone is left between the two slots" in w.title
+
+
+def test_a4_only_the_overrun_is_a_warning_and_a_left_over_that_keeps_its_size_is_nothing(tmp_path):
+    job = syn.big_slab()
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=1), 3.0)                # the slot's overrun runs in, not the cut
+    (w,) = found(run(tmp_path, job, ops), "A4", "WARNING")
+    assert w.numbers["into"] < 4.32 and w.title.startswith("Step 2: the blade's slot runs ")
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=1), 1.0)                # a left-over of the same size is left all the same
+    res = run(tmp_path, job, ops)
+    assert not flagged(res)
+    (i,) = found(res, "A4", "INFO")
+    assert i.title.endswith("and the cuts leave one of that size.")
+
+
+def without_pierce(ops, cutout):
+    """The run of a cut-out started where its lead-in ends (on its edge), and its pierce taken out."""
+    ops = [o for o in ops if not (o["kind"] == "pierce" and o["cutout"] == cutout)]
+    run_op = next(o for o in ops if o["kind"] == "jet" and o["cutout"] == cutout)
+    run_op["start"] = run_op["path"][0][2]
+    run_op["path"] = run_op["path"][1:]
+    return ops
+
+
+def test_a2_a_cut_out_started_on_its_edge_with_no_pierce_inside_is_critical(tmp_path):
+    """The shop, 2026-12-16: "If there is no pierce and waterjet starts drilling right on the edge then it is a critical
+    warning." S2 leaves that run to A2: one line, not two."""
+    job = syn.backsplash()
+    res = run(tmp_path, job, without_pierce(syn.plan(job), 0))
+    (c,) = found(res, "A2", "CRITICAL")
+    assert c.piece == "A1" and c.title == ('Cut-out A1 (2 1/2" × 4") on piece A: the waterjet starts on its edge, with no pierce inside. The stone '
+                                           'chips there: pierce inside the cut-out and lead in.')
+    assert not found(res, "S2") and [f.rule for f in flagged(res)] == ["A2"]
+    (tmp_path / "p").mkdir()
+    (p,) = found(run(tmp_path / "p", syn.backsplash(pierce=0.0)), "A2", "CRITICAL")[:1]        # a pierce on the edge: the same
+    assert "starts on its edge" in p.title
+
+
+def lone_hole():
+    return syn.Job(name="made-up sink hole", slab=syn.scan(40, 30),
+                   pieces=[syn.Piece(syn.rect(2, 2, 34, 24), cutouts=[syn.Cutout(10, 8, 11.0, 11.0, round=True)])])
+
+
+def test_a_program_that_cuts_only_a_hole_cuts_a_drop_not_a_piece(tmp_path):
+    """The shop, 2026-12-16 ("Pierce is inside as basically the cut out is the garbage"): a closed outline in no piece,
+    cut by the waterjet alone from a pierce inside it, with the jet offset into it, is a hole."""
+    job = lone_hole()
+    ops = [o for o in syn.plan(job) if o["cutout"] == 0]
+    res = run(tmp_path, job, ops, edit_layout=lambda drawn: drawn[1:])       # the layout without the piece round it
+    assert not flagged(res) and [(r.kind, r.label) for r in res["st"].rings] == [("cut-out", "1")]
+    assert [f.title for f in found(res, "LAYOUT", "INFO")] == ['Cut-out 1 (11" × 11"): a hole cut on its own.']
+    assert [f.level for f in found(res, "A2")] == ["INFO"]
+    assert any(ln.strip().startswith("1 ") and "a hole cut on its own" in ln for ln in report.text(res).splitlines())
+    assert report.to_dict(res)["cutouts"][0]["piece"] is None
+
+
+def on_green(job, hole):
+    """The layout with the hole drawn on the template program's GREEN_EASED layer, not on the piece layers."""
+    def edit(text):
+        ents = "\n".join(syn._chain_ents(syn.cutout_chain(hole), "GREEN_EASED", 3))
+        assert "  0\nENDSEC" in text
+        return text.replace("  0\nENDSEC", ents + "\n  0\nENDSEC", 1)
+    return edit
+
+
+def test_an_oval_sink_drawn_on_green_eased_is_a_cut_out(tmp_path):
+    """Task 51 (the shop, 2026-12-16, a powder vanity: "a vanity with an oval sink which is cut by waterjet so a pierce is
+    the must inside the cut out"): a closed outline on a template layer, inside a piece, that the waterjet cuts round."""
+    job = syn.Job(name="made-up powder vanity", slab=syn.scan(60, 40),
+                  pieces=[syn.Piece(syn.rect(4, 4, 48, 22), cutouts=[syn.Cutout(18, 8, 12.0, 12.0, round=True)])])
+    prog, lay = syn.write(str(tmp_path), job, edit_layout=lambda drawn: [d for d in drawn if d[1] != 1])
+    with open(lay, encoding="latin-1") as fh:
+        text = on_green(job, job.pieces[0].cutouts[0])(fh.read())
+    with open(lay, "w", encoding="latin-1", newline="") as fh:
+        fh.write(text)
+    res = cnc_check.check(prog, lay)
+    assert [(r.kind, r.label, getattr(r.outline, "layer", None)) for r in res["st"].rings] == [("piece", "A", None), ("cut-out", "A1", "GREEN_EASED")]
+    assert not found(res, "C2") and not found(res, "C3") and [f.level for f in found(res, "A2")] == ["INFO"]
+    assert [f.title for f in found(res, "LAYOUT", "INFO")] == [
+        'Cut-out A1 (12" × 12") in piece A is read on the layer GREEN_EASED, drawn by the template program; the waterjet cuts round it.']
+    blind = layout.read(lay)                         # with no program known, the layer is not read
+    assert [len(o.cutouts) for o in blind.outlines] == [0] and len(blind.template_segs) > 0

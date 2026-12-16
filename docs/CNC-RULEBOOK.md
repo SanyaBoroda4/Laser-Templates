@@ -35,7 +35,9 @@ A minimal DXF that strict readers refuse, so the check has its own tolerant read
 - **Texts:** part numbers, marks, and notes for the operator such as "Seam" or "For Layout Only". The notes are copied into the report.
 - **A shape with the text "For Layout Only" inside it** is not a piece of this program.
 - **Ends of lines within 0.002" of each other are one corner.** An outline left open by 1/2" or less is closed for the checks, and A7 reports the gap.
-- **The CNC programmer's dimensions are not outlines** (Task 49, 2026-12-15). He measures in the layout itself: a number (TEXT on a layer named like DIMENSIONS) and its lines on the piece layers: two arrows whose tips are that number apart (within 0.005"), a short shaft from each tip, and an extension line across each tip. His CAM draws an arrowhead 4" long and 1.334" wide; a shaft through it splits it in two halves. The reader takes these lines out before it looks for outlines, so they are never an open end (A7), a piece, a cut-out, an outlet or an outline with no cuts (S7), never something a slot runs into (C1, A1, A3), and the pictures draw them thin and grey. A shaft may go on as a leader toward the number (an elbow: up to 3 lines and 12" in all, ending free). An arrow of that size with no number near is taken too when it sits on a shaft of its own (whose ends meet no other line) and no cut of the program runs along that shaft; an open line that a cut runs along stays an A7 WARNING. A shaft or an extension line whose end meets another line (an outline's corner) is never taken. The report lists them once, as INFO: "The CNC programmer's dimensions: 1.514" on B (top left), 11.382" on A (left end)", and adds "(the templater's polish 1 1/2")" when a polished length the templater drew on that piece (one green line, or a run of them) is within 1/32" of the number. No warning either way.
+- **The CNC programmer's dimensions are not outlines** (Task 49, 2026-12-15). He measures in the layout itself: a number (TEXT on a layer named like DIMENSIONS) and its lines on the piece layers: two arrows whose tips are that number apart (within 0.005"), a short shaft from each tip, and an extension line across each tip. His CAM draws an arrowhead 4" long and 1.334" wide; a shaft through it splits it in two halves. The reader takes these lines out before it looks for outlines, so they are never an open end (A7), a piece, a cut-out, an outlet or an outline with no cuts (S7), never something a slot runs into (C1, A1, A3), and the pictures draw them thin and grey. A shaft may go on as a leader toward the number (an elbow: up to 3 lines and 12" in all, ending free). An arrow of that size with no number near is taken too when it sits on a shaft of its own (whose ends meet no other line) and no cut of the program runs along that shaft; an open line that a cut runs along stays an A7 WARNING. A shaft or an extension line whose end meets another line (an outline's corner) is never taken. Since Task 51 (2026-12-16; the shop: "There is nothing wrong with it and I would not even give damn note about that") no line names them, in the report or a message; the record keeps them (`layout.dimensions`).
+- **A cut-out the template program drew on its own layer** (Task 51). The CNC programmer's drawing may carry over the edge layers of the templater's other program (`GREEN_EASED`, `RED_UNFINISHED`, `ORANGE_FLAT_POLISHED`, `YELLOW_DESIGNERS_EDGE`, `ORCHID_MITER`; of these, only `GREEN_EASED` is in the layouts so far). A closed outline on one is read as a cut-out when it lies inside a piece, clear of its other cut-outs, and the waterjet cuts round it (its runs within 0.1" of it along 80% of it or more): the oval sink of a powder vanity. An INFO says so.
+- **A hole cut on its own** (Task 51; the shop: "Pierce is inside as basically the cut out is the garbage"). A closed outline that lies in no piece, has no cut-outs, is cut by the waterjet alone, whose first run starts at a pierce inside it and whose runs are offset into it, is the drop, not a piece: "Cut-out 1 (16 1/8" × 11 1/8"): a hole cut on its own." It is numbered, with no piece's letter, and A2 and C3 judge it as a hole.
 - **Stone already cut from this slab** (Task 49). An outline this program does not cut is stone already cut when an earlier program (sent before this one, under another name) has the same outline at the same place, its box within 0.01" and its area within 0.5%, and cut it. Then a slot into it is C1 INFO ("Step 12's slot runs 1 3/16" into where the 25 3/8" × 34 3/8" piece was cut on Dec 10 ("Job A slab"): that stone is gone."), the outline is S7 INFO, and the sheet draws it dashed grey, "cut Dec 10". What each program cut is in the job record (the PC's cut index, below); a layout moved as a whole matches nothing.
 
 ## The machine's numbers
@@ -110,11 +112,11 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 |---|---|---|
 | S1 | A blade cut after the waterjet has started | WARNING |
 | S2 | A waterjet run that starts in solid stone: not in a slot already cut and not at a pierce made before it | CRITICAL |
-| S3 | A cut-out finished after its piece is already cut free | CHECK (the CNC programmer has not said whether it matters) |
+| S3 | A cut-out finished after its piece is already cut free | WARNING (the shop, 2026-12-16: "This should be a rule"; a CHECK before) |
 | S5 | A piece cut free by the blade, before the waterjet starts | NOTE |
 | S6 | An outline that is not cut free when the program ends: where, and how many inches are left | WARNING |
-| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template: a piece that was left out, or stone kept for later? | CHECK |
-| | A cut-out of a piece this program cuts, with no cuts of its own | CHECK |
+| S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template | INFO: in the report and the record, never in a message (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"; a CHECK before) |
+| | A cut-out of a piece this program cuts, with no cuts of its own | INFO, as above |
 | | An outline with no cuts that an earlier program cut at the same place (stone already cut, Task 49) | INFO |
 | | (An outline with the label, or one that fits a black outline of a template, is a tall splash: A6 speaks of it.) | |
 
@@ -126,7 +128,8 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 
 - The shop: "It start cutting with waterject right on the edge of the hole of oval sink outer edge and stone can chip so we always need a piece so waterjet will come slowly to the edge."
 - For every closed outline cut by the waterjet alone: its first run starts at least 1/2" from the finished edge. In a hole under 1 1/4" across it starts at the hole's centre.
-- A start closer than 1/2", with or without a pierce → WARNING, with the distance. A start in solid stone with no pierce is S2 as well.
+- A cut-out whose first run starts on its edge (within 0.02") or outside it, with no pierce inside the drop → CRITICAL (Task 51; the shop, 2026-12-16: "a waterjet starts with a pierce inside the cut out and then moves towards the edge of the cut out ... If there is no pierce and waterjet starts drilling right on the edge then it is a critical warning"): "Cut-out A1 (2 1/2" × 4") on piece A: the waterjet starts on its edge, with no pierce inside. The stone chips there: pierce inside the cut-out and lead in." S2 leaves that run to A2.
+- A pierce inside the drop but closer than 1/2" to the edge → WARNING, with the distance (a piece's outline: a start closer than 1/2" → WARNING, as before). A start in solid stone with no pierce, well inside the drop, is S2's.
 - A start where the stone is already cut through (in a slot) pierces nothing and is not flagged.
 - **The 1/2" is not confirmed by the shop.** It was put in by the planning side; the CNC programmer's own pierces sit about 1 1/4" from the edge.
 
@@ -137,16 +140,20 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 
 | Distance between the pieces | Verdict |
 |---|---|
-| Exactly one blade (0.135") with one shared cut | ok |
-| Under two blades (under 0.265"): the two slots overlap, so on the second pass the blade has stone on one side only | CRITICAL |
-| Under 5/8", side by side for 12" or more, the blade on both edges along at least half of that | WARNING |
+| One blade pass whose slot makes the edges of both pieces (a common cut; the pieces one blade, 0.135", apart) | NOTE, naming the step (Task 51; the shop, 2026-12-16: "that`s not a critical warning but agent can make a regular note") |
+| Two passes, under two blades (under 0.265"): the two slots overlap, so on the second pass the blade has stone on one side only | CRITICAL |
+| Two passes, under 5/8", side by side for 12" or more, the blade on both edges along at least half of that | WARNING |
 | 5/8" or more | ok |
+
+- A pass makes an edge where the side of its slot lies within 0.01" of it. Since Task 51 the words say what the program does: "Pieces B and D are 13/64" apart for 25 9/16". The CNC programmer cuts each edge with its own pass (steps 39 and 50), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common cut would be one pass, with the pieces 0.135" apart." The passes' distance is measured where each makes its own edge.
 
 **A4. Save the left-over.**
 
 - The shop: "whenever there is a piece at least 36\" by 23\" that can be saved we need to avoid cut so agent will need to check the lay out and measure possible left overs pieces and then check if he programmed that way that blade will stop and switch to waterjet."
 - The left-over is the slab, 1/4" in from its edge, minus the pieces and minus every other shape in the layout (the ones no cut touches and the ones marked "For Layout Only"). The check finds the largest free rectangle of at least 36" × 23", either way round, parallel to the table, on a 1/4" grid.
-- A blade cut whose slot on the top face runs into that rectangle → WARNING, with the step and both sizes: what could be saved, and what is left with the programmed cuts.
+- A blade cut whose slot on the top face runs into that rectangle further than the blade runs past the end of a cut (4.32" in 1 1/4" stone): the cut itself crosses the left-over → CRITICAL (Task 51; the shop, 2026-12-16: "a big piece is really spoiled with that cut"): "Step 4 cuts down from the slab's top edge to B, 31 1/4" through the 54" × 32 1/4" left-over: 46 1/2" × 34 1/4" is left in one piece."
+- Only the blade's overrun runs into it → WARNING, with the step and both sizes: what could be saved, and what is left with the programmed cuts.
+- The cuts still leave a left-over of the same size → no finding (an INFO says so).
 - Otherwise INFO: the size of the left-over, or "nothing of 36\" × 23\" or more".
 
 **A7. No open lines.**

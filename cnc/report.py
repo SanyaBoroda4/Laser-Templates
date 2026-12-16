@@ -72,6 +72,8 @@ def text(res) -> str:
         out.append(_ring_line(r, width))
         for c in [c for c in cutouts if c.parent is r]:
             out.append(_ring_line(c, width))
+    for c in [c for c in cutouts if c.parent is None]:      # a hole cut on its own (Task 51)
+        out.append(_ring_line(c, width))
     for r in st.no_cuts:
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
         out.append(f"  not cut by this program: an outline of {size(*r.outline.size)}, no label"
@@ -128,7 +130,7 @@ def text(res) -> str:
 def _ring_line(r, width) -> str:
     what = f"{r.label:<4}{size(*r.outline.size):<{width}}"
     if r.kind == "cut-out":
-        what += f"  cut-out of {r.parent.label}"
+        what += f"  cut-out of {r.parent.label}" if r.parent is not None else "  a hole cut on its own"
     if r.outline.part:
         what += f"  ({clean(r.outline.part, 16)} in the layout)"
     if r.freed_at is not None:
@@ -247,7 +249,7 @@ def to_dict(res) -> dict:
     pieces = [dict(label=r.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps),
                    cutouts=[c.label for c in st.cutouts if c.parent is r], template=_link(r), tall=r.tall, **_outline(r.outline))
               for r in st.pieces]
-    cutouts = [dict(label=r.label, piece=r.parent.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
+    cutouts = [dict(label=r.label, piece=(r.parent.label if r.parent is not None else None), freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
                for r in st.cutouts]
     others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
                    gone=getattr(r, "gone", None), **_outline(r.outline)) for r in st.no_cuts + st.layout_only]

@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.6\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.7\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -2068,6 +2068,18 @@ def test_his_note_of_the_whole_email_is_one_line_first_then_the_lines_of_the_pie
     data = dict(findings=[dict(EMAIL_LINE, id="F1", numbers=dict(EMAIL_LINE["numbers"], ok=False),
                                title=EMAIL_LINE["title"].replace("nothing added on A or B", "cut-out B3 added on B, nothing added on A"))])
     assert inbox.note_lines(data) == ["✗ <b>Cut-outs</b> · " + data["findings"][0]["title"]] and inbox.note_ids(data) == []
+
+
+def test_an_outline_with_no_cuts_is_never_in_a_message(world, monkeypatch):
+    """Task 51 (the shop, 2026-12-16: "pieces that are not cut ... were just a part of layout so no any notes at all should
+    be given"): S7 is INFO, in the report and the record only."""
+    monkeypatch.delenv("CNC_POST")
+    s7 = dict(F("INFO", 'An outline of 40" × 20" in the layout has no cuts in this program.', rule="S7", topic="No cuts", piece=""),
+              at=[100.0, 14.0])
+    saved(world.known(), b"v1", [EDGE_1, s7])
+    (msg,) = world.sent
+    assert "No cuts" not in msg["text"] and "has no cuts" not in msg["text"]
+    assert all(s7["title"] not in (p.get("caption") or "") for p in msg.get("photos") or [])
 
 
 def test_what_was_cut_so_far_holds_every_outline_the_pcs_other_programs_cut(world):

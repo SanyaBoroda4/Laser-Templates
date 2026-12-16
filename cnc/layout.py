@@ -28,6 +28,10 @@ from shapely.ops import polygonize, unary_union
 from cnc import limits
 
 PIECE_LAYERS = {"0", "APS_GEOMETRY", "EXTERNAL"}
+# the edge layers of the templater's other program (its legend in the private rulebook), which the CNC programmer's
+# drawings may carry over: a closed outline on one is read only when it lies inside a piece and the waterjet cuts round
+# it (Task 51: an oval sink on GREEN_EASED). Of these, only GREEN_EASED is in the layouts of Dec 16.
+TEMPLATE_EDGE_LAYERS = {"RED_UNFINISHED", "GREEN_EASED", "ORANGE_FLAT_POLISHED", "YELLOW_DESIGNERS_EDGE", "ORCHID_MITER"}
 SLAB_LAYER = "EDGEOFSLAB"
 PIERCE_LAYER = "PIERCE"
 QUIET_TEXT_LAYERS = {"SABERJET_TABLE", "LEGEND", "DIMENSIONS"}        # the table's zones, the legend, dimension labels
@@ -103,6 +107,7 @@ class Outline:
     closed_for_check: bool = False                      # the outline was open by a small gap
     label: str = ""              # A, B, C ...; A1, A2 ...: given once the cuts are known
     id: int = 0
+    layer: str | None = None     # a cut-out read on a template layer (TEMPLATE_EDGE_LAYERS), its layer; else None
 
     @property
     def ring(self):
@@ -146,6 +151,7 @@ class Layout:
     texts: list = field(default_factory=list)
     notes: list = field(default_factory=list)            # texts for the operator, with how often each stands
     unknown: Counter = field(default_factory=Counter)    # (entity type, layer) on the piece layers the reader does not draw
+    template_segs: list = field(default_factory=list)    # lines on the template program's edge layers (Task 51)
     other_layers: Counter = field(default_factory=Counter)
     problem: str | None = None                           # the file could not be read to its end
 
@@ -285,15 +291,15 @@ def _entity_segs(kind, codes, layer, color, n):
     return None
 
 
-def read(path: str, name: str | None = None, cuts=None) -> Layout:
+def read(path: str, name: str | None = None, cuts=None, jets=None) -> Layout:
     """cuts: the program's cuts as lines (shapely), so that an arrow along which the program cuts is not taken for a
     dimension of the CNC programmer's; None: not known."""
     with open(path, "r", encoding="latin-1", newline="") as fh:
         text = fh.read()
-    return parse(text, name if name is not None else os.path.splitext(os.path.basename(path))[0], cuts)
+    return parse(text, name if name is not None else os.path.splitext(os.path.basename(path))[0], cuts, jets)
 
 
-def parse(text: str, name: str = "", cuts=None) -> Layout:
+def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
     lay = Layout(name=name)
     pairs, stopped = read_pairs(text)
     if stopped is not None:
@@ -329,6 +335,10 @@ def parse(text: str, name: str = "", cuts=None) -> Layout:
             if x is not None and y is not None:
                 lay.pierce_marks.append(dict(x=x, y=y, r=_num(codes, 40), color=color))
             continue
+        if L in TEMPLATE_EDGE_LAYERS:        # kept apart: read only as a cut-out the waterjet cuts round (Task 51)
+            lay.other_layers[layer] += 1
+            lay.template_segs.extend(_entity_segs(kind, codes, layer, color, n) or [])
+            continue
         if L not in PIECE_LAYERS and L != SLAB_LAYER:
             lay.other_layers[layer] += 1
             continue
@@ -343,7 +353,39 @@ def parse(text: str, name: str = "", cuts=None) -> Layout:
         return lay
     _dimensions(lay, cuts)
     _shapes(lay)
+    if not lay.problem:
+        _template_holes(lay, jets)
     return lay
+
+
+def _template_holes(lay, jets):
+    """Task 51: a closed outline on a template layer (TEMPLATE_EDGE_LAYERS) that lies inside a piece, clear of its other
+    cut-outs, and that the waterjet cuts round (its runs pass within TEMPLATE_HOLE_JET of it along TEMPLATE_HOLE_SHARE of
+    it) is a cut-out of that piece: the oval sink of a vanity the template program drew (the shop, 2026-12-16: "a vanity
+    with an oval sink which is cut by waterjet so a pierce is the must inside the cut out"). `jets`: the program's
+    waterjet runs as lines; None: not known, and nothing is read."""
+    segs = [s for s in lay.template_segs if s.length > 1e-9]
+    if not segs or not jets or not lay.outlines:
+        return
+    pts_of, _, _ = _snap(segs, limits.SAME_END)
+    k = max([o.id for o in lay.outlines] + [c.id for o in lay.outlines for c in o.cutouts] + [0])
+    for f in _faces([LineString(p) for p in pts_of]):
+        poly = Polygon(f.exterior)
+        if poly.area < limits.TEMPLATE_HOLE_MIN:
+            continue
+        host = next((o for o in lay.outlines if o.kind == "piece" and o.poly.contains(poly)), None)
+        if host is None or any(c.poly.intersects(poly) for c in host.cutouts):
+            continue
+        zone = poly.exterior.buffer(limits.TEMPLATE_HOLE_JET)
+        run = sum(j.intersection(zone).length for j in jets if j.intersects(zone))
+        if run < limits.TEMPLATE_HOLE_SHARE * poly.exterior.length:
+            continue
+        edges = [s for s in segs if poly.exterior.distance(Point(s.mid)) <= 2 * limits.SAME_END]
+        layers = Counter(s.layer for s in edges)
+        k += 1
+        host.cutouts.append(Outline(poly=poly, kind="cut-out", parent=host, edges=_chain(edges), id=k,
+                                    layer=(layers.most_common(1)[0][0] if layers else None)))
+        host.cutouts.sort(key=lambda c: (round(c.poly.bounds[0], 3), round(c.poly.bounds[1], 3)))
 
 
 def _take(lay, L, segs):
@@ -353,6 +395,8 @@ def _take(lay, L, segs):
         lay.segs.extend(segs)
     else:
         lay.other_layers[L] += len(segs)
+        if L in TEMPLATE_EDGE_LAYERS:
+            lay.template_segs.extend(segs)
 
 
 def _texts(lay):

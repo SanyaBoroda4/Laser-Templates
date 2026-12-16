@@ -148,7 +148,8 @@ class Study:
     def cutouts(self) -> list:
         """Their cut-outs, A1 first."""
         return sorted((r for r in self.rings if r.kind == "cut-out" and r.label),
-                      key=lambda r: (len(r.parent.label), r.parent.label, len(r.label), r.label))
+                      key=lambda r: (r.parent is None, len(r.parent.label) if r.parent else 0, r.parent.label if r.parent else "",
+                                     len(r.label), r.label))
 
     @property
     def no_cuts(self) -> list:
@@ -284,6 +285,9 @@ def study(prog, lay, machine, thickness, names: bool = True) -> Study:
                     s.frees.append(r)
         steps.append(s)
         prev_end = s.end
+    for r in rings:                      # a hole cut on its own: the drop, not a piece (Task 51)
+        if r.kind == "piece" and _lone_hole(r, steps):
+            r.kind = r.outline.kind = "cut-out"
     for r in rings:
         if r.freed_at is None:
             r.stretches, r.left, r.uncut = _stretches(r.ring, through)
@@ -292,6 +296,35 @@ def study(prog, lay, machine, thickness, names: bool = True) -> Study:
     if names:
         name(st)
     return st
+
+
+def _lone_hole(r, steps) -> bool:
+    """Task 51 (the shop, 2026-12-16, on a program that cuts only a sink hole: "Pierce is inside as basically the cut out
+    is the garbage"): an outline that lies in no piece, has no cut-outs, is cut by the waterjet alone, whose first run
+    starts at a pierce inside it, and whose runs are offset into it, is a hole cut on its own."""
+    if r.parent is not None or r.outline.cutouts or not r.steps:
+        return False
+    mine = [steps[n - 1] for n in r.steps]
+    if any(s.kind not in ("jet", "pierce") for s in mine):
+        return False
+    first = next((s for s in mine if s.kind == "jet"), None)
+    if first is None or first.starts_in != "pierce" or not r.poly.contains(Point(first.start)):
+        return False
+    inside = total = 0
+    for s in mine:
+        for mv in s.op.moves:
+            if mv.comp not in ("G41", "G42") or mv.length < limits.JET_SIDE_MIN:
+                continue
+            pts = mv.points() if mv.kind != "line" else [mv.a, mv.b]
+            k = len(pts) // 2
+            a, b = (pts[k - 1], pts[min(k + 1, len(pts) - 1)]) if len(pts) > 2 else (pts[0], pts[-1])
+            u = unit(a, b)
+            mid = pts[k] if len(pts) > 2 else ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            nrm = (-u[1], u[0]) if mv.comp == "G41" else (u[1], -u[0])
+            probe = (mid[0] + nrm[0] * limits.JET_SIDE_PROBE, mid[1] + nrm[1] * limits.JET_SIDE_PROBE)
+            total += 1
+            inside += r.poly.contains(Point(probe))
+    return total > 0 and inside >= 0.8 * total
 
 
 def letter(k: int) -> str:
@@ -325,3 +358,7 @@ def name(st: Study):
         mine = sorted((c for c in st.rings if c.parent is r), key=lambda c: (round(c.poly.bounds[0], 2), round(c.poly.bounds[1], 2)))
         for j, c in enumerate(mine, 1):
             c.outline.label = f"{r.outline.label}{j}"
+    holes = sorted((r for r in st.rings if r.kind == "cut-out" and r.parent is None and r.touched),
+                   key=lambda r: (round(r.poly.bounds[0], 2), round(r.poly.bounds[1], 2)))
+    for j, r in enumerate(holes, 1):     # a hole cut on its own (Task 51): a number, no piece's letter
+        r.outline.label = str(j)

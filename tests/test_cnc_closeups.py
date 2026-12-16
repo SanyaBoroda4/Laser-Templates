@@ -126,7 +126,7 @@ def test_a4_the_left_over_the_slot_that_runs_into_it_and_both_sizes(tmp_path):
     ops = syn.plan(job)
     T.lengthen(T.blade(ops, edge=1), 30.0)               # the right end of the top, 30" on up the slab
     data = run(tmp_path, job, ops)
-    f = the(data, "A4", "WARNING")
+    f = the(data, "A4", "CRITICAL")                      # the cut itself crosses the left-over (Task 51)
     n = f["numbers"]
     text = shown(data, f)
     assert f'could be saved:\n{inch(n["width"])} × {inch(n["height"])}' in text and f'slot runs {inch(n["into"])}\ninto it' in text

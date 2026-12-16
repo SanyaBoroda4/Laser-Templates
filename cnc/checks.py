@@ -626,8 +626,9 @@ def order(job) -> list:
                          [f"The waterjet starts at step {st.first_jet}. In the sample programs every blade cut comes before the waterjet."],
                          piece=", ".join(first.labels), step=late[0], numbers=dict(steps=late, first_jet=st.first_jet), at=_mid(first.start, first.end)))
     # S2: a waterjet run that starts in solid stone
+    by_a2 = {first.n for _, first, _, _, verdict in _jet_first(job) if verdict == "edge"}      # A2 says it (Task 51)
     for s in st.steps:
-        if s.kind == "jet" and s.starts_in == "stone":
+        if s.kind == "jet" and s.starts_in == "stone" and s.n not in by_a2:
             F.append(Finding("S2", "CRITICAL", f"Step {s.n}: the waterjet run starts in solid stone at {point(s.start)}: not in a slot already cut and not at a pierce.",
                              [f"Line {s.op.line}. A run starts where a blade cut or an earlier run has already cut, or at its own pierce." + job.unknown_note],
                              piece=", ".join(s.labels), step=s.n, at=s.start))
@@ -637,10 +638,11 @@ def order(job) -> list:
             continue
         late = [c for c in st.cutouts if c.parent is r and c.freed_at is not None and c.freed_at > r.freed_at]
         if late:
-            F.append(Finding("S3", "CHECK", f"{plural(len(late), 'cut-out')} of piece {r.label} {'is' if len(late) == 1 else 'are'} finished after the piece is "
+            F.append(Finding("S3", "WARNING", f"{plural(len(late), 'cut-out')} of piece {r.label} {'is' if len(late) == 1 else 'are'} finished after the piece is "
                              f"already cut free: piece {r.label} is free at step {r.freed_at}, {listing(c.label for c in late)} at "
                              f"step{'' if len(late) == 1 else 's'} {listing(c.freed_at for c in late)}.",
-                             ["A piece that is cut free can move while its cut-outs are still being cut. The CNC programmer has not said whether it matters."],
+                             ["A piece that is cut free can move while its cut-outs are still being cut: they are cut before the piece is "
+                              "freed (the shop, 2026-12-16: \"This should be a rule\")."],
                              piece=r.label, step=late[0].freed_at, numbers=dict(piece_free=r.freed_at, cutouts={c.label: c.freed_at for c in late}),
                              at=late[0].outline.at))
     # S5: a piece cut free by the blade
@@ -660,10 +662,11 @@ def order(job) -> list:
                              lines + ([job.unknown_note.strip()] if job.unknown_note else []),
                              piece=r.label, numbers=dict(left=r.left, places=len(r.stretches), stretches=[[p[0], p[1], L] for p, L in r.stretches]),
                              at=(r.stretches[0][0] if r.stretches else r.outline.at)))
-    # S7: an outline no cut touches
+    # S7: an outline no cut touches. INFO since Task 51 (the shop, 2026-12-16: "pieces that are not cut ... were just a part
+    # of layout so no any notes at all should be given"): in the report and the record, never in a message
     for r in st.cutouts:
         if not r.touched:
-            F.append(Finding("S7", "CHECK", f"{name(r, True)} in piece {r.parent.label} has no cuts in this program.",
+            F.append(Finding("S7", "INFO", f"{name(r, True)} in piece {r.parent.label} has no cuts in this program.",
                              ["The outline is drawn inside a piece this program cuts, and no cut runs along it." + job.unknown_note],
                              piece=r.label, at=r.outline.at))
     for r in st.no_cuts:
@@ -673,7 +676,7 @@ def order(job) -> list:
             F.append(Finding("S7", "INFO", f"The outline of {size(*r.outline.size)} with no cuts in this program was cut{gone_when(r.gone)}: "
                              "that stone is gone.", numbers=dict(gone=r.gone["program"]), at=r.outline.at))
             continue
-        F.append(Finding("S7", "CHECK", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program.",
+        F.append(Finding("S7", "INFO", f"An outline of {size(*r.outline.size)} in the layout has no cuts in this program.",
                          ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "")
                           + ". Is it a piece that was left out, or stone kept for later?" + job.unknown_note],
                          numbers=dict(width=r.outline.size[0], height=r.outline.size[1]), at=r.outline.at))
@@ -683,9 +686,16 @@ def order(job) -> list:
 # ---------------------------------------------------------------------------------------------------------------------
 # A: the shop's own checks that need only these two files
 # ---------------------------------------------------------------------------------------------------------------------
-def a2(job) -> list:
-    """Faucet holes, oval sinks, outlets: the waterjet must come to the edge slowly."""
-    F = []
+def _jet_first(job):
+    """Each outline cut by the waterjet alone, with its first run: [(ring, first step, distance of its start from the
+    edge, inside the drop: True/False for a cut-out, None for a piece, the verdict)], once per check. The verdict of a
+    cut-out (Task 51; the shop, 2026-12-16: "a waterjet starts with a pierce inside the cut out and then moves towards the
+    edge of the cut out ... If there is no pierce and waterjet starts drilling right on the edge then it is a critical
+    warning"): "edge" when its first run starts on its edge or outside it with no pierce inside the drop, "near" when the
+    pierce is inside but under PIERCE_MIN from the edge, else "ok"; None for a piece. S2 leaves an "edge" run to A2."""
+    if "jet first" in job._cache:
+        return job._cache["jet first"]
+    out = []
     st = job.st
     for r in st.pieces + st.cutouts:
         cuts = [st.steps[n - 1] for n in r.steps]
@@ -695,15 +705,42 @@ def a2(job) -> list:
         p = Point(first.start)
         d = r.ring.distance(p)
         in_drop = r.poly.contains(p) if r.kind == "cut-out" else None
+        verdict = None
+        if r.kind == "cut-out" and not first.start_through and first.starts_in != "slot":
+            pierced = first.starts_in == "pierce" and in_drop and d > limits.JET_ON_EDGE
+            if not pierced and (d <= limits.JET_ON_EDGE or not in_drop):
+                verdict = "edge"
+            elif pierced and d < limits.PIERCE_MIN:
+                verdict = "near"
+            else:
+                verdict = "ok"
+        out.append((r, first, d, in_drop, verdict))
+    job._cache["jet first"] = out
+    return out
+
+
+def a2(job) -> list:
+    """Faucet holes, oval sinks, outlets: the waterjet starts at a pierce inside the drop and comes to the edge slowly."""
+    F = []
+    for r, first, d, in_drop, verdict in _jet_first(job):
+        p = Point(first.start)
         across = min(r.outline.size)
         started = {"pierce": "at a pierce", "slot": "in a slot already cut", "stone": "in solid stone, with no pierce"}[first.starts_in]
         fact = (f"{name(r, True)} is cut by the waterjet alone. Its first run (step {first.n}) starts {started}, {both(d)} from its edge"
                 + ("" if in_drop is None else ", inside the drop" if in_drop else ", outside the drop") + ".")
         e = nearest_points(r.ring, p)[0]
         nums = dict(distance=d, limit=limits.PIERCE_MIN, starts=first.starts_in, edge_at=[e.x, e.y])
+        whose = f" on piece {r.parent.label}" if r.parent is not None and r.parent.label else ""
         if first.start_through:
             F.append(Finding("A2", "INFO", fact + " The stone is already cut through there, so nothing is pierced.", piece=r.label, step=first.n,
                              numbers=nums, at=first.start))
+        elif verdict == "edge":
+            where = "on its edge" if d <= limits.JET_ON_EDGE else "outside it"
+            F.append(Finding("A2", "CRITICAL", f"{name(r, True)}{whose}: the waterjet starts {where}, with no pierce inside. The stone chips "
+                             "there: pierce inside the cut-out and lead in.",
+                             [fact, f"Step {first.n}, line {first.op.line}. A cut-out cut by the waterjet starts at a pierce inside it, "
+                              f"{inch(limits.PIERCE_MIN)} or more from its edge (the shop, 2026-12-16)."],
+                             piece=r.label, step=first.n, numbers=dict(nums, verdict="edge"), at=first.start))
         elif across < limits.SMALL_HOLE and r.kind == "cut-out":
             off = math.dist(first.start, (r.poly.centroid.x, r.poly.centroid.y))
             if off <= limits.SMALL_HOLE_CENTRE:
@@ -714,10 +751,10 @@ def a2(job) -> list:
                                  f"A hole under {inch(limits.SMALL_HOLE)} across is started at its centre.",
                                  [fact, "The stone can chip where the jet starts on the edge."], piece=r.label, step=first.n,
                                  numbers=dict(nums, off_centre=off), at=first.start))
-        elif d < limits.PIERCE_MIN:
+        elif d < limits.PIERCE_MIN and verdict in ("near", None):
             F.append(Finding("A2", "WARNING", f"Step {first.n}: the waterjet starts {inch(d)} from the edge of {name(r)}. It should start "
                              f"at least {inch(limits.PIERCE_MIN)} away and come to the edge slowly.",
-                             [fact, f"The stone can chip where the jet starts on the edge. The {inch(limits.PIERCE_MIN)} is not confirmed by the shop yet."],
+                             [fact, "The stone can chip where the jet starts on the edge."],
                              piece=r.label, step=first.n, numbers=nums, at=first.start))
         elif first.starts_in == "stone":
             F.append(Finding("A2", "INFO", fact + " S2 reports the missing pierce.", piece=r.label, step=first.n, numbers=nums, at=first.start))
@@ -767,12 +804,47 @@ def _facing(e1, e2):
                 narrow=[list(ends[0][1]), list(ends[0][2])], wide=[list(ends[1][1]), list(ends[1][2])])
 
 
+def _makers(seg, blades) -> dict:
+    """The blade passes that make this edge: {step: inches of the edge it makes}. A pass makes the edge where its line
+    runs half the slot's width from it (within PASS_ON): the side of its slot is the edge (Task 51)."""
+    a, b = seg
+    L = math.dist(a, b)
+    n = max(2, int(L / limits.PASS_SAMPLE) + 1)
+    pts = [Point(a[0] + (b[0] - a[0]) * k / (n - 1), a[1] + (b[1] - a[1]) * k / (n - 1)) for k in range(n)]
+    out = {}
+    for s, line in blades:
+        hits = sum(1 for q in pts if abs(line.distance(q) - s.half) <= limits.PASS_ON)
+        if hits:
+            out[s.n] = L * hits / n
+    return out
+
+
+def _pass_gap(seg, seg2, s1, l1, s2, l2) -> tuple | None:
+    """How far apart two passes run where each makes its own edge: (least, most), measured at the points along the first
+    edge where its pass makes it and the other pass makes the facing edge across from it."""
+    a, b = seg
+    other = LineString(seg2)
+    n = max(2, int(math.dist(a, b) / limits.PASS_SAMPLE) + 1)
+    gaps = []
+    for k in range(n):
+        q = Point(a[0] + (b[0] - a[0]) * k / (n - 1), a[1] + (b[1] - a[1]) * k / (n - 1))
+        q2 = other.interpolate(other.project(q))
+        if abs(l1.distance(q) - s1.half) <= limits.PASS_ON and abs(l2.distance(q2) - s2.half) <= limits.PASS_ON:
+            gaps.append(abs(l2.distance(q) - l1.distance(q)))
+    return (min(gaps), max(gaps)) if gaps else None
+
+
 def a3(job) -> list:
-    """Pieces too close for two blade cuts."""
+    """Pieces too close for two blade cuts. Task 51 (the shop, 2026-12-16: common cuts are "not a critical warning but
+    agent can make a regular note"): one pass whose slot makes the edges of both pieces is a common cut, a NOTE; two
+    passes keep their levels, and the words say which steps they are and how far apart they run."""
     F = []
     st, m = job.st, job.machine
     P = st.pieces
     cuts = [(s.is_blade, LineString(s.pts).buffer(limits.CLOSE_TOOL_REACH)) for s in st.steps if s.kind != "pierce" and len(s.pts) > 1]
+    blades = [(s, LineString(s.pts)) for s in st.steps if s.is_blade and len(s.pts) > 1]
+    lines = {s.n: line for s, line in blades}
+    steps_by = {s.n: s for s, _ in blades}
     blockers = [r.poly.buffer(-0.01) for r in P]
 
     def blade_on(seg):
@@ -792,9 +864,15 @@ def a3(job) -> list:
                     if any(q.intersects(between) for q in blockers):
                         continue         # another piece, or the two themselves, lies between: not facing edges
                     f["blade"] = min(blade_on(f["seg"]), blade_on(f["seg2"]))
+                    m1, m2 = _makers(f["seg"], blades), _makers(f["seg2"], blades)
+                    f["passes"] = (sorted(k for k, v in m1.items() if v >= limits.CLOSE_MIN_BLADE),
+                                   sorted(k for k, v in m2.items() if v >= limits.CLOSE_MIN_BLADE))
+                    f["common"] = sorted(set(f["passes"][0]) & set(f["passes"][1]))
                     g = f["gap"]
-                    if abs(g - m.blade_kerf) < limits.CLOSE_SHARED_TOL and f["gap_max"] - g < limits.CLOSE_SHARED_EVEN:
-                        f["verdict"] = "shared" if f["blade"] >= limits.CLOSE_MIN_BLADE else None
+                    if f["common"]:
+                        f["verdict"] = "common"
+                    elif abs(g - m.blade_kerf) < limits.CLOSE_SHARED_TOL and f["gap_max"] - g < limits.CLOSE_SHARED_EVEN:
+                        f["verdict"] = "common" if f["blade"] >= limits.CLOSE_MIN_BLADE else None
                     elif f["blade"] < limits.CLOSE_MIN_BLADE:
                         f["verdict"] = None
                     elif g < 2 * m.blade_kerf - limits.CLOSE_OVERLAP_TOL:
@@ -811,26 +889,59 @@ def a3(job) -> list:
                 side, blade = sum(f["side"] for f in bad), sum(f["blade"] for f in bad)
                 apart = inch(lo) if hi - lo < 0.02 else f"{inch(lo)} to {inch(hi)}"
                 overlap = any(f["verdict"] == "overlap" for f in bad)
-                lines = [f"{both(f['gap'])}" + (f" to {both(f['gap_max'])}" if f["gap_max"] - f["gap"] > 0.02 else "") + f" apart, side by side for "
-                         f"{both(f['side'])}, the blade on both edges along {both(f['blade'])}"
-                         + (": the two slots overlap" if f["verdict"] == "overlap" else "") + "." for f in bad]
-                if overlap:
+                on_a = sorted({k for f in bad for k in f["passes"][0]})
+                on_b = sorted({k for f in bad for k in f["passes"][1]})
+                seps = []
+                for f in bad:
+                    for k1 in f["passes"][0]:
+                        for k2 in f["passes"][1]:
+                            got = _pass_gap(f["seg"], f["seg2"], steps_by[k1], lines[k1], steps_by[k2], lines[k2])
+                            if got:
+                                seps += list(got)
+                if len(on_a) == 1 and len(on_b) == 1:
+                    which = f"steps {listing(sorted(on_a + on_b))}"
+                else:
+                    which = f"step{'s' if len(on_a) > 1 else ''} {listing(on_a)} along {a}'s edge and step{'s' if len(on_b) > 1 else ''} {listing(on_b)} along {b}'s"
+                lines_out = [f"{both(f['gap'])}" + (f" to {both(f['gap_max'])}" if f["gap_max"] - f["gap"] > 0.02 else "") + f" apart, side by side for "
+                             f"{both(f['side'])}, the blade on both edges along {both(f['blade'])}"
+                             + (f"; {a}'s edge cut by step {listing(f['passes'][0])}, {b}'s by step {listing(f['passes'][1])}"
+                                if f["passes"][0] and f["passes"][1] else "")
+                             + (": the two slots overlap" if f["verdict"] == "overlap" else "") + "." for f in bad]
+                named = bool(on_a and on_b and seps)
+                if named:
+                    s_lo, s_hi = min(seps), max(seps)
+                    gap_words = f"about {inch(s_lo)}" if s_hi - s_lo < 0.02 else f"{inch(s_lo)} to {inch(s_hi)}"
+                    lines_out.append(f"The two passes run {dec(s_lo)}" + (f" to {dec(s_hi)}" if s_hi - s_lo >= 0.0005 else "") + " apart.")
+                if overlap and named:
+                    strip = f"a {inch(s_lo)} strip" if s_hi - s_lo < 0.02 else f"a strip of {inch(s_lo)} to {inch(s_hi)}"
+                    title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)}. {cap(PROGRAMMER)} cuts each edge with its own pass ({which}), "
+                             f"{gap_words} apart, so the second pass trims {strip} with part of the blade in the first slot. A common cut would "
+                             f"be one pass, with the pieces {dec(m.blade_kerf)}\" apart.")
+                elif overlap:
                     title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)} with a blade cut along both edges: under {inch(2 * m.blade_kerf)} "
                              f"the two slots overlap, and the blade has stone on one side only.")
+                elif named:
+                    title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)}, each edge cut by its own pass ({which}, {gap_words} apart): "
+                             f"under {inch(limits.CLOSE_WARNING)}, so little stone is left between the two slots.")
                 else:
                     title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)} with a blade cut along both edges: under {inch(limits.CLOSE_WARNING)}, "
                              f"so little stone is left between the two slots.")
-                lines.append(f"One blade is {dec(m.blade_kerf)} wide; two slots need {dec(2 * m.blade_kerf)}. Limit {inch(limits.CLOSE_WARNING)} "
-                             f"along {inch(limits.CLOSE_MIN_SIDE)} or more.")
+                lines_out.append(f"One blade is {dec(m.blade_kerf)} wide; two slots need {dec(2 * m.blade_kerf)}. Limit {inch(limits.CLOSE_WARNING)} "
+                                 f"along {inch(limits.CLOSE_MIN_SIDE)} or more.")
                 narrow = min(bad, key=lambda f: f["gap"])["narrow"]
                 wide = max(bad, key=lambda f: f["gap_max"])["wide"]
-                F.append(Finding("A3", "CRITICAL" if overlap else "WARNING", title, lines, piece=f"{a}, {b}",
-                                 numbers=dict(gap=lo, gap_max=hi, side=side, blade=blade, limit=limits.CLOSE_WARNING, narrow=narrow, wide=wide),
+                F.append(Finding("A3", "CRITICAL" if overlap else "WARNING", title, lines_out, piece=f"{a}, {b}",
+                                 numbers=dict(gap=lo, gap_max=hi, side=side, blade=blade, limit=limits.CLOSE_WARNING, narrow=narrow, wide=wide,
+                                              steps=[on_a, on_b], passes_apart=([min(seps), max(seps)] if seps else None)),
                                  at=_mid(_mid(*bad[0]["seg"]), _mid(*bad[0]["seg2"]))))
             for f in rows:
-                if f["verdict"] == "shared":
-                    F.append(Finding("A3", "INFO", f"Pieces {a} and {b} are one blade apart ({dec(f['gap'])}) for {inch(f['side'])}, with one shared cut: ok.",
-                                     piece=f"{a}, {b}", numbers=dict(gap=f["gap"], side=f["side"]), at=_mid(*f["seg"])))
+                if f["verdict"] == "common":
+                    k = f["common"]
+                    by = f"one blade pass, step {listing(k)}" if k else "one blade pass"
+                    F.append(Finding("A3", "NOTE", f"{a} and {b} are cut by {by} (a common cut).",
+                                     [f"{both(f['gap'])} apart for {both(f['side'])}: one blade's width ({dec(m.blade_kerf)}), so one pass makes "
+                                      "both edges."],
+                                     piece=f"{a}, {b}", step=(k[0] if k else None), numbers=dict(gap=f["gap"], side=f["side"], steps=k), at=_mid(*f["seg"])))
     return F
 
 
@@ -898,11 +1009,23 @@ def a4(job) -> list:
     left = f"{inch(act[3])} × {inch(act[4])}" if act else f"nothing of {words}"
     place = f"its lower left corner at {point((x, y))}"
     F = []
+    keeps = act is not None and act[0] >= pot[0] - 0.5 * res * res      # the cuts leave a left-over of the same size: nothing lost
     for s, z in blade:
         g = z.intersection(inner)
-        if g.area > limits.LEFTOVER_HIT:
+        if g.area > limits.LEFTOVER_HIT and not keeps:
             b = g.bounds
             run = max(b[2] - b[0], b[3] - b[1])
+            if run > s.reach_top + limits.LEFTOVER_CUT:         # the cut itself crosses the left-over, not only the blade's overrun
+                F.append(Finding("A4", "CRITICAL", f"Step {s.n} cuts {_cut_words(job, s)}, {inch(run)} through the {saved} left-over: "
+                                 + (f"{inch(act[3])} × {inch(act[4])} is left in one piece." if act else f"nothing of {words} is left in one piece."),
+                                 [f"The left-over: {dec(w)} × {dec(h)}, {place}. The cut runs {both(run)} into it, more than the blade runs past "
+                                  f"the end of a cut ({both(s.reach_top)}): the cut itself crosses it, and a big piece is spoiled (the shop, "
+                                  "2026-12-16). The blade should stop before it and the waterjet finish the cut."],
+                                 piece=", ".join(s.labels), step=s.n, numbers=dict(width=w, height=h, x=x, y=y, into=run, overrun=s.reach_top,
+                                                                             left=(list(act[3:5]) if act else None),
+                                                                             left_at=(list(act[1:3]) if act else None)),
+                                 at=_at(g)))
+                continue
             F.append(Finding("A4", "WARNING", f"Step {s.n}: the blade's slot runs {inch(run)} into a left-over of {saved} that could be saved. "
                              f"With the programmed cuts {left} is left.",
                              [f"The left-over: {dec(w)} × {dec(h)}, {place}. A left-over of {words} or more is worth saving: "
@@ -910,10 +1033,32 @@ def a4(job) -> list:
                              piece=", ".join(s.labels), step=s.n, numbers=dict(width=w, height=h, x=x, y=y, into=run, left=(list(act[3:5]) if act else None),
                                                                          left_at=(list(act[1:3]) if act else None)),
                              at=_at(g)))
-    if not F:
+    if not F and keeps:
+        F.append(Finding("A4", "INFO", f"A left-over of {saved} can be saved ({place}), and the cuts leave one of that size.",
+                         numbers=dict(width=w, height=h, x=x, y=y, left=list(act[3:5]), left_at=list(act[1:3])), at=(x + w / 2, y + h / 2)))
+    elif not F:
         F.append(Finding("A4", "INFO", f"A left-over of {saved} can be saved ({place}). No blade cut runs into it.",
                          numbers=dict(width=w, height=h, x=x, y=y), at=(x + w / 2, y + h / 2)))
     return F
+
+
+def _cut_words(job, s) -> str:
+    """'down from the slab's top edge to B': which way a blade cut runs, from where to where (Task 51, A4)."""
+    d = s.dir
+    way = "" if d is None else (("up" if d[1] > 0 else "down") if abs(d[1]) >= abs(d[0]) else ("right" if d[0] > 0 else "left"))
+    slab = job.lay.slab
+    to = listing(s.labels)
+    if slab is not None and s.where in ("from the slab edge", "edge to edge"):
+        a = _side(slab, s.start)
+        frm = f"from the slab's {a} edge" if a != "inner" else "from the slab's edge"
+        if s.where == "edge to edge":
+            e = _side(slab, s.end)
+            return " ".join(x for x in (way, frm, f"to its {e} edge" if e != "inner" else "to its edge") if x)
+        return " ".join(x for x in (way, frm, f"to {to}" if to else "") if x)
+    if slab is not None and s.where == "out to the slab edge":
+        e = _side(slab, s.end)
+        return " ".join(x for x in (way, f"from {to}" if to else "", f"out to the slab's {e} edge" if e != "inner" else "out to the slab's edge") if x)
+    return " ".join(x for x in (way, f"along {to}" if to else "") if x) or "through the stone"
 
 
 def a7(job) -> list:
@@ -1112,79 +1257,20 @@ def layout_notes(job) -> list:
         kinds = [f"{n} {clean(kind, 20)} on layer {clean(layer, 20)}" for (kind, layer), n in sorted(lay.unknown.items())]
         F.append(Finding("LAYOUT", "NOTE", f"The layout has shapes on the piece layers that the reader does not draw: {listing(kinds)}.",
                          ["They were left out of every check."]))
-    F += dimension_notes(job)
+    for r in job.st.cutouts:                 # Task 51: a hole cut on its own, and a cut-out read on the template's layer
+        if r.parent is None:
+            F.append(Finding("LAYOUT", "INFO", f"{name(r, True)}: a hole cut on its own.",
+                             ["No piece holds it in this layout. It is cut by the waterjet alone, from a pierce inside it, with the jet "
+                              "offset into it: it is the drop, not a piece."], piece=r.label, at=r.outline.at))
+        elif getattr(r.outline, "layer", None):
+            F.append(Finding("LAYOUT", "INFO", f"{name(r, True)} in piece {r.parent.label} is read on the layer {clean(r.outline.layer, 30)}, "
+                             "drawn by the template program; the waterjet cuts round it.",
+                             ["Its lines are not on the piece layers of the layout, so it is read from that layer only because it lies "
+                              "inside a piece and the waterjet cuts round it."], piece=r.label, at=r.outline.at))
     closed = [o for o in lay.outlines if o.closed_for_check] + [c for o in lay.outlines for c in o.cutouts if c.closed_for_check]
     if closed and not lay.loose_ends:
         F.append(Finding("LAYOUT", "NOTE", f"{plural(len(closed), 'outline was', 'outlines were')} closed for the checks.", []))
     return F
-
-
-def _green_runs(tp) -> list:
-    """The polished (green) lengths the templater drew round a template piece: each green line or arc, and each run of
-    them (a polished return of 1 1/2" drawn as its own line after a polished edge is a length of its own)."""
-    from cnc.template import seg_points
-    segs = [s for s in tp.segs if s.get("kind") in ("line", "arc")]
-    if not segs:
-        return []
-    runs, ones, cur, n = [], [], 0.0, 0
-    for s in segs:
-        if s.get("color") == "green":
-            pts = seg_points(s)
-            ones.append(sum(math.dist(a, b) for a, b in zip(pts, pts[1:])))
-            cur += ones[-1]
-            n += 1
-        elif cur:
-            runs.append((cur, n))
-            cur, n = 0.0, 0
-    if cur:                                              # a run across the start of the outline
-        if runs and segs[0].get("color") == "green":
-            runs[0] = (runs[0][0] + cur, runs[0][1] + n)
-        else:
-            runs.append((cur, n))
-    return ones + [v for v, k in runs if k > 1]
-
-
-def _where_on(r, p, u) -> str:
-    """'top left', 'left end': where a dimension stands on its piece."""
-    b = r.poly.bounds
-    fx = (p[0] - b[0]) / max(b[2] - b[0], 1e-9)
-    fy = (p[1] - b[1]) / max(b[3] - b[1], 1e-9)
-    h = "left" if fx < 1 / 3 else "right" if fx > 2 / 3 else ""
-    v = "bottom" if fy < 1 / 3 else "top" if fy > 2 / 3 else ""
-    if abs(u[1]) > abs(u[0]) and h:                      # measured up and down, at one end
-        return f"{h} end"
-    return " ".join(x for x in (v, h) if x) or "middle"
-
-
-def dimension_notes(job) -> list:
-    """Task 49: the CNC programmer's dimensions, once: each with the piece it stands on and where, and the templater's
-    polished length when one he drew on that piece is within DIM_POLISH of it. No warning either way."""
-    lay = job.lay
-    dims = [d for d in lay.dimensions if d.get("value") is not None]
-    rest = len(lay.dimensions) - len(dims)
-    if not dims and not rest:
-        return []
-    parts = []
-    for d in dims:
-        (x0, y0), (x1, y1) = d["tips"]
-        mid = ((x0 + x1) / 2, (y0 + y1) / 2)
-        L = math.dist((x0, y0), (x1, y1)) or 1.0
-        u = ((x1 - x0) / L, (y1 - y0) / L)
-        r = min(job.st.pieces, key=lambda q: q.poly.distance(Point(mid)), default=None)
-        words = f'{d["text"]}"'
-        if r is not None:
-            words += f" on {r.label} ({_where_on(r, mid, u)})"
-            m = r.match
-            runs = _green_runs(m.piece) if m is not None and not m.black else []
-            near = min(runs, key=lambda v: abs(v - d["value"]), default=None)
-            if near is not None and abs(near - d["value"]) <= limits.DIM_POLISH:
-                words += f" ({poss(TEMPLATER)} polish {inch(near)})"
-        parts.append(words)
-    if rest:
-        parts.append(plural(rest, "arrow") + " with no number")
-    return [Finding("LAYOUT", "INFO", f"{cap(poss(PROGRAMMER))} dimensions: {', '.join(parts)}.",
-                    [f"Read as dimensions, not as outlines or open lines: {plural(sum(len(d['segs']) for d in lay.dimensions), 'line')}."],
-                    numbers=dict(dimensions=[d.get("value") for d in lay.dimensions]))]
 
 
 WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S", order), ("A2", a2), ("A3", a3), ("A4", a4), ("A7", a7),

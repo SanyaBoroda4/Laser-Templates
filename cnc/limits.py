@@ -13,6 +13,9 @@ PIERCE_MIN = 0.5            # in from the finished edge to where the first run s
                             # planning side's figure; the CNC programmer's own pierces sit about 1 1/4" away
 SMALL_HOLE = 1.25           # in across: a hole smaller than this has no room for PIERCE_MIN, so the run starts at its centre
 SMALL_HOLE_CENTRE = 0.0625  # in: how far from the centre that start may be
+JET_ON_EDGE = 0.02          # in: a waterjet run of a cut-out that starts this close to its edge starts on it (Task 51; the shop,
+                            # 2026-12-16: "If there is no pierce and waterjet starts drilling right on the edge then it is a
+                            # critical warning")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # A3: pieces too close for two blade cuts (the shop, 2026-12-12 21:14: "Very often [the CNC programmer] places pieces
@@ -32,6 +35,9 @@ CLOSE_SHARED_EVEN = 0.01    # ... and the same at both ends within this
 CLOSE_OVERLAP_TOL = 0.005   # in: under two blades less this, the two slots overlap -> CRITICAL
 CLOSE_TOOL_REACH = 0.12     # in: a cut within this of an edge cuts that edge
 CLOSE_TOOL_MIN = 0.2        # in of an edge under a cut before the cut counts for it
+PASS_ON = 0.01              # in: a blade pass makes an edge where the side of its slot lies within this of it (Task 51:
+                            # one pass that makes both edges is a common cut, a NOTE; the shop, 2026-12-16)
+PASS_SAMPLE = 1.0           # in between the points along an edge where that is measured
 
 # ---------------------------------------------------------------------------------------------------------------------
 # A4: save the left-over (the shop, 2026-12-12 21:14: "whenever there is a piece at least 36" by 23" that can be saved
@@ -169,6 +175,13 @@ GONE_AREA = 0.005           # ... and its area within this share
 GONE_AT = 0.01              # in: an earlier record of the older kind (no outlines): its centre within this
 GONE_AGAIN = 0.85           # a piece over this share of the larger of itself and a piece cut before at that place is that
                             # piece programmed again (A11 INFO), not a piece over stone cut out (A11 CRITICAL)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a cut-out drawn by the template program on its own layer (Task 51: an oval sink on GREEN_EASED, the shop, 2026-12-16)
+# ---------------------------------------------------------------------------------------------------------------------
+TEMPLATE_HOLE_JET = 0.1     # in: the waterjet cuts round such an outline when its runs pass this near its edge ...
+TEMPLATE_HOLE_SHARE = 0.8   # ... along this share of it or more
+TEMPLATE_HOLE_MIN = 1.0     # sq in: a smaller closed shape on those layers is not read
 
 # ---------------------------------------------------------------------------------------------------------------------
 # the program
