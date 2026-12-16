@@ -2985,6 +2985,23 @@ def spare_text(spare):
     return f"{inch(spare, 32)} spare" if spare >= -1 / 64 else f"{inch(-spare, 32)} too wide"
 
 
+def lip_of(r) -> dict:
+    """What the CNC check needs of the templater's sink in a cabinet (Task 52, the room for the sink's anchors): the lip,
+    when he gave one (a lip line behind the sink edge, a lip stated in the email or a note, or an outline drawn round the
+    cut-out), with how it is known; the stone's overhang over the sink, when he drew the sink edge line; lip_known: these
+    facts carry the two (older facts do not)."""
+    fit = (r or {}).get("fit") or {}
+    how = fit.get("how")
+    lip = None
+    if how == "outline" and fit.get("ring") is not None:
+        lip = fit["ring"] - ((r or {}).get("over_sink") or 0.0)
+    elif how == "lip line" or (isinstance(how, str) and how.startswith("lip in")):
+        lip = fit.get("lip")
+    over = (r or {}).get("over_sink")
+    return dict(lip=(round(lip, 4) if isinstance(lip, (int, float)) else None), lip_how=(how if lip is not None else None),
+                over_sink=(round(over, 4) if isinstance(over, (int, float)) else None), lip_known=True)
+
+
 def fit_json(fit):
     if not fit:
         return None
@@ -5581,7 +5598,9 @@ def facts(res):
     Lengths in inches; points as [x, y] in the drawing's own coordinates, rounded to a millionth."""
     data, job, pieces = res["data"], res["job"], res["pieces"]
     rows, setbacks = res.get("corners") or [], res.get("setbacks") or []
-    said = {id(c["_row"]["cabinet"]): c["kind"] for c in sink_cabinets(res.get("survey") or [])}
+    cabs = sink_cabinets(res.get("survey") or [])
+    said = {id(c["_row"]["cabinet"]): c["kind"] for c in cabs}
+    sink_rows = {id(c["_row"]["cabinet"]): c["_row"] for c in cabs}
 
     def side(v):
         return dict(min=round(v["min"], 4), max=round(v["max"], 4), left=round(v["left"], 4), right=round(v["right"], 4),
@@ -5610,6 +5629,7 @@ def facts(res):
             b = dict(id=f"{pid}b{j}", color=cab["color"], cooktop=bool(cab.get("cooktop")), area=round(cab["poly"].area, 3),
                      what=said.get(id(cab)) or ("cooktop cabinet" if cab.get("cooktop") else None),
                      lines=[[_xy(a), _xy(z)] for a, z in zip(pts, pts[1:])])
+            b.update(lip_of(sink_rows.get(id(cab))))      # the sink's lip and the stone over it, as the templater gave them (Task 52)
             bx = box_size(p, cab)
             if bx:                       # how the cabinet faces: its two side panels, left and right seen from the front
                 b.update(panels=[[_xy(q) for q in bx["left_panel"]], [_xy(q) for q in bx["right_panel"]]],

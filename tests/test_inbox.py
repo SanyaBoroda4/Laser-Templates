@@ -1089,7 +1089,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     png = __import__("base64").b64decode(first["pictures"][0]["content_base64"])
     assert png.startswith(b"\x89PNG") and len(png) > 20000 and first["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
     report = __import__("base64").b64decode(first["report"]["content_base64"]).decode("utf-8")
-    assert report.startswith("CNC check v0.7\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
+    assert report.startswith("CNC check v0.8\nProgram: Demo slab 1\n") and "Layout: Demo slab 1.dxf" in report
     assert "TEMPLATES (1 template stored; 1 of the 1 outline of this layout found in them)" in report
     assert "To the red edge behind it in Chris's drawing" in report         # the names come from the deployment
     # the second program knows what the first one cut: read from the area's record
@@ -2095,3 +2095,31 @@ def test_what_was_cut_so_far_holds_every_outline_the_pcs_other_programs_cut(worl
     assert recs == [dict(program="Slab 1", sent="2026-03-02 09:41:07", layout=None, pieces=[], outlines=[box])]
     inbox._note_cuts(world.store, "", other, "v2", dict(program="Slab 1", sent="2026-03-02 09:41:07", outlines=[]))
     assert inbox.so_far(world.store, "", [], own) == [] and inbox.so_far(world.store, "test/", [], own) == []
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 52: Moraware's backsplash for a template that says nothing of its wall
+# ---------------------------------------------------------------------------------------------------------------------
+def test_the_inbox_asks_moraware_for_the_wall_of_a_template_that_says_nothing(monkeypatch):
+    from service import moraware
+    monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
+    asked = []
+
+    def lookup(subject, email_text=None, customers=(), when=None, cfg=None):
+        asked.append((subject, list(customers)))
+        if "nobody" in subject:
+            return dict(status="not reached", why="HTTP 503")
+        return dict(status="match", forms=[dict(room="Kitchen", backsplash="Tile")])
+    monkeypatch.setattr(moraware, "lookup", lookup)
+    says = dict(facts=dict(job=dict(customer="demo", area="kitchen"), wall=dict(behind="stone", how="the drawing")), subject="Demo kitchen")
+    kept = dict(facts=dict(job=dict(customer="demo", area="kitchen"), wall=dict(behind=None)), subject="Demo kitchen", crm=dict(status="match"))
+    quiet = [dict(facts=dict(job=dict(customer="demo", area=a), wall=dict(behind=None)), subject="Demo kitchen") for a in ("kitchen", "bar")]
+    down = dict(facts=dict(job=dict(customer="nobody", area="kitchen"), wall=dict(behind=None)), subject="Re: nobody")
+    templates = [says, kept, *quiet, down]
+    assert inbox.moraware_walls(templates) == 2                   # one lookup per email
+    assert asked == [("Demo kitchen", ["demo"]), ("Re: nobody", ["nobody"])]
+    assert "crm_wall" not in says and "crm_wall" not in kept
+    assert quiet[0]["crm_wall"] == dict(behind="tile", how='its Details form says "Tile"') == quiet[1]["crm_wall"]   # one form only
+    assert down["crm_wall"] == dict(behind=None, how="Moraware not reached")
+    monkeypatch.delenv("MORAWARE_BRIDGE_URL")
+    assert inbox.moraware_walls([dict(quiet[0])]) == 0            # Moraware off: not asked

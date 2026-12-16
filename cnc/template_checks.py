@@ -239,6 +239,7 @@ def measure_sink(m, way, cut) -> dict:
     if box is not None and box.get("panels"):
         panels = [LineString(way.pts(p)) for p in box["panels"]]
         out["panels"] = sorted(C.distance(g) for g in panels)
+        out["panel_sides"] = list(zip(("left", "right"), (C.distance(g) for g in panels)))       # seen from the cabinet's front
         out["width"] = sorted((float(box["width_front"]), float(box["width_back"])))
         for g in panels:
             a, b = nearest_points(C, g)
@@ -270,7 +271,9 @@ def sink_wall_limit(room, behind) -> float:
 def on_the_wall(job, t) -> tuple:
     """What goes on the wall behind the sinks of template t: ("stone", how), ("tile", how) or (None, how). Stone wins:
     the template's drawing or its email (its facts), its splash pieces or the tall splash to come behind a run, or
-    splash strips this program cuts that are no template's piece. Tile: the drawing or the email says so."""
+    splash strips this program cuts that are no template's piece. Tile: the drawing or the email says so. Then, when the
+    template says nothing, the job's backsplash in Moraware (Task 52, `t.crm_wall`, which the CNC inbox asked for):
+    its "how" starts "from Moraware"."""
     wall = t.facts.get("wall") if isinstance(t.facts.get("wall"), dict) else {}
     if wall.get("behind") == "stone":
         return "stone", f"from {poss(T)} template: {clean(wall.get('how') or '', 80)}"
@@ -283,6 +286,11 @@ def on_the_wall(job, t) -> tuple:
         return "stone", f"this program cuts {plural(len(own), 'splash strip')} that {'is' if len(own) == 1 else 'are'} in no template ({listing(r.label for r in own)})"
     if wall.get("behind") == "tile":
         return "tile", f"from {poss(T)} template: {clean(wall.get('how') or '', 80)}"
+    crm = t.crm_wall or {}
+    if crm.get("behind") in ("stone", "tile"):
+        return crm["behind"], f"from Moraware: {clean(crm.get('how') or '', 80)}"
+    if crm.get("how"):
+        return None, f"nothing says what goes on the wall ({clean(crm['how'], 80)})"
     return None, "nothing says what goes on the wall"
 
 
@@ -296,6 +304,8 @@ def _a1_way(r, m, way, job):
                          # allows the 1/2" of the sheetrock); the question is the template check's, once per email
     thick = limits.ON_WALL["tile" if behind == "tile" else "stone"]
     what = {"stone": "a stone splash", "tile": "tile"}.get(behind, "a stone splash assumed")
+    if behind and behind_how.startswith("from Moraware"):
+        what += ", from Moraware"        # the line says where it came from (Task 52)
     for cut in pl.cuts:
         c = cut.ring
         if cut.kind == "unknown":
@@ -317,7 +327,19 @@ def _a1_way(r, m, way, job):
             bits.append(f"{inch(a)} and {inch(b)} to the cabinet panels" + (f" (limit {inch(lim_p)})" if lim_p else " (a vanity's are not judged)"))
             width = _span(*s["width"])
             lines.append(f"To the two panels of the sink cabinet as {T} drew them: {both(a)} and {both(b)}. The cabinet is {width} between the panels.")
-            if lim_p and a < lim_p - limits.UNDER:
+            anchors = _anchor_room(cut.box or {}, a) if lim_p else None
+            if anchors is not None:
+                nums.update(lip=anchors["lip"], lip_given=anchors["given"], over=anchors["over"], anchors=anchors["room"])
+            if anchors is not None and anchors["room"] < limits.ANCHOR_ROOM - limits.UNDER:
+                side = min(s.get("panel_sides") or [("", a)], key=lambda x: x[1])[0]
+                F.append(Finding("A1", "CRITICAL", f"Sink {c.label} is {inch(a)} from the {side + ' ' if side else ''}panel of the sink cabinet. "
+                                 f"{anchors['lip_words']}, with the stone {anchors['over_words']}: the lip "
+                                 + (f"ends {inch(anchors['room'])} from the panel" if anchors["room"] >= 0 else f"reaches {inch(-anchors['room'])} past the panel")
+                                 + f", and the anchors need {inch(limits.ANCHOR_ROOM)}. Check the sink and the cabinet before cutting.",
+                                 [lines[-1], f"The room for the anchors: {both(a)} to the panel, less {both(anchors['over'])} of stone over the sink, "
+                                  f"less the lip, {both(anchors['lip'])}: {both(anchors['room'])} (the shop, 2026-12-16)."],
+                                 piece=c.label, numbers=dict(nums, limit=limits.ANCHOR_ROOM, side=side), at=c.outline.at))
+            elif lim_p and a < lim_p - limits.UNDER:
                 F.append(Finding("A1", "WARNING", f"{name(c, True)} is {inch(a)} from a panel of the sink cabinet: under {inch(lim_p)} ({room}).",
                                  [lines[-1], "The installers need room between the panel and the sink's lip."],
                                  piece=c.label, numbers=dict(nums, limit=lim_p), at=c.outline.at))
@@ -335,7 +357,7 @@ def _a1_way(r, m, way, job):
             if room == "vanity":
                 wall_lines.append(f"A vanity: at least {inch(lim_w)} from the finished wall, whatever is on it.")
             elif behind is None:
-                wall_lines.append(f"Nothing says what goes on the wall: a stone splash {inch(thick)} thick is assumed, so {inch(lim_w)}. "
+                wall_lines.append(f"{cap(behind_how)}: a stone splash {inch(thick)} thick is assumed, so {inch(lim_w)}. "
                                   f"With tile {inch(sink_wall_limit('kitchen', 'tile'))} would do.")
             else:
                 wall_lines.append(f"On the wall: {what}, {inch(thick)} thick ({behind_how}), so {inch(lim_w)}.")
@@ -363,6 +385,23 @@ def _a1_way(r, m, way, job):
         F.append(Finding("A1", "INFO", f"Piece {r.label}: {plural(len(empty), 'sink cabinet')} of {poss(T)} drawing "
                          f"{'has' if len(empty) == 1 else 'have'} no cut-out in the layout.", piece=r.label))
     return F, sinks
+
+
+def _anchor_room(box: dict, to_panel: float) -> dict:
+    """The room for the sink's anchors between its lip and the nearer panel (Task 52): the distance from the cut-out to
+    the panel, less the stone's overhang over the sink (the templater's sink line, else 1/4"), less the lip (his, else 1")."""
+    lip, over = box.get("lip"), box.get("over_sink")
+    how = {"outline": "the outline he drew round the cut-out", "lip line": "his lip line"}.get(box.get("lip_how"), box.get("lip_how") or "")
+    if lip is not None:
+        lip_words = f"{cap(poss(T))} lip is {inch(lip)}" + (f" ({how})" if how else "")
+    elif box.get("lip_known"):
+        lip_words = f"{cap(T)} gave no lip, so the usual {inch(limits.SINK_LIP_USUAL)} is taken"
+    else:
+        lip_words = f"No lip of {poss(T)} is known (the template was stored before lips were kept), so the usual {inch(limits.SINK_LIP_USUAL)} is taken"
+    lip_v = lip if lip is not None else limits.SINK_LIP_USUAL
+    over_v = over if over is not None else limits.SINK_OVER_USUAL
+    over_words = f"{inch(over_v)} over the sink" + (f" as {T} drew it" if over is not None else "")
+    return dict(lip=lip_v, given=lip is not None, over=over_v, room=to_panel - over_v - lip_v, lip_words=lip_words, over_words=over_words)
 
 
 def a1(job) -> list:

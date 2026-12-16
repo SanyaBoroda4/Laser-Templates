@@ -64,6 +64,14 @@ class Unreachable(Exception):
     """The bridge did not answer, or not in time, or not with JSON."""
 
 
+class SessionLost(Unreachable):
+    """Moraware threw the bridge's sign-in out (Task 52, Dec 16: "Session Timed Out (Error Id = 1) Your user name was used to
+    log in elsewhere."): the same Moraware user signed in somewhere else. The lookup tries once more."""
+
+
+SESSION_LOST = re.compile(r"session\s+timed\s+out|used\s+to\s+log\s+in\s+elsewhere", re.I)
+
+
 def settings() -> dict:
     url = os.environ.get("MORAWARE_BRIDGE_URL", "").strip().rstrip("/")
     try:
@@ -91,6 +99,8 @@ class Bridge:
         self.http = httpx.Client(base_url=url, timeout=timeout, headers=headers, follow_redirects=False)
 
     def _json(self, response):
+        if SESSION_LOST.search(response.text or ""):
+            raise SessionLost("Moraware's session was lost (its user signed in elsewhere)")
         if response.status_code != 200:
             raise Unreachable(f"HTTP {response.status_code}")
         try:
@@ -306,7 +316,14 @@ def lookup(subject: str | None, email_text: str | None = None, customers=(), whe
     t0 = time.monotonic()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
-        out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg).result(timeout=cfg["budget"])
+        try:
+            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg).result(timeout=cfg["budget"])
+        except SessionLost:              # signed out by a sign-in elsewhere: the bridge signs in again on the next call, once
+            left = cfg["budget"] - (time.monotonic() - t0)
+            if left < 1.0:
+                raise
+            log.info("moraware: the session was lost; asking once more")
+            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg).result(timeout=left)
     except concurrent.futures.TimeoutError:
         out = dict(status="not reached", why=f"no answer in {cfg['budget']:g} s", calls=None)
     except Unreachable as exc:

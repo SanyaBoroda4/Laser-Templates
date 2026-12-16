@@ -160,12 +160,12 @@ def test_s6_the_stretch_left_uncut_with_its_length(tmp_path):
 
 
 def test_a1_the_sink_the_panels_and_the_wall_each_with_its_limit(tmp_path):
-    res = TT.kitchen_sink(tmp_path, x=21.9)              # 1.9" to a cabinet panel
+    res = TT.kitchen_sink(tmp_path, x=21.9)              # 1.9" to a cabinet panel: no room for the anchors (Task 52)
     data = data_of(res)
-    f = the(data, "A1", "WARNING")
+    f = the(data, "A1", "CRITICAL")
     a, b = sorted(f["numbers"]["panels"])
     text = shown(data, f)
-    assert f'{inch(a)} to the panel (limit 2")' in text and f'{inch(b)} to the panel (limit 2")' in text
+    assert f'{inch(a)} to the panel:\n21/32" for the anchors (need 3/4")' in text and f'{inch(b)} to the panel (limit 2")' in text
     assert f'{inch(f["numbers"]["wall"])} to the wall (limit 5 3/4")' in text and "cut-out A1" in text
     sink = data["drawing"]["sinks"][0]
     assert sink["label"] == "A1" and sink["panel_limit"] == 2.0 and {ln["what"] for ln in sink["lines"]} == {"panel", "wall"}

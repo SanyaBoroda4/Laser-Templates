@@ -1114,6 +1114,45 @@ def so_far(store, part: str, templates: list, own: str) -> list:
     return [recs[k] for k in sorted(recs)]
 
 
+def moraware_walls(templates: list) -> int:
+    """Task 52 (the shop, 2026-12-16: "agent must check the moraware and see that backsplash will be tile"): for each
+    template that says nothing of what goes on its wall and keeps no Moraware answer of its own (stored before Moraware
+    was on), the job's backsplash in Moraware, read only through the bridge, one lookup per email: `crm_wall` = {behind:
+    "tile", "stone" or None, how}. Off when Moraware is off. Never fails a check; logs no name. Returns the lookups made."""
+    from service import moraware
+    cfg = moraware.settings()
+    if not cfg["url"]:
+        return 0
+    try:
+        from checker.template_check import crm_backsplash
+    except Exception:                    # noqa: BLE001  (never fails a check)
+        return 0
+    asked, n = {}, 0
+    for t in templates:
+        facts = t.get("facts") or {}
+        if (facts.get("wall") or {}).get("behind") or isinstance(t.get("crm"), dict) or not t.get("subject"):
+            continue
+        job = facts.get("job") or {}
+        if t["subject"] not in asked:
+            n += 1
+            try:
+                got = moraware.lookup(t["subject"], None, [job.get("customer")] if job.get("customer") else [])
+            except Exception:            # noqa: BLE001
+                got = dict(status="not reached", why="the lookup failed")
+            asked[t["subject"]] = got or {}
+        got = asked[t["subject"]]
+        if got.get("status") == "not reached":
+            t["crm_wall"] = dict(behind=None, how="Moraware not reached")
+        elif got.get("status") == "match":
+            said = " ".join(str((moraware.form_for(got, job.get("area")) or {}).get("backsplash") or "").split())
+            kind = crm_backsplash(said)
+            t["crm_wall"] = (dict(behind=kind, how=f'its Details form says "{said[:60]}"') if kind
+                             else dict(behind=None, how="Moraware gives no backsplash"))
+    if n:
+        log.info("cnc moraware: %d lookup(s) for the wall behind the sinks", n)
+    return n
+
+
 def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) -> dict:
     """Runs the CNC checker on one version: first only for the sizes of the layout's outlines, then, with the few stored
     templates that can fit and what the other programs of those areas cut, for the check itself and its picture.
@@ -1153,6 +1192,7 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
             t2 = time.monotonic()
             return dict(out, data=None, picture=None, skipped=why_skipped(layout is not None),
                         seconds=dict(shapes=round(t1 - t0, 2), templates=round(t2 - t1, 2), check=0.0, total=round(t2 - t0, 2)))
+        moraware_walls(templates)                    # Task 52: Moraware's backsplash for a template that says nothing of its wall
         for k, t in enumerate(templates):
             (tmp / "templates" / f"{k:03d}-{t['source']}.json").write_text(json.dumps(t), encoding="utf-8")
         (tmp / "so-far.json").write_text(json.dumps(so_far(store, part, templates, own)), encoding="utf-8")

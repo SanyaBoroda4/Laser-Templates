@@ -100,6 +100,12 @@ SAME_TURN = 0.5             # degrees: a piece that lies this near where an earl
 # ---------------------------------------------------------------------------------------------------------------------
 SINK_PANEL = {"kitchen": 2.0}                   # in from the cut-out to a cabinet panel; a vanity's is reported, not
                                                 # judged (the shop has not said)
+# the room for the sink's anchors between its lip and the panel (Task 52; the shop, 2026-12-16, on a sink 1 7/16" from its
+# panel: "There is no info from [the templater] on sink lip but agent must assume it is regular sink lip 1". With overhang of counter
+# over the sink for about 1/4" then minus 1" lip it will be only 1/4" space to install anchor between lip and cabinet panel")
+ANCHOR_ROOM = 0.75          # in the anchors need (the shop, 2026-12-07, R3): less -> CRITICAL
+SINK_LIP_USUAL = 1.0        # in: the lip taken when the templater gave none
+SINK_OVER_USUAL = 0.25      # in: the stone over the sink taken when he drew no sink line (R3f keeps 1/8" for his drawings)
 # the back wall (the shop, 2026-12-14: "The minimum distance between undermount start of sink cutout from the back to the
 # finished wall ... is 5 3/4". ... in case tall backsllash out of stone goes on the wall or 4" splash then it is gonna be
 # 4 1/2" distance between the bakcspalsh and start of cut out and that`s enough for the faucet."; tile: "thickness of the

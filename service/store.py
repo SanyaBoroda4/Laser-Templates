@@ -590,9 +590,12 @@ class Store:
             rec = self.get(f"templates/{sha}.json")
             if rec is not None and isinstance(rec.get("facts"), dict):
                 name = str((rec["facts"].get("job") or {}).get("name") or "")
+                mails = [e for e in rec.get("emails") or [] if isinstance(e, dict) and e.get("subject")]
                 out.append(((name.lower(), rec.get("received") or "", sha), dict(facts=rec["facts"], received=rec.get("received"), source=sha[:12],
                                                                                   **({"site": rec["site"]} if isinstance(rec.get("site"), dict) else {}),
-                                                                                  **({"cutout_notes": rec["cutout_notes"]} if isinstance(rec.get("cutout_notes"), list) else {}))))
+                                                                                  **({"cutout_notes": rec["cutout_notes"]} if isinstance(rec.get("cutout_notes"), list) else {}),
+                                                                                  **({"crm": rec["crm"]} if isinstance(rec.get("crm"), dict) else {}),
+                                                                                  **({"subject": mails[0]["subject"]} if mails else {}))))
         if mine:
             total = sum(1 for t in idx.get("templates") or [] if t.get("mine"))
         else:

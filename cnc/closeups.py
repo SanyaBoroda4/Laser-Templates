@@ -596,7 +596,11 @@ def _a1(sc, f):
         for what, a, b, d in ctx.dims:
             if what == "panel":
                 v = min(panels, key=lambda p: abs(p - d)) if panels else d         # the finding's own number
-                t = f"{inch(v)} to the panel" + (f" (limit {inch(lim_p)})" if lim_p else "")
+                room = n.get("anchors") if f.get("level") == "CRITICAL" else None   # Task 52: what is left for the anchors
+                if room is not None and abs(v - min(panels or [v])) < 1e-6:
+                    t = f"{inch(v)} to the panel:\n{inch(max(room, 0.0))} for the anchors (need {inch(n.get('limit') or 0.75)})"
+                else:
+                    t = f"{inch(v)} to the panel" + (f" (limit {inch(lim_p)})" if lim_p else "")
             else:
                 v = wall if wall is not None else d
                 t = f"{inch(v)} to the wall" + (f" (limit {inch(lim_w)})" if lim_w else "")

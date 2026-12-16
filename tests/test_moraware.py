@@ -387,3 +387,52 @@ def test_off_the_service_is_as_before(tmp_path, monkeypatch):
     os.makedirs(tmp_path / "in", exist_ok=True)
     out = check(TestClient(svc.app), tmp_path, "Re: Jane Doe")
     assert "Moraware" not in out["telegram_html"] and "Moraware" not in out["files"][0]["report"] and out["moraware"] is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 52: Moraware threw the bridge's sign-in out ("Your user name was used to log in elsewhere")
+# ---------------------------------------------------------------------------------------------------------------------
+SESSION_TEXT = "Session Timed Out (Error Id = 1) Your user name was used to log in elsewhere."
+
+
+class LostOnce(FakeBridge):
+    """The bridge's first `lost` calls answer with Moraware's session error."""
+
+    def __init__(self, lost=1):
+        super().__init__()
+        self.lost = lost
+
+    def _call(self, what):
+        super()._call(what)
+        if self.lost:
+            self.lost -= 1
+            raise moraware.SessionLost("Moraware's session was lost (its user signed in elsewhere)")
+
+
+def test_a_lost_session_is_asked_once_more(monkeypatch):
+    fake = LostOnce(lost=1)
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Re: Jane Doe", ["jane doe"])
+    assert r["status"] == "match" and r["job_id"] == 101
+
+
+def test_lost_twice_is_moraware_not_reached(monkeypatch):
+    fake = LostOnce(lost=99)
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Re: Jane Doe", ["jane doe"])
+    assert r["status"] == "not reached" and "session was lost" in r["why"]
+    assert moraware.line(r) == "Moraware: not reached"
+
+
+def test_the_session_error_text_is_known_in_any_answer():
+    class Answer:
+        def __init__(self, code, text):
+            self.status_code, self.text = code, text
+
+        def json(self):
+            return {"error": self.text}
+    b = moraware.Bridge.__new__(moraware.Bridge)
+    for code in (200, 500):
+        with pytest.raises(moraware.SessionLost):
+            b._json(Answer(code, SESSION_TEXT))
+    assert b._json(Answer(200, "{}")) == {"error": "{}"}
