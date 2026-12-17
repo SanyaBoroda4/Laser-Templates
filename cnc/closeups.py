@@ -393,6 +393,8 @@ def _step_numbers(ctx):
     for s in ctx.sc.steps:
         if not steps_in or s.get("n") not in steps_in or s.get("kind") == "pierce":
             continue
+        if any(t == f"step {s['n']}" or t.startswith(f"step {s['n']}:") for t in ctx.said):
+            continue                                 # the picture's own words name it already (Task 64: "step 28: waterjet along E")
         path = [tuple(q) for q in s.get("path") or []]
         if len(path) < 2:
             continue
@@ -761,6 +763,87 @@ def _s6(sc, f, part=None):
     return SimpleNamespace(focus=focus, lines=lines, texts=texts)
 
 
+def places(f: dict) -> int:
+    """How many pictures a finding gets: an S6 one per place left uncut (Task 59), one per strip (Task 64); else one."""
+    if f is None or f.get("rule") != "S6":
+        return 1
+    n = f.get("numbers") or {}
+    if n.get("kind") == "strip":
+        return max(1, len(n.get("strips") or []))
+    return max(1, len(stretches(f)))
+
+
+def _strip_shot(sc, f, part=None):
+    """Task 64 (the shop, 2026-12-17: "I dont understand the sense of the warning"): a piece that comes off the table
+    with a strip of stone stuck to its edge. The strip in orange with its width; the cut that runs beside it, at its real
+    width, with its step and the piece it cuts along; the piece's edge line; zoomed in so that the strip shows."""
+    n = f.get("numbers") or {}
+    rows = [d for d in n.get("strips") or [] if len(d.get("edge") or []) >= 2 and len(d.get("strip") or []) >= 3]
+    if not rows:
+        return _s6(sc, f, part)
+    d = rows[part - 1] if part is not None and 1 <= part <= len(rows) else rows[0]
+    edge = LineString([tuple(q) for q in d["edge"]])
+    strip = _poly([tuple(q) for q in d["strip"]])
+    cuts = [g for g in (_poly([tuple(q) for q in c]) for c in d.get("cut") or []) if g is not None]
+    who = f.get("piece") or ""
+    focus = edge.buffer(0.6)
+    span = max(edge.length + 1.4, 3.0)
+    s = sc.step(d.get("step")) or {}
+    jet = (d.get("step_kind") or s.get("kind")) == "jet"
+
+    def lines(ctx):
+        for g in cuts:                               # the cut beside the strip, as wide as it really is
+            _fill(ctx.ax, g, ctx.win, fc=pic.JET if jet else pic.BLADE, ec="none", alpha=0.8, zorder=7)
+        if strip is not None:
+            _fill(ctx.ax, strip, ctx.win, fc=pic.UNCUT, ec="none", zorder=8)
+        _line(ctx.ax, edge, ctx.win, color=pic.PIECE_EDGE, lw=2.6, zorder=9)
+
+    def side(ctx, text, out, far, shares):
+        """Spots for a text beside the edge, on one side of it (out: the strip's side; else the piece's), `far` past it."""
+        lay = ctx.lay
+        w, h = lay.measure(text, TEXT_PT, "bold")
+        gap = lay.gap_for(TEXT_PT) + 3.0 / lay.ppu
+        v = nrm if out else (-nrm[0], -nrm[1])
+        spots = []
+        for t in shares:
+            p = edge.interpolate(t, normalized=True)
+            spots.append(mk.off((p.x + v[0] * far, p.y + v[1] * far), v, w, h, gap))
+        return spots
+
+    a, b = edge.coords[0], edge.coords[-1]
+    u = _unit(a, b)
+    nrm = (-u[1], u[0])                              # from the piece's edge into the strip, away from the piece
+    m0 = edge.interpolate(0.5, normalized=True)
+    if strip is not None and (strip.centroid.x - m0.x) * nrm[0] + (strip.centroid.y - m0.y) * nrm[1] < 0:
+        nrm = (-nrm[0], -nrm[1])
+    w = float(d.get("width") or 0.0)
+    wide = float((sc.data.get("machine") or {}).get("jet_kerf" if jet else "blade_kerf") or (0.08 if jet else 0.135))
+
+    def put(ctx, text, color, out, far, shares, target, optional=False):
+        """The text on its own side of the edge, on one line or else on two; else wherever `_say` finds room."""
+        lay = ctx.lay
+        for tx in (text, _two_lines(text)):
+            w_, h_ = lay.measure(tx, TEXT_PT, "bold")
+            for x, y in side(ctx, tx, out, far, shares):
+                if lay.free(x, y, w_, h_, gap=lay.gap_for(TEXT_PT)) and lay.clear(lay.lead_line(target, lay.rect(x, y, w_, h_))):
+                    mk.put(ctx.ax, lay, (m0.x, m0.y), tx, color, TEXT_PT, near=[(x, y)], lead_color=color, target=target, always_lead=True)
+                    ctx.said.append(text)
+                    return
+        if _say(ctx, (m0.x, m0.y), text, color, near=side(ctx, text, out, far, shares), target=target, always=True, optional=optional) is not None:
+            ctx.said.append(text)
+
+    def texts(ctx):
+        t = f"step {d.get('step')}: {'waterjet' if jet else 'blade'}" + (f" along {d['along']}" if d.get("along") else "")
+        cut = unary_union(cuts) if cuts else edge    # on the far side of its own cut, in the piece it runs along
+        put(ctx, t, pic.JET if jet else pic.BLADE, True, w + wide, (0.3, 0.2, 0.4, 0.5, 0.1, 0.6, 0.7), cut)
+        t = (f'strip under 1/32" left ({w:.3f}")' if w < 1 / 32 else f'{inch(w)} strip left ({w:.3f}")')
+        put(ctx, t, pic.UNCUT, False, 0.0, (0.5, 0.4, 0.6, 0.3, 0.7), strip if strip is not None else edge)
+        if who:
+            put(ctx, f"{who}'s {d.get('side') or ''} edge".replace("  ", " "), pic.PIECE_EDGE, False, 0.0, (0.75, 0.85, 0.2, 0.15), edge,
+                optional=True)
+    return SimpleNamespace(focus=focus, lines=lines, texts=texts, span=span)
+
+
 def _a9(sc, f):
     """The corner, with the radius asked for."""
     at = _pt(f.get("at"))
@@ -894,7 +977,12 @@ def closeup(data: dict, f: dict, part: int | None = None, of: int | None = None)
     if f.get("rule") == "A3" and (f.get("numbers") or {}).get("narrow"):
         return a3_picture(data, f)
     sc = Scene(data)
-    shot = _s6(sc, f, part) if f.get("rule") == "S6" and part else SHOTS.get(f.get("rule"), _other)(sc, f)
+    if f.get("rule") == "S6" and (f.get("numbers") or {}).get("kind") == "strip":
+        shot = _strip_shot(sc, f, part)              # Task 64: a strip of stone left on a piece's edge
+    elif f.get("rule") == "S6" and part:
+        shot = _s6(sc, f, part)
+    else:
+        shot = SHOTS.get(f.get("rule"), _other)(sc, f)
     b = shot.focus.bounds
     cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
     span = max(b[2] - b[0], b[3] - b[1], getattr(shot, "span", SPAN_MIN))
@@ -1218,7 +1306,7 @@ def pictures(data: dict, out_dir: str, ask: dict | None = None, clock=time.monot
     plans = []                                       # (id, finding, place, of): a piece not cut free in more than one place: one each
     for pid in ask.get("show") or []:
         f = by_id.get(pid)
-        k = len(stretches(f)) if f is not None and f.get("rule") == "S6" else 0
+        k = places(f)
         plans += [(pid, f, i, k) for i in range(1, k + 1)] if k > 1 else [(pid, f, None, None)]
     left_out = {pid for pid, _, _, _ in plans[SHOWN_MAX:]} - {pid for pid, _, _, _ in plans[:SHOWN_MAX]}
     plans = plans[:SHOWN_MAX]

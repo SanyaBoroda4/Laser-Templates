@@ -161,6 +161,15 @@ def _short(v, n=200):
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
+def _lean_numbers(numbers):
+    """A finding's numbers as the model reads them (Task 64): a strip's shapes, which only its picture draws (its outline,
+    the piece's edge, the cut beside it), left out; its measurements kept."""
+    if not isinstance(numbers, dict) or not isinstance(numbers.get("strips"), list):
+        return numbers
+    return dict(numbers, strips=[{k: v for k, v in s.items() if k not in ("edge", "strip", "cut")} if isinstance(s, dict) else s
+                                 for s in numbers["strips"]])
+
+
 def _clip_json(obj) -> str:
     text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     return text if len(text) <= TOOL_MAX else text[: TOOL_MAX - 40] + '… (cut short: the rest is left out)"'
@@ -241,7 +250,7 @@ class Tools:
         return dict(program=program, sent=(data.get("program") or {}).get("sent"), whose_job=ver.get("mine"),
                     findings=[dict(id=f.get("id"), level=f.get("level"), rule=f.get("rule"), piece=f.get("piece"), step=f.get("step"),
                                    title=f.get("title"), lines=[_short(x, 300) for x in (f.get("lines") or [])[:5]],
-                                   numbers=f.get("numbers")) for f in data.get("findings") or []
+                                   numbers=_lean_numbers(f.get("numbers"))) for f in data.get("findings") or []
                               if f.get("level") in ("CRITICAL", "WARNING", "CHECK", "NOTE")],
                     pieces=[dict(label=p.get("label"), width=p.get("width"), height=p.get("height"), cutouts=p.get("cutouts"),
                                  template=({k: (p["template"] or {}).get(k) for k in ("template", "piece", "kind", "flipped", "fit")}

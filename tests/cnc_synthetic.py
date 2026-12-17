@@ -600,5 +600,17 @@ def big_slab(name="made-up vanity on a big slab"):
     return vanity(at=(12.0, 6.0), slab=scan(140, 80), jet_ends=True, name=name)
 
 
+def niches(gap=0.135, holes=4, name="made-up niches"):
+    """Three niche pieces (Task 64): a 30 3/8" x 6 3/16" one (a 1/4" radius at one corner, so that the waterjet frees it
+    after its holes) with `holes` round 1 3/8" holes in a row, each cut by the
+    waterjet from a pierce in its middle, and two 4" deep ones side by side, `gap` apart (one blade's width: 0.135),
+    whose facing edges the waterjet cuts, one run along each (a test takes one away: a strip of stone is left on the
+    other piece's edge)."""
+    row = Piece(rect(5, 20, 30.375, 6.1875), radius={0: 0.25}, cutouts=[Cutout(9 + 7 * k, 22.5, 1.375, 1.375, round=True) for k in range(holes)])
+    left = Piece(rect(40, 10, 10.625, 4), jet_edges=(1,))
+    right = Piece(rect(50.625 + gap, 10, 11.5625, 4), jet_edges=(3,))
+    return Job(name=name, slab=scan(80, 34), pieces=[row, left, right])
+
+
 JOBS = dict(vanity=vanity, backsplash=backsplash, kitchen_l=kitchen_l, strips=strips, with_kept=with_kept, mitered=mitered, remnant=remnant,
-            big_slab=big_slab)
+            big_slab=big_slab, niches=niches)

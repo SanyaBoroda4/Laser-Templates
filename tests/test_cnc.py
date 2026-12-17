@@ -397,6 +397,73 @@ def test_s6_a_blade_cut_deleted(tmp_path):
     assert found(res, "S2", "CRITICAL")              # and the corner run has no slot to start in
 
 
+def test_s6_a_strip_narrower_than_the_waterjet_left_on_an_edge_is_said_plainly(tmp_path):
+    """Task 64 (the shop, 2026-12-17: "I dont understand the sense of the warning"): two pieces one blade apart, the
+    waterjet along one's edge only. Its cut is 0.08" wide, so 0.055" of stone stays on the other's edge; the blade cuts
+    cross that strip at both ends, so the piece comes off the table with the strip stuck to it."""
+    job = syn.niches()
+    ops = syn.plan(job)
+    ops.remove(jets(ops, piece=2)[0])                # the run along the right piece's left edge
+    res = run(tmp_path, job, ops)
+    s6 = found(res, "S6")
+    assert len(s6) == 1 and not found(res, "S3")
+    f = s6[0]
+    assert (f.level, f.topic, f.piece) == ("WARNING", "Strip left", "B") and res["st"].by_label("B").freed_at is None
+    d, = f.numbers["strips"]
+    along = res["st"].steps[d["step"] - 1]           # the run along the other piece's edge, the only one left there
+    assert along.kind == "jet" and along.labels == ["C"] and along.frees == [res["st"].by_label("C")] and f.step == d["step"]
+    assert f.title == 'Piece B\'s left edge is not cut on its line: a 1/16" strip (0.055") of stone stays on it for 3 15/16".'
+    assert f.lines[0] == (f'Step {along.n} cuts along C\'s edge only, and C and B are one blade-width apart (0.135"). Cut that gap '
+                          "with one blade pass, or run the waterjet along B's edge too.")
+    assert "so B comes off the table with the strip on its edge" in f.lines[1] and f.advice == f"{f.title} {f.lines[0]}"
+    assert (d["side"], d["along"], d["step_kind"]) == ("left", "C", "jet")
+    assert d["width"] == pytest.approx(0.055, abs=0.001) and d["gap"] == pytest.approx(0.135, abs=0.001)
+    assert d["length"] == pytest.approx(3.96, abs=0.01) and f.at == pytest.approx(d["at"]) and len(d["strip"]) >= 4 and d["cut"]
+    g = next(x for x in report.to_dict(res)["findings"] if x["rule"] == "S6")
+    assert g["topic"] == "Strip left" and g["numbers"]["kind"] == "strip" and g["advice"] == f.advice
+
+
+def test_s6_strips_in_several_places_are_said_once_per_edge_and_once_per_cause():
+    """Task 64: two strips on one edge (one seam, the waterjet along the other piece at both its ends) get one title and
+    one sentence; strips on two edges name each edge."""
+    from types import SimpleNamespace as NS
+    job = NS(machine=machine.Machine(), unknown_note="")
+    r = NS(label="D", left=4.93, stretches=[((80.94, 26.05), 2.89), ((80.94, 3.04), 2.04)])
+    strip = dict(width=0.055, widest=0.055, side="left", along="A", gap=0.135, ends=[39, 40], step_kind="jet")
+    sl = [dict(strip, at=(80.94, 26.05), length=2.891, step=78), dict(strip, at=(80.94, 3.04), length=2.043, step=75, ends=[42, 43])]
+    f = checks._strip_finding(job, r, sl)
+    assert f.title == ('Piece D\'s left edge is not cut on its line in 2 places: strips of stone narrower than the waterjet stay on it '
+                       '(1/16" for 2 7/8" and 1/16" for 2 1/16").')
+    assert f.lines[0] == ('Steps 75 and 78 cut along A\'s edge only, and A and D are one blade-width apart (0.135"). Cut that gap with one '
+                          "blade pass, or run the waterjet along D's edge too.") and len(f.lines) == 3
+    assert f.advice == f"{f.title} {f.lines[0]}" and (f.step, f.at, f.topic) == (78, (80.94, 26.05), "Strip left")
+    sl[1].update(side="bottom", along=None, gap=None, width=0.02)
+    f = checks._strip_finding(job, r, sl)
+    assert f.title == ('Piece D is not cut on its line in 2 places: strips of stone narrower than the waterjet stay on its edges '
+                       '(left: 1/16" for 2 7/8" and bottom: under 1/32" for 2 1/16").')
+    assert f.lines[1] == 'Step 75 runs beside D\'s edge, 0.020" off it, not on it. Run it along D\'s edge.'
+    assert f.advice == f"{f.title} {f.lines[0]} {f.lines[1]}"
+
+
+def test_s6_not_cut_free_stays_for_a_piece_really_held(tmp_path):
+    """Task 64's twins: both runs, no S6; neither run, the two pieces still hold each other: not cut free, as before;
+    0.2" apart, the stone left on the edge is wider than the waterjet: not cut free, as before."""
+    for k in ("both", "neither", "wide"):
+        (tmp_path / k).mkdir()
+    job = syn.niches()
+    assert not found(run(tmp_path / "both", job, syn.plan(job)), "S6")
+    ops = syn.plan(job)
+    for piece in (1, 2):
+        ops.remove(jets(ops, piece=piece)[0])
+    res = run(tmp_path / "neither", job, ops)
+    assert sorted((f.piece, f.topic, "kind" in f.numbers) for f in found(res, "S6")) == [("B", "Not cut free", False), ("C", "Not cut free", False)]
+    job = syn.niches(gap=0.2)
+    ops = syn.plan(job)
+    ops.remove(jets(ops, piece=2)[0])
+    s6 = found(run(tmp_path / "wide", job, ops), "S6")
+    assert [(f.piece, f.topic) for f in s6] == [("B", "Not cut free")] and "not cut free when the program ends" in s6[0].title
+
+
 def test_s7_an_outline_with_no_cuts_and_no_label_is_info(tmp_path):
     """Task 51 (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"): in the
     report and the record, never in a message."""
@@ -815,11 +882,61 @@ def test_the_sheet_crops_nothing_and_puts_no_text_on_a_line(tmp_path, key):
         assert clashes == [], [(t.get_text(), kind) for t, kind, _ in clashes]   # no text on a line or on another text
         assert lay.crowd["forced"] == 0                                          # every text found a free place
         shown = {t.get_text() for t in ax.texts}
-        assert {str(s.n) for s in res["st"].steps} <= shown                      # each step has its number
+        sheet_texts_ok(res, ax, lay)                                             # Task 64: each number beside its own cut
         assert {f.id for f in res["findings"] if f.level in FLAGGED and f.at is not None} <= shown    # each finding its mark
-        assert all(any(t.startswith(f"{r.label}  ") for t in shown) for r in res["st"].pieces + res["st"].cutouts)
     finally:
         plt.close(fig)
+
+
+def test_the_sheet_names_a_row_of_holes_once_and_writes_each_number_by_its_cut(tmp_path):
+    """Task 64: four holes of one size in a row get one label, beside the row; a pierce has no number; every other
+    number is small and beside its own cut, with no leader, and on this roomy made-up slab none is left out."""
+    from cnc import picture
+    import matplotlib.pyplot as plt
+    res = run(tmp_path, syn.niches())
+    fig, ax, lay = picture.draw(res)
+    try:
+        shown = [t.get_text() for t in ax.texts]
+        assert 'A1–A4: 4 holes 1 3/8" × 1 3/8"' in shown and not any(t.startswith("A1  ") for t in shown)
+        assert lay.left_steps == [] and lay.left_cutouts == [] and picture.mk.text_clashes(ax) == []
+        sheet_texts_ok(res, ax, lay)
+        assert not [ln for ln in ax.lines if (ln.get_gid() or "").startswith("l:")]
+        assert {t.get_fontsize() for t in ax.texts if t.get_text().isdigit()} == {picture.STEP_FS} and picture.STEP_FS < 0.75 * 9.5
+    finally:
+        plt.close(fig)
+
+
+def sheet_texts_ok(res, ax, lay):
+    """Task 64 (the shop, 2026-12-17: "Maybe number of cut can be close to actual cuts with smaller font"): no pierce has
+    a number; every other step has its number, small, beside its own cut (no further than NEAR_CUT, never on a long
+    leader), or the key names it as left to the report; each piece has its letter; each cut-out its size, inside it or
+    beside it (one label for same-size cut-outs in a row), or it is left to the report."""
+    from cnc import picture
+    from shapely.geometry import LineString
+    st = res["st"]
+    texts = list(ax.texts)
+    shown = {t.get_text() for t in texts}
+    assert not {str(s.n) for s in st.steps if s.kind == "pierce"} & shown        # a pierce: its dot, no number
+    reach = max(picture.NEAR_CUT, lay.far) + 1e-6
+    for s in st.steps:
+        if s.kind == "pierce":
+            continue
+        mine = [t for t in texts if t.get_text() == str(s.n)]
+        assert len(mine) == (0 if s.n in lay.left_steps else 1), (s.n, len(mine), lay.left_steps)
+        for t in mine:
+            w, h = lay.measure(str(s.n), picture.STEP_FS, "bold", ("round", 0.25))
+            assert t.get_fontsize() == picture.STEP_FS
+            assert lay.rect(*t.get_position(), w, h).distance(LineString(s.pts)) <= reach, s.n
+    leads = {(ln.get_gid() or "")[2:]: ln for ln in ax.lines if (ln.get_gid() or "").startswith("l:")}
+    for t in texts:                                                              # never a long leader to a number
+        if t.get_text().isdigit() and (t.get_gid() or "")[2:] in leads:
+            xy = leads[t.get_gid()[2:]].get_xydata()
+            assert math.dist(xy[0], xy[-1]) <= reach, t.get_text()
+    for r in st.pieces:
+        assert any(x == r.label or x.startswith(f"{r.label}  ") for x in shown), r.label
+    for group in picture._cutout_groups(st):
+        each = [f"{r.label}  {picture.size(*r.outline.own)}" for r in group]
+        assert all(x in shown for x in each) or picture._cutout_text(group) in shown or all(r.label in lay.left_cutouts for r in group), each
 
 
 def test_the_sheet_is_a_png_of_the_template_sheets_size_and_always_the_same(tmp_path):

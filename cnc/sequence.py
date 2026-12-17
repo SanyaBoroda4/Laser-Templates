@@ -182,10 +182,10 @@ def rect(p, q, half):
     return band(p, q, 0.0, 0.0, half, half)
 
 
-def zones(op, machine, thickness):
+def zones(op, machine, thickness, tol=None):
     """Where one step removes stone: (cut all the way through, the mark on the top face), each a little wider than
-    the tool (CUT_TOL) so that the marks of neighbouring cuts join up."""
-    tol = limits.CUT_TOL
+    the tool (CUT_TOL, or `tol`) so that the marks of neighbouring cuts join up."""
+    tol = limits.CUT_TOL if tol is None else tol
     if op.kind == "pierce":
         g = Point(op.start).buffer(machine.jet_line + tol)
         return g, g
@@ -205,6 +205,27 @@ def zones(op, machine, thickness):
         through.append(band(m.a, m.b, e_through, e_through, half + tol, (0.0 if op.kind == "miter" else half + tol)))
         top.append(band(m.a, m.b, e_top, e_top, half + tol, half + tol))
     return (unary_union(through) if through else None), (unary_union(top) if top else None)
+
+
+def kerf(op, machine, thickness):
+    """Where one step really cuts through the stone (Task 64), to measure what it leaves: as `zones` without CUT_TOL, and
+    a waterjet run on the side its compensation puts it, as wide as the jet (G41: left of its path, G42: right of it;
+    G40: on it). None when it cuts nothing."""
+    if op.kind == "jet":
+        parts = []
+        for mv in op.moves:
+            pts = mv.points()
+            g = LineString(pts) if len(pts) > 1 else None
+            if g is None or g.length < 1e-9:
+                continue
+            if mv.comp in ("G41", "G42"):
+                parts.append(g.buffer(machine.jet_kerf if mv.comp == "G41" else -machine.jet_kerf, single_sided=True))
+            else:
+                parts.append(g.buffer(machine.jet_line))
+        return unary_union(parts) if parts else None
+    if op.kind == "pierce":
+        return Point(op.start).buffer(machine.jet_line)
+    return zones(op, machine, thickness, tol=0.0)[0]
 
 
 def _stretches(ring, zone):

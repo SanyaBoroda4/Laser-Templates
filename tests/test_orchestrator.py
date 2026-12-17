@@ -292,3 +292,12 @@ def test_the_record_tool_says_what_is_still_to_cut(agent):
     assert [(r["size"], r["left_by"], r["left_on"]) for r in got["on_this_slab"]] == [('32" × 4"', "Demo slab 1", "2026-03-02 09:41:07")]
     assert [r["size"] for r in got["for_this_job"]] == ['32" × 4"']                         # not the other job's
     assert [r["size"] for r in got["taken_as_cut_before"]] == ['40" × 20"']
+
+
+def test_a_strips_shapes_stay_out_of_what_the_model_reads():
+    """Task 64: a strip left on an edge carries its shapes for its picture; the model reads its measurements only."""
+    numbers = dict(kind="strip", left=2.46, strips=[dict(width=0.055, along="E", step=28, gap=0.135, edge=[[50.09, 10.6], [50.09, 13.1]],
+                                                         strip=[[50.04, 10.6], [50.09, 10.6], [50.09, 13.1], [50.04, 13.1]], cut=[[[49.96, 9.9]] * 4])])
+    lean = orchestrator._lean_numbers(numbers)
+    assert lean == dict(kind="strip", left=2.46, strips=[dict(width=0.055, along="E", step=28, gap=0.135)])
+    assert numbers["strips"][0]["edge"] and orchestrator._lean_numbers(dict(gap=0.2)) == dict(gap=0.2) and orchestrator._lean_numbers(None) is None

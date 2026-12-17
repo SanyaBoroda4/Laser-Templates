@@ -171,6 +171,23 @@ def test_s6_the_stretch_left_uncut_with_its_length(tmp_path):
     assert data["drawing"]["uncut"] and data["drawing"]["uncut"][0]["label"] == "A"
 
 
+def test_s6_a_strip_left_on_an_edge_its_width_the_cut_beside_it_and_the_edge(tmp_path):
+    """Task 64: the strip in orange with its width, the waterjet's cut beside it at its real width with its step and the
+    piece it runs along, the piece's edge; one picture, with the finding's own words in its caption."""
+    job = syn.niches()
+    ops = syn.plan(job)
+    ops.remove(T.jets(ops, piece=2)[0])
+    data = run(tmp_path, job, ops)
+    f = the(data, "S6", "WARNING")
+    assert f["topic"] == "Strip left" and closeups.places(f) == 1
+    text = shown(data, f)
+    for words in ('1/16" strip left (0.055")', f"step {f['step']}:", "waterjet along C", "B's left edge", "Strip left"):
+        assert words in text.replace("\n", " "), words
+    assert text.count(f"step {f['step']}:") == 1 and f"step {f['step']}\n" not in text + "\n"      # named once, by its own words
+    got = closeups.pictures(data, str(tmp_path / "pics"), dict(show=[f["id"]]))
+    assert [p["caption"] for p in got["photos"]] == [f"WARNING {f['id']} · Strip left: {f['title']}"] and not got["failed"]
+
+
 def test_a1_the_sink_the_panels_and_the_wall_each_with_its_limit(tmp_path):
     res = TT.kitchen_sink(tmp_path, x=21.9)              # 1.9" to a cabinet panel: no room for the anchors (Task 52)
     data = data_of(res)

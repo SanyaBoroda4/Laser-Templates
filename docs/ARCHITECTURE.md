@@ -654,7 +654,7 @@ python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--templates ...
 | `cnc/limits.py` | The figures the shop set or agreed to, with its words and the date, and the tolerances of the checks |
 | `cnc/report.py`, `cnc/words.py` | The text report and the data; how lengths are written |
 | `cnc/picture.py` | The sheet |
-| `cnc/closeups.py` | The pictures for the chat (Tasks 44 and 59): one close-up per CRITICAL and WARNING (A3 in two panels, S6 one per place), drawn from the check's data alone, in a process of their own |
+| `cnc/closeups.py` | The pictures for the chat (Tasks 44 and 59): one close-up per CRITICAL and WARNING (A3 in two panels, S6 one per place, a strip left on an edge one per strip: Task 64), drawn from the check's data alone, in a process of their own |
 
 ### How the stone is modelled
 

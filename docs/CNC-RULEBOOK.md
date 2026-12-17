@@ -119,11 +119,18 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | S2 | A waterjet run that starts in solid stone: not in a slot already cut and not at a pierce made before it | CRITICAL |
 | S3 | A cut-out finished after its piece is already cut free | WARNING (the shop, 2026-12-16: "This should be a rule"; a CHECK before) |
 | S5 | A piece cut free by the blade, before the waterjet starts | NOTE |
-| S6 | An outline that is not cut free when the program ends: where, and how many inches are left | WARNING |
+| S6 | An outline that is not cut free when the program ends: where, and how many inches are left. Since Task 64 a piece held only by a strip of stone narrower than the waterjet, cut off at both ends, is said plainly instead ("Strip left", below) | WARNING |
 | S7 | An outline in the layout that no cut touches, with no "For Layout Only" label, and fitting no black outline of a stored template; since Task 54 with what it is: cut before, still to cut (and why) or taken as cut before | INFO: in the report and the record, never a warning or a question (the shop, 2026-12-16: "they were just a part of layout so no any notes at all should be given"; a CHECK before). Since Task 58 the message has one plain line of fact for these shapes, with their sizes (see "The message") |
 | | A cut-out of a piece this program cuts, with no cuts of its own | INFO, as above |
 | | An outline with no cuts that an earlier program cut at the same place (stone already cut, Task 49) | INFO |
 | | (An outline with the label, or one that fits a black outline of a template, is a tall splash: A6 speaks of it.) | |
+
+**S6, a strip left on an edge** (Task 64, 2026-12-17; the shop, on *Job T*'s niche: "I dont understand the sense of the warning").
+
+- **The case:** two niche pieces lie one blade's width apart (0.135"). The CNC programmer left the gap to the waterjet, and the run goes up one piece's edge only. The jet cuts 0.08" wide, on that piece's side of the gap, so 0.055" of stone is never cut along 2 7/16" of the other piece's edge. Cuts cross that strip at both ends, so the piece does come off the table, with the strip stuck to it: someone grinds it off, or it breaks off rough.
+- **How it is found:** the stone left when the program ends is split where the cuts went through. A piece whose part of the stone holds nothing but strips along its edge, each narrower than the waterjet (measured from the piece's line to the real cut beside it: the waterjet on the side its compensation puts it), is this kind. More stone than that (a cut missing, two pieces still joined, a wider strip) stays "not cut free".
+- **The words:** "Piece C's left edge is not cut on its line: a 1/16" strip (0.055") of stone stays on it for 2 7/16"." Then: "Step 28 cuts along E's edge only, and E and C are one blade-width apart (0.135"). Cut that gap with one blade pass, or run the waterjet along C's edge too." The report adds where, the cuts across its ends, and why it matters. The message shows both sentences; its topic is "Strip left". Still a WARNING.
+- **Its picture:** the strip in orange with its width, the cut beside it at its real width with its step and the piece it runs along, and the piece's edge.
 
 ### The shop's own list
 
@@ -361,6 +368,13 @@ Task 58, 2026-12-16; the shop: "WHat the hell is this. Absolutely no info."
 - **The sheet names the pieces:**
   - each piece of the templater's drawings: "A · kitchen bar 87 11/16" × 15"";
   - each shape kept for later, with its size: "later · 19" × 15"".
+  - Since Task 64 a name with no room inside its piece stands right above or below it, with no line; with no room there either, the piece keeps its letter and the name goes to the panel on the right ("E = niches 10 5/8" × 4"").
+- **The sheet's numbers** (Task 64, 2026-12-17; the shop: "this is way too oversaturated pic. You decided to outline each cut with arrows and now I cant see anything. Maybe number of cut can be close to actual cuts with smaller font"):
+  - Each step's number is 70% of its old size and stands right beside its own cut: a blade cut's at its middle first, a waterjet run's next to the run.
+  - A pierce has no number of its own: its dot shows it, and the run it starts has the number.
+  - No number stands further than 1" (on the slab's scale) from its cut, none covers another number, a piece's name or a finding's mark, and none stands in a piece its step does not cut unless right beside the cut. A number with no such place is left to the report, and the key names it: "steps 30 and 36: no room beside the cut, see the report".
+  - A cut-out's size goes inside it, else right beside it; same-size cut-outs in a row get one label, "B1–B4: 4 holes 1 3/8" × 1 3/8"" (outside their piece, level with the row, when the piece has no room).
+  - The marks of the findings are placed last, so their arrows keep clear of every number. A corner's radius stays within 2" of its corner.
 
 ## Fractions
 
@@ -381,6 +395,7 @@ Task 59, 2026-12-16; the shop: "I dont want to fractions in 64. Better in 1/32."
    - Each caption starts with the level and the number: "WARNING F2 · Pieces too close: …".
    - The labels are big enough to read on a phone; a long one with no room on one line goes on two.
    - **A piece not cut free in more than one place** gets one picture per place, its uncut stretch thick and bright, with its length.
+   - **A strip left on an edge** (Task 64) gets one picture per strip, zoomed in so that the strip shows: the strip in orange, "1/16" strip left (0.055")"; the cut beside it at its real width, "step 28: waterjet along E"; the piece's edge, "C's left edge".
    - **Two pieces too close (A3) get two panels:**
      - above, the whole run: both pieces' facing edges along the close stretch, both passes with their step numbers, the stretch's length, the gap at its narrow and at its wide end;
      - below, a section across the gap at its narrow end, magnified: each piece's edge, each pass's slot (the blade's width), and the strip of stone left between the two slots, each width written on it ("stone left between the two slots: under 1/32" (0.022") to 1/16" (0.077")"). That strip is the point of the warning.

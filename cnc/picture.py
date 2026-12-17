@@ -3,7 +3,10 @@
     the slab, the pieces with their letters and sizes, the cut-outs
     every blade cut in blue, with its slot on the top face in a lighter blue past both ends of the cut
     every waterjet run in red, the pierces as dots
-    each step with its number, in machine order
+    each step's number, in machine order, small and just beside its own cut (Task 64); a pierce has none: its dot and
+    the number of the run it starts show it. A number with no room within NEAR_CUT of its cut (on the slab's scale) is
+    left to the report, and the key says which
+    each cut-out's size inside it, else right beside it; same-size cut-outs in a row share one label (Task 64)
     a mark with its label (F1, F2 ...) at every CRITICAL, WARNING and CHECK that is about a place
     on a piece found in one of the templater's drawings, what the template adds: the colour of each of its edges just
     inside the outline, the sink cabinet with the distances from the sink to its panels and to the wall, the radius
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 import textwrap
 from types import SimpleNamespace
@@ -34,10 +38,11 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import shapely
 from matplotlib.patches import Circle
 from matplotlib.patches import Polygon as Patch
 from shapely.geometry import LineString, Point
-from shapely.ops import nearest_points
+from shapely.ops import unary_union
 
 import markup as mk                                  # the template sheets: Layout, put, f_marker, text_clashes, cut_count
 
@@ -46,7 +51,7 @@ from cnc.checks import _day
 from cnc.report import step_counts
 from cnc.template import seg_points
 from cnc.template_checks import tall_what
-from cnc.words import TEMPLATER, cap, clean, dec, inch, listing, size
+from cnc.words import TEMPLATER, cap, clean, dec, inch, listing, plural, size
 
 W_IN, H_IN, DPI = mk.W_IN, mk.H_IN, mk.DPI
 SEV = mk.SEV
@@ -55,7 +60,16 @@ PIECE_EDGE, PIECE_FILL = "#30475e", "#eef3f9"
 SLAB_EDGE, SLAB_FILL, DROP_FILL = "#8c7b5a", "#f6f1e6", "#e4ddcd"
 KEPT, UNCUT, LEFTOVER, TEXT = "#7a7a7a", "#e07000", "#2e7d32", "#222222"
 DIMENSION = "#9a9a9a"                            # the CNC programmer's dimensions (Task 49)
-STEP_FS, PIECE_FS, CUTOUT_FS, F_FS = 9.5, 15, 11, 16
+STEP_FS, PIECE_FS, CUTOUT_FS, F_FS = 6.7, 15, 11, 16   # Task 64: the step numbers 70% of their 9.5 pt of before (the shop,
+#                                                  2026-12-17: "number of cut can be close to actual cuts with smaller font")
+NEAR_CUT = 1.0                                   # in on the slab: a step's number, or a cut-out's size beside it, stands no
+#                                                  further from what it names (Task 64: "no leader line longer than about 1"")
+SHARES = tuple(sorted((k / 20 for k in range(1, 20)), key=lambda t: (abs(t - 0.5), t)))   # where along its cut a number is
+#                                                  looked for: its middle first, then every 5% of its length outwards
+RADIUS_NEAR = 2.0                                # in on the slab: a corner's radius stands no further from it (Task 64; kept
+#                                                  on the sheet, so a little more room than a step's number)
+KEEP_PT = 6.0                                    # pt round the place a finding's mark points at: no text there (10 before
+#                                                  Task 64; the close-ups' own)
 EDGE_BAND = ("green", "red", "yellow")           # the templater's edge colours, as on the template sheets (mk.EDGE)
 BAND_PT, BAND_IN_PT = 4.4, 3.6                   # the band of an edge's colour: this wide, its middle this far inside the outline
 OK_C, TPL_C = mk.OH, "#4a5a6a"                   # a corner with its radius; the template piece under a letter
@@ -83,31 +97,205 @@ def _extent(res):
     return min(xs), max(xs), min(ys), max(ys)
 
 
-def _beside(s, lay, w, h):
-    """Where a step's number may stand: beside its cut, on either side, the side of what it works on first."""
-    pts = s.pts
-    if len(pts) < 2:
+def _number_spots(s, lay, w, h, reach):
+    """Where a step's number may stand (Task 64): just beside its cut, on either side (first the side of what it works
+    on), at the middle of the cut first and then further along it; then a little further out each time, never further
+    from the cut than `reach`. [(x, y)], the nearest first."""
+    line = LineString(s.pts) if len(s.pts) > 1 else None
+    if line is None or line.length < 1e-9:
         return []
     home = None
     if s.on:
         c = s.on[0][0].poly.centroid
         home = (c.x, c.y)
-    total = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+    first = lay.gap_for(STEP_FS) + ((1.9 if s.kind == "jet" else 2.3) / 2 + 1.0) / lay.ppu      # past the cut's own line
+    ds = [first]
+    while ds[-1] + h / 2 <= reach:
+        ds.append(ds[-1] + h / 2)
+    look = min(0.05, line.length / 4)                # the cut's direction there, from a short stretch of it
     out = []
-    for share in (0.5, 0.36, 0.64, 0.22, 0.78):
-        need, at, u = total * share, pts[0], (1.0, 0.0)
-        for a, b in zip(pts, pts[1:]):
-            d = math.dist(a, b)
-            if d >= need and d > 1e-9:
-                at, u = (a[0] + (b[0] - a[0]) * need / d, a[1] + (b[1] - a[1]) * need / d), ((b[0] - a[0]) / d, (b[1] - a[1]) / d)
+    for d in ds:
+        for share in SHARES:
+            t = share * line.length
+            q, a, b = line.interpolate(t), line.interpolate(max(0.0, t - look)), line.interpolate(min(line.length, t + look))
+            L = math.dist((a.x, a.y), (b.x, b.y))
+            if L < 1e-12:
+                continue
+            n = (-(b.y - a.y) / L, (b.x - a.x) / L)
+            if home is not None and (home[0] - q.x) * n[0] + (home[1] - q.y) * n[1] < 0:
+                n = (-n[0], -n[1])
+            for k in (1, -1):
+                out.append(mk.off((q.x, q.y), (n[0] * k, n[1] * k), w, h, d))
+    return out
+
+
+def _fits(lay, x, y, w, h, fs, near, others, lead=True) -> bool:
+    """A label's box at (x, y): on no line and no other text (Layout), in no shape of `others` (a piece or a cut-out it
+    does not name), and, when it stands further than LEADER_PT from what it names (`near`), with a clear way for its
+    short leader that crosses none of `others` either (lead=False: no leader, so not that far)."""
+    box = lay.rect(x, y, w, h)
+    if others and shapely.intersects(box, others).any():
+        return False
+    if not lay.free_shape(box, gap=lay.gap_for(fs)):
+        return False
+    if box.distance(near) > lay.far:
+        if not lead:
+            return False
+        line = lay.lead_line(near, box)
+        return lay.clear(line) and not (others and shapely.intersects(line, others).any())
+    return True
+
+
+def _write(ax, lay, x, y, text, color, fs, near, box=False, weight="bold"):
+    """Writes a label at a spot `_fits` found, with its short leader to `near` when it stands further than LEADER_PT."""
+    frame = ("round", 0.25) if box else None
+    w, h = lay.measure(text, fs, weight, frame)
+    mk.put(ax, lay, None, text, color, fs, near=[(x, y)], weight=weight, box=box, ec=color if box else None)
+    shape = lay.rect(x, y, w, h)
+    if shape.distance(near) > lay.far:
+        mk.leader(ax, lay, near, shape, color, 0.0, 0.6 * lay.k)
+
+
+def _numbers(ax, lay, st) -> list:
+    """Task 64 (the shop, 2026-12-17: "this is way too oversaturated pic. You decided to outline each cut with arrows and
+    now I cant see anything. Maybe number of cut can be close to actual cuts with smaller font"): each step's number,
+    small, just beside its own cut, never on a line or another text, never in a piece or cut-out the step does not work
+    on (unless nothing else is free: then in the piece across the cut, right beside it, with no leader), and never
+    further than NEAR_CUT from its cut on the slab's scale. A pierce has no number: its dot shows it, and the run it
+    starts has the number. The steps with the fewest places go first. Returns the steps whose numbers found no place:
+    they are left to the report."""
+    reach = max(NEAR_CUT, lay.far)
+    shapes = st.pieces + st.cutouts + st.no_cuts + st.layout_only
+    plans = []
+    for s in st.steps:
+        if s.kind == "pierce" or len(s.pts) < 2:
+            continue
+        w, h = lay.measure(str(s.n), STEP_FS, "bold", ("round", 0.25))
+        mine = {id(r) for r, _ in s.on} | {id(r.parent) for r, _ in s.on if r.parent is not None}
+        others = [r.poly for r in shapes if id(r) not in mine]
+        cut = LineString(s.pts)
+        every = _number_spots(s, lay, w, h, reach)
+        own = [p for p in every if _fits(lay, p[0], p[1], w, h, STEP_FS, cut, others)]
+        spots = [(p, others, True) for p in own] + [(p, [], False) for p in every if p not in own
+                                                    and _fits(lay, p[0], p[1], w, h, STEP_FS, cut, [], lead=False)]
+        plans.append((len(spots), s.n, s, w, h, cut, spots))
+    left = []
+    for _, n, s, w, h, cut, spots in sorted(plans, key=lambda p: (p[0], p[1])):
+        spot = next((p for p, others, lead in spots if _fits(lay, p[0], p[1], w, h, STEP_FS, cut, others, lead=lead)), None)
+        if spot is None:
+            left.append(n)
+            continue
+        col = JET if s.kind == "jet" else MITER if s.kind == "miter" else BLADE
+        _write(ax, lay, spot[0], spot[1], str(n), col, STEP_FS, cut, box=True)
+    return sorted(left)
+
+
+def _round_hole(r) -> bool:
+    """A cut-out drawn as one circle, or as arcs round one centre: a round hole."""
+    es = list(getattr(r.outline, "edges", None) or [])
+    if not es or any(e.kind not in ("arc", "circle") or e.centre is None for e in es):
+        return False
+    c, rad = es[0].centre, es[0].r
+    return all(math.dist(e.centre, c) < 0.01 and abs(e.r - rad) < 0.01 for e in es)
+
+
+def _in_a_row(rings) -> bool:
+    """Cut-outs whose middles lie on one line, each within half its size of it."""
+    cs = [r.poly.centroid for r in rings]
+    a, b = max(((p, q) for p in cs for q in cs), key=lambda t: t[0].distance(t[1]))
+    if a.distance(b) < 1e-6:
+        return False
+    line = LineString([(a.x, a.y), (b.x, b.y)])
+    return all(line.distance(c) <= 0.5 * min(r.outline.own) for c, r in zip(cs, rings))
+
+
+def _cutout_groups(st) -> list:
+    """Task 64: the cut-outs to label, [[Ring, ...]]: those of one piece and one size that lie in a row (a niche's four
+    outlets) together, every other one alone; in the order of their names."""
+    out, seen = [], set()
+    for r in st.cutouts:
+        if id(r) in seen:
+            continue
+        same = [c for c in st.cutouts if id(c) not in seen and c.parent is r.parent and size(*c.outline.own) == size(*r.outline.own)]
+        group = same if len(same) > 1 and _in_a_row(same) else [r]
+        out.append(group)
+        seen.update(id(c) for c in group)
+    return out
+
+
+def _cutout_text(group) -> str:
+    """'B1  1 3/8" × 1 3/8"'; four in a row: 'B1–B4: 4 holes 1 3/8" × 1 3/8"'."""
+    r = group[0]
+    wh = size(*r.outline.own)
+    if len(group) == 1:
+        return f"{r.label}  {wh}"
+    labels = [c.label for c in group]
+    ends = [re.fullmatch(r"(.*?)(\d+)", lb) for lb in labels]
+    run = all(ends) and len({m.group(1) for m in ends}) == 1 and \
+        [int(m.group(2)) for m in ends] == list(range(int(ends[0].group(2)), int(ends[0].group(2)) + len(ends)))
+    what = "holes" if all(_round_hole(c) for c in group) else "cut-outs"
+    return f"{f'{labels[0]}–{labels[-1]}' if run else listing(labels)}: {len(group)} {what} {wh}"
+
+
+def _cutout_labels(ax, lay, st) -> list:
+    """Task 64: each cut-out's size inside it; where one of a group does not fit, the group's label right beside it (one
+    for same-size cut-outs in a row), in its own piece or the waste, never on another cut-out or piece, never further
+    than NEAR_CUT from it. Returns the cut-outs whose size found no place: they are left to the report."""
+    shapes = st.pieces + st.cutouts + st.no_cuts + st.layout_only
+    reach = max(NEAR_CUT, lay.far)
+    left = []
+    for group in _cutout_groups(st):
+        texts = [f"{r.label}  {size(*r.outline.own)}" for r in group]
+        inside = [_inside(lay, r.poly, t, (CUTOUT_FS, 9.5), "normal", r.outline.own[1] > 1.4 * r.outline.own[0]) for r, t in zip(group, texts)]
+        if all(sp is not None for sp in inside):
+            for r, t, (x, y, rot, fs) in zip(group, texts, inside):
+                if mk.put(ax, lay, None, t, PIECE_EDGE, fs, near=[(x, y, rot)], weight="normal", rot=rot, optional=True) is None:
+                    left.append(r.label)
+            continue
+        text = _cutout_text(group)
+        body = unary_union([r.poly for r in group])
+        others = [r.poly for r in shapes if r is not group[0].parent]
+        b = body.bounds
+        cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+        done = False
+        for fs in (CUTOUT_FS, 9.5, 8.5):
+            w, h = lay.measure(text, fs, "normal")
+            first = lay.gap_for(fs) + 1.5 / lay.ppu
+            ds = [first]
+            while ds[-1] + h / 2 <= reach:
+                ds.append(ds[-1] + h / 2)
+            spots = []
+            for d in ds:
+                spots += [(cx, b[3] + d + h / 2), (cx, b[1] - d - h / 2), (b[0] - d - w / 2, cy), (b[2] + d + w / 2, cy)]
+                spots += [(r.poly.centroid.x, y) for r in group for y in (b[3] + d + h / 2, b[1] - d - h / 2)]
+            near = body
+            spot = next((p for p in spots if _fits(lay, p[0], p[1], w, h, fs, body, others)), None)
+            parent = group[0].parent
+            if spot is None and parent is not None:  # no room in its piece: just outside the piece, level with the row
+                near = parent.poly
+                spot = next((p for d in (first, first + 2.0 / lay.ppu, first + 4.0 / lay.ppu) for p in _outside(parent.poly, (cx, cy), w, h, d)
+                             if _fits(lay, p[0], p[1], w, h, fs, near, others + [near], lead=False)), None)
+            if spot is not None:
+                _write(ax, lay, spot[0], spot[1], text, PIECE_EDGE, fs, near, weight="normal")
+                done = True
                 break
-            need -= d
-        n = (-u[1], u[0])
-        if home is not None and (home[0] - at[0]) * n[0] + (home[1] - at[1]) * n[1] < 0:
-            n = (-n[0], -n[1])
-        gap = lay.gap_for(STEP_FS) + 2.0 / lay.ppu
-        for side in (1, -1):
-            out.append(mk.off(at, (n[0] * side, n[1] * side), w, h, gap))
+        if not done:
+            left += [r.label for r in group]
+    return left
+
+
+def _outside(poly, at, w, h, gap) -> list:
+    """Spots for a w x h label just outside a piece, straight above, below, left and right of the point `at` in it, each
+    where that line first leaves the piece."""
+    out = []
+    for v in ((0.0, 1.0), (0.0, -1.0), (-1.0, 0.0), (1.0, 0.0)):
+        ray = LineString([at, (at[0] + v[0] * 1e4, at[1] + v[1] * 1e4)])
+        hit = ray.intersection(poly.exterior)
+        pts = [q for g in getattr(hit, "geoms", [hit]) if not g.is_empty
+               for q in ([g] if g.geom_type == "Point" else [Point(c) for c in g.coords])]
+        if pts:
+            q = min(pts, key=lambda p: p.distance(Point(at)))
+            out.append(mk.off((q.x, q.y), v, w, h, gap))
     return out
 
 
@@ -150,6 +338,22 @@ def _label(ax, lay, shape, at, text, color, sizes, weight="bold", tall=False):
     mk.put(ax, lay, at, text, color, sizes[-1], near=[(c.x, shape.bounds[3] + 16.0 / lay.ppu), (c.x, shape.bounds[1] - 16.0 / lay.ppu)],
            weight=weight, lead_color=color, target=shape)
     return None
+
+
+def _by_piece(ax, lay, r, title, st) -> bool:
+    """Task 64: a piece's name that has no room inside it, right above or below it (in no other piece or cut-out), with
+    no leader. False when there is no such room."""
+    b = r.poly.bounds
+    cx = (b[0] + b[2]) / 2
+    others = [q.poly for q in st.pieces + st.cutouts + st.no_cuts + st.layout_only if q is not r]
+    for fs in (12.5, 10.5, 9):
+        w, h = lay.measure(title, fs, "bold")
+        d = h / 2 + lay.gap_for(fs) + 3.0 / lay.ppu
+        for x, y in ((cx, b[3] + d), (cx, b[1] - d)):
+            if _fits(lay, x, y, w, h, fs, r.poly, others + [r.poly], lead=False):
+                _write(ax, lay, x, y, title, PIECE_EDGE, fs, r.poly)
+                return True
+    return False
 
 
 def _one_way(r) -> bool:
@@ -271,10 +475,11 @@ def draw(res):
             ax.plot([a[0], b[0]], [a[1], b[1]], color=col, lw=1.0, zorder=5, solid_capstyle="butt")
             dims.append((a, b, d, col))
 
-    # ---- the texts: letters first, then the marks of the findings, then the steps' numbers
+    # ---- the texts: letters first, then the marks of the findings, then the radii, then the steps' numbers (Task 64: each beside
+    #      its own cut; a mark's place keeps KEEP_PT clear, so that a number may stand near it)
     for f in marked:                                 # no label on the very spot a mark will point at
         if f.at is not None:
-            lay.keepout.append(Point(f.at).buffer(10.0 / lay.ppu))
+            lay.keepout.append(Point(f.at).buffer(KEEP_PT / lay.ppu))
     lay.shapes = [(r.poly, r.label or f"kept {k}") for k, r in enumerate(st.pieces + st.no_cuts + st.layout_only)]
     many = len({r.match.template.name for r in st.rings if r.match is not None}) > 1
     listed = []                                      # template pieces with no room under their letter: named on the right
@@ -283,10 +488,21 @@ def draw(res):
         w, h = r.outline.own                    # its own size (Task 56), never its box on the slab
         tall = h > 1.4 * w
         title = f"{r.label}  ·  {named[r.label]}" if r.label in named else f"{r.label}  ·  {size(w, h)}"   # Task 58: its name
-        spot = _label(ax, lay, r.outline.solid, r.outline.at, title, PIECE_EDGE, (PIECE_FS, 12.5, 10.5, 9), tall=tall)
+        rest = named[r.label] if r.label in named else size(w, h)
+        spot = _inside(lay, r.outline.solid, title, (PIECE_FS, 12.5, 10.5, 9), "bold", tall)
+        alone = None                                 # Task 64: no room for its name in it or right by it: its letter there, its name on the right
+        if spot is not None:
+            mk.put(ax, lay, spot[:2], title, PIECE_EDGE, spot[3], near=[spot[:3]], weight="bold", rot=spot[2], lead_color=PIECE_EDGE)
+        elif _by_piece(ax, lay, r, title, st):
+            pass                                     # right above or below it, with no leader
+        elif (alone := _inside(lay, r.outline.solid, r.label, (PIECE_FS, 12.5, 10.5, 9), "bold", tall)) is not None:
+            mk.put(ax, lay, alone[:2], r.label, PIECE_EDGE, alone[3], near=[alone[:3]], weight="bold", rot=alone[2])
+        else:                                        # not even its letter: beside it, with a leader, as before
+            _label(ax, lay, r.outline.solid, r.outline.at, title, PIECE_EDGE, (PIECE_FS, 12.5, 10.5, 9), tall=tall)
         m = r.match
+        line, under = None, None
         if m is not None and not m.black and r.label not in named:
-            line, under = _template_line(r, many), None
+            line = _template_line(r, many)
             if spot is not None:                     # under the letter: the template piece it is, on two lines when one is too long
                 x, y, rot, fs = spot
                 for text in (line, line.replace(", ", chr(10), 1)):
@@ -295,13 +511,13 @@ def draw(res):
                     if under is not None:
                         mk.put(ax, lay, under[:2], text, TPL_C, under[3], near=[under[:3]], weight="normal", rot=under[2])
                         break
-            if under is None:
-                listed.append(f"{r.label} = {line}")
+        if alone is not None:
+            listed.append(f"{r.label} = {rest}" + (f"; {line}" if line else ""))
+        elif line and under is None:
+            listed.append(f"{r.label} = {line}")
         if m is not None and not m.black and m.flipped and not m.piece.strip:
             _label(ax, lay, r.outline.solid, r.outline.at, "FLIPPED", SEV["CRITICAL"], (40, 30, 22, 16), tall=tall)
-    for r in st.cutouts:
-        w, h = r.outline.own
-        _label(ax, lay, r.poly, r.outline.at, f"{r.label}  {size(w, h)}", PIECE_EDGE, (CUTOUT_FS, 9.5), weight="normal", tall=h > 1.4 * w)
+    lay.left_cutouts, lay.left_corners = _cutout_labels(ax, lay, st), []  # Task 64: inside, else right beside; a row of the same size, one label
     for r in st.no_cuts + st.layout_only:
         w, h = r.outline.own
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
@@ -345,27 +561,11 @@ def draw(res):
                 mk.put(ax, lay, spot[:2], c["text"], col, spot[3], near=[spot[:3]], rot=spot[2])
                 continue
         near = [mk.off(c["at"], v, w, h, d) for v in ((0.71, 0.71), (-0.71, 0.71), (0.71, -0.71), (-0.71, -0.71), (1, 0), (-1, 0), (0, 1), (0, -1))]
-        mk.put(ax, lay, tuple(c["at"]), c["text"], col, MARK_FS, near=near, lead_color=col, lead_lw=0.6, always_lead=True)
+        if mk.put(ax, lay, tuple(c["at"]), c["text"], col, MARK_FS, near=near, lead_color=col, lead_lw=0.6, always_lead=True,
+                  optional=True, reach=RADIUS_NEAR) is None:      # Task 64: never far off on a long leader
+            lay.left_corners.append(c["text"])
+    lay.left_steps = _numbers(ax, lay, st)           # Task 64: each beside its own cut, or left to the report
     lay.shapes = shapes
-    for s in st.steps:
-        col = JET if s.kind in ("jet", "pierce") else MITER if s.kind == "miter" else BLADE
-        w, h = lay.measure(str(s.n), STEP_FS, "bold", ("round", 0.25))
-        if s.kind == "pierce":
-            d = 2.6 / lay.ppu + lay.gap_for(STEP_FS) + 1.5 / lay.ppu
-            near = [mk.off(s.start, v, w, h, d) for v in ((0.71, 0.71), (-0.71, 0.71), (0.71, -0.71), (-0.71, -0.71), (1, 0), (-1, 0), (0, 1), (0, -1))]
-            anchor = s.start
-            target = None
-        else:
-            near = _beside(s, lay, w, h)
-            k = len(s.pts) // 2
-            anchor = s.pts[k] if len(s.pts) > 2 else ((s.pts[0][0] + s.pts[-1][0]) / 2, (s.pts[0][1] + s.pts[-1][1]) / 2)
-            target = LineString(s.pts)
-            if s.on:                                 # its own piece is the one it works on: the number may stand in it
-                own = s.on[0][0].parent or s.on[0][0]
-                q = nearest_points(own.poly.buffer(-0.12), Point(anchor))[0] if not own.poly.buffer(-0.12).is_empty else None
-                if q is not None and q.distance(Point(anchor)) < 1.0:
-                    anchor = (q.x, q.y)
-        mk.put(ax, lay, anchor, str(s.n), col, STEP_FS, near=near, box=True, ec=col, lead_color=col, lead_lw=0.6, target=target)
 
     # ---- the title, and on the right the findings and the key
     c = {lv: sum(1 for f in F if f.level == lv) for lv in SEV}
@@ -381,16 +581,28 @@ def draw(res):
     fig.text(0.01, 0.927, "   ·   ".join(x for x in facts if x), fontsize=15, va="center", color="#333")
     _panel(side, res, marked, bool(st.no_cuts or st.layout_only), any(r.uncut for r in st.pieces + st.cutouts), leftover is not None,
            sc["miter"] > 0, told=bool(told), boxes=any(link.placed(r.match).boxes for r in told), dims=bool(dims),
-           corners=bool(res["job"].corner_marks), listed=listed)
+           corners=bool(res["job"].corner_marks), listed=listed, left_steps=lay.left_steps, left_cutouts=lay.left_cutouts,
+           left_corners=lay.left_corners)
     return fig, ax, lay
 
 
-def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=False, dims=False, corners=False, listed=()):
+def _few(items, most=10) -> str:
+    """'3, 7 and 12'; past `most`, the first ones and how many more."""
+    items = list(items)
+    return listing(items) if len(items) <= most else f"{', '.join(str(x) for x in items[:most - 2])} and {len(items) - most + 2} more"
+
+
+def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=False, dims=False, corners=False, listed=(),
+           left_steps=(), left_cutouts=(), left_corners=()):
     """The findings in words, then the key of what is on the sheet, then the notes written in the layout (and the template
     pieces that had no room under their letters)."""
     key = [(BLADE, "blade cut"), (SLOT, "its slot on the top face, past both ends of the cut")]
     key += [(MITER, "miter cut")] if miter else []
-    key += [(JET, "waterjet run; dot: a pierce"), (TEXT, "the numbers: the order of the cuts")]
+    key += [(JET, "waterjet run; dot: a pierce (its run has the number)"), (TEXT, "the numbers: the order of the cuts, each beside its cut")]
+    if left_steps:                                   # Task 64: no room beside the cut: in the report, never far off on a line
+        key += [(TEXT, f"step{'s' if len(left_steps) > 1 else ''} {_few(left_steps)}: no room beside the cut, see the report")]
+    if left_cutouts:
+        key += [(PIECE_EDGE, f"cut-out{'s' if len(left_cutouts) > 1 else ''} {_few(left_cutouts, 8)}: no room for the size, see the report")]
     tilted = [s for s in res["st"].steps if s.kind == "jet" and s.angle]
     for a in sorted({s.angle for s in tilted}):     # Task 62: the waterjet tilted to finish a mitered corner
         ns = [s.n for s in tilted if s.angle == a]
@@ -401,9 +613,10 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
     key += [(mk.EDGE["green"], f"inside a piece: {TEMPLATER}'s edges (green polished, red wall, yellow appliance)")] if told else []
     key += [(mk.SINK, f"dashed blue: {TEMPLATER}'s sink cabinet" + ("; the sink's distances to it and the wall" if dims else ""))] if boxes else []
     key += [(OK_C, 'R ...: a corner that needs a radius has it ("square": it has none)')] if corners else []
+    key += [(OK_C, f"the radius at {plural(len(left_corners), 'more corner')}: no room by it, see the report")] if left_corners else []
     lay_ = res["lay"]
     notes = [f'"{clean(s, 60)}"' + (f" ×{n}" if n > 1 else "") for s, n in (lay_.notes if lay_ is not None else [])]
-    notes = [clean(s, 84) for s in listed[:6]] + ([f"… and {len(listed) - 6} more template pieces"] if len(listed) > 6 else []) + notes
+    notes = [clean(s, 84) for s in listed[:6]] + ([f"… and {len(listed) - 6} more pieces"] if len(listed) > 6 else []) + notes
     full = 0.86 * H_IN * 72                          # the panel's height in points
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
         rows = [textwrap.fill(f.title, wrap) for f in marked]
@@ -441,7 +654,7 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
         y -= 0.032
     if notes:
         y -= 0.012
-        side.text(0, y, "Template pieces, and notes in the layout" if listed else "Notes in the layout", fontsize=15, weight="bold", va="top", color=TEXT)
+        side.text(0, y, "Pieces, and notes in the layout" if listed else "Notes in the layout", fontsize=15, weight="bold", va="top", color=TEXT)
         y -= 0.036
         for txt in shown:
             side.text(0, y, txt, fontsize=11 if listed else 12, va="top", color=TEXT)

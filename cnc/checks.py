@@ -25,7 +25,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import nearest_points, unary_union
 
 from cnc import limits, mpf
-from cnc.sequence import band, rect, unit
+from cnc.sequence import band, kerf, rect, unit, zones
 from cnc.words import PROGRAMMER, TEMPLATER, against, both, cap, clean, dec, inch, listing, plural, point, poss, size
 
 LEVELS = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
@@ -37,6 +37,7 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
           "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone",
           "A13": "Left for later"}
+KIND_TOPICS = {("S6", "strip"): "Strip left"}       # Task 64: a rule's finding of its own kind (numbers["kind"]), its own words
 
 
 @dataclass
@@ -54,7 +55,7 @@ class Finding:
 
     @property
     def topic(self) -> str:
-        return TOPICS.get(self.rule, self.rule)
+        return KIND_TOPICS.get((self.rule, (self.numbers or {}).get("kind"))) or TOPICS.get(self.rule, self.rule)
 
 
 @dataclass
@@ -837,6 +838,165 @@ def c6(job) -> list:
 # ---------------------------------------------------------------------------------------------------------------------
 # S: the order of the cuts
 # ---------------------------------------------------------------------------------------------------------------------
+SIDES = ("right", "upper right", "top", "upper left", "left", "lower left", "bottom", "lower right")
+
+
+def _edge_side(n) -> str:
+    """The edge a direction out of a piece points through, as the sheet shows it: 'left', 'top', 'lower right' ..."""
+    return SIDES[int(((math.degrees(math.atan2(n[1], n[0])) % 360 + 22.5) % 360) // 45)]
+
+
+def _stone_left(job) -> list:
+    """The stone when the program ends, in its separate parts: the slab (with none, a frame round everything) less
+    everywhere a cut went through."""
+    if "stone left" not in job._cache:
+        st = job.st
+        slab = job.lay.slab if job.lay is not None and job.lay.slab is not None and not job.lay.slab.is_empty else None
+        if slab is None:
+            x0, y0, x1, y1 = unary_union([q.poly for q in st.rings] + [st.through]).bounds
+            slab = box(x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0)
+        left = slab.difference(st.through)
+        job._cache["stone left"] = [g for g in getattr(left, "geoms", [left]) if g.geom_type == "Polygon" and g.area > 1e-6]
+    return job._cache["stone left"]
+
+
+def strips(job, r) -> list | None:
+    """Task 64 (the shop, 2026-12-17, on a niche's piece C: "I dont understand the sense of the warning"): what holds
+    piece r when the program ends, when that is only stone narrower than the waterjet along its edge, each strip of it
+    cut off at both ends: the piece does come off the table, with the strips stuck to it. [one dict per strip, the
+    longest first]; None when the piece is held by more than that (S6 as before: not cut free)."""
+    st, m = job.st, job.machine
+    if r.kind != "piece" or st.through is None or not r.uncut:
+        return None
+    stones = _stone_left(job)
+    own = max(stones, key=lambda g: g.intersection(r.poly).area, default=None)
+    if own is None or own.intersection(r.poly).area < 0.5 * r.poly.area:
+        return None
+    extra = own.difference(r.poly)
+    parts = [g for g in getattr(extra, "geoms", [extra]) if g.geom_type == "Polygon" and g.area > 1e-4]
+    if not parts:
+        return None
+    out = []
+    for g in parts:
+        if not g.buffer(-(m.jet_kerf + limits.CUT_TOL) / 2).is_empty:
+            return None                              # more than a strip somewhere: the piece is held by stone
+        one = _strip(job, r, g)
+        if one is None:
+            return None
+        out.append(one)
+    return sorted(out, key=lambda d: (-d["length"], d["at"]))
+
+
+def _strip(job, r, g) -> dict | None:
+    """One strip g of stone left on piece r's edge: where, how wide (from the piece's line to the real cut of the step
+    that runs along it, `sequence.kerf`, measured away from its ends), how long, that step, the piece it cuts along, the
+    steps that cut across its ends, and its shapes for the picture. None when it is no strip narrower than the
+    waterjet, or no cut runs along it."""
+    st, m = job.st, job.machine
+    lines = [LineString(u) for u in r.uncut if len(u) > 1 and LineString(u).distance(g) < 0.01]
+    if not lines:
+        return None
+    edge = max(lines, key=lambda e: e.length)
+    near = []                                        # the steps whose cut through the stone meets the strip
+    for s in st.steps:
+        if s.kind == "pierce" or len(s.pts) < 2 or LineString(s.pts).distance(g) > 0.5 + s.reach_through:    # (a blade cuts through past its ends)
+            continue
+        z = zones(s.op, m, job.thickness)[0]
+        shared = g.exterior.intersection(z.buffer(0.005)).length if z is not None else 0.0
+        if shared > 1e-4:
+            near.append((shared, s))
+    if not near:
+        return None
+    shared, along = max(near, key=lambda t: (t[0], -t[1].n))
+    cut = kerf(along.op, m, job.thickness)
+    if shared < 0.5 * edge.length or cut is None:
+        return None                                  # no one cut runs along it
+    samples, normals = [], []
+    for k in range(9):                               # away from its ends, where the cuts across it are
+        t = (0.1 + 0.1 * k) * edge.length
+        p, a, b = edge.interpolate(t), edge.interpolate(max(0.0, t - 0.05)), edge.interpolate(min(edge.length, t + 0.05))
+        u = unit((a.x, a.y), (b.x, b.y))
+        nv = (-u[1], u[0])
+        if r.poly.contains(Point(p.x + nv[0] * 0.005, p.y + nv[1] * 0.005)):
+            nv = (-nv[0], -nv[1])
+        samples.append(p)
+        normals.append(nv)
+    widths = [p.distance(cut) for p in samples]
+    width, widest = float(np.median(widths)), max(widths)
+    if not 0.002 < widest < m.jet_kerf:
+        return None
+    across = [q for q, _ in along.on if q is not r and q.kind == "piece" and q.label and q.poly.distance(g) < m.jet_kerf + 0.03]
+    q = min(across, key=lambda q: (q.poly.distance(g), q.label), default=None)
+    gap = float(np.median([p.distance(q.poly) for p in samples])) if q is not None else None
+    real = g.difference(cut)
+    real = max((x for x in getattr(real, "geoms", [real]) if x.geom_type == "Polygon"), key=lambda x: x.area, default=g)
+    seen = g.envelope.buffer(1.5, join_style=2)
+    there = cut.intersection(seen)
+    mid = edge.interpolate(0.5, normalized=True)
+    nx, ny = sum(v[0] for v in normals), sum(v[1] for v in normals)
+    return dict(at=(mid.x, mid.y), width=width, widest=widest, length=sum(e.length for e in lines), side=_edge_side((nx, ny)),
+                step=along.n, step_kind=along.kind, along=q.label if q is not None else None, gap=gap,
+                ends=sorted(s.n for _, s in near if s is not along),
+                edge=[list(c) for c in edge.coords], strip=[list(c) for c in real.exterior.coords],
+                cut=[[list(c) for c in x.exterior.coords] for x in getattr(there, "geoms", [there]) if x.geom_type == "Polygon" and x.area > 1e-6])
+
+
+def _strip_says(job, r, group) -> str:
+    """Task 64: the sentence after a strip's title: why it is there and what to do. group: the strips of one cause (the
+    same piece across, as far away), one or more."""
+    m = job.machine
+    d = group[0]
+    q, gap = d["along"], d["gap"]
+    ns = sorted({x["step"] for x in group})
+    who, verb = (f"Step {ns[0]}", "cuts") if len(ns) == 1 else (f"Steps {listing(ns)}", "cut")
+    if q and gap is not None and abs(gap - m.blade_kerf) <= limits.CLOSE_SHARED_TOL:
+        return (f"{who} {verb} along {q}'s edge only, and {q} and {r.label} are one blade-width apart ({gap:.3f}\"). "
+                f"Cut that gap with one blade pass, or run the waterjet along {r.label}'s edge too.")
+    if q and gap is not None:
+        return f"{who} {verb} along {q}'s edge only, and {q} and {r.label} are {both(gap)} apart. Run the waterjet along {r.label}'s edge too."
+    return (f"{who} {'runs' if len(ns) == 1 else 'run'} beside {r.label}'s edge, {d['width']:.3f}\" off it, not on it. "
+            f"Run {'it' if len(ns) == 1 else 'them'} along {r.label}'s edge.")
+
+
+def _strip_wide(w) -> str:
+    """'a 1/16" strip (0.055")'; a thinner one: 'a strip under 1/32" (0.020")'."""
+    return f'a strip under 1/32" ({w:.3f}")' if w < 1 / 32 else f'a {inch(w)} strip ({w:.3f}")'
+
+
+def _strip_finding(job, r, sl) -> Finding:
+    """S6 of a piece that comes off the table with thin strips of stone stuck to its edge (Task 64): a WARNING, said plainly."""
+    m = job.machine
+    d = sl[0]
+    each = [("under 1/32\"" if x["width"] < 1 / 32 else inch(x["width"])) + f" for {inch(x['length'])}" for x in sl]
+    if len(sl) == 1:
+        title = f"Piece {r.label}'s {d['side']} edge is not cut on its line: {_strip_wide(d['width'])} of stone stays on it for {inch(d['length'])}."
+    elif len({x["side"] for x in sl}) == 1:
+        title = (f"Piece {r.label}'s {d['side']} edge is not cut on its line in {len(sl)} places: strips of stone narrower than the "
+                 f"waterjet stay on it ({listing(each)}).")
+    else:
+        where = [f"{x['side']}: {e}" for x, e in zip(sl, each)]
+        title = (f"Piece {r.label} is not cut on its line in {len(sl)} places: strips of stone narrower than the waterjet stay on its "
+                 f"edges ({listing(where)}).")
+    causes = {}                                      # one sentence for the strips of one cause: the same piece across, as far
+    for x in sl:
+        causes.setdefault((x["along"], None if x["gap"] is None else round(x["gap"], 3)), []).append(x)
+    says = [_strip_says(job, r, group) for group in causes.values()]
+    lines = list(says)
+    for x in sl:
+        ends = x["ends"]
+        lines.append(f"{cap(x['side'])} edge, around {point(x['at'])}: from {r.label}'s line to the cut of step {x['step']} the stone is "
+                     f"{x['width']:.3f}\" wide" + (f" ({x['widest']:.3f}\" at the most)" if x["widest"] - x["width"] > 0.002 else "")
+                     + f", narrower than the waterjet ({dec(m.jet_kerf)}\"), for {both(x['length'])}; "
+                     + (f"step{'s' if len(ends) > 1 else ''} {listing(ends)} cut{'' if len(ends) > 1 else 's'} across its ends" if ends else "cuts cross its ends")
+                     + f", so {r.label} comes off the table with the strip on its edge: it has to be ground off, or it breaks off rough.")
+    if job.unknown_note:
+        lines.append(job.unknown_note.strip())
+    return Finding("S6", "WARNING", title, lines, piece=r.label, step=d["step"],
+                   numbers=dict(kind="strip", left=r.left, places=len(r.stretches), stretches=[[p[0], p[1], L] for p, L in r.stretches],
+                                width=d["width"], length=d["length"], steps=sorted({x["step"] for x in sl}), strips=sl),
+                   at=d["at"], advice=" ".join([title] + says))
+
+
 def order(job) -> list:
     F = []
     st = job.st
@@ -873,9 +1033,14 @@ def order(job) -> list:
             before = st.first_jet is None or r.freed_at < st.first_jet
             F.append(Finding("S5", "NOTE", f"{name(r, True)} is cut free by blade cut {r.freed_at}" + (", before the waterjet starts." if before else "."),
                              ["The piece lies loose on the table for the cuts that follow."], piece=r.label, step=r.freed_at, at=r.outline.at))
-    # S6: an outline that is not cut free when the program ends
+    # S6: an outline that is not cut free when the program ends; Task 64: or a piece that comes off the table with a strip
+    # of stone narrower than the waterjet stuck to its edge, said plainly
     for r in st.pieces + st.cutouts:
         if r.freed_at is None and r.touched:
+            sl = strips(job, r)
+            if sl:
+                F.append(_strip_finding(job, r, sl))
+                continue
             lines = [f"{both(L)} not cut through around {point(p)}." for p, L in r.stretches[:6]]
             if len(r.stretches) > 6:
                 lines.append(f"... and {len(r.stretches) - 6} more stretches.")

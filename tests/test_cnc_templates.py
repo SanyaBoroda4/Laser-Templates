@@ -24,6 +24,7 @@ import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from cnc import areas, cnc_check, layout, link, report, template  # noqa: E402
 from test_markup import CROWDED, DRAWINGS  # noqa: E402
+from test_cnc import sheet_texts_ok  # noqa: E402
 
 FLAGGED = ("CRITICAL", "WARNING", "CHECK")
 CMD = os.path.join(ROOT, "cnc", "cnc_check.py")
@@ -1156,19 +1157,20 @@ def test_the_sheet_with_a_template_crops_nothing_and_puts_no_text_on_a_line(tmp_
         assert lay.crowd["forced"] == 0                                          # every text found a free place
         shown = {t.get_text() for t in ax.texts}
         panel = {t.get_text() for t in fig.axes[2].texts}
-        assert {str(s.n) for s in res["st"].steps} <= shown
+        sheet_texts_ok(res, ax, lay)                                             # Task 64: each number beside its own cut
         assert {f.id for f in res["findings"] if f.level in FLAGGED and f.at is not None} <= shown
         names = {lb: nm for j in res["job"].jobs for lb, nm in (j.get("labels") or {}).items()}
         for r in res["st"].pieces:                                               # each matched piece says which template piece it is
             m = r.match
             if m is not None and not m.black:
                 if r.label in names:                                             # Task 58: by its name in the job block, on its label
-                    assert f"{r.label}  ·  {names[r.label]}" in shown, names[r.label]
+                    assert f"{r.label}  ·  {names[r.label]}" in shown or f"{r.label} = {names[r.label]}" in panel, names[r.label]
                     continue
                 name = m.piece.name
                 assert any(name in t for t in shown) or any(t.startswith(f"{r.label} = ") and name in t for t in panel), name
         marks = [c["text"] for c in res["job"].corner_marks]
-        assert all(any(t == m for t in shown) for m in marks), marks            # the radius, or "square", at each corner that needs one
+        assert sum(t in marks for t in [t.get_text() for t in ax.texts]) + len(lay.left_corners) == len(marks), marks
+        assert not lay.left_corners or any(t.startswith("the radius at ") for t in panel)     # each corner's radius, or the key says
         if key == "flipped":
             assert "FLIPPED" in shown
         if key in ("kitchen", "tight_sink"):
