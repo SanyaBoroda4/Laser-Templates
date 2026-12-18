@@ -1382,7 +1382,8 @@ def slab_lines(data: dict) -> list:
     Moraware backsplash is Tall: '(the tall splashes? Moraware: backsplash Tall)'."""
     from cnc.words import size
     others = data.get("others") or []
-    slots = {(f.get("numbers") or {}).get("later") for f in data.get("findings") or [] if f.get("rule") == "C1" and f.get("level") == "CRITICAL"}
+    slots = {(f.get("numbers") or {}).get("later") for f in data.get("findings") or []       # Task 65: a slot into a shape marked
+             if f.get("rule") == "C1" and f.get("level") in ("CRITICAL", "WARNING")}          # "Layout Only" or "Later" is a WARNING
     tall = any("tall" in str(b).lower() for j in data.get("jobs") or [] for b in j.get("backsplash") or [])
 
     def sizes(group):
@@ -1632,7 +1633,7 @@ def program_text(name: str, data: dict, post: tuple, rows: list, late: str | Non
             if len(problems) > cap:
                 body.append(f"… and {len(problems) - cap} more in the full report")
             top = first + [what, facts_line(data)]
-        todo = [C1_TODO] if any(r["rule"] == "C1" for r in shown) else []
+        todo = [C1_TODO] if any(r["rule"] == "C1" and r["level"] == "CRITICAL" for r in shown) else []     # (not for a shape marked for later)
         text = "\n".join(top + notes + body + [_line(r, limit=limit) for r in checks] + job + areas + todo + [CLOSING])
         if len(text) <= TELEGRAM_MAX:
             return text

@@ -5,9 +5,9 @@ program was sent is the program's own header).
 """
 from __future__ import annotations
 
-from cnc import limits
+from cnc import layout, limits
 from cnc.checks import LEVELS, gone_when
-from cnc.template_checks import fit_text, tall_what, turn_text
+from cnc.template_checks import fit_text, marked_sides, tall_what, turn_text
 from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size, turned
 
 KIND_WORD = {"blade": "blade", "miter": "miter", "pierce": "pierce", "jet": "waterjet"}
@@ -58,6 +58,10 @@ def text(res) -> str:
                           "drawing, not pieces" if marks else ""))
         else:
             out.append("  Slab: no slab outline in the layout")
+        for g in getattr(lay, "frames", None) or []:      # Task 65: an outline drawn round the pieces, no stone to cut
+            b = g.bounds
+            out.append(f"  A frame of {size(b[2] - b[0], b[3] - b[1])} is drawn round pieces: no cut runs along it and it does not fit on the "
+                       "slab, so it is not a piece")
         if lay.notes:
             out.append("  Notes in the layout: " + "; ".join(f'"{clean(s, 60)}"' + (f" ×{n}" if n > 1 else "") for s, n in lay.notes))
     out.append(f"Machine: blade {inch(2 * m.blade_radius)} across and {dec(m.blade_kerf)} thick; its slot runs {both(m.reach_top(t))} past each end of a "
@@ -82,9 +86,11 @@ def text(res) -> str:
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
         out.append(f"  not cut by this program: an outline of {_size_text(r)}, no label"
                    + (f": a {tall_what(r)}, by a black outline of a template" if r.tall else "")
-                   + (f": already cut{gone_when(gone)}" if gone else _later_text(r)))
+                   + (f": already cut{gone_when(gone)}" if gone else _later_text(r)) + _marks_text(r))
     for r in st.layout_only:
-        out.append(f"  not cut by this program: a shape of {_size_text(r)}, labelled \"For Layout Only\"" + _later_text(r))
+        mk = getattr(r, "marked", None) or {}        # Task 65: his own words, and what else he wrote in it
+        out.append(f"  not cut by this program: a shape of {_size_text(r)}, labelled \"{mk.get('words') or 'For Layout Only'}\""
+                   + (f" ({mk['name']})" if mk.get("name") else "") + _later_text(r) + _marks_text(r))
 
     # ---- which piece of which template each outline is, and where each area stands
     store = res["job"].store
@@ -145,11 +151,26 @@ def _ring_line(r, width) -> str:
         what += f"  ({clean(r.outline.part, 16)} in the layout)"
     if r.freed_at is not None:
         free = f"cut free at step {r.freed_at}"
+    elif getattr(r, "long", None):                   # Task 65: an apron's end left long
+        rows = r.long
+        free = ("comes off " + listing(f"{inch(d['extra'])} long at its {d['side']} end" for d in rows)
+                + f" ({'that end is' if len(rows) == 1 else 'those ends are'} not cut)")
+    elif getattr(r, "switch", False):                # Task 65: only the little stone a switch leaves
+        free = f"cut free, but for {both(r.left)} where the waterjet takes over from the blade"
     elif r.touched:
         free = f"NOT cut free: {both(r.left)} of its outline not cut through"
     else:
         free = "no cuts"
-    return f"  {what}  {free}"
+    return f"  {what}  {free}" + _marks_text(r)
+
+
+def _marks_text(r) -> str:
+    """Task 65: '  · marked "Miter" on all 4 edges': the edges of an outline the CNC programmer marked as mitered."""
+    ms = getattr(r.outline, "miters", None) or []
+    if not ms:
+        return ""
+    texts = " and ".join(f'"{t}"' for t in dict.fromkeys(m["text"] for m in ms))
+    return f"  · marked {texts} on {marked_sides(r.outline)}"
 
 
 def _later_text(r) -> str:
@@ -168,7 +189,7 @@ def _link_line(r) -> str:
     if r.label:
         who = f"{r.label:<4}"
     elif r.kind == "layout only":
-        who = f"a shape of {size(*r.outline.own)} (\"For Layout Only\"): "
+        who = f"a shape of {size(*r.outline.own)} (\"{(getattr(r, 'marked', None) or {}).get('words') or 'For Layout Only'}\"): "
     else:
         who = f"an outline of {size(*r.outline.own)} (no cuts): "
     m = r.match
@@ -224,7 +245,8 @@ def _outline(o) -> dict:
     w, h = o.own                                    # its own size (Task 56); `bounds` is its box on the slab, where it lies
     return dict(width=round(w, 4), height=round(h, 4), turn=round(o.turn, 3), area=round(o.poly.area, 3), bounds=[round(v, 4) for v in b],
                 at=_pt(o.at), outline=_path(o.poly.exterior.coords), edges=[e.as_dict() for e in o.edges], closed_for_check=o.closed_for_check,
-                part=o.part)
+                part=o.part, notes=list(getattr(o, "notes", None) or []),
+                miters=[dict(text=m["text"], side=m["side"], line=_path(m["line"])) for m in getattr(o, "miters", None) or []])
 
 
 def _num(v):
@@ -264,18 +286,24 @@ def to_dict(res) -> dict:
                         marks=[_path(m.exterior.coords) for m in lay.slab_marks])         # Task 63: boxes drawn on a remnant's edge
         layout = dict(file=res["layout_file"], slab=slab, slab_problem=lay.slab_problem, notes=[dict(text=s, count=n) for s, n in lay.notes],
                       pierce_marks=len(lay.pierce_marks), lines=len(lay.segs), problem=lay.problem,
+                      frames=[_path(g.exterior.coords) for g in getattr(lay, "frames", None) or []],
+                      miter_marks_loose=[dict(text=m["text"], at=_pt(m["at"])) for m in getattr(lay, "miter_loose", None) or []],
+                      cross_marks=[_pt(c) for c in getattr(lay, "cross_marks", None) or []],
                       dimensions=[dict(value=d["value"], text=d["text"], tips=[_pt(t) for t in d["tips"]],
                                        segs=[[_pt(s.p0), _pt(s.p1)] for s in d["segs"]]) for d in lay.dimensions])
     from dataclasses import fields
     machine = {f.name: getattr(m, f.name) for f in fields(m)}
     machine.update(overridden=list(res["overridden"]), reach_top=round(m.reach_top(res["thickness"]), 4), reach_through=round(m.reach_through(), 4))
     pieces = [dict(label=r.label, freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps),
-                   cutouts=[c.label for c in st.cutouts if c.parent is r], template=_link(r), tall=r.tall, **_outline(r.outline))
+                   cutouts=[c.label for c in st.cutouts if c.parent is r], template=_link(r), tall=r.tall,
+                   long=_num(getattr(r, "long", None)), switch=bool(getattr(r, "switch", False)),      # Task 65: an apron's end left long;
+                   **_outline(r.outline))                                                                # only a switch's little stone left
               for r in st.pieces]
     cutouts = [dict(label=r.label, piece=(r.parent.label if r.parent is not None else None), freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
                for r in st.cutouts]
     others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
-                   gone=getattr(r, "gone", None), later=getattr(r, "later", None), **_outline(r.outline)) for r in st.no_cuts + st.layout_only]
+                   gone=getattr(r, "gone", None), later=getattr(r, "later", None), marked=getattr(r, "marked", None), **_outline(r.outline))
+              for r in st.no_cuts + st.layout_only]
     job = res["job"]
     templates = None if job.store is None else dict(stored=job.store.stored, given=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])
     steps = []
@@ -322,7 +350,12 @@ def _drawing(res) -> dict:
     from cnc.template import seg_points
     st, job = res["st"], res["job"]
     slots = {str(s.n): [_pt(t) for t, _ in s.tips()] for s in st.steps if s.is_blade and s.tips()}
-    uncut = [dict(label=r.label, kind=r.kind, lines=[_path(line) for line in r.uncut]) for r in st.pieces + st.cutouts if r.uncut]
+    uncut = [dict(label=r.label, kind=r.kind, lines=[_path(line) for k, line in enumerate(r.uncut) if k not in getattr(r, "quiet", ())])
+             for r in st.pieces + st.cutouts if r.uncut]
+    uncut = [u for u in uncut if u["lines"]]         # Task 65: the little stone a switch leaves is not drawn
+    miters = [dict(label=r.label, kind=r.kind, text=m["text"], side=m["side"], path=_path(m["line"]),
+                   inward=[round(v, 4) for v in layout.inward(r.poly, m["line"])])
+              for r in st.rings if r.kind != "cut-out" for m in getattr(r.outline, "miters", None) or []]       # Task 65: purple
     pieces, cabinets = [], []
     for r in st.rings:
         m = r.match
@@ -359,7 +392,7 @@ def _drawing(res) -> dict:
              for s in job.sinks]
     corners = [dict(at=_pt(c["at"]), text=c["text"], ok=bool(c["ok"]), inside=(c["inside"].label if c.get("inside") is not None else None))
                for c in job.corner_marks]
-    return dict(slots=slots, uncut=uncut, templates=pieces, cabinets=cabinets, sinks=sinks, corners=corners)
+    return dict(slots=slots, uncut=uncut, templates=pieces, cabinets=cabinets, sinks=sinks, corners=corners, miters=miters)
 
 
 def _link(r) -> dict | None:

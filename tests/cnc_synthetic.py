@@ -69,7 +69,8 @@ class Job:
     notes: list = field(default_factory=list)        # (text, x, y) written in the layout for the operator
     keep_clear: list = field(default_factory=list)   # rectangles (corner lists) of slab to save: no blade slot may run into them
     lines: list = field(default_factory=list)        # (chain, colour): other lines on the piece layers, such as a dimension's
-    texts: list = field(default_factory=list)        # (layer, colour, text, x, y, height): other texts, such as a dimension's number
+    texts: list = field(default_factory=list)        # (layer, colour, text, x, y, height[, turn in degrees]): other texts, such as
+                                                     # a dimension's number or an edge mark of the CAM's
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -445,8 +446,9 @@ def _chain_ents(ch, layer, color):
     return out
 
 
-def _text(layer, color, text, x, y, height=1.3):
-    return ["  0", "TEXT", "  8", layer, " 10", num(x), " 20", num(y), " 30", "0.0", " 40", num(height), " 50", "0.0", " 62", str(color), "  1", text]
+def _text(layer, color, text, x, y, height=1.3, turn=0.0):
+    return ["  0", "TEXT", "  8", layer, " 10", num(x), " 20", num(y), " 30", "0.0", " 40", num(height), " 50", num(turn) if turn else "0.0",
+            " 62", str(color), "  1", text]
 
 
 def layout_lines(job, ops=None, edit=None):
@@ -478,8 +480,8 @@ def layout_lines(job, ops=None, edit=None):
             out += _text("TEXTSLAYER", 40, "X", p.pts[0][0] + 1.5, p.pts[0][1] + 1.5, 1.38)
     for text, x, y in job.notes:
         out += _text("TEXT", 2, text, x, y, 6.0)
-    for layer_, color, text, x, y, height in job.texts:
-        out += _text(layer_, color, text, x, y, height)
+    for layer_, color, text, x, y, height, *turn in job.texts:
+        out += _text(layer_, color, text, x, y, height, turn[0] if turn else 0.0)
     for op in ops or []:
         if op["kind"] == "pierce":
             out += ["  0", "CIRCLE", "  8", "PIERCE", " 10", num(op["at"][0]), " 20", num(op["at"][1]), " 40", "0.25", " 62", "3"]
@@ -529,6 +531,24 @@ def dimension(p, q, number, text_at, ext=(6.0, 1.0), shaft=2.5, halves=False):
     for t in (p, q):
         lines.append(("line", (t[0] - n[0] * ext[0], t[1] - n[1] * ext[0]), (t[0] + n[0] * ext[1], t[1] + n[1] * ext[1]), 0))
     return lines, ("DIMENSIONS", 7, number, text_at[0], text_at[1], 4.0)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the CAM's edge marks (Task 65): a word written at the middle of an edge, inside the piece, towards the edge
+# ---------------------------------------------------------------------------------------------------------------------
+def edge_marks(pts, edges, text="Miter", inside=0.984, height=1.378):
+    """The CAM's marks on the edges of an outline (corners `pts`, counter-clockwise; `edges`: the indexes of their first
+    corners): each written at the middle of its edge, `inside` in from it, turned so that its letters stand up towards
+    the edge and cross it. Returns the texts for Job.texts."""
+    out = []
+    n = len(pts)
+    for i in edges:
+        a, b = pts[i], pts[(i + 1) % n]
+        u = unit(a, b)
+        out_ = (u[1], -u[0])                         # out of a counter-clockwise outline, across this edge
+        m = ((a[0] + b[0]) / 2 - out_[0] * inside, (a[1] + b[1]) / 2 - out_[1] * inside)
+        out.append(("TEXTSLAYER", 40, text, m[0], m[1], height, math.degrees(math.atan2(-out_[0], out_[1])) % 360))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -612,5 +632,22 @@ def niches(gap=0.135, holes=4, name="made-up niches"):
     return Job(name=name, slab=scan(80, 34), pieces=[row, left, right])
 
 
+def surround(words=("FPL Surround", "Layout Only"), name="made-up surround"):
+    """Task 65: a 30" x 22" top, and left of it, half an inch away, a 40" x 30" fireplace surround (an opening of 24" x 18"
+    in it) that this program does not cut, with the CNC programmer's words written in its opening. The top's front and
+    back cuts stop short of the surround, as the small CAM plans them; a test runs one on."""
+    top = Piece(rect(50, 6, 30, 22), part="Part2")
+    kept = Piece(rect(9.5, 5.95, 40, 30), cutouts=[Cutout(17.5, 12, 24, 18)], cut=False)       # its front edge 0.05" below the top's
+    job = Job(name=name, slab=scan(90, 44), pieces=[top, kept])
+    job.texts = [("TEXTSLAYER", 40, w, 24.0 + 3.0 * k, 16.0, 0.7087, 90.0) for k, w in enumerate(words)]
+    return job
+
+
+def apron(wide=2.875, mitered=True, name="made-up apron"):
+    """Task 65: a strip `wide` deep and 47" long whose top edge is a miter (or, mitered=False, a plain blade cut), laid 3"
+    from the slab's right edge. A test leaves its right end uncut and runs its two long cuts out to the slab's edge."""
+    return Job(name=name, slab=scan(60, 30), pieces=[Piece(rect(10, 10, 47, wide), miter_edges=(2,) if mitered else ())])
+
+
 JOBS = dict(vanity=vanity, backsplash=backsplash, kitchen_l=kitchen_l, strips=strips, with_kept=with_kept, mitered=mitered, remnant=remnant,
-            big_slab=big_slab, niches=niches)
+            big_slab=big_slab, niches=niches, surround=surround, apron=apron)

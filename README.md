@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C172-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C323-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **65 of 71** emails found in the shop's CRM | each templater's email matched to its Moraware job by name and address, read only (replayed over the stored emails; live once switched on) |
-| **1,172** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,323** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,172 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,323 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -190,7 +190,7 @@ The full rulebook, with the reasoning behind each rule and the open questions: [
 |---|---|
 | P1–P8, the program | No thickness, a program that does not end cleanly, a blade cut at the wrong depth, a sideways rapid with the head low, a jet ON without its OFF, unusual feeds, lines the reader does not know |
 | C1–C6, the program against the layout | The round blade's slot on the top face cutting into the next piece (it runs 4.3" past the end of a cut in 1 1/4" stone), a waterjet start or a pierce on a piece, the jet offset to the wrong side, a piece outside the slab, a blade line not half a blade outside its edge |
-| S1–S7, the order of the cuts | A blade cut after the waterjet has started, a run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
+| S1–S7, the order of the cuts | A run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
 | A2–A8, the shop's own list | A waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs off the stone |
 | T1–T4, A1, A6, A9, against the templater's drawing | Each piece found in the stored templates by its shape. Then: a piece laid out as a mirror image, a sink cut-out too close to a cabinet panel or the back wall, a tall splash cut together with the counters, a square corner where the template check asks for a radius, a piece an earlier program already cut, a program taken for the shop's job by its name only |
 
@@ -222,7 +222,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,172 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,323 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

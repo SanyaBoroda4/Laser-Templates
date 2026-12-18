@@ -8,6 +8,8 @@
     left to the report, and the key says which
     each cut-out's size inside it, else right beside it; same-size cut-outs in a row share one label (Task 64)
     a mark with its label (F1, F2 ...) at every CRITICAL, WARNING and CHECK that is about a place
+    an edge the CNC programmer marked "Miter" in the layout: a purple band just inside it (Task 65), on a piece this
+    program cuts and on an outline it does not
     on a piece found in one of the templater's drawings, what the template adds: the colour of each of its edges just
     inside the outline, the sink cabinet with the distances from the sink to its panels and to the wall, the radius
     (or "square") at every corner that needs one, "FLIPPED" across a flipped piece, and under its letter the template
@@ -46,12 +48,12 @@ from shapely.ops import unary_union
 
 import markup as mk                                  # the template sheets: Layout, put, f_marker, text_clashes, cut_count
 
-from cnc import limits, link
+from cnc import layout, limits, link
 from cnc.checks import _day
 from cnc.report import step_counts
 from cnc.template import seg_points
 from cnc.template_checks import tall_what
-from cnc.words import TEMPLATER, cap, clean, dec, inch, listing, plural, size
+from cnc.words import PROGRAMMER, TEMPLATER, cap, clean, dec, inch, listing, plural, size
 
 W_IN, H_IN, DPI = mk.W_IN, mk.H_IN, mk.DPI
 SEV = mk.SEV
@@ -60,6 +62,9 @@ PIECE_EDGE, PIECE_FILL = "#30475e", "#eef3f9"
 SLAB_EDGE, SLAB_FILL, DROP_FILL = "#8c7b5a", "#f6f1e6", "#e4ddcd"
 KEPT, UNCUT, LEFTOVER, TEXT = "#7a7a7a", "#e07000", "#2e7d32", "#222222"
 DIMENSION = "#9a9a9a"                            # the CNC programmer's dimensions (Task 49)
+MITER_EDGE = "#c218c2"                           # an edge the CNC programmer marked "Miter" (Task 65; the shop, 2026-12-17: "pain
+#                                                  those stone edges into pink or purple as it is 45 degree cut")
+MITER_PT, MITER_IN_PT = 5.0, 4.0                 # its band: this wide, its middle this far inside the outline
 STEP_FS, PIECE_FS, CUTOUT_FS, F_FS = 6.7, 15, 11, 16   # Task 64: the step numbers 70% of their 9.5 pt of before (the shop,
 #                                                  2026-12-17: "number of cut can be close to actual cuts with smaller font")
 NEAR_CUT = 1.0                                   # in on the slab: a step's number, or a cut-out's size beside it, stands no
@@ -381,6 +386,16 @@ def _bands(r, inset) -> list:
     return out
 
 
+def miter_bands(r, inset) -> list:
+    """Task 65: the edges of an outline the CNC programmer marked "Miter", each moved `inset` into the outline:
+    [[(x, y), ...]]."""
+    out = []
+    for m in getattr(r.outline, "miters", None) or []:
+        n = layout.inward(r.poly, m["line"])
+        out.append([(x + n[0] * inset, y + n[1] * inset) for x, y in m["line"]])
+    return out
+
+
 def _template_line(r, many) -> str:
     """'The templater: kitchen, top 110 5/8" x 65 5/8"': the template piece a piece is. many: the pieces of this program
     come from more than one template, so each is named in full."""
@@ -426,6 +441,11 @@ def draw(res):
         for col, pts in _bands(r, BAND_IN_PT / lay.ppu):
             bg.plot([p[0] for p in pts], [p[1] for p in pts], color=mk.EDGE[col], lw=BAND_PT, alpha=0.5, solid_capstyle="butt", zorder=3)
 
+    mitered = [r for r in st.pieces + st.no_cuts + st.layout_only if getattr(r.outline, "miters", None)]
+    for r in mitered:                                # Task 65: the edges marked "Miter" in the layout, purple, just inside the outline
+        for pts in miter_bands(r, MITER_IN_PT / lay.ppu):
+            bg.plot([p[0] for p in pts], [p[1] for p in pts], color=MITER_EDGE, lw=MITER_PT, alpha=0.8, solid_capstyle="butt", zorder=4)
+
     # ---- every line, before any text
     def ring(g, **kw):
         x, y = g.exterior.xy
@@ -451,8 +471,10 @@ def draw(res):
         elif len(s.pts) > 1:
             col, lw = (JET, 1.9) if s.kind == "jet" else (MITER, 2.3) if s.kind == "miter" else (BLADE, 2.3)
             ax.plot([p[0] for p in s.pts], [p[1] for p in s.pts], color=col, lw=lw, zorder=5 if s.kind == "jet" else 4, solid_capstyle="butt")
-    for r in st.pieces + st.cutouts:                 # what is left uncut when the program ends
-        for line in r.uncut:
+    for r in st.pieces + st.cutouts:                 # what is left uncut when the program ends (Task 65: but for the little
+        for k, line in enumerate(r.uncut):           # stone a switch between the blade and the waterjet leaves)
+            if k in getattr(r, "quiet", ()):
+                continue
             ax.plot([p[0] for p in line], [p[1] for p in line], color=UNCUT, lw=4.0, zorder=6, solid_capstyle="butt")
     leftover = next((f for f in F if f.rule == "A4" and "width" in f.numbers), None)
     if leftover is not None:
@@ -522,7 +544,8 @@ def draw(res):
         w, h = r.outline.own
         gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
         cls = (getattr(r, "later", None) or {}).get("cls")             # Task 54's class; Task 58: "later" and its size
-        what = ("For Layout Only" if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
+        words = (getattr(r, "marked", None) or {}).get("words")        # Task 65: the CNC programmer's own words for it
+        what = (clean(words or "For Layout Only", 24) if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
                 f"cut {_day(gone['sent'])}".strip() if gone else "later" if cls == "still to cut" else
                 "taken as cut" if cls == "taken as cut before" else "no cuts")
         _label(ax, lay, r.poly, r.outline.at, f"{what}  ·  {size(w, h)}", KEPT, (12, 10), weight="normal", tall=h > 1.4 * w)
@@ -579,10 +602,11 @@ def draw(res):
              f"{inch(res['thickness'])} thick", f"{c['CRITICAL']} critical", f"{c['WARNING']} warning{'' if c['WARNING'] == 1 else 's'}",
              f"{c['CHECK']} check{'' if c['CHECK'] == 1 else 's'}"]
     fig.text(0.01, 0.927, "   ·   ".join(x for x in facts if x), fontsize=15, va="center", color="#333")
-    _panel(side, res, marked, bool(st.no_cuts or st.layout_only), any(r.uncut for r in st.pieces + st.cutouts), leftover is not None,
+    uncut = any(k not in getattr(r, "quiet", ()) for r in st.pieces + st.cutouts for k in range(len(r.uncut)))
+    _panel(side, res, marked, bool(st.no_cuts or st.layout_only), uncut, leftover is not None,
            sc["miter"] > 0, told=bool(told), boxes=any(link.placed(r.match).boxes for r in told), dims=bool(dims),
            corners=bool(res["job"].corner_marks), listed=listed, left_steps=lay.left_steps, left_cutouts=lay.left_cutouts,
-           left_corners=lay.left_corners)
+           left_corners=lay.left_corners, mitered=bool(mitered))
     return fig, ax, lay
 
 
@@ -593,7 +617,7 @@ def _few(items, most=10) -> str:
 
 
 def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=False, dims=False, corners=False, listed=(),
-           left_steps=(), left_cutouts=(), left_corners=()):
+           left_steps=(), left_cutouts=(), left_corners=(), mitered=False):
     """The findings in words, then the key of what is on the sheet, then the notes written in the layout (and the template
     pieces that had no room under their letters)."""
     key = [(BLADE, "blade cut"), (SLOT, "its slot on the top face, past both ends of the cut")]
@@ -607,6 +631,7 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
     for a in sorted({s.angle for s in tilted}):     # Task 62: the waterjet tilted to finish a mitered corner
         ns = [s.n for s in tilted if s.angle == a]
         key += [(JET, f"waterjet at {dec(a)}°: step{'s' if len(ns) > 1 else ''} {listing(ns)}, tilted to finish a mitered corner")]
+    key += [(MITER_EDGE, f'purple, inside an edge: {PROGRAMMER} marked it "Miter" (45°)')] if mitered else []     # Task 65
     key += [(UNCUT, "orange: outline not cut through at the end")] if uncut else []
     key += [(KEPT, "dashed grey: in the layout, not cut by this program")] if kept else []
     key += [(LEFTOVER, "dashed green: a left-over that can be saved")] if leftover else []

@@ -221,6 +221,43 @@ MITER_NEAR = 0.3           # in: a cut runs along an edge of the templater's dra
 MITER_MIN = 3.0             # ... along this much of it or more (a tilted blade's line lies off the top edge by up to its half slot)
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Task 65 (the shop's answers on the CAM's own pictures, 2026-12-17)
+# ---------------------------------------------------------------------------------------------------------------------
+# an outline the CNC programmer marked as not cut now (the shop: "the left piece ... is not cut right now but will be
+# programmed later. Agent should show it as warning but not critical and advise that there will be cuts which may affect
+# piece to be cut later as we don't know exact measurments of that piece"): a slot into it is a WARNING. "Later" is the
+# planning side's reading of that answer (LATER_WORDS, above); every other outline still to cut stays CRITICAL
+LAYOUT_ONLY_WORDS = ("layout only",)    # in a note of his, in any case: "Layout Only", "For Layout Only"
+NOTE_CUT = 0.25             # an outline with such a note in a hole of it or in its notch (not in its own stone) is there for the
+                            # layout only when the program cuts along less than this share of its outline
+# his edge marks (the shop: "all 4 edges are cut under 45 degree and it is clearly stated as text "MIter" on each edge ... I
+# want agent to read such kind of thinga and pull that info ... pain those stone edges into pink or purple")
+MITER_MARKS = ("miter", "xmiter")       # the whole text of a mark, in any case; "X" alone is not one (the shop has not said)
+MITER_MARK_REACH = 1.0      # in: a mark names the edge its letters are written across, or reach to within this of (the CAM
+                            # writes it 0.98" inside the edge, 1.38" tall, towards the edge; an edge moved since is up to 1.4" off)
+MITER_MARK_NEAR = 1.0       # in: with no edge that way, the nearest edge within this of where it is written
+MITER_MARK_CUT = 0.5        # a marked edge is cut straight when plain cuts run along this share of it or more, and tilted
+                            # cuts (the blade or the waterjet at an angle) along less than this share
+# an apron's end left long (the shop, on four mitered aprons whose ends the program does not cut: "I knwow we cut it that
+# way and everything was ok"): a NOTE, not a WARNING
+APRON_WIDE = 3.0            # in: a strip no wider than this, with a mitered long edge, is an apron
+APRON_END = 0.3             # in: what is not cut of it lies within this of its end, and the stone left on it within this of its width
+# a switch between the blade and the waterjet (the shop: "where the waterjet switches to blade or vice versa - there is
+# should not be a warning a note"; "it is not even a note. It is jsut normal fabrication process"): what the switch itself
+# causes is no finding. An edge left uncut along its length stays a WARNING (a strip longer than SWITCH_LITTLE)
+SWITCH_NEAR = 0.5           # in: this near where one tool stops and the other starts is at the switch
+SWITCH_LITTLE = 0.5         # in: stone left on an edge for no more than this, at a switch, is the little stone a switch leaves
+SWITCH_ON_LINE = 0.01       # in: a pierce this near a blade cut's slot (to its side) is on the blade's line
+# a frame drawn round the pieces (a program of 2026-11-11: a 177" x 51 1/2" outline on a 137" slab, no cut along it, the
+# pieces inside it: every piece was read as a cut-out of it, and every cut as a slot into it)
+FRAME_CUT = 0.02            # the program cuts along less than this share of a frame's outline
+FRAME_OUT = 0.02            # ... and this share of it or more lies outside the slab's own outline
+# a mark drawn as two crossed lines (two layouts have the CAM's "X" edge marks as lines on the piece layer, 1 1/4" long: each
+# was read as two open outlines; the shop, 2026-12-17: "Sometime I see you confuse some remarks with cutting lines")
+CROSS_MARK_MAX = 2.0        # in: each of its two lines is no longer than this ...
+CROSS_MARK_MID = 0.05       # ... they are the same length and cross within this of both their middles, and no end meets a line
+
+# ---------------------------------------------------------------------------------------------------------------------
 # the program
 # ---------------------------------------------------------------------------------------------------------------------
 USUAL_THICKNESS = 1.25      # in (3 cm stone): what the checks take when the program gives no thickness (P1 says so)

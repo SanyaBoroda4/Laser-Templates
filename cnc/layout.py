@@ -12,6 +12,11 @@ What a layout holds:
   - pierce markers on the layer PIERCE; texts for part numbers, X and # marks, and notes for the operator such as
     "Move Slab 2\" --->", "Seam" and "For Layout Only"; the table outline and the machine's zones on their own layers
   - a shape with the text "For Layout Only" inside it is not a piece of this program
+  - Task 65: his words are tied to the outline they label (`Outline.notes`): the smallest outline they are written in,
+    its holes too (a hole passes them to its outer outline), or the one outline whose box holds them when they stand in
+    its notch; his edge marks "Miter" and "XMiter" to the edge they are written across (`Outline.miters`); and an
+    outline that holds the pieces, that no cut runs along and that does not fit on the slab is a frame, not a piece;
+    a mark drawn as two crossed lines (an X) is taken out before the outlines are looked for
 """
 from __future__ import annotations
 
@@ -151,6 +156,8 @@ class Outline:
     label: str = ""              # A, B, C ...; A1, A2 ...: given once the cuts are known
     id: int = 0
     layer: str | None = None     # a cut-out read on a template layer (TEMPLATE_EDGE_LAYERS), its layer; else None
+    notes: list = field(default_factory=list)           # Task 65: the CNC programmer's words that label it, as written
+    miters: list = field(default_factory=list)          # Task 65: its edges he marked "Miter": dict(text, at, line, side)
 
     @property
     def ring(self):
@@ -201,6 +208,9 @@ class Layout:
     slab_marks: list = field(default_factory=list)       # boxes drawn on a remnant's edge with its outline (Task 63):
                                                          # polygons, never pieces
     slab_loose: list = field(default_factory=list)       # open ends of the remnant's own drawing (Task 63): not A7's
+    frames: list = field(default_factory=list)           # outlines drawn round the pieces that are no stone to cut (Task 65)
+    miter_loose: list = field(default_factory=list)      # "Miter" marks tied to no edge (Task 65): dict(text, at)
+    cross_marks: list = field(default_factory=list)      # marks drawn as two crossed lines, an X (Task 65): where each is
     outlines: list = field(default_factory=list)         # the top outlines: pieces and layout-only shapes (cut-outs inside)
     loose_ends: list = field(default_factory=list)       # A7: dict(at, gap, to, on_line, n)
     loose_more: int = 0                                  # open ends beyond the first MAX_LOOSE: counted, not looked at
@@ -411,6 +421,7 @@ def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
         lay.problem = f"the layout has more than {MAX_LINES:,} lines and arcs, too many to work out its outlines"
         return lay
     _dimensions(lay, cuts)
+    _cross_marks(lay)
     _shapes(lay, cuts)
     if not lay.problem:
         _template_holes(lay, jets)
@@ -663,6 +674,41 @@ def _dimensions(lay, cuts=None):
         lay.segs = [s for s in lay.segs if id(s) not in taken]
 
 
+def _cross_marks(lay):
+    """Task 65 (the shop, 2026-12-17: "Sometime I see you confuse some remarks with cutting lines"): a mark drawn as two
+    crossed lines on the piece layers (the CAM's "X" edge mark as geometry, in two layouts: each was read as two open
+    outlines, "a gap of 23/32" ..."). Two straight lines of the same length, no longer than CROSS_MARK_MAX, that cross
+    within CROSS_MARK_MID of both their middles, with no end on any other line: taken out of the lines of the layout
+    (`lay.cross_marks`: where each is), never an outline or an open end."""
+    short = [s for s in lay.segs if s.kind == "line" and 1e-9 < s.length <= limits.CROSS_MARK_MAX]
+    if len(short) < 2:
+        return
+    geoms = [LineString(s.points()) for s in lay.segs if s.length > 1e-9]
+    tree = shapely.STRtree(geoms)
+    index = {id(s): k for k, s in enumerate(s for s in lay.segs if s.length > 1e-9)}
+
+    def free(p, mine) -> bool:
+        return not [k for k in tree.query(Point(p), predicate="dwithin", distance=2 * limits.SAME_END) if int(k) not in mine]
+    taken = set()
+    for i, a in enumerate(short):
+        if id(a) in taken:
+            continue
+        for b in short[i + 1:]:
+            if id(b) in taken or abs(a.length - b.length) > 0.01 or math.dist(a.mid, b.mid) > limits.CROSS_MARK_MID:
+                continue
+            ua = ((a.p1[0] - a.p0[0]) / a.length, (a.p1[1] - a.p0[1]) / a.length)
+            ub = ((b.p1[0] - b.p0[0]) / b.length, (b.p1[1] - b.p0[1]) / b.length)
+            if abs(ua[0] * ub[1] - ua[1] * ub[0]) < 0.5:      # they cross at a good angle (30 degrees or more)
+                continue
+            mine = {index[id(a)], index[id(b)]}
+            if all(free(p, mine) for p in (a.p0, a.p1, b.p0, b.p1)):
+                taken |= {id(a), id(b)}
+                lay.cross_marks.append(((a.mid[0] + b.mid[0]) / 2, (a.mid[1] + b.mid[1]) / 2))
+                break
+    if taken:
+        lay.segs = [s for s in lay.segs if id(s) not in taken]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # from lines to outlines
 # ---------------------------------------------------------------------------------------------------------------------
@@ -842,6 +888,9 @@ def _shapes(lay, cuts=None):
         # with pieces that have no cut-outs, was known only by the CNC programmer's dimension marks inside its pieces)
         named = (len(top) == 1 and lay.slab_id_at is not None and big.poly.contains(Point(lay.slab_id_at))
                  and not any(o.poly.contains(Point(lay.slab_id_at)) for o in rest))
+        if marks and not at_origin:                  # Task 65: the remnant's drawing as a whole, its boxes too, starts at 0,0
+            whole = unary_union([big.poly] + [m.poly for m in marks]).bounds        # (a box drawn beside its lower left corner)
+            at_origin = abs(whole[0]) <= 0.05 and abs(whole[1]) <= 0.05
         if mostly_in and (at_origin or deep or named):
             lay.slab, lay.slab_source = big.poly, "drawn"
             if marks:                                # the stone is the remnant's outline without the boxes on its edge
@@ -857,6 +906,15 @@ def _shapes(lay, cuts=None):
         elif mostly_in and len(top) == 1:
             lay.slab_problem = ("one outline holds all the others but does not start at 0,0, so it was taken for a piece "
                                 "and not for the slab")
+    # ---- a frame drawn round the pieces is no stone to cut (Task 65): what it holds are the pieces
+    if lay.slab is not None and lay.slab_source == "scan" and cuts is not None:
+        frames = _frames(lay.slab, outs, cuts)
+        if frames:
+            lay.frames = [o.poly for o in frames]
+            for o in outs:
+                if any(o.parent is f for f in frames):
+                    o.parent = None
+            outs = [o for o in outs if not any(o is f for f in frames)]
     # ---- pieces, their cut-outs, and shapes that are only there for the layout
     for o in outs:
         d = depth(o)
@@ -868,12 +926,183 @@ def _shapes(lay, cuts=None):
         o.parent = None if depth(o) == 0 else o.parent
         o.cutouts.sort(key=lambda c: (round(c.poly.bounds[0], 3), round(c.poly.bounds[1], 3)))
         inside = [t for t in lay.texts if t["x"] is not None and t["y"] is not None and o.solid.contains(Point(t["x"], t["y"]))]
-        if any("layout only" in t["text"].lower() for t in inside):
-            o.kind = "layout only"
         o.part = next((t["text"] for t in inside if re.fullmatch(r"Part\s*\d+", t["text"], re.I)), None)
+    _words(lay, top, cuts)
+    _miter_marks(lay, top)
     lay.outlines = sorted(top, key=lambda o: (-round(o.poly.area, 3), round(o.poly.bounds[0], 3), round(o.poly.bounds[1], 3)))
     for k, o in enumerate(lay.outlines, 1):
         o.id = k
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 65: the CNC programmer's words and edge marks, each tied to what it labels; and a frame drawn round the pieces
+# ---------------------------------------------------------------------------------------------------------------------
+def _frames(slab, outs, cuts) -> list:
+    """The top outlines that are a frame drawn round pieces, not stone to cut (a program of 2026-11-11: a 177" x 51 1/2"
+    outline on a 137" slab, with the pieces inside it: every piece was read as a cut-out of it, every cut-out as a piece,
+    and every cut as a slot into it): it holds other outlines, the program cuts along none of it (less than FRAME_CUT of
+    its outline), and it does not fit on the slab (FRAME_OUT of it or more lies outside the slab's own outline)."""
+    held = {id(o.parent) for o in outs if o.parent is not None}
+    inside = slab.buffer(0.01)
+    out = []
+    for o in outs:
+        if o.parent is not None or id(o) not in held:
+            continue
+        if o.poly.difference(inside).area < limits.FRAME_OUT * o.poly.area:
+            continue
+        zone = o.ring.buffer(limits.DIM_CUT_NEAR)
+        if sum(c.intersection(zone).length for c in cuts if c.intersects(zone)) >= limits.FRAME_CUT * o.ring.length:
+            continue
+        out.append(o)
+    return out
+
+
+def is_word(t: dict) -> bool:
+    """A text of the layout that is a word for people: not the table's, the legend's or a dimension's, not an X or #
+    mark, a part number or the slab's ID."""
+    s = str(t.get("text") or "").strip()
+    return bool(s) and not (str(t.get("layer") or "").upper() in QUIET_TEXT_LAYERS or s in ("X", "#") or s.upper().startswith("SLABID")
+                            or re.fullmatch(r"Part\s*\d+", s, re.I))
+
+
+def _owner(top, p) -> tuple:
+    """The outline a text written at p labels, and how: ("stone", o) in its own stone; ("hole", o) in a hole of it (a hole
+    passes the words to its outer outline); ("notch", o) in no outline, but in the box of one alone that has a notch (its
+    area under 95% of its own box); (None, None) when it labels none."""
+    pt = Point(p)
+    inside = [o for o in top if o.poly.contains(pt)]
+    if inside:
+        o = min(inside, key=lambda o: (o.poly.area, o.poly.bounds))
+        return ("stone" if o.solid.contains(pt) else "hole"), o
+    boxed = [o for o in top if o.poly.envelope.contains(pt) and o.poly.area < 0.95 * o.own[0] * o.own[1]]
+    return ("notch", boxed[0]) if len(boxed) == 1 else (None, None)
+
+
+def _hardly_cut(o, cuts) -> bool:
+    """The program cuts along less than NOTE_CUT of an outline (`cuts` None: no program is known, so nothing is cut)."""
+    if cuts is None:
+        return True
+    zone = o.ring.buffer(limits.DIM_CUT_NEAR)
+    return sum(c.intersection(zone).length for c in cuts if c.intersects(zone)) < limits.NOTE_CUT * o.ring.length
+
+
+def _words(lay, top, cuts) -> None:
+    """Ties the CNC programmer's words to the outline they label (`Outline.notes`, as written, in the file's order). An
+    outline with "layout only" in its own stone is there for the layout only, as before; with the words in a hole of it
+    or in its notch too (Task 65: a fireplace surround with "Layout Only" in its opening), unless the program cuts it."""
+    for t in lay.texts:
+        s = str(t.get("text") or "").strip()
+        if not s or t["x"] is None or t["y"] is None:
+            continue
+        how, o = _owner(top, (t["x"], t["y"]))
+        if o is None:
+            continue
+        if is_word(t):
+            o.notes.append(s)
+        if any(w in s.lower() for w in limits.LAYOUT_ONLY_WORDS) and (how == "stone" or _hardly_cut(o, cuts)):
+            o.kind = "layout only"
+
+
+def _side(o, q) -> list:
+    """The whole edge of an outline that passes through the point q on it, as points: a straight side with the lines that
+    carry it on in the same direction (within 1 degree); an arc alone."""
+    pt = Point(q)
+    seg = min(o.edges, key=lambda e: LineString(e.points()).distance(pt), default=None)
+    if seg is not None and seg.kind != "line" and LineString(seg.points()).distance(pt) <= 0.01:
+        return [tuple(p) for p in seg.points()]
+    c = [tuple(p) for p in o.poly.exterior.coords][:-1]
+    n = len(c)
+    if n < 2:
+        return [tuple(q), tuple(q)]
+    k = min(range(n), key=lambda i: LineString([c[i], c[(i + 1) % n]]).distance(pt))
+    a, b = k, (k + 1) % n
+    d = math.dist(c[a], c[b])
+    if d < 1e-12:
+        return [c[a], c[b]]
+    u = ((c[b][0] - c[a][0]) / d, (c[b][1] - c[a][1]) / d)
+
+    def along(p0, p1) -> bool:
+        L = math.dist(p0, p1)
+        if L < 1e-12:
+            return True
+        v = ((p1[0] - p0[0]) / L, (p1[1] - p0[1]) / L)
+        return u[0] * v[0] + u[1] * v[1] > 0 and abs(u[0] * v[1] - u[1] * v[0]) < 0.0175
+    for _ in range(n - 2):
+        if not along(c[(a - 1) % n], c[a]):
+            break
+        a = (a - 1) % n
+    for _ in range(n - 2):
+        if (b + 1) % n == a or not along(c[b], c[(b + 1) % n]):
+            break
+        b = (b + 1) % n
+    return [c[a], c[b]]
+
+
+def _marked_edge(top, p, rot: float, height: float):
+    """The edge a "Miter" mark names: (outline, its edge as points), or None. The CAM writes the mark inside its piece,
+    about 1" in from the edge and towards it (its letters cross the edge or end just short of it), so the edge is the one
+    straight "up" from where the mark is written, in the outline that holds it, within the letters' height and
+    MITER_MARK_REACH; else the nearest edge within MITER_MARK_NEAR, of that outline or (written in none) of the nearest."""
+    pt = Point(p)
+    a = math.radians(rot or 0.0)
+    up = (-math.sin(a), math.cos(a))
+    inside = [o for o in top if o.poly.contains(pt)]
+    if inside:
+        o = min(inside, key=lambda o: (o.poly.area, o.poly.bounds))
+        reach = max(float(height or 0.0), 0.0) + limits.MITER_MARK_REACH
+        hit = LineString([p, (p[0] + up[0] * reach, p[1] + up[1] * reach)]).intersection(o.ring)
+        pts = [q for g in getattr(hit, "geoms", [hit]) if not g.is_empty for q in g.coords]
+        if pts:
+            return o, _side(o, min(pts, key=lambda q: math.dist(p, q)))
+    else:
+        o = min(top, key=lambda o: (o.ring.distance(pt), o.poly.bounds), default=None)
+    if o is None or o.ring.distance(pt) > limits.MITER_MARK_NEAR:
+        return None
+    q = o.ring.interpolate(o.ring.project(pt))
+    return o, _side(o, (q.x, q.y))
+
+
+def inward(poly, line) -> tuple:
+    """The unit vector from an edge of an outline into the outline, across the edge."""
+    a, b = line[0], line[-1]
+    d = math.dist(a, b)
+    if d < 1e-12:
+        return (0.0, 0.0)
+    n = (-(b[1] - a[1]) / d, (b[0] - a[0]) / d)
+    m = LineString(line).interpolate(0.5, normalized=True)
+    return n if poly.contains(Point(m.x + n[0] * 0.02, m.y + n[1] * 0.02)) else (-n[0], -n[1])
+
+
+def side_of(poly, line) -> str:
+    """Which edge of an outline a line along its outline is, as the sheet shows it: 'left', 'top', 'lower right' ..."""
+    m = LineString(line).interpolate(0.5, normalized=True)
+    c = poly.centroid
+    a, b = line[0], line[-1]
+    d = math.dist(a, b)
+    n = (-(b[1] - a[1]) / d, (b[0] - a[0]) / d) if d > 1e-12 else (m.x - c.x, m.y - c.y)
+    if n[0] * (m.x - c.x) + n[1] * (m.y - c.y) < 0:
+        n = (-n[0], -n[1])
+    names = ("right", "upper right", "top", "upper left", "left", "lower left", "bottom", "lower right")
+    return names[int(((math.degrees(math.atan2(n[1], n[0])) % 360 + 22.5) % 360) // 45)]
+
+
+def _miter_marks(lay, top) -> None:
+    """Task 65 (the shop, 2026-12-17: "it is clearly stated as text "MIter" on each edge ... I want agent to read such kind
+    of thinga and pull that info"): the CNC programmer's marks "Miter" and "XMiter", each tied to the edge it names
+    (`Outline.miters`: one entry per edge, in the file's order); a mark tied to no edge is kept in `lay.miter_loose`."""
+    for t in lay.texts:
+        s = str(t.get("text") or "").strip()
+        if s.lower() not in limits.MITER_MARKS or t["x"] is None or t["y"] is None or str(t.get("layer") or "").upper() in QUIET_TEXT_LAYERS:
+            continue
+        p = (t["x"], t["y"])
+        got = _marked_edge(top, p, t.get("rot") or 0.0, t.get("height") or 0.0)
+        if got is None:
+            lay.miter_loose.append(dict(text=s, at=p))
+            continue
+        o, line = got
+        key = tuple(sorted([(round(line[0][0], 3), round(line[0][1], 3)), (round(line[-1][0], 3), round(line[-1][1], 3))]))
+        if not any(m["key"] == key for m in o.miters):
+            o.miters.append(dict(text=s, at=p, line=line, side=side_of(o.poly, line), key=key))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

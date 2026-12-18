@@ -298,6 +298,19 @@ def _dim_text(ctx, a, b, text, color=DIM):
     ctx.said.append(text)
 
 
+def _fit(ctx, a, b, variants, color) -> str | None:
+    """Task 65: a text beside the line from a to b only where it has a free place: the first of `variants` that fits, on
+    one line or on two. Returns the one written, or None (then the caption under the picture still says it)."""
+    mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    target = LineString([a, b]) if math.dist(a, b) > 1e-9 else None
+    for t in variants:
+        for form in [t] + ([_two_lines(t)] if " " in t and len(t) > 12 else []):
+            if _say(ctx, mid, form, color, near=_beside(ctx, a, b, form), target=target, optional=True) is not None:
+                ctx.said.append(t)
+                return t
+    return None
+
+
 def _dot(ctx, at, color=DIM, r_pt=5.5):
     if ctx.win is None or ctx.win.contains(Point(at)):
         ctx.ax.add_patch(Circle(at, r_pt / ctx.lay.ppu, fc=color, ec="white", lw=1.2, zorder=9))
@@ -340,6 +353,12 @@ def _base(ctx, thin: bool):
                 col = s.get("color")
                 if col in pic.EDGE_BAND and len(s.get("path") or []) >= 2:
                     _line(ax, LineString(s["path"]), win, color=mk.EDGE[col], lw=4.5, alpha=0.55, zorder=2)
+    for mt in sc.drawing.get("miters") or []:        # Task 65: an edge the CNC programmer marked "Miter": purple, just inside it
+        path, n = mt.get("path") or [], mt.get("inward") or [0.0, 0.0]
+        if len(path) >= 2:
+            k = (2.0 if thin else 3.5) / ctx.lay.ppu
+            _line(ax, LineString([(q[0] + n[0] * k, q[1] + n[1] * k) for q in path]), win, color=pic.MITER_EDGE, lw=2.6 if thin else 5.5,
+                  alpha=0.8, zorder=2)
     for p in sc.pieces + sc.cutouts:
         mine = pieces_in is None or p.label in pieces_in or getattr(p, "piece", None) in pieces_in
         _ring(ax, p.poly, win, color=pic.PIECE_EDGE, lw=(1.2 if thin else 2.2 if pieces_in and p.label in pieces_in else 1.4),
@@ -411,6 +430,26 @@ def _step_numbers(ctx):
             ctx.said.append(t)
 
 
+def _miter_word(ctx):
+    """Task 65: what purple means, once, beside the longest marked edge in the picture, where there is room for it."""
+    best = None
+    for mt in ctx.sc.drawing.get("miters") or []:
+        path = [tuple(q) for q in mt.get("path") or []]
+        if len(path) < 2:
+            continue
+        g = LineString(path).intersection(ctx.win.buffer(-14.0 / ctx.lay.ppu)) if ctx.win is not None else LineString(path)
+        seg = max(_parts(g, ("LineString",)), key=lambda q: q.length, default=None)
+        if seg is not None and seg.length > 0 and (best is None or seg.length > best[0].length):
+            best = (seg, mt)
+    if best is None:
+        return
+    seg, mt = best
+    t = f'marked "{clean(mt.get("text") or "Miter", 12)}"'
+    m = seg.interpolate(0.5, normalized=True)
+    if _say(ctx, (m.x, m.y), t, pic.MITER_EDGE, near=_beside(ctx, seg.coords[0], seg.coords[-1], t), target=seg, optional=True) is not None:
+        ctx.said.append(t)
+
+
 def _letters(ctx, sizes=LETTER_PT, only_inside=False):
     """Each piece's letter inside it (the part of it in the window), as big as fits; else beside it with a leader."""
     lay, win = ctx.lay, ctx.win
@@ -437,6 +476,21 @@ def _who(sc, label) -> str:
     return label if label else "the kept stone"
 
 
+def _toward_slab(sc, g, margin: float = 1.0):
+    """Task 65: the square window round a shape, moved so that no more than `margin` of it lies off the slab (a cut along
+    the slab's edge: the picture's room is on the slab, where the texts can stand, not past its edge)."""
+    b = g.bounds
+    side = max(b[2] - b[0], b[3] - b[1], SPAN_MIN)
+    c = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+    if sc.slab is not None:
+        sb = sc.slab.bounds
+        for k in (0, 1):
+            lo, hi = sb[k] - margin, sb[k + 2] + margin
+            if hi - lo >= side:
+                c[k] = min(max(c[k], lo + side / 2), hi - side / 2)
+    return sbox(c[0] - side / 2, c[1] - side / 2, c[0] + side / 2, c[1] + side / 2)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the close-ups, by rule: where to look (the window), the lines that show what was measured, and their texts
 # ---------------------------------------------------------------------------------------------------------------------
@@ -446,45 +500,88 @@ def _n(f, key):
 
 
 def _c1(sc, f):
-    """The cut, a dot where the program stops the blade, the slot past it, the part inside the piece in red; from the
-    stop to the piece, the slot's length, how far it runs in."""
+    """The cut and its slot past one end, the part inside the piece in red. Task 65 (the shop, 2026-12-17, on two cuts
+    whose arrows in the CAM point away from the piece: "are you sure that blade is cutting towards blue piece?"): a dot
+    where the blade goes straight down (the cut's start) or comes straight up (its end); an arrow for the way the cut
+    runs, as the CAM draws it; and the slot on the top face drawn its reach both ways from the dot, because a round blade
+    at full depth cuts the top that far to both sides of where it stands, whichever way it then moves. From the dot to
+    the piece, how far the slot reaches past it, how far it runs in."""
     n = f.get("numbers") or {}
     start, end = _pt(n.get("start")), _pt(n.get("end"))
     reach, into, gap = _n(f, "reach"), _n(f, "into"), _n(f, "to_piece")
     past = n.get("past")
-    who = _who(sc, f.get("piece"))
+    who = f.get("piece") or "the outline"           # a piece by its letter; an outline this program does not cut
     s = sc.step(f.get("step")) or {}
     half = float(s.get("half_slot") or 0.07)
     if past in ("end", "start") and start and end and reach is not None and gap is not None:
         stop = end if past == "end" else start
-        u = _unit(start, end) if past == "end" else _unit(end, start)
+        u = _unit(start, end) if past == "end" else _unit(end, start)        # from the cut out past its end
         tip = (stop[0] + u[0] * reach, stop[1] + u[1] * reach)
         edge = (stop[0] + u[0] * gap, stop[1] + u[1] * gap)
         back = (stop[0] - u[0] * reach, stop[1] - u[1] * reach)
-        focus = LineString([back, tip]).buffer(max(reach, 2.0))
+        focus = _toward_slab(sc, LineString([back, tip]).buffer(max(reach, 2.0)))
+        n_ = (-u[1], u[0])
+        run = _unit(start, end)                      # the way the cut runs
+        down = past == "start" and n.get("down")
+        up = past == "end" and n.get("up")
+        dot = "blade goes down here" if down else "blade comes up here" if up else "the cut starts here" if past == "start" else "blade stops"
+        length = math.dist(start, end)
 
         def lines(ctx):
+            g = _band(back, tip, half)               # the slot on the top face, its reach both ways from the dot
+            if g is not None and 2 * half * ctx.lay.ppu >= 3.0:
+                _fill(ctx.ax, g, ctx.win, fc=pic.SLOT, ec=pic.BLADE, lw=1.0, zorder=5)
+            elif g is not None:
+                _line(ctx.ax, LineString([back, tip]), ctx.win, color=pic.SLOT, lw=3.4, zorder=5)
             g = _band(edge, tip, half)
             if g is not None:
                 _fill(ctx.ax, g, ctx.win, fc=INTO, ec="none", zorder=7)
-            n_ = (-u[1], u[0])
             k = (half + 16.0 / ctx.lay.ppu)          # the distance to the piece, drawn beside the slot
             a, b = (stop[0] + n_[0] * k, stop[1] + n_[1] * k), (edge[0] + n_[0] * k, edge[1] + n_[1] * k)
-            ctx.dims = [(a, b)]
-            _dim(ctx, a, b)
+            ctx.dims = [(a, b)] if gap >= 1 / 16 else []     # (the blade goes down right at the piece: nothing to measure)
+            if ctx.dims:
+                _dim(ctx, a, b)
+            # the way the cut runs: an arrow beside the cut itself, on the other side of it
+            k2 = half + 22.0 / ctx.lay.ppu
+            L = max(1.0, min(0.7 * reach, 0.45 * length))
+            far = min(0.55 * reach, max(0.0, length - L))                                               # clear of the dot's own words
+            m0 = (stop[0] - u[0] * (far + L / 2), stop[1] - u[1] * (far + L / 2))                        # on the cut's own part
+            c = (m0[0] - n_[0] * k2, m0[1] - n_[1] * k2)
+            tail, head = (c[0] - run[0] * L / 2, c[1] - run[1] * L / 2), (c[0] + run[0] * L / 2, c[1] + run[1] * L / 2)
+            h = 9.0 / ctx.lay.ppu
+            _line(ctx.ax, LineString([tail, head]), ctx.win, color=pic.BLADE, lw=2.4, zorder=8)
+            for sgn in (1, -1):
+                q = (head[0] - run[0] * h + n_[0] * sgn * h * 0.55, head[1] - run[1] * h + n_[1] * sgn * h * 0.55)
+                _line(ctx.ax, LineString([q, head]), ctx.win, color=pic.BLADE, lw=2.4, zorder=8)
+            ctx.arrow = (tail, head)
             _dot(ctx, stop)
 
         def texts(ctx):
-            a, b = ctx.dims[0]
-            _dim_text(ctx, a, b, f"{inch(gap)} to {who}")
-            _say(ctx, stop, "blade stops", DIM, near=_round(ctx, stop, "blade stops", d=10.0 / ctx.lay.ppu), always=False)
-            t = f"slot {inch(reach)}"
-            _say(ctx, ((stop[0] + tip[0]) / 2, (stop[1] + tip[1]) / 2), t, pic.BLADE, near=_beside(ctx, stop, tip, t), target=LineString([stop, tip]))
-            ctx.said.append(t)
-            if into is not None:
-                t = f"slot runs {inch(into)} into {who}"
-                _say(ctx, ((edge[0] + tip[0]) / 2, (edge[1] + tip[1]) / 2), t, INTO, near=_beside(ctx, edge, tip, t), target=LineString([edge, tip]))
+            # the two the picture is for go first and are always written; the rest where there is room, shorter if need be
+            _say(ctx, stop, dot, DIM, near=_round(ctx, stop, dot, d=10.0 / ctx.lay.ppu), always=True)
+            ctx.said.append(dot)
+            t = f"slot reaches back {inch(reach)}" if past == "start" else f"slot reaches {inch(reach)} past the end"
+            if _fit(ctx, stop, tip, [t], pic.BLADE) is None:
+                _say(ctx, ((stop[0] + tip[0]) / 2, (stop[1] + tip[1]) / 2), t, pic.BLADE, near=_beside(ctx, stop, tip, t), target=LineString([stop, tip]))
                 ctx.said.append(t)
+            if into is not None:
+                _fit(ctx, edge, tip, [f"{inch(into)} along the edge of {who}", f"{inch(into)} along its edge"] if n.get("graze") else
+                     [f"slot runs {inch(into)} into {who}", f"{inch(into)} into {who}"], INTO)
+            for a, b in ctx.dims:
+                _fit(ctx, a, b, [f"{inch(gap)} to {who}", inch(gap)], DIM)
+            tail, head = ctx.arrow                   # the arrow carries the step's number: one text for both
+            if _fit(ctx, tail, head, [f"step {f.get('step')} runs this way"], pic.BLADE) is not None:
+                ctx.said.append(f"step {f.get('step')}")
+            if n.get("marked") and not f.get("piece"):       # what the outline is, in the CNC programmer's own words
+                o = min((q for q in sc.others if q.poly.buffer(0.3).contains(Point(_pt(f["at"])))), key=lambda q: q.poly.area, default=None)
+                g = o.poly.intersection(ctx.win.buffer(-10.0 / ctx.lay.ppu)) if o is not None else None
+                g = max(_parts(g, ("Polygon",)), key=lambda q: q.area, default=None) if g is not None else None
+                if g is not None:
+                    t = f"'{clean(n['marked'], 24)}': not cut here"
+                    spot = pic._inside(ctx.lay, g, t, (TEXT_PT, MIN_PT), "bold", False)
+                    if spot is not None:
+                        mk.put(ctx.ax, ctx.lay, spot[:2], t, pic.KEPT, spot[3], near=[spot[:3]], weight="bold", rot=spot[2])
+                        ctx.said.append(t)
         return SimpleNamespace(focus=focus, lines=lines, texts=texts)
     # the cut itself runs in the piece, or both ends of its slot do: the place, and how far
     at = _pt(f.get("at"))
@@ -1007,6 +1104,7 @@ def closeup(data: dict, f: dict, part: int | None = None, of: int | None = None)
     lay.keepout.append(Point(_pt(f["at"])).buffer(6.0 / lay.ppu))
     shot.texts(ctx)
     _step_numbers(ctx)
+    _miter_word(ctx)
     _letters(ctx, only_inside=True)
     col = mk.SEV.get(f["level"], DIM)
     holes = {c.label for c in sc.cutouts}

@@ -959,6 +959,84 @@ def a12(job) -> list:
         F.append(Finding("A12", "INFO", title, [f"Step {s.n}: the blade tilted {float(s.angle or 0):g}°, along {r.label}'s {side} edge." for side, s in rows],
                          piece=r.label, numbers=dict(miters=[dict(side=side, step=s.n, length=round(s.length, 4), angle=s.angle) for side, s in rows],
                                                      purpose=what)))
+    return F + miter_marks(job)
+
+
+def marked_sides(o) -> str:
+    """'all 4 edges', 'its top edge', 'its left, top and right edges': the edges of an outline the CNC programmer marked."""
+    sides = [m["side"] for m in o.miters]
+    if set(sides) == {"left", "right", "top", "bottom"} and len(sides) == 4 and o.poly.area >= 0.98 * o.own[0] * o.own[1]:
+        return "all 4 edges"                         # a rectangle, marked all round
+    return f"its {listing(sides)} edge{'s' if len(sides) > 1 else ''}"
+
+
+def _marked_cut(job, line) -> tuple:
+    """How a marked edge is cut: (inches of it cut by plain cuts, inches cut by tilted cuts, the plain steps). A cut makes
+    the edge where its cut through the stone covers it (sequence.zones, as for "cut free")."""
+    from cnc.sequence import zones
+    edge = LineString(line)
+    plain, tilted, steps = [], [], []
+    for s in job.st.steps:
+        if s.kind == "pierce":
+            continue
+        z = zones(s.op, job.machine, job.thickness)[0]
+        g = edge.intersection(z) if z is not None else None
+        if g is None or g.length <= 1e-6:
+            continue
+        if s.kind == "miter" or (s.kind == "jet" and s.angle):
+            tilted.append(g)
+        else:
+            plain.append(g)
+            if g.length >= limits.MITER_MARK_CUT * edge.length:
+                steps.append(s.n)
+    return (unary_union(plain).length if plain else 0.0), (unary_union(tilted).length if tilted else 0.0), steps
+
+
+def miter_marks(job) -> list:
+    """Task 65 (the shop, 2026-12-17: "all 4 edges are cut under 45 degree and it is clearly stated as text "MIter" on each
+    edge if I open alfacam. I want agent to read such kind of thinga and pull that info"): the edges the CNC programmer
+    marked "Miter" or "XMiter" in the layout (cnc/layout.py: `Outline.miters`). One INFO line for the program, in every
+    message, naming them per outline, cut here or not. And for a piece this program cuts: a marked edge that plain cuts
+    make (MITER_MARK_CUT of it or more) with no tilted cut along it (the blade or the waterjet at an angle) is a CHECK,
+    "edge marked Miter, cut straight?", one per piece."""
+    st, F = job.st, []
+    tops = [r for r in st.pieces + st.no_cuts + st.layout_only if getattr(r.outline, "miters", None)]
+    if not tops:
+        return F
+    texts = list(dict.fromkeys(m["text"] for r in tops for m in r.outline.miters))
+    one = len(texts) == 1
+    parts, rows = [], []
+    for r in tops:
+        who = r.label if r.label else f"the {size(*r.outline.own)} outline (not cut here)"
+        mine = list(dict.fromkeys(m["text"] for m in r.outline.miters))
+        parts.append(f"{who} {marked_sides(r.outline)}" + ("" if one else " " + " and ".join(f'"{t}"' for t in mine)))
+        rows.append(dict(piece=r.label or None, size=size(*r.outline.own), cut=bool(r.label), text=mine,
+                         sides=[m["side"] for m in r.outline.miters], lengths=[round(LineString(m["line"]).length, 3) for m in r.outline.miters]))
+    n = sum(len(r.outline.miters) for r in tops)
+    F.append(Finding("A12", "INFO", f"{cap(P)} marked {plural(n, 'edge')} " + (f'"{texts[0]}"' if one else "as mitered") + f": {'; '.join(parts)}.",
+                     piece=", ".join(r.label for r in tops if r.label), numbers=dict(kind="marked", marks=rows)))
+    for r in tops:
+        if not r.label:
+            continue
+        square = []
+        for m in r.outline.miters:
+            plain, tilted, steps = _marked_cut(job, m["line"])
+            L = LineString(m["line"]).length
+            if plain >= limits.MITER_MARK_CUT * L and tilted < limits.MITER_MARK_CUT * L:
+                square.append((m, steps))
+        if not square:
+            continue
+        sides = [m["side"] for m, _ in square]
+        steps = sorted({k for _, ks in square for k in ks})
+        text = " and ".join(f'"{t}"' for t in dict.fromkeys(m["text"] for m, _ in square))
+        several = len(sides) > 1
+        F.append(Finding("A12", "CHECK", f"{r.label}'s {listing(sides)} edge{'s are' if several else ' is'} marked {text} in the layout, and "
+                         + (f"step{'s' if len(steps) > 1 else ''} {listing(steps)} cut{'' if len(steps) > 1 else 's'} " if steps else "the program cuts ")
+                         + f"{'them' if several else 'it'} straight: edge marked Miter, cut straight?",
+                         [f"{cap(m['side'])} edge, {inch(LineString(m['line']).length)}: no cut with the blade or the waterjet tilted runs along it"
+                          + (f"; step {listing(ks)} cuts it with the tool upright." if ks else ".") for m, ks in square],
+                         piece=r.label, step=(steps[0] if steps else None),
+                         numbers=dict(kind="marked", sides=sides, steps=steps), at=_mid(square[0][0]["line"][0], square[0][0]["line"][-1])))
     return F
 
 

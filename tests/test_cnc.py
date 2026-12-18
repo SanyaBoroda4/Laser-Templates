@@ -230,8 +230,13 @@ def test_c1_a_blade_pushed_on_into_a_corner_cuts_into_the_piece(tmp_path):
     # for the chat (Task 43): the cut, how far its slot reaches, and where the blade should stop
     n = c[0].numbers
     assert n["past"] == "end" and n["stop"] >= n["reach"] + 1 / 16 and n["stop"] % 0.25 == 0 and n["stop"] - n["reach"] < 0.32
-    assert c[0].advice == (f"Step {c[0].step} runs to ({n['end'][0]:.2f}, {n['end'][1]:.2f}); the slot reaches {words.inch(n['reach'])} past it, "
-                           f"{words.inch(n['into'])} into piece A. Stop the blade {words.inch(n['stop'])} before A and finish with the waterjet.")
+    # Task 65: the blade comes straight up where the cut ends, and its slot on top reaches past that point whichever way
+    # the cut ran; the part of the piece it cuts right through is said too
+    assert n["up"] and n["down"] and not n["graze"] and 0 < n["through"] <= n["into"]
+    assert c[0].advice == (f"The blade comes straight up at the end of step {c[0].step}; its slot on top reaches {words.inch(n['reach'])} past "
+                           f"that point, {words.inch(n['into'])} into piece A, its first {words.inch(n['through'])} cut right through. "
+                           f"Stop the blade {words.inch(n['stop'])} before A and finish with the waterjet.")
+    assert c[0].lines[0].startswith(f"The blade comes straight up at the end of step {c[0].step}; its slot on top reaches ")   # in the report too
 
 
 def test_c1_and_c6_a_blade_line_moved_onto_the_piece(tmp_path):
@@ -249,12 +254,13 @@ def test_c1_and_c6_a_blade_line_moved_onto_the_piece(tmp_path):
 
 def test_c1_a_slot_into_stone_still_to_cut_is_critical(tmp_path):
     """Task 54: a shape this program does not cut is still to cut unless something says otherwise; a slot into it spoils it."""
-    job = syn.with_kept()
+    job = syn.with_kept(label=None)                  # (a shape marked "For Layout Only" is a WARNING since Task 65: tests/test_cnc_marks.py)
+    job.pieces[-1].pts = syn.rect(82, 4, 40, 4)      # a 4" strip: a splash, the second part of the job
     ops = syn.plan(job)
     lengthen(blade(ops, edge=0), 6.0)                # the front edge's cut, on toward the shape that is not cut
     res = run(tmp_path, job, ops)
     (c,) = [f for f in found(res, "C1", "CRITICAL") if "not cut in this program" in f.title]
-    assert c.title.endswith('into the 40" × 20" piece left for the second part of the job (not cut in this program): it would be spoiled.')
+    assert c.title.endswith('into the 40" × 4" piece left for the second part of the job (not cut in this program): it would be spoiled.')
     assert c.numbers["later"] == "second part" and c.advice and not found(res, "C1", "WARNING")
 
 
@@ -339,8 +345,12 @@ def test_s1_a_blade_cut_moved_behind_the_waterjet(tmp_path):
     last_blade = max(i for i, o in enumerate(ops) if o["kind"] == "blade")
     ops.append(ops.pop(last_blade))
     res = run(tmp_path, job, ops)
-    w = found(res, "S1", "WARNING")
-    assert len(w) == 1 and w[0].step == 14 and w[0].numbers["first_jet"] == 10
+    # Task 65 (the shop, 2026-12-17: a switch between the blade and the waterjet "is jsut normal fabrication process"): the
+    # order is said in the report, and is no warning and no note
+    (w,) = found(res, "S1")
+    assert w.level == "INFO" and w.numbers == dict(steps=[14], first_jet=10) and w.at is None
+    assert w.title == "The blade and the waterjet take turns: 1 blade cut comes after the waterjet has started (step 10): step 14."
+    assert not [f for f in res["findings"] if f.rule == "S1" and f.level != "INFO"]
 
 
 def test_s2_a_pierce_deleted(tmp_path):
@@ -803,7 +813,7 @@ def test_a_program_with_no_layout_is_still_checked(tmp_path):
     ops.append(ops.pop(0))                           # the first blade cut moved behind the waterjet
     prog_path, _ = syn.write(str(tmp_path), job, ops, layout=False)
     res = cnc_check.check(prog_path)
-    assert res["lay"] is None and found(res, "S1", "WARNING")
+    assert res["lay"] is None and found(res, "S1", "INFO") and not found(res, "S1", "WARNING")
     note = found(res, "LAYOUT", "NOTE")
     assert len(note) == 1 and "No layout with this program's name" in note[0].title
     assert "Layout: none with this program's name" in report.text(res) and len(res["st"].steps) == 14
@@ -1345,9 +1355,13 @@ def test_a_note_of_the_programmers_leaves_an_outline_for_later(tmp_path):
     ops = syn.plan(job)
     lengthen(blade(ops, edge=0), 6.0)
     res = run(tmp_path, job, ops)
-    (c,) = [f for f in found(res, "C1", "CRITICAL") if "not cut in this program" in f.title]
-    assert c.title.endswith('into the 40" × 20" piece the CNC programmer marked "BCK Later" (not cut in this program): it would be spoiled.')
-    assert c.lines[0].startswith('Still to cut: the CNC programmer marked it "BCK Later".')
+    # Task 65: a slot into an outline the CNC programmer marked "Later" is a WARNING, with what to do when it is programmed
+    (c,) = found(res, "C1", "WARNING")
+    assert not found(res, "C1", "CRITICAL")
+    assert c.title.endswith("into the 'BCK Later' outline (40\" × 20\"). It is not cut in this program and its real size is not known "
+                            "yet: when it is programmed, keep it clear of this slot, or move it.")
+    assert c.lines[0].startswith('The CNC programmer marked it "BCK Later": it is in the layout, and this program does not cut it.')
+    assert c.numbers["marked"] == "BCK Later" and c.numbers["later"] == "note"
     assert [(o["how"], o["note"]) for o in res["job"].record["later"]] == [("note", "BCK Later")]
 
 

@@ -86,8 +86,9 @@ def test_c1_the_cut_the_stop_the_slot_and_how_far_it_runs_into_the_piece(tmp_pat
     n = f["numbers"]
     assert n["past"] == "end" and n["to_piece"] + n["into"] == pytest.approx(n["reach"], abs=0.02)      # stop, gap and slot agree
     text = shown(data, f)
-    for words in (f'{inch(n["to_piece"])} to A', f'slot {inch(n["reach"])}', f'slot runs {inch(n["into"])} into A', "blade stops"):
-        assert words in text
+    # Task 65: where the blade comes up, and how far its slot reaches past that point; the rest where there is room
+    assert n["up"] and "blade comes up here" in text and f'slot reaches {inch(n["reach"])} past the end' in text
+    assert f'slot runs {inch(n["into"])} into A' in text or f'{inch(n["into"])} into A' in text
     assert "F1 · Blade slot" in text and "critical · step" in text
 
 

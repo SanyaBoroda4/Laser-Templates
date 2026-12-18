@@ -88,6 +88,8 @@ class Op:
     thickness: float | None = None       # a miter cut: the thickness its line gives
     extra: float | None = None           # a miter cut: the ninth value, whose meaning is not known
     plunged: bool = True                 # a blade cut: False when it has no plunge line of its own
+    lifted: bool = False                 # a blade cut: the blade comes straight up at its end (a rapid up, with no move
+                                         # sideways, right after it); a miter cut's macro goes down and comes up itself
     end_line: int | None = None
 
     def points(self, tol: float = 0.002) -> list:
@@ -267,7 +269,7 @@ def parse(text: str, name: str = "") -> Program:
             elif macro == "SJ11_MITERCUT_BLADE" and vals and len(vals) == 10:
                 close_blade()
                 op = Op(kind="miter", line=n, start=(vals[0], vals[1]), end=(vals[2], vals[3]), plunge_feed=vals[4],
-                        feed=vals[5], thickness=vals[6], angle=vals[7], extra=vals[8], depth=vals[9], end_line=n)
+                        feed=vals[5], thickness=vals[6], angle=vals[7], extra=vals[8], depth=vals[9], end_line=n, lifted=True)
                 op.moves.append(Move("line", op.start, op.end, "G40", vals[5], n))
                 prog.ops.append(op)
                 x, y = op.end
@@ -363,6 +365,9 @@ def parse(text: str, name: str = "") -> Program:
             continue
         moved = old[0] is None or old[1] is None or math.dist(old[:2], new[:2]) > 1e-9
         if motion == 0:
+            if (cur is not None and cur.kind == "blade" and cur.moves and not moved and z is not None
+                    and (old[2] is None or z > old[2])):
+                cur.lifted = True        # Task 65: straight up where the cut ends
             close_blade()
             if jet_on and moved:
                 unknown(n, raw, "a rapid move with the jet on")
