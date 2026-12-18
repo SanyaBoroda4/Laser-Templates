@@ -114,7 +114,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 | AI | Claude Opus 5.5 through the Anthropic SDK: structured outputs, strict tool use |
 | Service | FastAPI under gunicorn on Azure App Service (Linux) |
 | Job record | Azure Blob Storage, signed in with a managed identity |
-| Automation | n8n Cloud: the Gmail trigger, Telegram, WhatsApp through a gateway (built, not on yet), a schedule as the courier's watchdog |
+| Automation | n8n Cloud: the Gmail trigger, Telegram, WhatsApp through a gateway, a schedule as the courier's watchdog |
 | Courier | Windows PowerShell 5.1 and Task Scheduler |
 | Tests | pytest, fake Claude clients, a small CAM that writes made-up saw programs |
 
@@ -153,7 +153,7 @@ The answer holds the findings per drawing, the chat summary, the email to the te
 ## Roadmap
 
 - **Moraware lookups** (live): each email's job found in the shop's CRM by its name, its address and the date of its template visit on the CRM's calendar, and its forms read (backsplash, sink, edge, material), read only, so that the sink rule knows whether a stone splash or tile goes behind the sink. A job with no template date near the email is named as "not sure" and nothing is taken from it. Next: a drawing sent again days after its template.
-- **WhatsApp** (built, not on yet): the CNC check's reports also in the shop's WhatsApp group, a short text with the job's CRM link, then the sheet and every close-up at twice the density; each chat with its own tries.
+- **WhatsApp** (live since December 2026): the CNC check's reports also in the shop's WhatsApp group, a short text with the job's CRM link, then the sheet and every close-up at twice the density; each chat with its own tries.
 - **Every manager's jobs**: today only the shop owner's own jobs are checked live; the offline study already checks every program.
 - **Telegram replies as verdicts**: a reply to a finding (right, wrong, already fixed) becomes a lesson that the reviewer and the orchestrator read next time.
 
