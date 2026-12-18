@@ -7,10 +7,11 @@ program's slab and a close-up of each problem, made for a phone.
 `drawing` block. The pictures are drawn from it alone: this never reads a program or a layout and never measures. Every
 number on a picture is a finding's own (`numbers`), every mark stands where the check put it (`at`, `drawing`).
 <ask.json>: what to draw. {"name": the program's name, "kind": the message's kind (service/inbox.py: what_to_post),
-"show": ["F1", ...] the close-ups, in this order, "more": how many problems of the message get no close-up}. Without it:
-every CRITICAL and WARNING with a place, CRITICAL first, ten at most.
+"show": ["F1", ...] the close-ups, in this order, "more": how many problems of the message get no close-up, "hd": true to
+save each picture a second time at twice the density, for WhatsApp (Task 68)}. Without it: every CRITICAL and WARNING
+with a place, CRITICAL first, ten at most.
 
-Prints {"photos": [{"file", "caption", "id"}], "failed": [{"id", "why"}]} as JSON. Task 59 (the shop, 2026-12-16: "first
+Prints {"photos": [{"file", "caption", "id", "hd"}], "failed": [{"id", "why"}]} as JSON. Task 59 (the shop, 2026-12-16: "first
 these 2 files attached like main reports. Then all warnings separate pics zoomed in and lines highlighted even better for
 clarity"): the sheet is the message's main picture now (service/inbox.py sends it first), so there is no overview here:
 one close-up per CRITICAL and WARNING, ten at most (a piece not cut free in more than one place: one per place), each
@@ -73,6 +74,8 @@ INTO = "#d62f2f"             # what a slot or a cut does inside a piece
 DIM = "#222222"
 GREY = "#555555"
 SAVE = dict(dpi=DPI, metadata={"Software": None})   # the same drawing gives the same file
+HD = 2                       # Task 68: with "hd" asked, each picture is also saved at this many times the density (2160 px
+                             # wide), for WhatsApp ("Must very good resolution of the photo"): the same picture, sharper
 LEVEL_WORD = {"CRITICAL": "critical", "WARNING": "warning"}
 
 
@@ -1420,7 +1423,11 @@ def pictures(data: dict, out_dir: str, ask: dict | None = None, clock=time.monot
             fig, ax, lay, _ = closeup(data, f, part, of)
             name = f"{k:02d}-{pid}" + (f"-{part}" if part else "") + ".png"
             fig.savefig(os.path.join(out_dir, name), **SAVE)
-            photos.append(dict(file=name, id=pid, part=part, caption=_caption(f, part, of)))
+            hd = None
+            if ask.get("hd"):                        # Task 68: the same picture at twice the density, for WhatsApp
+                hd = name[:-4] + "-hd.png"
+                fig.savefig(os.path.join(out_dir, hd), **dict(SAVE, dpi=DPI * HD))
+            photos.append(dict(file=name, id=pid, part=part, caption=_caption(f, part, of), **({"hd": hd} if hd else {})))
         except Exception as exc:                     # the others are still drawn
             failed.append(dict(id=pid, why=f"{type(exc).__name__}: {clean(str(exc), 120)}"))
         finally:

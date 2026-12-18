@@ -322,6 +322,23 @@ def test_the_same_data_gives_the_same_pictures(tmp_path):
         assert (tmp_path / "one" / p["file"]).read_bytes() == (tmp_path / "two" / p["file"]).read_bytes()
 
 
+def test_hd_saves_the_same_picture_at_twice_the_density_for_whatsapp(tmp_path):
+    """Task 68 (the shop: "Must very good resolution of the photo"): with "hd" asked, each close-up is also saved at twice
+    the density, 2160 px wide, for WhatsApp; the picture Telegram gets is the same bytes as without it."""
+    from PIL import Image, ImageChops, ImageStat
+    data = c1_past_the_end(tmp_path)
+    plain = closeups.pictures(data, str(tmp_path / "plain"))
+    hd = closeups.pictures(data, str(tmp_path / "hd"), dict(hd=True))
+    assert [{k: v for k, v in p.items() if k != "hd"} for p in hd["photos"]] == plain["photos"] and hd["failed"] == []
+    for p, q in zip(plain["photos"], hd["photos"]):
+        assert (tmp_path / "hd" / p["file"]).read_bytes() == (tmp_path / "plain" / p["file"]).read_bytes()
+        assert q["hd"] == p["file"][:-4] + "-hd.png"
+        with Image.open(tmp_path / "plain" / p["file"]) as one, Image.open(tmp_path / "hd" / q["hd"]) as two:
+            assert two.size == (2 * one.size[0], 2 * one.size[1]) and two.size[0] == 2160
+            small = two.convert("RGB").resize(one.size, Image.LANCZOS)
+            assert max(ImageStat.Stat(ImageChops.difference(small, one.convert("RGB"))).mean) < 6     # the same picture
+
+
 def test_the_command_draws_into_a_folder_and_prints_what_it_drew(tmp_path):
     data = c1_past_the_end(tmp_path)
     (tmp_path / "check.json").write_text(json.dumps(data), encoding="utf-8")

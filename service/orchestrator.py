@@ -458,11 +458,22 @@ def add_lines(text: str, extra: list, limit: int) -> str:
 # ---------------------------------------------------------------------------------------------------------------------
 # the one way in: every message of the inbox passes here
 # ---------------------------------------------------------------------------------------------------------------------
-def post(store, part: str, mid: str, kind: str, text: str, files=(), event: dict | None = None) -> bool:
+def wa_ask(answer: dict) -> tuple:
+    """Task 68: what WhatsApp gets of an answer, its one line "Ask Pat: “…”" (no whose and why: the shop wants it
+    short): (the words before the question, the question)."""
+    who = answer["whose"]
+    return (f"Ask {names()[who]}:" if who != "unclear" else "Ask:"), answer["question"]
+
+
+def post(store, part: str, mid: str, kind: str, text: str, files=(), event: dict | None = None, wa: dict | None = None,
+         only=None, test: bool = False) -> bool:
     """Routes one event: a plain one straight into the outbox; a program of the shop's job with a CRITICAL or a WARNING
-    through the agent's turn first. Returns what inbox.queue returns (whether the message was new)."""
+    through the agent's turn first. Returns what inbox.queue returns (whether the message was new). wa, only, test: the
+    message's WhatsApp parts, its chats and its "[TEST]" (inbox.queue); an answer that passes the gate adds its question
+    to the WhatsApp text too."""
     from service import inbox
     record = dict(what="orchestrator", event=kind, message=mid)
+    ask = None
     try:
         if event is not None and event.get("post") in AI_KINDS:
             cfg = settings()
@@ -476,13 +487,14 @@ def post(store, part: str, mid: str, kind: str, text: str, files=(), event: dict
                               seconds=got["seconds"], answer=got.get("raw") if isinstance(got.get("raw"), dict) else None)
                 if got["ok"]:
                     text = add_lines(text, lines(got["answer"]), inbox.TELEGRAM_MAX)
+                    ask = wa_ask(got["answer"])
                 log.info("orchestrator: %s, %d tool call(s), %s in / %s out tokens, %.3f USD, %.1f s", got["verdict"], len(got["tools"]),
                          got["usage"]["input_tokens"], got["usage"]["output_tokens"], got["cost"], got["seconds"])
         else:
             record.update(ai="plain")
     except Exception as exc:                         # the message goes out whatever happens here
         record.update(ai=f"failed ({type(exc).__name__})")
-    new = inbox._queue(store, part, mid, kind, text, files)
+    new = inbox._queue(store, part, mid, kind, text, files, wa=wa, ask=ask, only=only, test=test)
     try:
         store.events([record], part)
     except Exception:

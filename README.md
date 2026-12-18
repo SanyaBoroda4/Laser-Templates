@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **1,375** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,399** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -114,7 +114,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 | AI | Claude Opus 5.5 through the Anthropic SDK: structured outputs, strict tool use |
 | Service | FastAPI under gunicorn on Azure App Service (Linux) |
 | Job record | Azure Blob Storage, signed in with a managed identity |
-| Automation | n8n Cloud: the Gmail trigger, Telegram, a schedule as the courier's watchdog |
+| Automation | n8n Cloud: the Gmail trigger, Telegram, WhatsApp through a gateway (built, not on yet), a schedule as the courier's watchdog |
 | Courier | Windows PowerShell 5.1 and Task Scheduler |
 | Tests | pytest, fake Claude clients, a small CAM that writes made-up saw programs |
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,375 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,399 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -153,6 +153,7 @@ The answer holds the findings per drawing, the chat summary, the email to the te
 ## Roadmap
 
 - **Moraware lookups** (live): each email's job found in the shop's CRM by its name, its address and the date of its template visit on the CRM's calendar, and its forms read (backsplash, sink, edge, material), read only, so that the sink rule knows whether a stone splash or tile goes behind the sink. A job with no template date near the email is named as "not sure" and nothing is taken from it. Next: a drawing sent again days after its template.
+- **WhatsApp** (built, not on yet): the CNC check's reports also in the shop's WhatsApp group, a short text with the job's CRM link, then the sheet and every close-up at twice the density; each chat with its own tries.
 - **Every manager's jobs**: today only the shop owner's own jobs are checked live; the offline study already checks every program.
 - **Telegram replies as verdicts**: a reply to a finding (right, wrong, already fixed) becomes a lesson that the reviewer and the orchestrator read next time.
 
@@ -217,12 +218,13 @@ service/app.py                the web service: /check, /check-json, /cnc/templat
 service/review.py, service/reader.py   the AI review: the job reader, the reviewer and the gate
 service/orchestrator.py       the orchestrator: every message of the CNC inbox, Claude's turn with read-only tools, its gate
 service/inbox.py              the CNC inbox: files from the saw's PC, the check when a program is complete, the message
+service/whatsapp.py           the CNC message for WhatsApp: a short text, the sheet, the close-ups at twice the density
 service/store.py              the job record: a folder or Azure Blob Storage behind one interface
 service/sink_wall.py          the sink against the back wall, after the job reader has seen the walls
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,375 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,399 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

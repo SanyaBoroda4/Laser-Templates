@@ -44,8 +44,11 @@ tool on the shop's own PC). The courier needs no change for it: it already sends
 heartbeat's answer names. The service hands the requested names out slowly, checks what arrives quietly (but for a
 CRITICAL saved in the last 14 days), and posts one summary when the request is through.
 
-Messages go to an n8n webhook (CNC_NOTIFY_URL), which holds the bot's token and posts to the chat. Nothing here logs a
-file name, a customer's name or file contents: the log has counts, sizes and timings.
+Messages go to an n8n webhook (CNC_NOTIFY_URL), which holds the bot's token and posts to the chat. Since Task 68
+(2026-12-18) a program's message with a CRITICAL or a WARNING, and "clean now", also go to WhatsApp, in words of their
+own (service/whatsapp.py), through a second webhook (CNC_WHATSAPP_URL; not set: WhatsApp is off). Each message goes to
+each chat on its own, with its own tries and its own "delivered" (CNC_CHANNELS). Nothing here logs a file name, a
+customer's name or file contents: the log has counts, sizes and timings.
 """
 from __future__ import annotations
 
@@ -70,6 +73,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from service import store as js
+from service import whatsapp
 from service.review import child_env
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -110,6 +114,10 @@ PHOTOS_TIMEOUT_S = 60           # the pictures for the chat (Task 44), drawn in 
 PHOTOS_MAX = 10                  # close-ups in one message (Task 59: every CRITICAL and WARNING, ten at most; the sheet has the rest)
 TELEGRAM_PER_MINUTE = 18        # Telegram takes about 20 posts a minute into one group; every photo and file is a post
 NOTIFY_SUFFIX = ".n8n.cloud"     # messages, and the checker key with them, go to such a host only (CNC_NOTIFY_HOSTS adds)
+CHANNELS = ("telegram", "whatsapp")                 # the chats, in the order a message goes to them (Task 68)
+WHATSAPP_TIMEOUT_S = 150        # n8n answers after its last post: the text, the sheet and ten close-ups, 2 s apart
+WHATSAPP_WAITS = (0, 300, 900, 1800, 7200)          # seconds after a try ENDED (n8n may still be posting when one is cut off)
+WHATSAPP_PER_MINUTE = 20        # posts into the group from the shop's own phone: a message waits to keep under it
 SILENT_MIN = 20                  # the courier was heard today and then not for this long
 MORNING_MIN = 60                 # ... or not at all by this long after the working day began
 NAMED_DAYS = 90                  # a program is told by its name only from the templates that came in within this long
@@ -349,9 +357,41 @@ def local(store, hours: dict | None = None) -> datetime:
 def notify_address() -> tuple:
     """(the address messages are posted to, None) or (None, why not): not set, or not an https address on an allowed
     host. The checker key travels with every message, so a typing mistake must not send it somewhere else."""
-    url = os.environ.get("CNC_NOTIFY_URL", "").strip()
+    return _address("CNC_NOTIFY_URL", "not set: messages wait in the outbox")
+
+
+def whatsapp_address() -> tuple:
+    """CNC_WHATSAPP_URL (Task 68): the webhook of the automation's WhatsApp workflow, by the same rule as CNC_NOTIFY_URL
+    and with the same key. (url, None), or (None, why not); not set, WhatsApp is off and nothing waits for it."""
+    return _address("CNC_WHATSAPP_URL", "not set: WhatsApp is off")
+
+
+def channels() -> tuple:
+    """CNC_CHANNELS (Task 68): the chats the messages go to, `telegram,whatsapp` by default, so that either can be turned
+    off. Returns (the chats, a problem or None). A setting that names no chat this service knows gives the default."""
+    raw = os.environ.get("CNC_CHANNELS", "").strip().lower()
+    if not raw:
+        return list(CHANNELS), None
+    words = [w for w in re.split(r"[\s,;]+", raw) if w]
+    got = [c for c in CHANNELS if c in words]
+    bad = [w for w in words if w not in CHANNELS]
+    if not got:
+        return list(CHANNELS), f"CNC_CHANNELS names no chat this service knows ({_short(raw, 60)}): both are on"
+    return got, (f"CNC_CHANNELS: {_short(', '.join(bad), 60)} not known" if bad else None)
+
+
+def on(channel: str) -> bool:
+    """Whether a chat takes messages now: named in CNC_CHANNELS, and for WhatsApp its address set and allowed.
+    (Telegram with no address is on: its messages wait in the outbox, as they always did.)"""
+    if channel not in channels()[0]:
+        return False
+    return channel != "whatsapp" or whatsapp_address()[0] is not None
+
+
+def _address(setting: str, unset: str) -> tuple:
+    url = os.environ.get(setting, "").strip()
     if not url:
-        return None, "not set: messages wait in the outbox"
+        return None, unset
     try:
         parts = urlsplit(url)
         host, port = (parts.hostname or "").lower(), parts.port
@@ -370,22 +410,54 @@ def notify_address() -> tuple:
 # ---------------------------------------------------------------------------------------------------------------------
 # the outbox
 # ---------------------------------------------------------------------------------------------------------------------
-def queue(store, part: str, mid: str, kind: str, text: str, files=(), event: dict | None = None) -> bool:
+def queue(store, part: str, mid: str, kind: str, text: str, files=(), event: dict | None = None, wa: dict | None = None,
+          only=None, test: bool = False) -> bool:
     """The way every message goes out: through the orchestrator (service/orchestrator.py), which may add its lines to a
-    program's message (event: what it needs for that) and then puts it in the outbox."""
+    program's message (event: what it needs for that) and then puts it in the outbox. wa: the parts of its WhatsApp
+    message (whatsapp.spec), when it has one; only: the chats it may go to (a re-post asked for some); test: "[TEST]" in
+    front, as for a test upload."""
     from service import orchestrator
-    return orchestrator.post(store, part, mid, kind, text, files, event)
+    return orchestrator.post(store, part, mid, kind, text, files, event, wa=wa, only=only, test=test)
 
 
-def _queue(store, part: str, mid: str, kind: str, text: str, files=()) -> bool:
+def _chats(msg: dict) -> list:
+    """The chats a message is for. A message from before Task 68 went to Telegram alone."""
+    return list(msg.get("channels", ["telegram"]))
+
+
+def _chat_part(msg: dict, channel: str) -> dict:
+    """A chat's part of a message: its tries, last try and error, `delivered`, `gave_up` and claim. Telegram's are the
+    message's own fields (as before Task 68); WhatsApp's are under `whatsapp`, with its text, its pictures and `posted`."""
+    return msg if channel == "telegram" else (msg.get(channel) or {})
+
+
+def _done(msg: dict) -> bool:
+    """Delivered to every chat it is for."""
+    return all(_chat_part(msg, c).get("delivered") for c in _chats(msg))
+
+
+def _queue(store, part: str, mid: str, kind: str, text: str, files=(), wa: dict | None = None, ask: tuple | None = None,
+           only=None, test: bool = False) -> bool:
     """Puts a message in the outbox, once: a second call with the same id adds nothing. Returns whether it was new.
-    files: dict(kind: "picture" or "report", sha256, name, caption) each, the bytes already in the store."""
+    files: dict(kind: "picture", "photo" or "report", sha256, name, caption) each, the bytes already in the store.
+    Task 68: the chats it goes to are decided here, once (`channels`): Telegram when CNC_CHANNELS names it; WhatsApp
+    when the message has WhatsApp parts (wa), CNC_CHANNELS names it and its address is set; `only` narrows them. Its
+    WhatsApp text is written here (ask: the orchestrator's question, when it has one) and kept with its pictures."""
     path = f"{part}outbox/{mid}.json"
-    msg = dict(schema=SCHEMA, id=mid, kind=kind, test=bool(part), created=store.now(), text=("[TEST] " if part else "") + text,
-               files=list(files), tries=0, last_try=None, last_error=None, delivered=None, gave_up=False, claim=None)
+    test = bool(part) or bool(test)
+    chats = [c for c in CHANNELS if on(c) and (only is None or c in only) and (c != "whatsapp" or wa is not None)]
+    msg = dict(schema=SCHEMA, id=mid, kind=kind, test=test, created=store.now(), text=("[TEST] " if test else "") + text,
+               files=list(files), tries=0, last_try=None, last_error=None, delivered=None, gave_up=False, claim=None, channels=chats)
+    if "whatsapp" in chats:
+        msg["whatsapp"] = dict(text=whatsapp.text(wa, ask, test), media=list(wa.get("media") or []), tries=0, last_try=None,
+                               last_error=None, delivered=None, gave_up=False, claim=None, posted=0)
     new = store.put_new(path, msg)
-    if not new and ((store.get(path) or {}).get("delivered")):
-        return False
+    if not new:
+        msg = store.get(path) or msg
+        if _done(msg):
+            return False
+    if not _chats(msg):                              # no chat takes it (one turned off): kept, waits for nothing
+        return new
 
     def add(old):
         rec = old or dict(schema=SCHEMA, waiting=[])
@@ -412,6 +484,34 @@ def send_to_n8n(url: str, payload: dict) -> tuple:
 
 
 NOTIFY = send_to_n8n             # the tests put a stand-in here
+
+
+def send_to_whatsapp(url: str, payload: dict) -> tuple:
+    """Posts one message to the automation's WhatsApp webhook (Task 68), with the checker key. Returns (delivered, a few
+    words when not, how many of its posts have gone in all, or None when the answer does not say). The automation
+    answers after its last post: {"ok", "sent", "total"}; it stops at the first post that fails, and begins a try again
+    at the first that did not go (`from`), so the group never gets the same picture twice. A redirect is never followed."""
+    import httpx
+    key = os.environ.get("CHECKER_API_KEY", "")
+    if not key.strip():
+        return False, "no checker key on the server", None
+    try:
+        r = httpx.post(url, json=payload, headers={"X-Api-Key": key}, timeout=WHATSAPP_TIMEOUT_S, follow_redirects=False)
+    except httpx.HTTPError as exc:
+        return False, f"no answer from n8n ({type(exc).__name__})", None
+    if r.status_code != 200:
+        return False, f"n8n answered {r.status_code}", None
+    try:
+        got = r.json()
+        sent, total = int(got.get("sent")), int(got.get("total") or payload.get("total"))
+    except (ValueError, TypeError, AttributeError):
+        return False, "n8n's answer could not be read", None
+    if got.get("ok") is True and sent >= total:
+        return True, None, sent
+    return False, _short(f"{sent} of {total} posts went" + (f": {got.get('error')}" if got.get("error") else ""), 200), sent
+
+
+WA_NOTIFY = send_to_whatsapp     # the tests put a stand-in here
 
 
 def _payload(store, part: str, msg: dict) -> dict:
@@ -441,89 +541,142 @@ def _posts(msg: dict) -> int:
     return 1 + len(msg.get("files") or [])
 
 
-def _pace(recent: list, msg: dict, beat=None) -> None:
-    """A message with photos waits until it keeps the posts of the last minute under TELEGRAM_PER_MINUTE (recent: (when,
-    how many) of the messages sent so far in this round). Telegram refuses more, and a message refused half way is sent
-    again whole."""
-    if not any(f.get("kind") == "photo" for f in msg.get("files") or []):
-        return
-    n = _posts(msg)
+def _wa_posts(msg: dict) -> int:
+    """The WhatsApp posts of a message still to go (Task 68): its text and each picture, less those that went before."""
+    wa = msg.get("whatsapp") or {}
+    return max(1, 1 + len(wa.get("media") or []) - int(wa.get("posted") or 0))
+
+
+def _pace(recent: list, msg: dict, beat=None, n: int | None = None, limit: int = TELEGRAM_PER_MINUTE) -> None:
+    """A message waits until it keeps the posts of the last minute under `limit` (recent: (when, how many) of the
+    messages sent so far in this round). For Telegram only a message with photos waits: Telegram refuses more than
+    about 20 a minute, and a message refused half way is sent again whole. For WhatsApp (Task 68) every message, n its
+    posts, under WHATSAPP_PER_MINUTE: they come from the shop's own phone."""
+    if n is None:
+        if not any(f.get("kind") == "photo" for f in msg.get("files") or []):
+            return
+        n = _posts(msg)
     while True:
         now = CLOCK()
         recent[:] = [(t, k) for t, k in recent if now - t < 60.0]
-        if not recent or sum(k for _, k in recent) + n <= TELEGRAM_PER_MINUTE:
+        if not recent or sum(k for _, k in recent) + n <= limit:
             return
         if beat is not None:
             beat()
         SLEEP(min(10.0, max(0.5, 60.0 - (now - recent[0][0]))))
 
 
+def _due(store, s: dict, who: str, waits: tuple) -> bool:
+    """Whether a chat's part of a message may be tried now: not delivered or given up, not claimed by another worker,
+    and the wait after its last try is over (a part with all its tries used is taken, to be marked as given up)."""
+    if s.get("delivered") or s.get("gave_up"):
+        return False
+    c = s.get("claim") or {}
+    if c.get("by") not in (None, who) and _age(store, c.get("at")) < CLAIM_S:
+        return False
+    return not s.get("tries") or s["tries"] >= NOTIFY_TRIES or _age(store, s.get("last_try")) >= waits[min(s["tries"], len(waits) - 1)]
+
+
+def _send(store, part: str, path: str, chat: str, url: str, who: str, done: dict, beat=None) -> tuple:
+    """One try of one message in one chat: claim it there, send it, note what came of it. Returns (the message as it
+    is now, whether it went). Telegram gets the message (_payload); WhatsApp its own text and pictures
+    (whatsapp.payload), from the first post that has not gone."""
+    waits = NOTIFY_WAITS if chat == "telegram" else WHATSAPP_WAITS
+    st = {}
+
+    def claim(old):
+        st.clear()
+        s = _chat_part(old, chat) if old else {}
+        if not s or not _due(store, s, who, waits):
+            return None
+        if s["tries"] >= NOTIFY_TRIES:
+            s["gave_up"] = True
+            return old
+        s["tries"] += 1
+        s["last_try"] = store.now()
+        s["claim"] = dict(by=who, at=store.now())
+        st["go"] = True
+        return old
+    msg, _ = store.update(path, claim)
+    if not st.get("go"):
+        return msg or {}, False
+    if beat is not None:
+        beat()
+    t0 = time.monotonic()
+    sent = None
+    try:
+        if chat == "telegram":
+            ok, why = NOTIFY(url, _payload(store, part, msg))
+        else:
+            ok, why, sent = WA_NOTIFY(url, whatsapp.payload(store, part, msg))
+    except Exception as exc:                         # a message that cannot be sent stays in the outbox
+        ok, why = False, f"the message could not be sent ({type(exc).__name__})"
+
+    def close(old):
+        if old is None:
+            return None
+        s = _chat_part(old, chat)
+        s["claim"] = None
+        if chat == "whatsapp":
+            total = 1 + len(s.get("media") or [])
+            if sent is not None:
+                s["posted"] = max(int(s.get("posted") or 0), min(int(sent), total))
+            s["last_try"] = store.now()              # its waits count from the end of a try (n8n may post on after a cut)
+        if ok:
+            s["delivered"], s["last_error"] = store.now(), None
+        else:
+            s["last_error"] = _short(why, 200)
+            s["gave_up"] = s["tries"] >= NOTIFY_TRIES
+        return old
+    msg, _ = store.update(path, close)
+    msg = msg or {}
+    s = _chat_part(msg, chat)
+    done["sent" if ok else "not_sent"] += 1
+    if chat == "telegram":
+        log.info("cnc message: %s, try %d, %.1f s", "delivered" if ok else "not delivered", s.get("tries") or 0, time.monotonic() - t0)
+        extra = {}
+    else:
+        log.info("cnc message to whatsapp: %s, try %d, %d of %d posts, %.1f s", "delivered" if ok else "not delivered", s.get("tries") or 0,
+                 int(s.get("posted") or 0), 1 + len(s.get("media") or []), time.monotonic() - t0)
+        extra = dict(channel=chat, posted=int(s.get("posted") or 0))
+    store.events([dict(what="message delivered" if ok else "message not delivered", message=msg.get("id") or path, tries=s.get("tries"),
+                       **extra, **({} if ok else {"why": _short(why, 200)}))], part)
+    return msg, ok
+
+
 def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
-    """Sends every message of the outbox that has not been delivered: five tries at most, further and further apart.
-    A message is claimed before it is sent, so two workers never send the same one. beat: called before each message, so
-    a sweep that is waiting for n8n is not taken for dead."""
+    """Sends every message of the outbox that has not been delivered, to each chat it is for on its own (Task 68): five
+    tries at most in each, further and further apart, and a chat that fails never makes another one post it again. A
+    message is claimed in a chat before it is sent there, so two workers never send the same one. beat: called before
+    each message, so a sweep that is waiting for n8n is not taken for dead. A chat turned off since (CNC_CHANNELS, or
+    WhatsApp's address taken away) is waited for no more; Telegram with no address set waits, as it always did."""
     waiting = list((store.get(f"{part}state/outbox.json") or {}).get("waiting") or [])
     if not waiting:
         return
-    url, _ = notify_address()
-    gone, recent = [], []
+    urls = dict(telegram=notify_address()[0], whatsapp=whatsapp_address()[0])
+    live = {c: on(c) for c in CHANNELS}
+    gone, recent = [], {c: [] for c in CHANNELS}
     for mid in waiting:
         path = f"{part}outbox/{mid}.json"
         msg = store.get(path)
-        if msg is None or msg.get("delivered"):
+        if msg is None or _done(msg):
             gone.append(mid)
             continue
-        if url is None or msg.get("gave_up"):
-            continue
-        _pace(recent, msg, beat)
-        st = {}
-
-        def claim(old):
-            st.clear()
-            if old is None or old.get("delivered") or old.get("gave_up"):
-                return None
-            c = old.get("claim") or {}
-            if c.get("by") not in (None, who) and _age(store, c.get("at")) < CLAIM_S:
-                return None
-            if old["tries"] >= NOTIFY_TRIES:
-                old["gave_up"] = True
-                return old
-            if old["tries"] and _age(store, old.get("last_try")) < NOTIFY_WAITS[min(old["tries"], len(NOTIFY_WAITS) - 1)]:
-                return None
-            old["tries"] += 1
-            old["last_try"] = store.now()
-            old["claim"] = dict(by=who, at=store.now())
-            st["go"] = True
-            return old
-        msg, _ = store.update(path, claim)
-        if not st.get("go"):
-            continue
-        if beat is not None:
-            beat()
-        t0 = time.monotonic()
-        try:
-            ok, why = NOTIFY(url, _payload(store, part, msg))
-        except Exception as exc:                     # a message that cannot be sent stays in the outbox
-            ok, why = False, f"the message could not be sent ({type(exc).__name__})"
-
-        def close(old):
-            if old is None:
-                return None
-            old["claim"] = None
-            if ok:
-                old["delivered"], old["last_error"] = store.now(), None
+        for chat in _chats(msg):
+            if not live.get(chat) or urls.get(chat) is None:
+                continue
+            s = _chat_part(msg, chat)
+            if not s or not _due(store, s, who, NOTIFY_WAITS if chat == "telegram" else WHATSAPP_WAITS):
+                continue
+            if chat == "telegram":
+                _pace(recent[chat], msg, beat)
             else:
-                old["last_error"] = _short(why, 200)
-                old["gave_up"] = old["tries"] >= NOTIFY_TRIES
-            return old
-        store.update(path, close)
-        if ok:
-            recent.append((CLOCK(), _posts(msg)))
-        done["sent" if ok else "not_sent"] += 1
-        log.info("cnc message: %s, try %d, %.1f s", "delivered" if ok else "not delivered", msg["tries"], time.monotonic() - t0)
-        store.events([dict(what="message delivered" if ok else "message not delivered", message=mid, tries=msg["tries"],
-                           **({} if ok else {"why": _short(why, 200)}))], part)
-        if ok:
+                _pace(recent[chat], msg, beat, n=_wa_posts(msg), limit=WHATSAPP_PER_MINUTE)
+            before = _wa_posts(msg) if chat == "whatsapp" else _posts(msg)
+            msg, ok = _send(store, part, path, chat, urls[chat], who, done, beat)
+            if ok:
+                recent[chat].append((CLOCK(), before))
+        if all(_chat_part(msg, c).get("delivered") or not live.get(c) for c in _chats(msg)):
             gone.append(mid)
     if gone:
         def drop(old):
@@ -1511,8 +1664,10 @@ def draw_photos(data: dict, ask: dict) -> dict:
             photos = []
             for p in got.get("photos") or []:
                 f = tmp / "out" / os.path.basename(str(p.get("file") or ""))
+                hd = tmp / "out" / os.path.basename(str(p.get("hd") or "")) if p.get("hd") else None
                 if f.is_file():
-                    photos.append(dict(id=p.get("id"), part=p.get("part"), caption=str(p.get("caption") or ""), png=f.read_bytes()))
+                    photos.append(dict(id=p.get("id"), part=p.get("part"), caption=str(p.get("caption") or ""), png=f.read_bytes(),
+                                       **({"hd": hd.read_bytes()} if hd is not None and hd.is_file() else {})))
             return dict(photos=photos, failed=list(got.get("failed") or []))
     except Exception as exc:                         # nothing here holds a message back
         return dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
@@ -1521,26 +1676,37 @@ def draw_photos(data: dict, ask: dict) -> dict:
 PHOTOS = draw_photos             # the tests put a stand-in here
 
 
-def program_photos(store, part: str, mid: str, name: str, data: dict, post: tuple, posted: dict | None) -> tuple:
+def program_photos(store, part: str, mid: str, name: str, data: dict, post: tuple, posted: dict | None, hd: bool = False) -> tuple:
     """The pictures of one message, put in the store: ([file], [the words for each picture that failed]). Nothing when
-    the message is already in the outbox (a run done again)."""
+    the message is already in the outbox (a run done again). Each picture's file names its finding (`id`, `level`, and
+    `part` of `of` for a finding with a picture per place). hd (Task 68: the message goes to WhatsApp too): each is also
+    drawn at twice the density, kept as `hd`, for WhatsApp; Telegram's pictures stay as they were."""
     if store.get(f"{part}outbox/{mid}.json") is not None:
         return [], []
     t0 = time.monotonic()
     ask = photo_ask(name, post, posted, data)
     if not ask["show"]:                              # Task 59: nothing to draw; the sheet is the message's picture
         return [], []
+    if hd:
+        ask["hd"] = True
     try:
         got = PHOTOS(data, ask)
     except Exception as exc:                         # the message goes out without them
         got = dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
+    levels = {f.get("id"): f.get("level") for f in data.get("findings") or [] if f.get("id")}
+    places = {}
+    for p in got.get("photos") or []:
+        if p.get("png") and p.get("part"):
+            places[p.get("id")] = places.get(p.get("id"), 0) + 1
     files = []
     for p in got.get("photos") or []:
         if not p.get("png"):
             continue
         what = "the slab" if p.get("id") is None else str(p["id"]) + (f"-{p['part']}" if p.get("part") else "")
         files.append(dict(kind="photo", sha256=store.put_file(p["png"], part)[0], name=plain_name(f"{name} - {what}", ".png"),
-                          caption=_short(p.get("caption") or what, 1000)))
+                          caption=_short(p.get("caption") or what, 1000), id=p.get("id"), level=levels.get(p.get("id")),
+                          **({"part": p["part"], "of": places.get(p.get("id"))} if p.get("part") else {}),
+                          **({"hd": store.put_file(p["hd"], part)[0]} if p.get("hd") else {})))
     missed = [f"{'the pictures' if x.get('id') == 'all' else 'the overview' if x.get('id') == 'overview' else 'the close-up of ' + str(x.get('id'))}"
               f" ({_short(x.get('why') or 'failed', 120)})" for x in got.get("failed") or []]
     log.info("cnc photos: %d drawn, %d failed, %.1f s", len(files), len(missed), time.monotonic() - t0)
@@ -1882,7 +2048,8 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
             ver["tries"] += 1
             st["go"] = "check"
         old["claim"] = dict(version=v, by=who, at=now)
-        st.update(mpf=mpf, dxf=dxf, first_day=first_day, asked=asked)
+        st.update(mpf=mpf, dxf=dxf, first_day=first_day, asked=asked,
+                  only=ver.get("repost_to") or None, test=bool(ver.get("repost_test")))    # a re-post's chats and "[TEST]" (Task 68)
         return old
     rec, _ = store.update(path, claim)
     go, v = st["go"], st.get("version")
@@ -1892,7 +2059,8 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     if go == "claimed":
         return go
     ver, name, first_day, asked = rec["versions"][v], rec["name"], st["first_day"], st.get("asked")
-    quiet = first_day or bool(asked)                 # of the first-day batch or asked for: no message of its own
+    quiet = (first_day or bool(asked)) and not st.get("test")   # of the first-day batch or asked for: no message of its own
+    #                                                  (a re-post the shop asked for as a test is posted all the same: Task 68)
     n = int(rec.get("decisions") or 0) + 1
     mid = f"p-{slug_pc}-{key}-{v}-{n}"
     t0 = time.monotonic()
@@ -1924,10 +2092,13 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         late = late_words(store, data, st["mpf"], st["dxf"]) if quiet and not skipped else None    # a CRITICAL is never quiet
         post = None if skipped else what_to_post(rec.get("posted"), rows, quiet, late is not None)
         if post is not None:
-            shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"))
-            queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None),
-                  shots + program_files(name, data, kept, noted_report(store, part, kept, missed)),
-                  event=dict(pk=pk, version=v, name=name, data=data, post=post[0]))
+            only = st.get("only")
+            wa = post[0] in whatsapp.KINDS and on("whatsapp") and (only is None or "whatsapp" in only)   # Task 68
+            shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
+            files = shots + program_files(name, data, kept, noted_report(store, part, kept, missed))
+            queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None), files,
+                  event=dict(pk=pk, version=v, name=name, data=data, post=post[0]),
+                  wa=whatsapp.spec(name, data, post, late if quiet else None, files) if wa else None, only=only, test=st.get("test"))
         # a skipped program is in no checklist: it is taken out of any it was in
         paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
         counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
@@ -1949,6 +2120,8 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
                               for p in data.get("pieces") or [] if isinstance(p.get("template"), dict)],
                        error=None, failed=False, message=mid if post else None, **verdict, **kept,
                        **({"posted_late": True} if post is not None and quiet else {}))
+            ver.pop("repost_to", None)                   # a re-post's chats and "[TEST]" were for this one message
+            ver.pop("repost_test", None)
             old.update(decided=v, decisions=n, claim=None, areas=paths)
             if post is not None:
                 old["posted"] = dict(version=v, at=checked, message=mid, kind=post[0], findings=post[1], **({"late": True} if quiet else {}))
@@ -2180,10 +2353,12 @@ def post_late(store, part: str, row: dict, rid: str) -> str | None:
     slug_pc, key = row["pk"].split("/", 1)
     mid = f"p-{slug_pc}-{key}-{v}-late"
     name = rec.get("name") or key
-    shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"))
-    queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]),
-          shots + program_files(name, data, ver, noted_report(store, part, ver, missed)),
-          event=dict(pk=row["pk"], version=v, name=name, data=data, post="problems"))
+    wa = on("whatsapp")                              # Task 68: a CRITICAL that came late goes to WhatsApp too
+    shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
+    files = shots + program_files(name, data, ver, noted_report(store, part, ver, missed))
+    queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]), files,
+          event=dict(pk=row["pk"], version=v, name=name, data=data, post="problems"),
+          wa=whatsapp.spec(name, data, post, row["words"], files) if wa else None)
 
     def note(old):
         if old is None or old.get("decided") != v or ((old.get("posted") or {}).get("findings")):
@@ -2248,7 +2423,9 @@ def repost_request(store, part: str) -> dict | None:
     it is now and posted as new messages (their first message came from an older build: the shop wants to see the new
     one). The sweep that finds the request open puts each back among the programs waiting for a check, once, with its
     last result and its last message forgotten; the run that follows checks it and posts it as usual. A program of the
-    first day is posted like a new one; one that came asked for stays quiet, as always."""
+    first day is posted like a new one; one that came asked for stays quiet, as always. Task 68: `channels` (optional)
+    names the only chats these messages go to ("whatsapp": not to Telegram), and `test` puts "[TEST]" in front of them
+    and posts each, also one that came asked for (the shop wants to see the message)."""
     path = f"{part}{REPOST_REQUEST}"
     st = {}
 
@@ -2263,6 +2440,7 @@ def repost_request(store, part: str) -> dict | None:
     if not st:
         return None
     req, back = st["req"], []
+    only = [c for c in CHANNELS if c in (req.get("channels") or [])] or None     # Task 68: only these chats (none named: all)
     for pk in [str(x) for x in req.get("programs") or [] if isinstance(x, str) and "/" in x]:
         hold = {}
 
@@ -2275,7 +2453,7 @@ def repost_request(store, part: str) -> dict | None:
             if mpf is None or ver is None:
                 return None
             ver.update(result=None, report=None, picture=None, tries=0, failed=False, error=None, skipped=None, message=None,
-                       late=True, repost=req.get("id"))
+                       late=True, repost=req.get("id"), repost_to=only, repost_test=bool(req.get("test")))
             old.update(decided=None, posted=None, claim=None)
             hold["entry"] = dict(pc=pk.split("/", 1)[0], key=pk.split("/", 1)[1], version=v, last_arrival=old["last_arrival"],
                                  mtime=mpf.get("mtime") or mpf["at"], initial=False)
@@ -2483,10 +2661,14 @@ def status(store) -> dict:
     waiting for its check, and the messages not delivered: for the shop, and for finding faults. The test part of the
     store is under "test"."""
     url, why = notify_address()
+    wa_url, wa_why = whatsapp_address()
+    chats, chats_problem = channels()
     hours = working_hours()
     today = local(store, hours).date()
     out = dict(settings=dict(courier_key=courier_key_problem() or "set", notify="set" if url else why, post="all" if post_all() else "problems",
-                             scope=scope(), hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"]),
+                             scope=scope(), hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"] or chats_problem,
+                             channels=chats, whatsapp="set" if wa_url else wa_why,
+                             whatsapp_pictures=whatsapp.picture_format() + (" and the sheet as a file" if whatsapp.sheet_file() else "")),
                sweep={k: v for k, v in (store.get("state/sweep.json") or {}).items() if k in ("by", "at", "beat", "wanted")}, now=store.now())
     for part in PARTS:
         couriers = []
@@ -2507,8 +2689,14 @@ def status(store) -> dict:
         outbox = []
         for mid in (store.get(f"{part}state/outbox.json") or {}).get("waiting") or []:
             msg = store.get(f"{part}outbox/{mid}.json")
-            if msg is not None and not msg.get("delivered"):
-                outbox.append({k: msg.get(k) for k in ("id", "kind", "created", "tries", "last_try", "last_error", "gave_up")})
+            if msg is not None and not _done(msg):
+                row = {k: msg.get(k) for k in ("id", "kind", "created", "tries", "last_try", "last_error", "gave_up")}
+                row.update(channels=_chats(msg), delivered=msg.get("delivered"))     # (tries ... delivered: Telegram's)
+                if msg.get("whatsapp"):
+                    wa = msg["whatsapp"]
+                    row["whatsapp"] = dict({k: wa.get(k) for k in ("tries", "last_try", "last_error", "gave_up", "delivered", "posted")},
+                                           posts=1 + len(wa.get("media") or []))
+                outbox.append(row)
         skipped = ((store.get(f"{part}state/skipped.json") or {}).get("programs") or {}).values()
         here = lambda text: _t(text).astimezone(hours["tz"]).date() if _t(text) and hours["tz"] is not None else None      # noqa: E731
         block = dict(couriers=couriers,
