@@ -2177,22 +2177,27 @@ def test_the_inbox_asks_moraware_for_the_wall_of_a_template_that_says_nothing(mo
     monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
     asked = []
 
-    def lookup(subject, email_text=None, customers=(), when=None, cfg=None):
-        asked.append((subject, list(customers)))
+    def lookup(subject, email_text=None, customers=(), when=None, cfg=None, areas=(), seen=None):
+        asked.append((subject, list(customers), when))
         if "nobody" in subject:
             return dict(status="not reached", why="HTTP 503")
-        return dict(status="match", forms=[dict(room="Kitchen", backsplash="Tile")])
+        if "unsure" in subject:          # Task 67: a job with no template date near the email is not sure, and gives nothing
+            return dict(status="match", strength="weak", template=None, template_read=True, forms=[])
+        return dict(status="match", strength="sure", forms=[dict(room="Kitchen", backsplash="Tile")])
     monkeypatch.setattr(moraware, "lookup", lookup)
     says = dict(facts=dict(job=dict(customer="demo", area="kitchen"), wall=dict(behind="stone", how="the drawing")), subject="Demo kitchen")
     kept = dict(facts=dict(job=dict(customer="demo", area="kitchen"), wall=dict(behind=None)), subject="Demo kitchen", crm=dict(status="match"))
-    quiet = [dict(facts=dict(job=dict(customer="demo", area=a), wall=dict(behind=None)), subject="Demo kitchen") for a in ("kitchen", "bar")]
+    quiet = [dict(facts=dict(job=dict(customer="demo", area=a), wall=dict(behind=None)), subject="Demo kitchen",
+                  received="2026-12-11T01:30:00Z") for a in ("kitchen", "bar")]        # 8:30 pm on Dec 10 at the shop
     down = dict(facts=dict(job=dict(customer="nobody", area="kitchen"), wall=dict(behind=None)), subject="Re: nobody")
-    templates = [says, kept, *quiet, down]
-    assert inbox.moraware_walls(templates) == 2                   # one lookup per email
-    assert asked == [("Demo kitchen", ["demo"]), ("Re: nobody", ["nobody"])]
+    weak = dict(facts=dict(job=dict(customer="unsure", area="kitchen"), wall=dict(behind=None)), subject="Re: unsure")
+    templates = [says, kept, *quiet, down, weak]
+    assert inbox.moraware_walls(templates) == 3                   # one lookup per email
+    assert asked == [("Demo kitchen", ["demo"], datetime(2026, 12, 10).date()), ("Re: nobody", ["nobody"], None), ("Re: unsure", ["unsure"], None)]
     assert "crm_wall" not in says and "crm_wall" not in kept
     assert quiet[0]["crm_wall"] == dict(behind="tile", how='its Details form says "Tile"') == quiet[1]["crm_wall"]   # one form only
     assert down["crm_wall"] == dict(behind=None, how="Moraware not reached")
+    assert weak["crm_wall"] == dict(behind=None, how="the Moraware job is not sure")
     monkeypatch.delenv("MORAWARE_BRIDGE_URL")
     assert inbox.moraware_walls([dict(quiet[0])]) == 0            # Moraware off: not asked
 

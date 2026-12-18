@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.40, beta).
+Laser-Templates: countertop template checker (v0.41, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -97,7 +97,7 @@ import ezdxf
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-VERSION = "0.40"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.41"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -3485,6 +3485,8 @@ def wall_behind(data, pieces, subject, email_text, crm=None):
         m = TILE_WORDS.search(text) or NO_SPLASH.search(text)
         if m:
             return "tile", f'{where} says "{" ".join(m.group(0).split())}"'
+    if (crm or {}).get("unsure"):                     # Task 67: a job that is not sure gives nothing, and the line says so
+        return None, "nothing in the drawing or the email says what goes on the wall, and the Moraware job is not sure, so its form is not used"
     said = " ".join(str((crm or {}).get("backsplash") or "").split())
     kind = crm_backsplash(said)
     if kind:
@@ -5764,7 +5766,7 @@ def read_crm(path):
         return None
     if not isinstance(got, dict):
         return None
-    return {k: " ".join(str(got[k]).split())[:300] for k in ("backsplash", "line") if got.get(k)}
+    return {k: " ".join(str(got[k]).split())[:300] for k in ("backsplash", "line", "unsure") if got.get(k)}
 
 
 def main(argv):

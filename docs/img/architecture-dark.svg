@@ -105,11 +105,11 @@
 <text x="456" y="652" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">every 30 minutes in work hours: is the courier alive,</text>
 <text x="456" y="671" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">has the saw&#x27;s folder changed? It asks the CNC inbox.</text>
 <path d="M675,598 L675,562" fill="none" stroke="#6e7681" stroke-width="1.6" marker-end="url(#a)"/>
-<rect x="24" y="262" width="384" height="104" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1" stroke-dasharray="6 5"/>
-<text x="40" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#e6edf3" text-anchor="start">Moraware CRM (next)</text>
-<text x="40" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">the job&#x27;s forms: backsplash, sink, edge,</text>
-<text x="40" y="333" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">material: what the customer ordered,</text>
-<text x="40" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">read only, for the checks</text>
-<path d="M408,314 L438,314" fill="none" stroke="#6e7681" stroke-width="1.6" stroke-dasharray="5 5" marker-end="url(#a)"/>
+<rect x="24" y="262" width="384" height="104" rx="12" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+<text x="40" y="290" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15" font-weight="bold" fill="#e6edf3" text-anchor="start">Moraware CRM</text>
+<text x="40" y="314" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">each email&#x27;s job, found by its name, its address</text>
+<text x="40" y="333" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">and the date of its template visit; its forms:</text>
+<text x="40" y="352" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">backsplash, sink, edge, material. Read only.</text>
+<path d="M408,314 L438,314" fill="none" stroke="#6e7681" stroke-width="1.6" marker-end="url(#a)"/>
 <text x="24" y="696" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#8b949e" text-anchor="start">Claude: judgment  ·  code: measuring and every gate</text>
 </svg>

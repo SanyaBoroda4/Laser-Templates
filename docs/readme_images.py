@@ -216,11 +216,11 @@ def architecture_svg(theme: str) -> str:
     box(962, 496, 294, 92, "Telegram: the shop's chat", ["each finding, whose it is, why,", "and the question to ask"])
     arrow([(1109, 444), (1109, 494)])
 
-    # the watchdog and what comes next
+    # the watchdog, and the shop's CRM
     box(440, 600, 470, 84, "n8n watchdog", ["every 30 minutes in work hours: is the courier alive,", "has the saw's folder changed? It asks the CNC inbox."])
     arrow([(675, 598), (675, 562)])
-    box(24, 262, 384, 104, "Moraware CRM (next)", ["the job's forms: backsplash, sink, edge,", "material: what the customer ordered,", "read only, for the checks"], dashed=True)
-    arrow([(408, 314), (438, 314)], dashed=True)
+    box(24, 262, 384, 104, "Moraware CRM", ["each email's job, found by its name, its address", "and the date of its template visit; its forms:", "backsplash, sink, edge, material. Read only."])
+    arrow([(408, 314), (438, 314)])
     out.append(_svg_text(24, H - 24, "Claude: judgment  ·  code: measuring and every gate", 12.5, t["muted"]))
     out.append("</svg>")
     return "\n".join(out) + "\n"

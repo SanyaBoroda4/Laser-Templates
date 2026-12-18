@@ -1,6 +1,6 @@
-"""Moraware, read only (Task 38): finding the job of the templater's email through the shop's bridge, the fields of its
-Details form, the sink rule's backsplash, and the line in the report, the email and the chat. Every answer of the bridge
-here is recorded and made up: no test calls the network."""
+"""Moraware, read only (Task 38; Task 67: the template date decides): finding the job of the templater's email through
+the shop's bridge, the fields of its Details form, the sink rule's backsplash, and the line in the report, the email and
+the chat. Every answer of the bridge here is recorded and made up: no test calls the network."""
 import base64
 import datetime as dt
 import json
@@ -24,35 +24,59 @@ from service import moraware  # noqa: E402
 from service import store as js  # noqa: E402
 
 KEY = "test-key-not-a-secret"
-DAY = dt.date(2026, 12, 10)
+DAY = dt.date(2026, 12, 10)                      # a Thursday: the email's day
 CFG = dict(url="https://bridge.example", key="", budget=2.0)
 PHONE, MAIL = "843-555-0100", "someone@example.com"
 
 
-def job(job_id, name, created, lst="Leads with Layouts", address=None):
-    return dict(job_id=job_id, name=name, created=created, list=lst, address=address)
+def ago(days):
+    return (DAY - dt.timedelta(days=days)).isoformat()
+
+
+def job(job_id, name, created, lst="Leads with Layouts", address=None, templates=()):
+    return dict(job_id=job_id, name=name, created=created, list=lst, address=address, templates=list(templates))
 
 
 JOBS = {j["job_id"]: j for j in [
-    job(101, "Jane Doe", "2026-11-20", address="12 Example St, Springfield, SC 29000"),
+    job(101, "Jane Doe", "2026-11-20", address="12 Example St, Springfield, SC 29000", templates=[ago(0)]),
     job(102, "Jane Doe Smith", "2024-06-07"),
-    job(201, "Acme Builders", "2026-10-02", address="414 Birch Ave, Springfield, SC 29000"),
+    job(201, "Acme Builders", "2026-10-02", address="414 Birch Ave, Springfield, SC 29000", templates=[ago(0)]),
     job(202, "Birchwood Homes", "2026-09-30", address="1414 Birchwood Ln, Springfield, SC 29000"),
     job(301, "John Roe", "2026-11-01"),
     job(302, "John Roe", "2026-10-15"),
     job(401, "Ann Poe", "2026-11-03", lst="Dones"),
-    job(501, "Bob Loe", "2026-11-12", address="88 Pine Rd, Springfield, SC 29000"),
+    job(501, "Bob Loe", "2026-11-12", address="88 Pine Rd, Springfield, SC 29000", templates=[ago(0)]),
     job(502, "Bob Loe", "2026-10-20", lst="Jobs"),
     job(601, "Old Client", "2024-03-01", address="5 Elm St, Springfield, SC 29000"),
-    job(701, "Two Rooms", "2026-11-25"),
-    job(801, "Dana Smithson", "2026-11-05"),
+    job(701, "Two Rooms", "2026-11-25", templates=[ago(0)]),
+    job(801, "Dana Smithson", "2026-11-05", templates=[ago(0)]),
     job(802, "Dana White", "2026-11-06"),
     job(901, "Lee Vance", "2026-01-15", lst="Jobs"),          # 11 months before DAY
     job(902, "Kim Hale", "2025-11-01", lst="Jobs"),           # 13 months before DAY
+    # Task 67: the shop's five corrections, with made-up names
+    job(1001, "Miles Tanner", "2026-12-03", lst="Jobs", templates=[ago(3), ago(0)]),      # the email says "Marcel tanner"
+    job(1002, "Tanner Reyes", "2025-12-12", lst="Jobs"),
+    job(1003, "Lauren Tanner", "2025-11-06", lst="Dones"),
+    job(1101, "Robin Dennoly", "2026-11-21", lst="Jobs", templates=[ago(0)]),             # the email says "Robin denley"
+    job(1102, "Robin Marsh", "2026-11-30", lst="Jobs", templates=[ago(0)]),               # the first name alone: nothing
+    job(1103, "Deborah Denley Shower Curbs", "2020-06-20", lst="Dones"),
+    job(1201, "Sam Vale_outdoor table", "2026-12-06", lst="Jobs", templates=[ago(1)]),
+    job(1202, "Sam Vale_ 14 Example Ct", "2026-02-24", lst="Jobs", templates=["2026-03-05", "2026-03-16"]),
+    job(1301, "Cory Mead_personal home", "2026-12-11"),                                   # made the day after the email; no template date
+    job(1302, "Cory Mead", "2026-12-09", lst="Jobs", templates=[ago(0)]),
+    job(1401, "Hill Homes - 29 Brook Meadow (Outdoor)", "2026-11-28", lst="Jobs", templates=[ago(0)]),
+    # two older emails that had found no job at all
+    job(1501, "Owen Carlon", "2026-12-08", lst="Jobs", templates=[ago(0)]),               # the email says "Owen harlow"
+    job(1502, "Jenna Harlow_ pantry", "2026-11-02", lst="Jobs"),
+    job(1601, "Nadia_vanity", "2026-12-01", lst="Jobs", templates=[ago(0)]),              # the email says "Nadia - vanity"
+    job(1602, "Benji and Nadia Grove", "2026-10-23", lst="Jobs"),
 ]}
 STRONG = {"jane doe": [101], "john roe": [301, 302], "ann poe": [401], "bob loe": [501, 502], "old client": [601], "two rooms": [701],
-          "lee vance": [901], "kim hale": [902]}
-WEAK = {"jane doe": [102], "dana smithon": [801, 802]}      # the bridge says "weak" for a slip in the name, or two like names
+          "lee vance": [901], "kim hale": [902], "robin denley": [1103]}
+WEAK = {"jane doe": [102], "dana smithon": [801, 802],     # the bridge says "weak" for a slip in the name, or two like names
+        "marcel tanner": [1001, 1002, 1003], "robin denley": [1101, 1102], "sam vale": [1201, 1202], "cory mead": [1301, 1302],
+        "owen harlow": [1501, 1502], "nadia": [1601, 1602]}
+ROOMS = {1201: "Outdoor Kitchen", 1202: "Fireplace"}
 
 
 def details(job_id):
@@ -67,14 +91,19 @@ def details(job_id):
     summary = dict(FormName="x", FormTemplateName="Job Summary", Fields=[dict(Name="Deposit received", Value="1")])
     if job_id == 701:
         return dict(Forms=[summary, form("Kitchen", "Tile"), form("Master Bath", '4"', "Shop's sink")])
-    return dict(Forms=[summary, form("Kitchen", "Tile")])
+    return dict(Forms=[summary, form(ROOMS.get(job_id, "Kitchen"), "Tile")])
 
 
 class FakeBridge:
-    """The bridge's four read routes with recorded answers. `down`: every call fails; `slow`: every call takes that long."""
+    """The bridge's six read routes with recorded answers. `down`: every call fails; `slow`: every call takes that long;
+    `no_calendar`, `no_activities`: that route fails; `mute`: names the name search answers nothing for; `unlisted`:
+    jobs the calendar (an index made once a day) does not have yet. `templates`: each job's Template days, to change."""
 
-    def __init__(self, down=False, slow=0.0):
+    def __init__(self, down=False, slow=0.0, no_calendar=False, no_activities=False, mute=(), unlisted=()):
         self.down, self.slow, self.calls = down, slow, []
+        self.no_calendar, self.no_activities, self.mute, self.unlisted = no_calendar, no_activities, set(mute), set(unlisted)
+        self.templates = {i: list(j["templates"]) for i, j in JOBS.items()}
+        self.canceled = {}                           # job -> days of Template activities that were canceled
 
     def _call(self, what):
         self.calls.append(what)
@@ -83,11 +112,17 @@ class FakeBridge:
         if self.down:
             raise moraware.Unreachable("HTTP 503")
 
+    def count(self, kind):
+        return len([c for c in self.calls if c[0] == kind])
+
     def by_name(self, name, limit=10):
         self._call(("name", name))
         key = name.lower()
+        if key in self.mute:
+            return dict(Matches=[], Ambiguous=False)
         rows = [dict(JobId=i, CustomerName=JOBS[i]["name"], LeadUrl=f"https://crm.example/sys/job/{i}",
-                     CreationDate="0001-01-01T00:00:00", NameMatchStrength="strong") for i in STRONG.get(key, [])]
+                     CreationDate="0001-01-01T00:00:00" if i != 1103 else JOBS[i]["created"] + "T00:00:00",
+                     NameMatchStrength="strong") for i in STRONG.get(key, [])]
         rows += [dict(JobId=i, CustomerName=JOBS[i]["name"], LeadUrl=f"https://crm.example/sys/job/{i}",
                       CreationDate=JOBS[i]["created"] + "T00:00:00", NameMatchStrength="weak") for i in WEAK.get(key, [])]
         return dict(Matches=rows, Ambiguous=False)
@@ -111,8 +146,46 @@ class FakeBridge:
         self._call(("details", job_id))
         return details(job_id)
 
+    def calendar(self, first, last, limit=400):
+        """The calendar's Template activities of the days asked for, as the bridge's index has them, with a note, an
+        assignee, a canceled one and an appointment that must never count or be kept."""
+        self._call(("calendar", first.isoformat(), last.isoformat()))
+        if self.no_calendar:
+            raise moraware.Unreachable("HTTP 500")
+        rows = [dict(Date=first.isoformat(), ActivityType="Appointment", IsAppointment=True, AppointmentTitle="SHOP CLOSED", JobId=None)]
+        for i, days in sorted(self.templates.items()):
+            if i in self.unlisted:
+                continue
+            for day, kind in [(d, "Complete") for d in days] + [(d, "Canceled") for d in self.canceled.get(i, [])]:
+                if first.isoformat() <= day <= last.isoformat():
+                    rows.append(dict(Date=day, Time=None, ActivityType="Template", IsAppointment=False, JobId=i, JobName=JOBS[i]["name"],
+                                     JobUrl=f"https://crm.example/sys/job/{i}", StatusName=kind, StatusType=kind,
+                                     Assignees=["Someone"], Notes=f"gate code 1234, call {PHONE}"))
+        return dict(Entries=rows, Total=len(rows), HasMore=False, Degraded=True, DegradedReason="made up", Source="cache")
+
+    def activities(self, job_id):
+        """Every activity of one job, live: its dated Templates, one with no date, a canceled one, and other types."""
+        self._call(("activities", job_id))
+        if self.no_activities:
+            raise moraware.Unreachable("HTTP 500")
+        rows = [dict(ActivityId=1, Date=None, TypeName="Measure", StatusName="Estimate", StatusType="Active", Notes=f"call {PHONE}"),
+                dict(ActivityId=2, Date=None, TypeName="Template", StatusName="Estimate", StatusType="Active", Notes=""),
+                dict(ActivityId=3, Date=DAY.isoformat(), TypeName="Quote", StatusName="Complete", StatusType="Complete", Notes="")]
+        rows += [dict(ActivityId=10 + k, Date=d, TypeName="Template", StatusName="Complete", StatusType="Complete", AssigneeName="Someone",
+                      Notes=f"call {PHONE}") for k, d in enumerate(self.templates.get(job_id, []))]
+        rows += [dict(ActivityId=50 + k, Date=d, TypeName="Template", StatusName="Canceled", StatusType="Canceled", Notes="")
+                 for k, d in enumerate(self.canceled.get(job_id, []))]
+        return dict(JobId=job_id, Count=len(rows), Activities=rows, Source="live")
+
     def close(self):
         pass
+
+
+@pytest.fixture(autouse=True)
+def fresh_calendar():
+    moraware._CALENDAR.clear()                       # the calendar is kept for the day: not from one test to the next
+    yield
+    moraware._CALENDAR.clear()
 
 
 @pytest.fixture
@@ -122,26 +195,30 @@ def bridge(monkeypatch):
     return fake
 
 
-def look(subject, customers=(), email_text=None, when=DAY, cfg=CFG):
-    return moraware.lookup(subject, email_text, customers, when=when, cfg=cfg)
+def look(subject, customers=(), email_text=None, when=DAY, cfg=CFG, areas=(), seen=None):
+    return moraware.lookup(subject, email_text, customers, when=when, cfg=cfg, areas=areas, seen=seen)
 
 
 # ---------------------------------------------------------------------------- finding the job
-def test_a_strong_name_match_in_leads_with_layouts(bridge):
+def test_a_strong_name_match_with_its_template_on_the_emails_day(bridge):
     r = look("Re: Jane Doe", ["jane doe"])
-    assert (r["status"], r["job_id"], r["matched_by"], r["list"], r["created"]) == ("match", 101, ["name"], "Leads with Layouts", "2026-11-20")
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"], r["list"], r["created"]) == (
+        "match", "sure", 101, ["name"], "Leads with Layouts", "2026-11-20")
+    assert (r["template"], r["email_day"]) == ("2026-12-10", "2026-12-10")
     assert r["forms"] == [dict(room="Kitchen", sq_ft="46", supplier="Stock", material="Made-up White", sink_type="Customer's Sink (Jobsite)",
                                sink_installed="Undermount", edge="Eased", backsplash="Tile")]
-    assert moraware.line(r) == "Moraware: Jane Doe (Leads with Layouts), backsplash Tile, sink Customer's Sink (Jobsite) Undermount"
-    assert moraware.link(r) == "https://crm.example/sys/job/101"
+    assert moraware.line(r) == ("Moraware: Jane Doe (Leads with Layouts), template Dec 10 (the email's day), backsplash Tile, "
+                                "sink Customer's Sink (Jobsite) Undermount")
+    assert moraware.link(r) == "https://crm.example/sys/job/101" and moraware.unsure(r) is None
     kept = json.dumps(moraware.stored(r))
     assert PHONE not in kept and MAIL not in kept and "Notes" not in kept and "call" not in kept     # no contact, no note
-    assert ("overview", 102) not in bridge.calls                                   # a weak name match is no candidate
+    assert "Someone" not in kept and "gate" not in kept                              # no assignee, nothing of the calendar's notes
+    assert ("overview", 102) not in bridge.calls and ("activities", 102) not in bridge.calls    # a job of 2024 is not read
 
 
 def test_an_address_only_match(bridge):
     r = look("414 birch")
-    assert (r["status"], r["job_id"], r["matched_by"]) == ("match", 201, ["address"])
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"]) == ("match", "sure", 201, ["address"])
     assert ("name", "414 birch") not in bridge.calls                                 # an address is not looked up as a name
 
 
@@ -156,8 +233,8 @@ def test_a_partial_address_the_last_word_may_be_cut_short(bridge):
 def test_two_close_candidates_give_no_match_and_say_so(bridge):
     r = look("John Roe")
     assert (r["status"], r["why"]) == ("none", "two or more close candidates")
-    assert moraware.line(r) == ("Moraware: no sure match; candidates: John Roe (Leads with Layouts, 2026-11-01), "
-                                "John Roe (Leads with Layouts, 2026-10-15)")
+    assert moraware.line(r) == ("Moraware: no sure match; candidates: John Roe (Leads with Layouts, no template date), "
+                                "John Roe (Leads with Layouts, no template date)")
     assert not any(c[0] == "details" for c in bridge.calls)
 
 
@@ -201,7 +278,7 @@ def test_a_weak_answer_counts_when_every_word_of_the_name_fits(bridge):
 @pytest.mark.parametrize("query,name,fits", [
     ("Robin larkspur", "Robin Larkspur_personal house", True), ("Dana smithon", "Dana Smithson", True),
     ("Casey morrisson", "Casey Morrison", True), ("Lee jonhson", "Lee Johnson", True), ("Pat q", "Pat Quill", True),
-    ("Sam fenwick", "Sam and Robin Fenwick", True), ("Toby harlow", "Toby Carlon", False), ("Morgan pell", "Myers Pell", False),
+    ("Sam fenwick", "Sam and Robin Fenwick", True), ("Toby harlow", "Toby Carlon", False), ("Morgan pell", "Milo Pell", False),
     ("Quinn", "Quinn Abbot", False),                                   # one name alone: only the bridge's own "strong"
     ("Pat q", "Patrick Quill", False),
 ])
@@ -212,12 +289,21 @@ def test_the_name_check(query, name, fits):
 def test_a_job_matched_by_the_name_and_the_address_wins(bridge):
     r = look("Bob Loe - 88 Pine")
     assert (r["status"], r["job_id"], r["matched_by"]) == ("match", 501, ["address", "name"])
+    bridge.templates[502] = [ago(0)]                                   # the other Bob Loe was templated that day too:
+    moraware._CALENDAR.clear()
+    r = look("Bob Loe - 88 Pine")                                      # the one that fits both ways still wins
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 501)
 
 
-def test_the_only_match_in_dones_is_used_and_the_line_says_so(bridge):
+def test_the_only_match_in_dones_is_named_but_not_sure_without_a_template_date(bridge):
     r = look("Ann Poe")
-    assert (r["status"], r["job_id"], r["note"]) == ("match", 401, "the only match, in Dones")
-    assert moraware.line(r).startswith("Moraware: Ann Poe (Dones), the only match, in Dones, backsplash Tile")
+    assert (r["status"], r["strength"], r["job_id"], r["note"]) == ("match", "weak", 401, "the only match, in Dones")
+    assert moraware.line(r) == "Moraware: job not sure: Ann Poe (Dones), it has no template date; nothing is taken from it"
+    bridge.templates[401] = [ago(1)]
+    moraware._CALENDAR.clear()
+    r = look("Ann Poe")                                                # templated the day before the email: the job, whatever its list
+    assert (r["status"], r["strength"], r["job_id"], r["note"]) == ("match", "sure", 401, None)
+    assert moraware.line(r).startswith("Moraware: Ann Poe (Dones), template Dec 9 (the day before the email), backsplash Tile")
 
 
 def test_a_subject_with_neither_a_name_nor_an_address(bridge):
@@ -236,7 +322,8 @@ def test_each_drawing_gets_the_details_form_of_its_room(bridge):
     assert moraware.form_for(r, "kitchen")["backsplash"] == "Tile"
     assert moraware.form_for(r, "master")["backsplash"] == '4"'
     assert moraware.form_for(r, "laundry") is None
-    assert moraware.line(r, "master") == "Moraware: Two Rooms (Leads with Layouts), backsplash 4\", sink Shop's sink Undermount"
+    assert moraware.line(r, "master") == ("Moraware: Two Rooms (Leads with Layouts), template Dec 10 (the email's day), "
+                                          "backsplash 4\", sink Shop's sink Undermount")
 
 
 def test_moraware_down_or_slow_never_holds_up_a_check(monkeypatch):
@@ -267,6 +354,303 @@ def test_the_key_goes_in_a_header_and_never_into_the_answer(monkeypatch):
     finally:
         b.close()
     assert "made-up-key" not in json.dumps(moraware.settings() | {"key": None})
+
+
+# ---------------------------------------------------------------------------- Task 67: the template date decides
+def test_a_match_with_no_template_date_is_not_sure_and_passes_nothing_on(bridge):
+    """The shop, 2026-12-17: "i am afraid that agent will match to wrong job from moraware and the mistake will be carried
+    over". A job the old rules name, with no template date near the email: named, never used."""
+    r = look("Lee Vance")
+    assert (r["status"], r["strength"], r["job_id"], r["why"]) == ("match", "weak", 901, "no template date near the email")
+    assert (r["forms"], r["account"], r["salesperson"]) == ([], None, None)          # no form, no account, no salesperson
+    assert not any(c[0] == "details" for c in bridge.calls)                           # its forms are not even read
+    assert moraware.line(r) == "Moraware: job not sure: Lee Vance (Jobs), it has no template date; nothing is taken from it"
+    assert moraware.unsure(r) == "it has no template date" and moraware.form_for(r, "kitchen") is None
+    assert moraware.link(r) == "https://crm.example/sys/job/901"                      # the link stays: the shop can look
+    kept = moraware.stored(r)
+    assert (kept["strength"], kept["forms"], kept["template"], kept["template_read"]) == ("weak", [], None, True)
+    assert "salesperson" in kept and kept["salesperson"] is None
+
+
+@pytest.mark.parametrize("days,strength,words", [
+    (0, "sure", "template Dec 10 (the email's day)"), (1, "sure", "template Dec 9 (the day before the email)"),
+    (3, "sure", "template Dec 7 (3 days before the email)"),              # a Friday's template sent on Monday
+    (4, "sure", "template Dec 6 (4 days before the email)"),              # and one day more, for a Monday off
+    (5, "weak", "its template is dated Dec 5 (5 days before the email)"),
+    (-1, "weak", "its template is dated Dec 11 (the day after the email)"),     # none of the shop's 49 was dated after its email
+    (-30, "weak", "its template is dated Jan 9, 2027 (30 days after the email)"),
+])
+def test_a_template_counts_on_the_emails_day_and_up_to_four_days_before(bridge, days, strength, words):
+    bridge.templates[901] = [ago(days)]
+    r = look("Lee Vance")
+    assert (r["status"], r["strength"], r["job_id"], r["template"]) == ("match", strength, 901, ago(days))
+    assert words in moraware.line(r)
+    assert moraware.TEMPLATE_DAYS == 4 and moraware.PART_DAYS == 1
+
+
+def test_of_two_jobs_by_the_name_the_one_with_the_template_date(bridge):
+    """The shop's correction: two jobs by the customer's name; the old rules took the only one in "Leads with Layouts",
+    made the day after the email, with no template date at all; the right one was templated on the email's day."""
+    seen = {}
+    r = look("Cory mead", ["cory mead"], areas=["kitchen"], seen=seen)
+    assert (r["status"], r["strength"], r["job_id"], r["list"], r["template"]) == ("match", "sure", 1302, "Jobs", "2026-12-10")
+    assert ("activities", 1301) in bridge.calls and ("activities", 1302) in bridge.calls       # both read, live
+    by_id = {c["job_id"]: c for c in seen["cands"]}
+    assert (by_id[1301]["templates"], by_id[1301]["support"], by_id[1302]["support"]) == ([], None, "2026-12-10")
+    weak = moraware.choose([dict(moraware._candidate(i, name=JOBS[i]["name"], list=JOBS[i]["list"], created=JOBS[i]["created"]), by={"name"})
+                            for i in (1301, 1302)], DAY)
+    assert weak["job"]["job_id"] == 1301                               # what the rules of Task 38 alone would take
+
+
+def test_a_job_is_found_by_the_last_name_and_its_template_date(bridge):
+    """The shop: "by last name and latest job created agent could have found it". The templater wrote another first
+    name; the job by that last name was templated on the email's day."""
+    r = look("Marcel tanner full height splash", ["marcel tanner"], areas=["full height"])
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"], r["said"], r["template"]) == (
+        "match", "sure", 1001, ["last name"], "Marcel tanner", "2026-12-10")
+    assert moraware.line(r) == ('Moraware: Miles Tanner (Jobs), found by its template date (the email says "Marcel tanner"), '
+                                "template Dec 10 (the email's day), backsplash Tile, sink Customer's Sink (Jobsite) Undermount")
+    assert ("activities", 1002) not in bridge.calls and ("activities", 1003) not in bridge.calls   # not on the calendar: not read
+    r = look("Marcel tanner", when=DAY - dt.timedelta(days=3))         # his first email of that job, three days earlier
+    assert (r["job_id"], r["template"]) == (1001, "2026-12-07")
+
+
+def test_the_calendar_finds_a_job_the_name_search_does_not(monkeypatch):
+    """The shop: "open a calendar with the date ... and see if any jobs that are on calendar with template event"."""
+    fake = FakeBridge(mute={"marcel tanner"})
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Marcel tanner")
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"], r["found"], r["list"]) == (
+        "match", "sure", 1001, ["last name"], "calendar", "Jobs")
+    assert fake.count("calendar") == 1 and ("activities", 1001) in fake.calls         # found on the calendar, then read live
+
+
+def test_without_the_calendar_the_newest_jobs_by_the_last_name_are_read(monkeypatch):
+    fake = FakeBridge(no_calendar=True)
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Marcel tanner")
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 1001)
+    assert [c for c in fake.calls if c[0] == "activities"] == [("activities", 1001), ("activities", 1002)]     # the newest two, no more
+    fake = FakeBridge(unlisted={1001})                                 # booked that morning: the bridge's index has it tomorrow
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    moraware._CALENDAR.clear()
+    assert look("Marcel tanner")["job_id"] == 1001
+
+
+def test_a_last_name_spelt_close_with_the_same_first_name(bridge):
+    """The shop: "last name is a little bit of different but look at least agent could have shortlist this job ... and
+    then check if date of planned template per moraware are same or close". The bridge's "strong" answer is a job of
+    2020 with that last name; the job itself is spelt another way and was templated on the email's day."""
+    r = look("Robin denley", ["robin denley"], areas=["kitchen"])
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"], r["said"]) == ("match", "sure", 1101, ["close name"], "Robin denley")
+    assert 'found by its template date (the email says "Robin denley")' in moraware.line(r)
+    assert ("activities", 1102) not in bridge.calls                    # the first name alone ties no job to the email
+
+
+@pytest.mark.parametrize("query,name,kind", [
+    ("Marcel tanner", "Miles Tanner", "last name"), ("Marcel tanner", "Miles Tanner_12 Example St", "last name"),
+    ("Marcel tanner", "Miles Tanners", None),                          # the last name alone: letter for letter
+    ("Marcel brook", "Hill Homes - 29 Brook Meadow (Outdoor)", None),  # a street is no one's last name
+    ("Marcel tanner", "Hill Homes_14 Tanner Creek Rd", None),
+    ("Robin denley", "Robin Dennoly", "close name"), ("Robin denley", "Rob Dennoly", None), ("Robin denley", "Robin Marsh", None),
+    ("Robin hanway", "Robin Hanley", "close name"),                    # two slips
+    ("Owen harlow", "Owen Carlon", "close name"),                      # two slips, one of them the first letter
+    ("Robin denley", "Robin Stanley", None),
+    ("Pat q", "Pat Quill", "name"), ("Pat lee", "Dana Lee", None),      # under 4 letters: no last name
+    ("Pat house", "Hill House", None), ("Pat kitchen", "Dana Kitchen", None),      # no one's last name
+    ("Quinn", "Quinn Abbot", None), ("Marcel tanner", None, None),
+])
+def test_how_a_name_fits_in_part(query, name, kind):
+    assert moraware.name_kind(query, name) == kind
+
+
+def test_names_that_sound_alike():
+    assert moraware._soundex("denley") == moraware._soundex("Dennoly") == "D540"
+    assert moraware._distance("denley", "dennoly") == 3 and moraware._alike("denley", "dennoly")     # three slips, the same sound
+    assert moraware._alike("hanway", "hanley") and not moraware._alike("denley", "stanley")
+    assert not moraware._alike("hale", "hall")                         # short names: only the name check's own one slip
+    assert moraware._alike("harlow", "carlon") and moraware._distance("harlow", "carlon") == 2      # the first letter may be the slip
+    assert not moraware._alike("harlow", "barton")
+
+
+def test_a_last_name_two_slips_off_with_the_same_first_name_and_a_template_that_day(bridge):
+    """An older email that had found no job: the templater wrote a last name that only sounds like the job's. The name
+    search gives that job as "weak", and a job by his last name with another first name; only the first was templated
+    on the email's day."""
+    r = look("Owen harlow", ["owen harlow"], areas=["kitchen"])
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"], r["said"]) == ("match", "sure", 1501, ["close name"], "Owen harlow")
+    assert moraware.line(r).startswith('Moraware: Owen Carlon (Jobs), found by its template date (the email says "Owen harlow"), template Dec 10')
+
+
+def test_one_name_and_the_room_word_in_the_jobs_name(bridge):
+    """An older email that had found no job: the subject names the customer by one name and the room, and the job is named
+    by both. One name alone ties no job to an email; with the room in the job's name and a template that day it does."""
+    r = look("Nadia - vanity", ["nadia"], areas=["vanity"])
+    assert (r["status"], r["strength"], r["job_id"], r["matched_by"], r["said"]) == ("match", "sure", 1601, ["name and room"], "Nadia")
+    assert moraware.line(r).startswith('Moraware: Nadia_vanity (Jobs), found by its template date (the email says "Nadia"), template Dec 10')
+    assert look("Nadia", ["nadia"])["status"] == "none"               # no room named in the email: one name is not enough
+    assert look("Nadia - kitchen", ["nadia"], areas=["kitchen"])["status"] == "none"      # another room than the job's name says
+    bridge.templates[1601] = [ago(2)]                                  # and its template must be on the day or the day before
+    moraware._CALENDAR.clear()
+    assert look("Nadia - vanity", ["nadia"], areas=["vanity"])["status"] == "none"
+    kinds, said = moraware._evidence("Nadia_vanity", ["Nadia"], [], moraware.area_words(["vanity"]))
+    assert (kinds, said) == ({"name and room"}, "Nadia")
+    assert moraware._evidence("Benji and Nadia Grove", ["Nadia"], [], moraware.area_words(["vanity"])) == (set(), None)
+
+
+def test_a_like_name_never_beats_a_job_by_the_whole_name_that_has_no_template_date(bridge):
+    """Never a silent guess: the email says "Lee vance"; that job is there with no template date, and another Vance was
+    templated that day. No job, and the line names both with their template dates."""
+    JOBS[903] = job(903, "Morgan Vance", "2026-12-01", lst="Jobs")
+    WEAK["lee vance"] = [903]
+    try:
+        bridge.templates[903] = [ago(0)]
+        r = look("Lee vance")
+        assert (r["status"], r["why"]) == ("none", "a job by the name has no template date near the email, and a job with a like name has one")
+        assert moraware.line(r) == ("Moraware: no sure match; candidates: Lee Vance (Jobs, no template date), "
+                                    "Morgan Vance (Jobs, template Dec 10)")
+        assert not any(c[0] == "details" for c in bridge.calls)
+    finally:
+        del JOBS[903], WEAK["lee vance"]
+
+
+def test_a_like_name_needs_its_template_on_the_day_or_the_day_before(bridge):
+    bridge.templates[1001] = [ago(2)]
+    r = look("Marcel tanner")                                          # two days before: not enough for a name that fits in part
+    assert (r["status"], r["why"]) == ("none", "only a job with a like name was templated near the email, and not on its day or the day before")
+    assert moraware.line(r) == "Moraware: no sure match; candidates: Miles Tanner (Jobs, template Dec 8)"     # named, never taken
+    assert not any(c[0] == "details" for c in bridge.calls)
+    bridge.templates[1001] = [ago(1)]
+    moraware._CALENDAR.clear()
+    r = look("Marcel tanner")
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 1001)
+
+
+def test_a_street_in_a_jobs_name_is_no_last_name(bridge):
+    r = look("Marcel brook")                                           # "Hill Homes - 29 Brook Meadow (Outdoor)" was templated that day
+    assert (r["status"], r["why"]) == ("none", "no job found by the name or the address")
+
+
+def test_the_room_word_of_the_drawing_breaks_a_tie(bridge):
+    """The shop: "in [the] DXF file name there is a "table" ... one of them will [be] this ... with also "table" in the
+    name". Two jobs by the name, both templated near the email."""
+    r = look("Sam vale", ["sam vale"], areas=["table"])                # as it was: only the table job has a template date near
+    assert (r["status"], r["strength"], r["job_id"], r["template"]) == ("match", "sure", 1201, "2026-12-09")
+    bridge.templates[1202] = [ago(1)]                                  # both templated the day before
+    moraware._CALENDAR.clear()
+    r = look("Sam vale", ["sam vale"], areas=["table"])
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 1201)       # "table" is in its name
+    assert not any(c[0] == "details" and c[1] == 1202 for c in bridge.calls)           # the name said it: no form read for it
+    moraware._CALENDAR.clear()
+    r = look("Sam vale", ["sam vale"], areas=["hearth"])
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 1202)       # its Details form is a Fireplace
+    assert moraware.area_words(["hearth"], "Sam vale") == {"hearth", "fireplace"}
+    assert moraware.area_words(["table"], "Re: Sam vale outdoor") == {"table", "outdoor"}
+
+
+def test_two_templated_jobs_that_tie_give_no_match_with_their_template_dates(bridge):
+    bridge.templates[1202] = [ago(1)]
+    r = look("Sam vale", ["sam vale"], areas=["laundry"])              # a laundry: neither job's name nor its form says so
+    assert (r["status"], r["why"]) == ("none", "two or more jobs have a template date near the email")
+    assert moraware.line(r) == ("Moraware: no sure match; candidates: Sam Vale_outdoor table (Jobs, template Dec 9), "
+                                "Sam Vale_ 14 Example Ct (Jobs, template Dec 9)")
+    assert bridge.count("details") == 2                                # the forms of the two that tie were read for the room
+    r = look("Sam vale", ["sam vale"])                                 # an email that names no room: no form is read, the same answer
+    assert r["status"] == "none" and bridge.count("details") == 2
+    bridge.templates[1202] = [ago(0)]                                  # one of them on the email's own day: that one
+    moraware._CALENDAR.clear()
+    r = look("Sam vale", ["sam vale"], areas=["laundry"])
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 1202)
+    r = look("Sam vale", ["sam vale"], areas=["kitchen"])              # but a room word outweighs the day: 1201's form is an Outdoor Kitchen
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 1201)
+
+
+def test_only_dated_templates_that_were_not_canceled_count(bridge):
+    answer = dict(Activities=[dict(Date="2026-12-10", TypeName="Template", StatusType="Canceled"),
+                              dict(Date=None, TypeName="Template", StatusType="Active"),
+                              dict(Date="2026-12-09", TypeName="Template", StatusName="Estimate", StatusType="Active"),    # a planned one counts
+                              dict(Date="2026-12-08", TypeName="Measure", StatusType="Complete"),
+                              dict(Date="2026-12-07T00:00:00", TypeName="template", StatusType="Complete"),
+                              dict(Date="0001-01-01", TypeName="Template", StatusType="Complete")])
+    assert moraware.template_days(answer) == [dt.date(2026, 12, 7), dt.date(2026, 12, 9)]
+    assert moraware.template_days(None) == [] and moraware.template_days({}) == []
+    bridge.canceled[901] = [ago(0)]                                    # a template that was canceled supports no job
+    r = look("Lee Vance")
+    assert (r["strength"], r["template"]) == ("weak", None)
+
+
+def test_the_calendar_is_read_once_a_day_for_each_window(bridge, monkeypatch):
+    look("Re: Jane Doe")
+    look("Dana smithon")
+    assert bridge.count("calendar") == 1                               # the same days: one read
+    assert [c for c in bridge.calls if c[0] == "calendar"] == [("calendar", "2026-12-06", "2026-12-10")]
+    look("Re: Jane Doe", when=DAY + dt.timedelta(days=1))
+    assert bridge.count("calendar") == 2                               # another email day: its own window
+    monkeypatch.setattr(moraware, "today", lambda: dt.date(2031, 1, 1))
+    look("Re: Jane Doe")
+    assert bridge.count("calendar") == 3                               # a new day at the shop: read again
+    assert len(moraware._CALENDAR) <= moraware.CALENDAR_KEEP
+
+
+def test_with_the_calendar_down_the_jobs_own_activities_still_decide(monkeypatch):
+    fake = FakeBridge(no_calendar=True)
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Re: Jane Doe")
+    assert (r["status"], r["strength"], r["job_id"], r["template"]) == ("match", "sure", 101, "2026-12-10")
+    assert fake.count("calendar") == 1 and not moraware._CALENDAR      # a failed read is not kept
+
+
+def test_with_the_activities_down_the_calendar_stands_in(monkeypatch):
+    fake = FakeBridge(no_activities=True)
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Re: Jane Doe")
+    assert (r["status"], r["strength"], r["job_id"], r["template"]) == ("match", "sure", 101, "2026-12-10")
+    r = look("Lee Vance")                                              # neither says a template date: not sure, and it says why
+    assert (r["status"], r["strength"]) == ("match", "weak")
+    assert moraware.line(r) == "Moraware: job not sure: Lee Vance (Jobs), its template date was not read; nothing is taken from it"
+
+
+def test_a_template_the_calendar_does_not_have_yet_is_read_from_the_job(monkeypatch):
+    fake = FakeBridge(unlisted={101})                                  # booked that morning: the index is made once a day
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Re: Jane Doe")
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 101)
+
+
+def test_a_date_the_calendar_still_shows_but_the_job_no_longer_has_does_not_count(bridge):
+    bridge.templates[901] = [ago(0)]
+    look("Re: Jane Doe")                                               # the calendar is read and kept, with Lee Vance on it
+    bridge.templates[901] = [ago(-7)]                                  # then his template is moved to next week
+    r = look("Lee Vance")
+    assert (r["strength"], r["template"]) == ("weak", "2026-12-17")    # the job's own activities, live, decide
+
+
+def test_an_old_job_templated_on_the_emails_day_is_the_job(bridge):
+    bridge.templates[601] = [ago(0)]                                   # created in 2024: a new piece for an old customer
+    r = look("Old Client")
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 601)
+
+
+def test_the_shops_day_of_an_email_sent_in_the_evening(monkeypatch):
+    monkeypatch.delenv("CNC_TZ", raising=False)
+    assert moraware.shop_day("2026-12-11T01:30:00Z") == dt.date(2026, 12, 10)       # 8:30 pm at the shop: still the 10th
+    assert moraware.shop_day("2026-12-10T15:00:00Z") == dt.date(2026, 12, 10)
+    assert moraware.shop_day("2026-12-10T23:30:00") == dt.date(2026, 12, 10)        # no zone: as it stands
+    assert moraware.shop_day("") is None and moraware.shop_day(None) is None and moraware.shop_day("yesterday") is None
+    assert svc.email_day(dict(received_at="1796952600000")) == dt.date(2026, 12, 10)      # milliseconds, as the job record takes them
+    assert svc.email_day(dict(received_at=None)) is None
+    monkeypatch.setenv("CNC_TZ", "America/Los_Angeles")
+    assert moraware.shop_day("2026-12-11T07:30:00Z") == dt.date(2026, 12, 10)
+
+
+def test_what_the_lookup_saw_is_given_to_a_test_of_the_match(bridge):
+    seen = {}
+    r = look("Bob Loe - 88 Pine", ["bob loe"], seen=seen)
+    assert r["job_id"] == 501 and seen["names"] == ["Bob Loe"] and seen["addresses"] == ["88 Pine"]
+    assert [(c["job_id"], c["by"], c["support"]) for c in seen["cands"]] == [(501, ["address", "name"], "2026-12-10"), (502, ["name"], None)]
+    assert {j["job_id"] for j in seen["calendar"]} >= {101, 501, 1001} and all(set(j) == {"job_id", "name", "days"} for j in seen["calendar"])
+    text = json.dumps(seen)
+    assert PHONE not in text and "gate" not in text and "Someone" not in text
 
 
 @pytest.mark.parametrize("said,kind", [
@@ -315,6 +699,16 @@ def test_an_unclear_backsplash_says_moraware_was_read_too(tmp_path):
     assert w.lines[1].startswith("Nothing in the drawing, the email or Moraware says what goes on the wall: a stone splash 1 1/4\" thick")
 
 
+def test_a_job_that_is_not_sure_gives_the_sink_rule_nothing_and_the_rule_says_so(tmp_path):
+    """Task 67: even a backsplash that came along is not used when the job is not sure."""
+    res = kitchen(tmp_path, 5.5, crm=dict(backsplash="Tile", unsure="it has no template date"))
+    (w,) = r3w(res)
+    assert w.lines[1].startswith("Nothing in the drawing or the email says what goes on the wall, and the Moraware job is not sure, "
+                                 "so its form is not used: a stone splash 1 1/4\" thick is assumed, so 5 3/4\".")
+    assert res["behind"][0] is None and tc.facts(res)["wall"]["behind"] is None       # and the CNC check's A1 gets no wall from it
+    assert kitchen(tmp_path / "2", 5.5, email="tile backsplash", crm=dict(unsure="it has no template date"))["behind"][0] == "tile"
+
+
 def test_without_moraware_the_rule_is_as_before(tmp_path):
     (w,) = r3w(kitchen(tmp_path, 5.5))
     assert w.lines[1].startswith("Nothing in the drawing or the email says what goes on the wall: a stone splash")
@@ -330,6 +724,12 @@ def test_the_report_shows_the_line_and_a_bad_crm_file_is_no_input(tmp_path, caps
     crm.write_text("not json", encoding="utf-8")
     assert tc.main([path, "--crm", str(crm)]) == 0
     assert "Moraware" not in capsys.readouterr().out.splitlines()[1]
+    crm.write_text(json.dumps(dict(backsplash="", unsure="it has no template date",
+                                   line="Moraware: job not sure: Lee Vance (Jobs), it has no template date; nothing is taken from it")), encoding="utf-8")
+    assert tc.main([path, "--crm", str(crm)]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[1] == "  Moraware: job not sure: Lee Vance (Jobs), it has no template date; nothing is taken from it"
+    assert "the Moraware job is not sure, so its form is not used" in out
 
 
 # ---------------------------------------------------------------------------- through the service
@@ -337,15 +737,16 @@ def test_the_report_shows_the_line_and_a_bad_crm_file_is_no_input(tmp_path, caps
 def service(tmp_path, monkeypatch, bridge):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("TEMPLATER_NAME", raising=False)
+    monkeypatch.delenv("CNC_TZ", raising=False)
     monkeypatch.setenv("CHECKER_API_KEY", KEY)
     monkeypatch.setenv("JOB_STORE", f"dir:{tmp_path / 'record'}")
     monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
     return TestClient(svc.app)
 
 
-def check(client, tmp_path, subject, back=5.5, name="jane doe - kitchen"):
+def check(client, tmp_path, subject, back=5.5, name="jane doe - kitchen", received="2026-12-10T15:00:00Z"):
     path = synthetic.shaped(str(tmp_path / "in"), [dict(KITCHEN, sinks=[(23, back, 30, 16, 1.0)])], (), name)
-    body = dict(subject=subject, received_at="2026-12-10T15:00:00Z",
+    body = dict(subject=subject, received_at=received,
                 files=[dict(name=os.path.basename(path), content_base64=base64.b64encode(open(path, "rb").read()).decode())])
     r = client.post("/check-json", json=body, headers={"X-Api-Key": KEY})
     assert r.status_code == 200
@@ -355,9 +756,9 @@ def check(client, tmp_path, subject, back=5.5, name="jane doe - kitchen"):
 def test_the_service_finds_the_job_and_tells_the_chat_the_email_the_report_and_the_job_record(service, tmp_path, bridge):
     os.makedirs(tmp_path / "in", exist_ok=True)
     out = check(service, tmp_path, "Re: Jane Doe")
-    line = "Moraware: Jane Doe (Leads with Layouts), backsplash Tile, sink Customer&#x27;s Sink (Jobsite) Undermount"
-    assert f'<a href="https://crm.example/sys/job/101">{line}</a>' in out["telegram_html"].replace("Customer's", "Customer&#x27;s")
-    assert "Moraware: Jane Doe (Leads with Layouts), backsplash Tile" in out["email"]["text"]
+    line = "Moraware: Jane Doe (Leads with Layouts), template Dec 10 (the email&#x27;s day), backsplash Tile, sink Customer&#x27;s Sink (Jobsite) Undermount"
+    assert f'<a href="https://crm.example/sys/job/101">{line}</a>' in out["telegram_html"].replace("'", "&#x27;")
+    assert "Moraware: Jane Doe (Leads with Layouts), template Dec 10 (the email's day), backsplash Tile" in out["email"]["text"]
     assert 'href="https://crm.example/sys/job/101"' in out["email"]["html"]
     f = out["files"][0]
     assert f["report"].splitlines()[1].startswith("  Moraware: Jane Doe") and f["sink_walls"][0]["behind"] == "tile"
@@ -366,8 +767,38 @@ def test_the_service_finds_the_job_and_tells_the_chat_the_email_the_report_and_t
     (name,) = [n for n in st.b.names("templates/") if n.endswith(".json")]
     rec = st.get(name)
     assert (rec["crm"]["job_id"], rec["crm"]["list"], rec["crm"]["forms"][0]["backsplash"]) == (101, "Leads with Layouts", "Tile")
+    assert (rec["crm"]["strength"], rec["crm"]["template"], rec["crm"]["email_day"]) == ("sure", "2026-12-10", "2026-12-10")
     assert PHONE not in json.dumps(rec) and MAIL not in json.dumps(rec) and rec["crm_at"]
     assert out["moraware"]["status"] == "match" and service.get("/health").json()["moraware"] == "on"
+
+
+def test_the_service_takes_the_emails_day_at_the_shop(service, tmp_path, bridge):
+    os.makedirs(tmp_path / "in", exist_ok=True)
+    out = check(service, tmp_path, "Re: Jane Doe", received="2026-12-11T01:30:00Z")      # 8:30 pm on the 10th at the shop
+    assert (out["moraware"]["email_day"], out["moraware"]["strength"], out["moraware"]["template"]) == ("2026-12-10", "sure", "2026-12-10")
+    assert ("calendar", "2026-12-06", "2026-12-10") in bridge.calls
+
+
+def test_a_job_that_is_not_sure_is_said_so_and_nothing_of_it_reaches_the_checks_or_the_record(service, tmp_path, bridge):
+    """Task 67, done when: "A weak match says "job not sure" and passes no form data on." """
+    os.makedirs(tmp_path / "in", exist_ok=True)
+    out = check(service, tmp_path, "Lee Vance", name="lee vance - kitchen")
+    line = "Moraware: job not sure: Lee Vance (Jobs), it has no template date; nothing is taken from it"
+    assert f'<a href="https://crm.example/sys/job/901">{line}</a>' in out["telegram_html"]
+    assert line in out["email"]["text"]
+    f = out["files"][0]
+    assert f["report"].splitlines()[1] == "  " + line
+    (w,) = [x for x in f["findings"] if "(R3w" in x["title"]]                       # the job's "Tile" is not used: a stone splash assumed
+    assert "(kitchen, a stone splash assumed)" in w["title"]
+    assert any("the Moraware job is not sure, so its form is not used" in ln for ln in w["lines"])
+    assert f["sink_walls"][0]["behind"] is None
+    assert not any(c[0] == "details" for c in bridge.calls)                          # its forms were never read
+    st = js.open_store()
+    (name,) = [n for n in st.b.names("templates/") if n.endswith(".json")]
+    crm = st.get(name)["crm"]
+    assert (crm["status"], crm["strength"], crm["job_id"], crm["forms"], crm["salesperson"], crm["account"]) == ("match", "weak", 901, [], None, None)
+    assert st.get(name)["facts"]["wall"]["behind"] is None                           # the CNC check's A1 gets no wall from it
+    assert out["moraware"]["strength"] == "weak"
 
 
 def test_with_moraware_down_the_check_goes_on_and_says_so(service, tmp_path, monkeypatch):
@@ -416,6 +847,22 @@ def test_a_lost_session_is_asked_once_more(monkeypatch):
     assert r["status"] == "match" and r["job_id"] == 101
 
 
+def test_a_session_lost_while_the_jobs_activities_are_read_is_asked_once_more(monkeypatch):
+    class LostAtActivities(FakeBridge):
+        lost = 1
+
+        def activities(self, job_id):
+            if self.lost:
+                self.lost -= 1
+                self.calls.append(("activities", job_id))
+                raise moraware.SessionLost("Moraware's session was lost (its user signed in elsewhere)")
+            return super().activities(job_id)
+    fake = LostAtActivities()
+    monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
+    r = look("Re: Jane Doe", ["jane doe"])
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", "sure", 101) and fake.count("activities") == 2
+
+
 def test_lost_twice_is_moraware_not_reached(monkeypatch):
     fake = LostOnce(lost=99)
     monkeypatch.setattr(moraware, "make_bridge", lambda cfg: fake)
@@ -436,3 +883,41 @@ def test_the_session_error_text_is_known_in_any_answer():
         with pytest.raises(moraware.SessionLost):
             b._json(Answer(code, SESSION_TEXT))
     assert b._json(Answer(200, "{}")) == {"error": "{}"}
+
+
+def test_a_connection_that_fails_is_tried_once_more_and_a_slow_answer_is_not():
+    """Task 67: a lookup makes more reads now; one that never reached the bridge is asked for again, once."""
+    import httpx
+
+    class Answer:
+        status_code, text = 200, "{}"
+
+        def json(self):
+            return {"Matches": []}
+
+    class Http:
+        def __init__(self, fails, error=httpx.ConnectTimeout):
+            self.fails, self.error, self.asked = fails, error, []
+
+        def request(self, method, path, **kw):
+            self.asked.append((method, path))
+            if self.fails:
+                self.fails -= 1
+                raise self.error("made up")
+            return Answer()
+    b = moraware.Bridge.__new__(moraware.Bridge)
+    b.timeout = 5.0
+    b.http = Http(fails=1)
+    assert b.by_name("Jane Doe") == {"Matches": []} and b.http.asked == [("POST", "/api/checkbot/find-job-by-name")] * 2
+    b.http = Http(fails=1, error=httpx.ConnectError)
+    assert b.activities(101) == {"Matches": []} and len(b.http.asked) == 2
+    b.http = Http(fails=2)
+    with pytest.raises(httpx.ConnectTimeout):                          # twice: the lookup says "not reached"
+        b.overview(101)
+    b.http = Http(fails=2)
+    with pytest.raises(moraware.Unreachable):                          # the calendar is a help: its failure is only "not read"
+        b.calendar(DAY, DAY)
+    b.http = Http(fails=1, error=httpx.ReadTimeout)
+    with pytest.raises(httpx.ReadTimeout):                             # a slow answer is not asked for again
+        b.details(101)
+    assert len(b.http.asked) == 1

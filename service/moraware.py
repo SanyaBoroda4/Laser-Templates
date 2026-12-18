@@ -1,24 +1,43 @@
-"""Moraware, read only (Task 38, 2026-12-15): the job of the templater's email in the shop's CRM, found through the
-shop's own bridge to Moraware, and the fields of its Details form the checks use.
+"""Moraware, read only (Task 38, 2026-12-15; Task 67, 2026-12-17: the template date decides): the job of the templater's
+email in the shop's CRM, found through the shop's own bridge to Moraware, and the fields of its Details form the checks use.
 
-    lookup(subject, email_text, customers, when)  ->  {"status": "match" | "none" | "not reached", ...}
+    lookup(subject, email_text, customers, when, areas)  ->  {"status": "match" | "none" | "not reached", ...}
 
 How the job is found (the shop's words: the templater always names the customer or the address in the subject):
   - the queries: the subject (and the customer part of each drawing's file name), cut into a name ("Pat Q") and an
     address ("414 Birch", also a partial one); the email's text only when those give nothing;
   - the candidates: jobs matched by name (the bridge's strength "strong", or every word of the name in the job's name,
-    one slip allowed: `_name_fits`) or by address (the house number and the street in the job's address), created in
-    the WINDOW_DAYS before the email;
-  - one clear best: a job matched both ways; else the only one in "Leads with Layouts"; else the only one in the other
-    open lists; a job in Dones or Canceled only when it is the only one, and then the line says so. Two or more close
-    ones, or none: no job, and the answer says so with the candidates. Never a silent guess.
+    one slip allowed: `_name_fits`) or by address (the house number and the street in the job's address or its name).
+    Since Task 67 also a job whose name fits only in part (`name_kind`, `_evidence`): the last name alone; the first
+    name with a last name spelt close to the templater's or sounding like it; the first name with the street of his
+    address; or the first name (or the one name he wrote) with a room word of the email that the job's name holds;
+    and the jobs on Moraware's calendar with a Template activity near the email's day, each judged by its name the same
+    way (the shop, 2026-12-17: "open a calendar with the date ... and see if any jobs that are on calendar with
+    template event for this date");
+  - the template date is the strongest sign (the shop, 2026-12-17, after marking 50 emails: every right job had a
+    Template activity on the email's day or up to 3 days before, and the one job taken wrongly had no template date
+    at all). A candidate is supported when Moraware dates a Template activity of it on the email's day or in the
+    TEMPLATE_DAYS before: read from the job's own activities, live; the calendar (the bridge's index of it, one read a
+    day for each window) finds the jobs the name does not, and stands in when a job's activities cannot be read;
+  - the choice (`decide`): the one supported job that fits by the whole name or the address; else the one supported job
+    whose name fits in part, and the line says what the email said (never when a job by the whole name is there with
+    no template date: then no job; and only with its template on the email's day or the day before, PART_DAYS). Several
+    supported ones: the room words of the email (`area_fit`: in a job's name or the rooms of its Details forms), then
+    the one whose template is on the email's own day; still several: no job, and the line names them with their
+    template dates;
+  - no supported job at all: the rules of Task 38 (`choose`: a job matched both ways, else the only one in "Leads with
+    Layouts", else the only one in the other open lists, Dones or Canceled only as the only one) still name a job, but
+    it is not sure (`strength` "weak"): the line says "job not sure", and nothing of that job is passed on. No form is
+    read, and no account or salesperson is kept (the shop, 2026-12-17: "i am afraid that agent will match to wrong job
+    from moraware and the mistake will be carried over"). Never a silent guess.
 
-What is read of a job: its name, link, list, account, salesperson and the day it was created (the overview), and of
-each Details form the fields in FIELDS. Nothing else: never a phone number, an email address, a contact or a note.
+What is read of a job: its name, link, list, account, salesperson and the day it was created (the overview), of each
+Details form the fields in FIELDS, and the days of its Template activities. Nothing else: never a phone number, an email
+address, a contact, an assignee or a note.
 
 The bridge's address is the setting MORAWARE_BRIDGE_URL (https). Not set: off, and the checks go on as before. A key,
 when the bridge asks for one, is MORAWARE_BRIDGE_KEY, sent as X-Api-Key and never logged. The whole lookup has
-MORAWARE_BUDGET seconds (8): slow or failing, the check goes on and says "Moraware not reached". Logs carry counts and
+MORAWARE_BUDGET seconds (12): slow or failing, the check goes on and says "Moraware not reached". Logs carry counts and
 timings, never a name. Nothing is ever written to Moraware: the calls below are the only ones, and all of them read.
 """
 from __future__ import annotations
@@ -28,6 +47,7 @@ import datetime as dt
 import logging
 import os
 import re
+import threading
 import time
 
 log = logging.getLogger("moraware")
@@ -37,10 +57,24 @@ AFTER_DAYS = 7                 # a job created a few days after the email still 
 FIRST_LIST = "Leads with Layouts"
 OPEN_LISTS = ("Leads with Layouts", "Jobs", "Leads", "Measurement", "Jobs on Holds")
 CLOSED_LISTS = ("Dones", "Canceled")
-BUDGET_S = 8.0
+BUDGET_S = 12.0                # 8 until Task 67: a job's activities are one more read of about 0.7 s each
 CALL_S = 5.0
+CALENDAR_S = 3.0               # the calendar is a help, never a hold-up
 MAX_QUERIES = 2                # names and addresses, each
 MAX_OVERVIEWS = 4              # jobs matched by name only are looked up one by one for their list and date
+# Task 67 (the shop, 2026-12-17). On the 44 emails the shop confirmed, the right job's Template activity was dated the
+# email's day (39), the day before (3) or 3 days before (2: a Friday's template sent on Monday); the 5 it corrected:
+# the email's day (4) and the day before (1). None was dated after its email. One more day for a Monday off.
+TEMPLATE_DAYS = 4
+PART_DAYS = 1                  # a job whose name fits only in part: its template on the email's day or the day before (the 3 such: the day)
+TEMPLATE_TYPE = "Template"
+MAX_TIMELINES = 3              # jobs whose activities are read for one email (about 0.7 s each)
+MAX_LAST_NAME = 2              # with no job by the whole name: the newest jobs by the last name that are read ("by last name and latest job created")
+MAX_TIED_FORMS = 3             # supported jobs that tie: their Details forms are read for the room
+CALENDAR_KEEP = 64             # windows of the calendar kept in memory
+SHOP_TZ = "America/New_York"   # the shop's day (the setting CNC_TZ, as for the courier watch)
+FULL = frozenset({"name", "address"})                 # found by the whole name or the address
+PART_RANK = {"close name": 2, "last name": 3, "first name and street": 3, "name and room": 3}
 # the Details form: Moraware's field name -> ours. Nothing outside this list is ever kept.
 FIELDS = {"Room type": "room", "Backsplash": "backsplash", "Sink Types": "sink_type", "Sink Installed As": "sink_installed",
           "Edge": "edge", "Material Name": "material", "Supplier": "supplier", "Sq Ft": "sq_ft"}
@@ -49,11 +83,26 @@ DETAILS_FORM = "Details"
 # words of a subject that name the room, not the customer or the street
 AREA_WORDS = set("""kitchen kitchens vanity vanities master bath baths bathroom bathrooms powder fireplace fireplaces hearth
 surround mantel island bar bars laundry dry coffee pantry mudroom mud room jack jill and   upstairs downstairs
-outdoor splash splashes backsplash backsplashes full height fh tall top tops remnant remnants slab slabs fp wet 
+outdoor splash splashes backsplash backsplashes full height fh tall top tops remnant remnants slab slabs fp wet
 office desk shower showers tub deck sill sills window bench benches  walls cabinet cabinets area areas the of re fw
 fwd test new revised revision rev updated update inch inches in ft feet sink sinks piece pieces sq sqft x range ranges
 waterfall waterfalls peninsula nook stove oven cooktop part parts phase remake redo fix repair measure template templates
 layout layouts drawing drawings dxf pdf photos pics pictures job jobs second first final""".split())
+# a last word that is no one's last name: it never ties a job to an email by itself (Task 67)
+NOT_NAMES = set("""house home homes residence residences project projects builders builder construction interiors interior
+design designs llc inc co company group properties property custom homeowner personal client customer family
+contractors contracting renovation renovations remodel remodeling development developments realty rental rentals
+condo unit apt lot street road avenue drive lane court circle way place""".split())
+# the words of a drawing's name or a subject that say what the piece is, and the room each belongs to (Task 67: the shop,
+# of an email whose drawing was named "table": "one of them will [be] this ... with also "table" in the name")
+AREA_SIGNS = {"table": "table", "tables": "table", "kitchen": "kitchen", "kitchens": "kitchen", "island": "kitchen",
+              "vanity": "bath", "vanities": "bath", "bath": "bath", "baths": "bath", "bathroom": "bath", "bathrooms": "bath",
+              "master": "bath", "powder": "bath", "shower": "bath", "showers": "bath", "tub": "bath",
+              "hearth": "fireplace", "fireplace": "fireplace", "fireplaces": "fireplace", "surround": "fireplace",
+              "mantel": "fireplace", "fp": "fireplace", "bar": "bar", "bars": "bar", "drybar": "bar", "laundry": "laundry",
+              "outdoor": "outdoor", "bench": "bench", "benches": "bench", "desk": "desk", "office": "desk",
+              "pantry": "pantry", "mudroom": "mudroom", "sill": "sill", "sills": "sill", "curb": "curb", "curbs": "curb",
+              "niche": "niche", "niches": "niche"}
 PREFIX = re.compile(r"^\s*(?:(?:re|fw|fwd)\s*:\s*|\[test\]\s*)+", re.I)
 HOUSE = re.compile(r"(?<![\w#])(\d{1,6}[a-z]?)\s+((?:[a-z][a-z.'-]*\s*){1,3})", re.I)
 STREET_IN_TEXT = re.compile(r"\b\d{2,6}\s+[A-Z][A-Za-z.'-]+(?:\s+[A-Z][A-Za-z.'-]+){0,2}\s+(?:St|Street|Rd|Road|Ave|Avenue|Dr|Drive|"
@@ -90,13 +139,49 @@ def state() -> str:
     return "on" if settings()["url"] else "bad address"
 
 
+def _zone():
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(os.environ.get("CNC_TZ", "").strip() or SHOP_TZ)
+    except Exception:                                 # no time zone data: the time's own day
+        return None
+
+
+def today() -> dt.date:
+    """The shop's day now."""
+    now, tz = dt.datetime.now(dt.timezone.utc), _zone()
+    return now.astimezone(tz).date() if tz else now.date()
+
+
+def shop_day(at) -> dt.date | None:
+    """The shop's calendar day of a moment given as ISO text (an email's received_at): a template is dated by the shop's
+    day, and an email sent in the evening is already the next day in UTC. A time with no zone is taken as it stands.
+    None when the text is no time."""
+    try:
+        moment = dt.datetime.fromisoformat(str(at or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    tz = _zone()
+    return moment.astimezone(tz).date() if moment.tzinfo is not None and tz else moment.date()
+
+
 class Bridge:
-    """The four read routes of the shop's bridge (the same ones its Moraware MCP server calls)."""
+    """The six read routes of the shop's bridge (the same ones its Moraware MCP server calls)."""
 
     def __init__(self, url: str, key: str = "", timeout: float = CALL_S):
         import httpx
         headers = {"X-Api-Key": key} if key else {}
         self.http = httpx.Client(base_url=url, timeout=timeout, headers=headers, follow_redirects=False)
+        self.timeout = timeout
+
+    def _send(self, method: str, path: str, **kw):
+        """One request; once more when the connection itself failed (the bridge was never reached: every route only
+        reads, so asking twice changes nothing). A slow or a wrong answer is not asked for again."""
+        import httpx
+        try:
+            return self.http.request(method, path, **kw)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            return self.http.request(method, path, **kw)
 
     def _json(self, response):
         if SESSION_LOST.search(response.text or ""):
@@ -108,17 +193,35 @@ class Bridge:
         except ValueError:
             raise Unreachable("not JSON") from None
 
+    def _get(self, path: str, params: dict, timeout: float | None = None):
+        """A route the lookup can do without (the calendar, a job's activities): any failure is Unreachable."""
+        import httpx
+        try:
+            return self._json(self._send("GET", path, params=params, **({"timeout": timeout} if timeout else {})))
+        except httpx.HTTPError as exc:
+            raise Unreachable(type(exc).__name__) from None
+
     def by_name(self, name: str, limit: int = 10) -> dict:
-        return self._json(self.http.post("/api/checkbot/find-job-by-name", json={"job_name": name, "limit": limit}))
+        return self._json(self._send("POST", "/api/checkbot/find-job-by-name", json={"job_name": name, "limit": limit}))
 
     def by_address(self, text: str, limit: int = 10) -> dict:
-        return self._json(self.http.get("/api/jobs/by-address", params={"text": text, "limit": limit}))
+        return self._json(self._send("GET", "/api/jobs/by-address", params={"text": text, "limit": limit}))
 
     def overview(self, job_id: int) -> dict:
-        return self._json(self.http.get(f"/api/job/{int(job_id)}/overview"))
+        return self._json(self._send("GET", f"/api/job/{int(job_id)}/overview"))
 
     def details(self, job_id: int) -> dict:
-        return self._json(self.http.get("/api/jobinfo/job-details", params={"jobId": int(job_id)}))
+        return self._json(self._send("GET", "/api/jobinfo/job-details", params={"jobId": int(job_id)}))
+
+    def calendar(self, first: dt.date, last: dt.date, limit: int = 400) -> dict:
+        """The calendar's Template activities from `first` to `last` (31 days at most). It may say "Degraded": the
+        bridge's own index of the job activities, which is all this needs."""
+        return self._get("/api/calendar", {"from": first.isoformat(), "to": last.isoformat(), "activityTypes": TEMPLATE_TYPE,
+                                           "limit": limit, "offset": 0}, timeout=min(CALENDAR_S, self.timeout))
+
+    def activities(self, job_id: int) -> dict:
+        """Every activity of one job, live."""
+        return self._get("/api/scheduler/job-activities", {"jobId": int(job_id)})
 
     def close(self):
         self.http.close()
@@ -178,6 +281,17 @@ def queries(subject: str | None, customers=(), email_text: str | None = None) ->
     return names, addresses[:MAX_QUERIES]
 
 
+def area_words(areas=(), subject: str | None = None) -> set:
+    """The rooms and pieces the email is about (Task 67): the words of each drawing's area and of the subject that say
+    what the piece is ("table", "hearth"), with the room each belongs to ("hearth": also "fireplace")."""
+    out = set()
+    for text in list(areas or ()) + [subject or ""]:
+        for w in _tokens(text):
+            if w in AREA_SIGNS:
+                out |= {w.rstrip("s") if w.endswith("s") and w[:-1] in AREA_SIGNS else w, AREA_SIGNS[w]}
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the candidates and the choice
 # ---------------------------------------------------------------------------------------------------------------------
@@ -206,6 +320,35 @@ def _close(word: str, have: str) -> bool:
         return True
     n = min(len(word), len(have))
     return n >= 5 and _distance(word, have) <= (2 if n >= 8 else 1)
+
+
+SOUNDS = {**dict.fromkeys("bfpv", "1"), **dict.fromkeys("cgjkqsxz", "2"), **dict.fromkeys("dt", "3"), "l": "4",
+          **dict.fromkeys("mn", "5"), "r": "6"}
+
+
+def _soundex(word: str) -> str:
+    """The Soundex code of a name: its first letter and the sounds of its next consonants (Denley and Dennoly: D540)."""
+    word = re.sub(r"[^a-z]", "", word.lower())
+    if not word:
+        return ""
+    out, last = word[0].upper(), SOUNDS.get(word[0], "")
+    for ch in word[1:]:
+        code = SOUNDS.get(ch, "")
+        if code and code != last:
+            out += code
+        if ch not in "hw":
+            last = code
+    return (out + "000")[:4]
+
+
+def _alike(a: str, b: str) -> bool:
+    """A last name spelt close to another or sounding like it (Task 67: "denley" for a Dennoly, "harlow" for a Carlon;
+    the shop's own cases were of both kinds): names of 5 letters or more, two slips apart at most, or three when they
+    sound the same (the same Soundex code)."""
+    if min(len(a), len(b)) < 5:
+        return False
+    d = _distance(a, b)
+    return d <= 2 or (d <= 3 and _soundex(a) == _soundex(b))
 
 
 def _tokens(text: str | None) -> list:
@@ -238,40 +381,246 @@ def _name_fits(query: str, name: str | None) -> bool:
     return all(any((len(w) == 1 and h.startswith(w)) or (len(w) > 1 and _close(w, h)) for h in have) for w in words)
 
 
+def _person_words(name: str | None) -> list:
+    """The words of a job's name that can be a person's: those of its parts with no number in them. A job is named
+    "Pat Quill_12 Example St" or "Builder - 29 Green Meadow (Outdoor)": a street is no one's last name."""
+    out = []
+    for part in re.split(r"_|\s[-–—]\s|[(),/]", name or ""):
+        words = _tokens(part)
+        if words and not any(w[0].isdigit() for w in words):
+            out += words
+    return out
+
+
+def name_kind(query: str, name: str | None) -> str | None:
+    """How a job's name fits the name the templater wrote (Task 67): "name" (every word of it, `_name_fits`); "close
+    name" (his first name, and a last name spelt close to his or sounding like it: "robin denley", Robin Dennoly); "last
+    name" (his last name, letter for letter, with another first name: "marcel tanner", Miles Tanner); or None. The
+    last two never choose a job by themselves: only with a template date on the email's day or the day before
+    (`decide`). A last word of under 4 letters, a room word or a word like "house" is no last name, and neither is a
+    word of a street in the job's name."""
+    if _name_fits(query, name):
+        return "name"
+    words, have = _tokens(query), _person_words(name)
+    if len(words) < 2 or not have:
+        return None
+    first, last = words[0], words[-1]
+    if len(last) < 4 or last.isdigit() or last in AREA_WORDS or last in NOT_NAMES:
+        return None
+    if last in have:
+        return "last name"
+    if len(first) >= 3 and any(_close(first, h) for h in have) and any(_alike(last, h) for h in have if not _close(first, h)):
+        return "close name"
+    return None
+
+
+def _evidence(name: str | None, names, addresses, rooms=frozenset()) -> tuple[set, str | None]:
+    """(how a job's name ties it to the email, the words of the email that did it when the name fits only in part): by
+    the name (`name_kind`); by the address the templater wrote when the job's name holds it ("12 Example St" in "Pat
+    Quill_12 Example St"); by his first name and every street word of that address (a slip in the house number); or
+    by his first name, or the one name he wrote, and a room word of the email that the job's name holds ("Nadia -
+    vanity", Nadia_vanity: `rooms` are the email's, `area_words`)."""
+    kinds, said = set(), None
+    for q in names:
+        kind = name_kind(q, name)
+        if kind:
+            kinds.add(kind)
+            if kind != "name" and said is None:
+                said = q
+    for q in addresses:
+        if _address_fits(q, name):
+            kinds.add("address")
+    if kinds & FULL or not names:
+        return kinds, said
+    people, have = _person_words(name), _tokens(name)
+    firsts = [(q, w[0]) for q, w in ((q, _tokens(q)) for q in names) if w and len(w[0]) >= 3 and w[0] not in AREA_WORDS and w[0] not in NOT_NAMES]
+    hit = next((q for q, f in firsts if any(_close(f, h) for h in people)), None)
+    if hit is None:
+        return kinds, said
+    for q in addresses:
+        street = [w for w in _tokens(q)[1:] if w not in AREA_WORDS]
+        if any(len(w) >= 4 for w in street) and all(any(_close(w, h) for h in have) for w in street):
+            kinds.add("first name and street")
+    if rooms and rooms & area_words([name or ""]):
+        kinds.add("name and room")
+    if kinds and said is None:
+        said = hit
+    return kinds, said
+
+
 def _candidate(job_id, **kw) -> dict:
     return dict(job_id=int(job_id), name=kw.get("name"), url=kw.get("url"), list=kw.get("list"), account=kw.get("account"),
                 salesperson=kw.get("salesperson"), created=kw.get("created"), by=set())
 
 
+def _recent(c: dict, when: dt.date) -> bool:
+    d = _date(c.get("created"))
+    return d is not None and when - dt.timedelta(days=WINDOW_DAYS) <= d <= when + dt.timedelta(days=AFTER_DAYS)
+
+
+def _short(cs, limit: int = 4) -> list:
+    """The candidates as the answer names them: never more than a name, a list, two days and a link."""
+    return [dict(name=c["name"], list=c["list"], created=c["created"], url=c["url"],
+                 **({"template": c["template"], "template_read": True} if "template" in c else {})) for c in cs[:limit]]
+
+
 def choose(cands: list, when: dt.date) -> dict:
-    """The one clear best job, or none with why and the candidates."""
-    def recent(c):
-        d = _date(c.get("created"))
-        return d is not None and when - dt.timedelta(days=WINDOW_DAYS) <= d <= when + dt.timedelta(days=AFTER_DAYS)
-
-    def short(cs):
-        return [dict(name=c["name"], list=c["list"], created=c["created"], url=c["url"]) for c in cs[:4]]
-
+    """The one clear best job by its name, its address and its list (Task 38), or none with why and the candidates. Since
+    Task 67 this alone makes no job sure: `decide` asks it only when no candidate has a template date near the email."""
     if not cands:
         return dict(status="none", why="no job found by the name or the address", candidates=[])
-    fresh = [c for c in cands if recent(c)]
+    fresh = [c for c in cands if _recent(c, when)]
     if not fresh:
-        return dict(status="none", why=f"no job created in the {WINDOW_DAYS // 30} months before the email", candidates=short(cands))
+        return dict(status="none", why=f"no job created in the {WINDOW_DAYS // 30} months before the email", candidates=_short(cands))
     both = [c for c in fresh if {"name", "address"} <= c["by"]]
     if len(both) == 1:
         return dict(status="match", job=both[0], note=None)
     if len(both) > 1:
-        return dict(status="none", why="two or more jobs match both the name and the address", candidates=short(both))
+        return dict(status="none", why="two or more jobs match both the name and the address", candidates=_short(both))
     for tier in ([FIRST_LIST], [x for x in OPEN_LISTS if x != FIRST_LIST]):
         here = [c for c in fresh if c["list"] in tier]
         if len(here) == 1:
             return dict(status="match", job=here[0], note=None)
         if len(here) > 1:
-            return dict(status="none", why="two or more close candidates", candidates=short(here))
+            return dict(status="none", why="two or more close candidates", candidates=_short(here))
     rest = [c for c in fresh if c["list"] not in OPEN_LISTS]
     if len(rest) == 1:
         return dict(status="match", job=rest[0], note=f"the only match, in {rest[0]['list'] or 'no list'}")
-    return dict(status="none", why="two or more close candidates", candidates=short(rest))
+    return dict(status="none", why="two or more close candidates", candidates=_short(rest))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the template date (Task 67)
+# ---------------------------------------------------------------------------------------------------------------------
+def template_days(answer: dict | None) -> list:
+    """The days of a job's Template activities, oldest first: the dated ones that were not canceled."""
+    days = set()
+    for a in (answer or {}).get("Activities") or []:
+        if (a.get("TypeName") or "").strip().lower() != TEMPLATE_TYPE.lower() or (a.get("StatusType") or "").strip().lower() == "canceled":
+            continue
+        d = _date(a.get("Date"))
+        if d:
+            days.add(d)
+    return sorted(days)
+
+
+def _support(days, when: dt.date) -> dt.date | None:
+    """The template day that supports a job for an email of `when`: the latest on that day or in the TEMPLATE_DAYS before."""
+    ok = [d for d in days or () if when - dt.timedelta(days=TEMPLATE_DAYS) <= d <= when]
+    return max(ok) if ok else None
+
+
+def _nearest(days, when: dt.date) -> dt.date | None:
+    """For the words about a job with no template near the email: its template day nearest to the email."""
+    return min(days, key=lambda d: (abs((when - d).days), d)) if days else None
+
+
+_CALENDAR: dict = {}           # (the bridge, first day, last day) -> (the shop's day it was read, the jobs)
+_CALENDAR_LOCK = threading.Lock()
+
+
+def calendar_jobs(bridge, cfg: dict, first: dt.date, last: dt.date) -> tuple[dict, int]:
+    """(the jobs with a Template activity from `first` to `last`: {job id: dict(name, url, days)}, the reads made: 0 or
+    1). One read a day for each window (the task's "cache one read per day"): kept in memory until the shop's day
+    changes. Raises Unreachable when the calendar gives no entries list."""
+    key, day = (cfg.get("url"), first, last), today()
+    with _CALENDAR_LOCK:
+        hit = _CALENDAR.get(key)
+    if hit and hit[0] == day:
+        return hit[1], 0
+    answer = bridge.calendar(first, last)
+    if not isinstance(answer, dict) or not isinstance(answer.get("Entries"), list):
+        raise Unreachable("the calendar was not read")
+    jobs: dict = {}
+    for e in answer["Entries"]:
+        if (e.get("IsAppointment") or (e.get("ActivityType") or "").strip().lower() != TEMPLATE_TYPE.lower()
+                or (e.get("StatusType") or "").strip().lower() == "canceled" or not e.get("JobId")):
+            continue
+        d = _date(e.get("Date"))
+        if d is None or not first <= d <= last:
+            continue
+        job = jobs.setdefault(int(e["JobId"]), dict(name=e.get("JobName"), url=e.get("JobUrl"), days=[]))
+        if d not in job["days"]:
+            job["days"].append(d)
+    for job in jobs.values():
+        job["days"].sort()
+    with _CALENDAR_LOCK:
+        _CALENDAR[key] = (day, jobs)
+        while len(_CALENDAR) > CALENDAR_KEEP:
+            _CALENDAR.pop(next(iter(_CALENDAR)))
+    return jobs, 1
+
+
+def area_fit(words: set, c: dict) -> int:
+    """How many of the email's room words (`area_words`) the job's name or the rooms of its Details forms hold."""
+    if not words:
+        return 0
+    have = area_words([c.get("name") or ""] + [f.get("room") or "" for f in c.get("forms") or []])
+    return len(words & have)
+
+
+def _rank(c: dict) -> int:
+    """How well a candidate's name or address fits: 0 both, 1 the whole name or the address, then the partial ones."""
+    if FULL <= c["by"]:
+        return 0
+    if c["by"] & FULL:
+        return 1
+    return min([PART_RANK[k] for k in c["by"] if k in PART_RANK] or [9])
+
+
+def _backed(c: dict, when: dt.date) -> bool:
+    """A template date supports the candidate: within TEMPLATE_DAYS for a job found by the whole name or the address,
+    within PART_DAYS for one whose name fits only in part."""
+    if not c.get("support"):
+        return False
+    return bool(c["by"] & FULL) or (when - c["support"]).days <= PART_DAYS
+
+
+def decide(cands: list, when: dt.date, words=frozenset()) -> dict:
+    """The job of the email among the candidates, or none with why. Each candidate has `by` (how its name or address
+    ties it to the email) and `support` (its template day near the email, or None).
+      - "match", `strength` "sure": the one job a template date supports (the top of this file says which);
+      - "match", `strength` "weak": no template date supports any, and the rules of Task 38 name this one (`choose`);
+      - "tie": supported jobs fit equally and the email names a room: the caller reads the Details forms of `tied`
+        (each then has `forms`) and asks again;
+      - "none": with `why` and the candidates."""
+    backed = [c for c in cands if _backed(c, when)]
+    if not backed:
+        full = [c for c in cands if c["by"] & FULL]
+        pick = choose(full, when)
+        if pick["status"] == "match":
+            pick["strength"] = "weak"
+            return pick
+        near = [c for c in cands if c.get("support") and not c["by"] & FULL]
+        if near:                                       # a like name templated some days before the email: named, never taken
+            pick["candidates"] = (pick.get("candidates") or []) + _short(near)
+            if not full:
+                pick["why"] = "only a job with a like name was templated near the email, and not on its day or the day before"
+        return pick
+    best = min(_rank(c) for c in backed)
+    top = [c for c in backed if _rank(c) == best]
+    if best >= 2:                                      # the name fits only in part: it is the template date that found the job
+        rivals = [c for c in cands if c["by"] & FULL and not c.get("support") and _recent(c, when)]
+        if rivals:
+            return dict(status="none", why="a job by the name has no template date near the email, and a job with a like name has one",
+                        candidates=_short(rivals + top))
+    if len(top) > 1 and words:                         # the room the email is about: in a job's name, or in its forms
+        fit = {c["job_id"]: area_fit(words, c) for c in top}
+        most = max(fit.values())
+        fitting = [c for c in top if fit[c["job_id"]] == most]
+        if most > 0 and len(fitting) == 1:
+            top = fitting
+        elif any("forms" not in c for c in top):
+            return dict(status="tie", tied=top)
+        elif most > 0:
+            top = fitting
+    if len(top) > 1:                                   # then the one whose template is on the email's own day
+        same = [c for c in top if c["support"] == when]
+        if len(same) == 1:
+            top = same
+    if len(top) == 1:
+        return dict(status="match", strength="sure", job=top[0], note=None)
+    return dict(status="none", why="two or more jobs have a template date near the email", candidates=_short(top))
 
 
 def details_forms(answer: dict) -> list:
@@ -307,23 +656,25 @@ def form_for(result: dict | None, area: str | None) -> dict | None:
 
 
 def lookup(subject: str | None, email_text: str | None = None, customers=(), when: dt.date | None = None,
-           cfg: dict | None = None) -> dict | None:
-    """The job of one email. None when the bridge is not set (off). Never raises; never takes longer than the budget."""
+           cfg: dict | None = None, areas=(), seen: dict | None = None) -> dict | None:
+    """The job of one email. None when the bridge is not set (off). Never raises; never takes longer than the budget.
+    when: the email's day at the shop (`shop_day`); areas: the area part of each drawing's name, for the room words;
+    seen: a dict that is given everything the lookup looked at (a test of the match; never logged)."""
     cfg = cfg or settings()
     if not cfg["url"]:
         return None
-    when = when or dt.datetime.now(dt.timezone.utc).date()
+    when = when or today()
     t0 = time.monotonic()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         try:
-            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg).result(timeout=cfg["budget"])
+            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen).result(timeout=cfg["budget"])
         except SessionLost:              # signed out by a sign-in elsewhere: the bridge signs in again on the next call, once
             left = cfg["budget"] - (time.monotonic() - t0)
             if left < 1.0:
                 raise
             log.info("moraware: the session was lost; asking once more")
-            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg).result(timeout=left)
+            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen).result(timeout=left)
     except concurrent.futures.TimeoutError:
         out = dict(status="not reached", why=f"no answer in {cfg['budget']:g} s", calls=None)
     except Unreachable as exc:
@@ -334,20 +685,58 @@ def lookup(subject: str | None, email_text: str | None = None, customers=(), whe
         pool.shutdown(wait=False, cancel_futures=True)
     out["seconds"] = round(time.monotonic() - t0, 2)
     out["read_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    log.info("moraware: %s in %.2f s (%s calls)", out["status"], out["seconds"], out.get("calls"))
+    out["email_day"] = when.isoformat()
+    log.info("moraware: %s%s in %.2f s (%s calls)", out["status"], f" ({out['strength']})" if out.get("strength") else "",
+             out["seconds"], out.get("calls"))
     return out
 
 
-def _lookup(subject, email_text, customers, when, cfg) -> dict:
+def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None) -> dict:
     bridge = make_bridge(cfg)
-    calls = 0
+    calls = looked = 0
+    cands: dict[int, dict] = {}
+    names, addresses, calendar = [], [], None
+
+    def order(cs):
+        return sorted(cs, key=lambda c: str(c.get("created") or ""), reverse=True)
+
+    def old(c):
+        d = _date(c.get("created"))
+        return d is not None and d < when - dt.timedelta(days=WINDOW_DAYS)
+
+    def read(c):
+        """The days of a job's Template activities, live. Not read: the calendar's days stand in."""
+        nonlocal calls
+        calls += 1
+        try:
+            c["templates"] = template_days(bridge.activities(c["job_id"]))
+        except SessionLost:
+            raise
+        except Unreachable:
+            c["templates"] = None
+
+    def overviews(some, always=False):
+        """The list, the account and the true date of jobs known only by their names: one read each."""
+        nonlocal calls, looked
+        for c in some:
+            if c["list"] is not None or (old(c) and not c.get("support")):
+                continue                               # read with the address search; or dated before the window by the name search
+            if looked >= MAX_OVERVIEWS and not always:
+                break
+            looked += 1
+            calls += 1
+            ov = bridge.overview(c["job_id"])
+            acc = ov.get("Account") if isinstance(ov.get("Account"), dict) else {}
+            c.update(name=ov.get("JobName") or c["name"], url=ov.get("JobUrl") or c["url"], list=ov.get("List") or ov.get("Process"),
+                     account=acc.get("AccountName"), salesperson=ov.get("Salesperson"), created=ov.get("CreationDate") or c["created"])
+
     try:
         names, addresses = queries(subject, customers)
         if not names and not addresses:
             names, addresses = queries(None, (), email_text)
         if not names and not addresses:
             return dict(status="none", why="the subject names no customer and no address", candidates=[], calls=0)
-        cands: dict[int, dict] = {}
+        words = area_words(areas, subject)             # the rooms the email is about
         for q in addresses:
             calls += 1
             for m in (bridge.by_address(q).get("Matches") or []):
@@ -360,42 +749,139 @@ def _lookup(subject, email_text, customers, when, cfg) -> dict:
         for q in names:
             calls += 1
             for m in (bridge.by_name(q).get("Matches") or []):
-                if (m.get("NameMatchStrength") or "").lower() != "strong" and not _name_fits(q, m.get("CustomerName")):
+                kinds, said = _evidence(m.get("CustomerName"), [q], addresses, words)      # the whole name, a part of it, the address in it
+                if (m.get("NameMatchStrength") or "").lower() == "strong":
+                    kinds.add("name")
+                if not kinds:
                     continue
                 c = cands.setdefault(int(m["JobId"]), _candidate(m["JobId"], name=m.get("CustomerName"), url=m.get("LeadUrl"),
                                                                 created=m.get("CreationDate")))
-                c["by"].add("name")
-        looked = 0
-        for c in sorted(cands.values(), key=lambda c: str(c.get("created") or ""), reverse=True):
-            # matched by name only: the list and the true date from the overview; not for a job the name search already
-            # dates before the window (it cannot be chosen)
-            d = _date(c.get("created"))
-            if d is not None and d < when - dt.timedelta(days=WINDOW_DAYS):
-                continue
-            if c["list"] is None and looked < MAX_OVERVIEWS:
-                looked += 1
-                calls += 1
-                ov = bridge.overview(c["job_id"])
-                acc = ov.get("Account") if isinstance(ov.get("Account"), dict) else {}
-                c.update(name=ov.get("JobName") or c["name"], url=ov.get("JobUrl") or c["url"], list=ov.get("List") or ov.get("Process"),
-                         account=acc.get("AccountName"), salesperson=ov.get("Salesperson"), created=ov.get("CreationDate") or c["created"])
-        pick = choose(sorted(cands.values(), key=lambda c: str(c.get("created") or ""), reverse=True), when)
-        pick["calls"] = calls
+                c["by"] |= kinds
+                if said:
+                    c.setdefault("said", said)
+
+        # the calendar: the jobs with a template on the email's day or just before it, each judged by its name
+        try:
+            calendar, made = calendar_jobs(bridge, cfg, when - dt.timedelta(days=TEMPLATE_DAYS), when)
+            calls += made
+        except SessionLost:
+            raise
+        except Unreachable:
+            calendar = None                            # the candidates' own activities are read all the same
+        for job_id, e in (calendar or {}).items():
+            c = cands.get(job_id)
+            if c is None:
+                kinds, said = _evidence(e["name"], names, addresses, words)
+                if not kinds:
+                    continue
+                c = cands[job_id] = _candidate(job_id, name=e["name"], url=e["url"])
+                c["by"] |= kinds
+                c["found"] = "calendar"
+                if said:
+                    c["said"] = said
+            c["calendar"] = list(e["days"])
+
+        # the template days, live: of the candidates on the calendar first, then of the newest by the whole name or the
+        # address; with none of those and nothing found, of the newest by the last name ("by last name and latest job
+        # created")
+        full = [c for c in order(cands.values()) if c["by"] & FULL]
+        part = [c for c in order(cands.values()) if not c["by"] & FULL]
+        todo = ([c for c in full if c.get("calendar")]
+                + [c for c in part if any((when - d).days <= PART_DAYS for d in c.get("calendar") or ())]
+                + [c for c in full if not c.get("calendar") and not old(c)])
+        for c in todo[:MAX_TIMELINES]:
+            read(c)
+        for c in cands.values():
+            c["support"] = _support(c["templates"] if c.get("templates") is not None else c.get("calendar"), when)
+        if not full and not any(_backed(c, when) for c in cands.values()):
+            for c in [c for c in part if "templates" not in c and _recent(c, when)][:MAX_LAST_NAME]:
+                read(c)
+                c["support"] = _support(c.get("templates"), when)
+        for c in cands.values():                       # for the words: the day that supports it, else its template nearest to the email
+            if c.get("templates") is not None:
+                day = c["support"] or _nearest(c["templates"], when)
+                c["template"] = day.isoformat() if day else None
+            elif c["support"]:
+                c["template"] = c["support"].isoformat()
+
+        backed = [c for c in order(cands.values()) if _backed(c, when)]
+        best = min((_rank(c) for c in backed), default=None)
+        if best is None or best >= 2:
+            overviews(full)                            # the old rules go by the list; a recent job by the whole name speaks against a like name
+        if best is None:                               # a like name templated some days before: its list, for the line that names it
+            overviews([c for c in part if c["support"]][:MAX_LAST_NAME], always=True)
+        top = [c for c in backed if _rank(c) == best]
+        if len(top) > 1 or (best or 0) >= 2:
+            overviews(top[:MAX_OVERVIEWS], always=True)    # jobs that may tie, or lose to a job by the whole name: their lists, for the line
+        pick = decide(order(cands.values()), when, words)
+        if pick["status"] == "tie":                    # the rooms of their Details forms
+            for k, c in enumerate(pick["tied"]):
+                if "forms" not in c and k < MAX_TIED_FORMS:
+                    calls += 1
+                    c["forms"] = details_forms(bridge.details(c["job_id"]))
+                c.setdefault("forms", [])
+            pick = decide(order(cands.values()), when, words)
         if pick["status"] != "match":
+            pick["calls"] = calls
             return pick
-        job = pick.pop("job")
-        calls += 1
-        forms = details_forms(bridge.details(job["job_id"]))
-        return dict(status="match", job_id=job["job_id"], url=job["url"], name=job["name"], list=job["list"], account=job["account"],
-                    salesperson=job["salesperson"], created=job["created"], matched_by=sorted(job["by"]), note=pick.get("note"),
-                    forms=forms, calls=calls)
+        job = pick["job"]
+        overviews([job], always=True)
+        if pick["strength"] != "sure":                 # not sure: nothing of the job is passed on (Task 67)
+            return dict(status="match", strength="weak", job_id=job["job_id"], url=job["url"], name=job["name"], list=job["list"],
+                        account=None, salesperson=None, created=job["created"], matched_by=sorted(job["by"]), note=pick.get("note"),
+                        template=job.get("template"), template_read="template" in job, why="no template date near the email",
+                        forms=[], calls=calls)
+        if "forms" not in job:
+            calls += 1
+            job["forms"] = details_forms(bridge.details(job["job_id"]))
+        return dict(status="match", strength="sure", job_id=job["job_id"], url=job["url"], name=job["name"], list=job["list"],
+                    account=job["account"], salesperson=job["salesperson"], created=job["created"], matched_by=sorted(job["by"]),
+                    note=pick.get("note"), template=job["template"], said=None if job["by"] & FULL else job.get("said"),
+                    found=job.get("found"), forms=job["forms"], calls=calls)
     finally:
+        if seen is not None:                           # for a test of the match: what was looked at, as plain data
+            seen.clear()
+            seen.update(names=list(names), addresses=list(addresses), calendar=None if calendar is None else
+                        [dict(job_id=k, name=v["name"], days=[d.isoformat() for d in v["days"]]) for k, v in sorted(calendar.items())],
+                        cands=[dict(job_id=c["job_id"], name=c["name"], url=c["url"], list=c["list"], created=c["created"],
+                                    by=sorted(c["by"]), said=c.get("said"), found=c.get("found"),
+                                    calendar=[d.isoformat() for d in c.get("calendar") or []],
+                                    templates=None if c.get("templates") is None else [d.isoformat() for d in c["templates"]],
+                                    read="templates" in c, support=c["support"].isoformat() if c.get("support") else None,
+                                    rooms=[f.get("room") for f in c["forms"]] if "forms" in c else None) for c in order(cands.values())])
         bridge.close()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # the words
 # ---------------------------------------------------------------------------------------------------------------------
+def _day_words(day: str | None, email_day: str | None) -> str:
+    """'Dec 7 (the email's day)', 'Dec 6 (the day before the email)', 'Dec 4 (3 days before the email)', 'Jan 5'."""
+    d, e = _date(day), _date(email_day)
+    if d is None:
+        return ""
+    said = f"{d:%b} {d.day}" + (f", {d.year}" if e and d.year != e.year else "")
+    if e is None:
+        return said
+    gap = (e - d).days
+    if gap == 0:
+        return f"{said} (the email's day)"
+    if gap == 1:
+        return f"{said} (the day before the email)"
+    if gap == -1:
+        return f"{said} (the day after the email)"
+    return f"{said} ({abs(gap)} days {'before' if gap > 0 else 'after'} the email)"
+
+
+def unsure(result: dict | None) -> str | None:
+    """Why a matched job is not sure (Task 67), in a few words, or None when it is sure (or there is no match)."""
+    if not result or result.get("status") != "match" or result.get("strength") != "weak":
+        return None
+    if result.get("template"):
+        return f"its template is dated {_day_words(result['template'], result.get('email_day'))}"
+    return "it has no template date" if result.get("template_read") else "its template date was not read"
+
+
 def line(result: dict | None, area: str | None = None) -> str | None:
     """The one line for the report, the email and the chat (plain text; the link is beside it, see `link`)."""
     if result is None:
@@ -403,12 +889,28 @@ def line(result: dict | None, area: str | None = None) -> str | None:
     if result["status"] == "not reached":
         return "Moraware: not reached"
     if result["status"] != "match":
-        names = ", ".join(f"{c['name']} ({c['list'] or 'no list'}, {c['created'] or 'no date'})" for c in result.get("candidates") or [])
+        def one(c):
+            bits = [c["list"] or "no list"]
+            if c.get("template"):
+                bits.append(f"template {_day_words(c['template'], None)}")
+            elif c.get("template_read"):
+                bits.append("no template date")
+            else:
+                bits.append(c["created"] or "no date")
+            return f"{c['name']} ({', '.join(bits)})"
+        names = ", ".join(one(c) for c in result.get("candidates") or [])
         return "Moraware: no sure match" + (f"; candidates: {names}" if names else f" ({result.get('why')})")
+    if result.get("strength") == "weak":
+        return (f"Moraware: job not sure: {result['name']} ({result['list'] or 'no list'}), {unsure(result)}; "
+                "nothing is taken from it")
     form = form_for(result, area) or {}
     bits = [f"Moraware: {result['name']} ({result['list'] or 'no list'})"]
     if result.get("note"):
         bits[0] += f", {result['note']}"
+    if result.get("said"):
+        bits.append(f'found by its template date (the email says "{result["said"]}")')
+    if result.get("template"):
+        bits.append(f"template {_day_words(result['template'], result.get('email_day'))}")
     bits.append(f"backsplash {form.get('backsplash') or 'not given'}")
     sink = " ".join(x for x in (form.get("sink_type"), form.get("sink_installed")) if x)
     bits.append(f"sink {sink or 'not given'}")
@@ -420,9 +922,9 @@ def link(result: dict | None) -> str | None:
 
 
 def stored(result: dict | None) -> dict | None:
-    """What the job record keeps with each template: the match and the fields read, at that time."""
+    """What the job record keeps with each template: the match, how sure it is, and the fields read, at that time."""
     if result is None:
         return None
-    keep = ("status", "why", "job_id", "url", "name", "list", "account", "salesperson", "created", "matched_by", "note",
-            "forms", "candidates", "read_at")
+    keep = ("status", "why", "strength", "job_id", "url", "name", "list", "account", "salesperson", "created", "matched_by",
+            "said", "found", "template", "template_read", "email_day", "note", "forms", "candidates", "read_at")
     return {k: result[k] for k in keep if k in result}

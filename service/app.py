@@ -380,12 +380,9 @@ def name_parts(name: str) -> tuple[str, str]:
 
 
 def email_day(fields: dict):
-    """The day of the email (received_at), or None (today)."""
-    import datetime as _dt
-    try:
-        return _dt.datetime.fromisoformat(str(fields.get("received_at") or "").replace("Z", "+00:00")).date()
-    except ValueError:
-        return None
+    """The day of the email (received_at, in any form the job record takes) at the shop, or None (today). The shop's
+    day, not UTC's: Moraware dates a template by it, and the job is found by that date (Task 67)."""
+    return moraware.shop_day(job_store.when(fields.get("received_at")))
 
 
 def moraware_lookup(items, fields: dict) -> dict | None:
@@ -394,21 +391,24 @@ def moraware_lookup(items, fields: dict) -> dict | None:
     if not names:
         return None
     try:
-        return moraware.lookup(fields.get("subject"), fields.get("email_text"), [name_parts(n)[0] for n in names], when=email_day(fields))
+        parts = [name_parts(n) for n in names]
+        return moraware.lookup(fields.get("subject"), fields.get("email_text"), [p[0] for p in parts], when=email_day(fields),
+                               areas=[p[1] for p in parts])
     except Exception as exc:                          # never fails a check
         log.warning("moraware: lookup failed (%s)", type(exc).__name__)
         return dict(status="not reached", why=type(exc).__name__)
 
 
 def crm_file(folder: Path, crm: dict | None, name: str) -> Path | None:
-    """What the checker is given of Moraware for one drawing (--crm): the Backsplash of its Details form and the line."""
+    """What the checker is given of Moraware for one drawing (--crm): the Backsplash of its Details form and the line. A
+    job that is not sure (Task 67: no template date near the email) gives no backsplash, and `unsure` says why."""
     if crm is None:
         return None
     area = name_parts(name)[1]
-    form = moraware.form_for(crm, area) if crm.get("status") == "match" else None
+    form = moraware.form_for(crm, area) if crm.get("status") == "match" and not moraware.unsure(crm) else None
     path = folder / "crm.json"
-    path.write_text(json.dumps(dict(backsplash=(form or {}).get("backsplash") or "", line=moraware.line(crm, area) or "")),
-                    encoding="utf-8")
+    path.write_text(json.dumps(dict(backsplash=(form or {}).get("backsplash") or "", line=moraware.line(crm, area) or "",
+                                    unsure=moraware.unsure(crm) or "")), encoding="utf-8")
     return path
 
 

@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C323-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C375-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -24,8 +24,8 @@
 | **26¢** and **40 s** of AI per template email | medians of 12 test emails; two Claude calls, on average 47,000 tokens in and 3,200 out |
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
-| **65 of 71** emails found in the shop's CRM | each templater's email matched to its Moraware job by name and address, read only (replayed over the stored emails; live once switched on) |
-| **1,323** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
+| **1,375** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -53,7 +53,7 @@ flowchart LR
     K -- events --> O
     O --> TG[Telegram<br/>the shop's chat]
     W[n8n watchdog] --> K
-    M[Moraware CRM<br/>next] -.-> R
+    M[Moraware CRM<br/>read only] --> T
 ```
 </details>
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,323 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,375 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -152,7 +152,7 @@ The answer holds the findings per drawing, the chat summary, the email to the te
 
 ## Roadmap
 
-- **Moraware lookups** (built, waiting to be switched on): each email's job found in the shop's CRM and its forms read (backsplash, sink, edge, material), read only, so that the sink rule knows whether a stone splash or tile goes behind the sink.
+- **Moraware lookups** (live): each email's job found in the shop's CRM by its name, its address and the date of its template visit on the CRM's calendar, and its forms read (backsplash, sink, edge, material), read only, so that the sink rule knows whether a stone splash or tile goes behind the sink. A job with no template date near the email is named as "not sure" and nothing is taken from it. Next: a drawing sent again days after its template.
 - **Every manager's jobs**: today only the shop owner's own jobs are checked live; the offline study already checks every program.
 - **Telegram replies as verdicts**: a reply to a finding (right, wrong, already fixed) becomes a lesson that the reviewer and the orchestrator read next time.
 
@@ -222,7 +222,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,323 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,375 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

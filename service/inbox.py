@@ -1149,14 +1149,17 @@ def moraware_walls(templates: list) -> int:
         job = facts.get("job") or {}
         if t["subject"] not in asked:
             n += 1
-            try:
-                got = moraware.lookup(t["subject"], None, [job.get("customer")] if job.get("customer") else [])
+            try:                         # by the day the template came: the job is found by its template date (Task 67)
+                got = moraware.lookup(t["subject"], None, [job.get("customer")] if job.get("customer") else [],
+                                      when=moraware.shop_day(t.get("received")), areas=[job.get("area")] if job.get("area") else [])
             except Exception:            # noqa: BLE001
                 got = dict(status="not reached", why="the lookup failed")
             asked[t["subject"]] = got or {}
         got = asked[t["subject"]]
         if got.get("status") == "not reached":
             t["crm_wall"] = dict(behind=None, how="Moraware not reached")
+        elif moraware.unsure(got):       # a job that is not sure gives nothing (Task 67)
+            t["crm_wall"] = dict(behind=None, how="the Moraware job is not sure")
         elif got.get("status") == "match":
             said = " ".join(str((moraware.form_for(got, job.get("area")) or {}).get("backsplash") or "").split())
             kind = crm_backsplash(said)
