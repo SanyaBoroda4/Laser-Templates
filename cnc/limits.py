@@ -64,7 +64,10 @@ OPEN_END = 0.002            # in: an end that meets no other end within this is 
 # close to the edge of the slab."). His OK to 1/4" and 1/2": 2026-12-12 23:23.
 # ---------------------------------------------------------------------------------------------------------------------
 EDGE_CRITICAL = 0.25        # in from the piece's edge to the slab's edge, along EDGE_MIN_RUN or more -> CRITICAL
-EDGE_WARNING = 0.5          # under this -> WARNING
+EDGE_WARNING = 0.375        # under this -> WARNING. 1/2" until 2026-12-18 (the shop, on the first WhatsApp reports: 3/8")
+EDGE_ON_PIECE = 1 / 16      # in: Task 70 (the shop, 2026-12-18: "Blade already left the actual piece and from that point we dont care
+                            # if it is too close to slab outer edge"): only where a piece lies along the slot, within this of its
+                            # side, does the slab's edge count; the stretch over waste, before the piece or after it, counts for nothing
 EDGE_MIN_RUN = 3.0          # in: the blade must run along the slab edge at least this far (a cut that leaves through
                             # the edge at a steep angle does not count)
 EDGE_ALONG = 20.0           # degrees: a cut within this of the slab edge runs along it
@@ -73,6 +76,14 @@ EDGE_OFF_SAY = 0.5          # in: "part of the blade is off the slab for ..." is
 EDGE_NEAR = 1.0             # in: a piece's edge this near the slab edge is "on that side"
 EDGE_SIDE = 1.5             # in: a point this near a side of the slab's bounding box is on that side
 HAND_DRAWN_POINTS = 9       # a slab outline with this many points or fewer, its size on a 1/4" grid, was drawn by hand
+
+# ---------------------------------------------------------------------------------------------------------------------
+# S6: a technical seam (Task 70, the shop, 2026-12-18: "This is tecnhical seam programmed when blade or waterjet just make one
+# piece seamed. The only thing is that blade eats some thickness of the material so this eaten thickness must be eqaually added
+# to 2 seamed pieces (half and half). So these 2 warnings should not appear at all.")
+# ---------------------------------------------------------------------------------------------------------------------
+SEAM_GAP_EXTRA = 1 / 32     # in: two pieces facing each other across one cut no wider apart than the blade's slot and this
+SEAM_MARK_NEAR = 3.0        # in: a "Seam" the CNC programmer wrote this near the seam's middle line marks it as one
 
 # ---------------------------------------------------------------------------------------------------------------------
 # The link: which piece of which of the templater's drawings a piece of the layout is. File names do not say it; the

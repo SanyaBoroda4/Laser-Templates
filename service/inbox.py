@@ -1323,6 +1323,55 @@ def moraware_walls(templates: list) -> int:
     return n
 
 
+def program_crm(store, part: str, pk: str, name: str, data: dict, mpf: dict | None = None, dxf: dict | None = None) -> dict | None:
+    """Task 70 (the shop, 2026-12-18: "Job name, moraware link"; only 3 of its 62 programs with a problem had a Moraware
+    job through their templates): the job in Moraware of a program whose job block names none, looked up by the
+    service itself through the bridge, read only, with Task 67's match, once per program: by the templater's email of a
+    template it cuts (its subject, customer, rooms and day, as the template check looks an email up), else by the
+    program's own name (`whatsapp.program_job`), where only a job by its whole name, with a template dated on the day the
+    program was saved or in the `moraware.PROGRAM_DAYS` before, is sure. Kept on the program's record (`crm`, with `by`:
+    "email" or "program"); one that did not reach Moraware is asked again with the program's next message. None when
+    Moraware is off or the job block has a match. Never fails a message; logs no name."""
+    from service import moraware
+    if not moraware.settings()["url"]:
+        return None
+    if any((j.get("crm") or {}).get("status") == "match" for j in data.get("jobs") or [] if isinstance(j, dict)):
+        return None
+    path = f"{part}programs/{pk}.json"
+    kept = (store.get(path) or {}).get("crm")
+    if isinstance(kept, dict) and kept.get("status") != "not reached":
+        return kept
+    job = next((j for j in data.get("jobs") or [] if isinstance(j, dict) and j.get("subject")), None)
+    try:
+        if job is not None:
+            how = "email"
+            got = moraware.lookup(job["subject"], None, [job["customer"]] if job.get("customer") else [],
+                                  when=moraware.shop_day(job.get("received")), areas=job.get("areas") or [])
+        else:
+            how = "program"
+            saved, _ = saved_at(data, mpf, dxf)
+            got = moraware.lookup(whatsapp.program_job(name), None, [], when=moraware.shop_day(saved.isoformat()) if saved else None,
+                                  window=moraware.PROGRAM_DAYS)
+    except Exception:                    # noqa: BLE001  (never fails a message)
+        got = dict(status="not reached", why="the lookup failed")
+    if not got:
+        return None
+    keep = dict(moraware.stored(got), by=how)
+
+    def note(old):
+        if old is None:
+            return None
+        old["crm"] = keep
+        return old
+    try:
+        store.update(path, note)
+    except Exception as exc:             # noqa: BLE001  (the message goes all the same; the next one asks again)
+        log.warning("cnc moraware: the program's lookup was not kept (%s)", type(exc).__name__)
+    log.info("cnc moraware: a program looked up by its %s: %s%s", how, keep.get("status"),
+             f" ({keep['strength']})" if keep.get("strength") else "")
+    return keep
+
+
 def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) -> dict:
     """Runs the CNC checker on one version: first only for the sizes of the layout's outlines, then, with the few stored
     templates that can fit and what the other programs of those areas cut, for the check itself and its picture.
@@ -2096,9 +2145,10 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
             wa = post[0] in whatsapp.KINDS and on("whatsapp") and (only is None or "whatsapp" in only)   # Task 68
             shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
             files = shots + program_files(name, data, kept, noted_report(store, part, kept, missed))
+            crm = program_crm(store, part, pk, name, data, st["mpf"], st["dxf"]) if wa else None    # Task 70
             queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None), files,
                   event=dict(pk=pk, version=v, name=name, data=data, post=post[0]),
-                  wa=whatsapp.spec(name, data, post, late if quiet else None, files) if wa else None, only=only, test=st.get("test"))
+                  wa=whatsapp.spec(name, data, post, late if quiet else None, files, crm) if wa else None, only=only, test=st.get("test"))
         # a skipped program is in no checklist: it is taken out of any it was in
         paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
         counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
@@ -2356,9 +2406,10 @@ def post_late(store, part: str, row: dict, rid: str) -> str | None:
     wa = on("whatsapp")                              # Task 68: a CRITICAL that came late goes to WhatsApp too
     shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
     files = shots + program_files(name, data, ver, noted_report(store, part, ver, missed))
+    crm = program_crm(store, part, row["pk"], name, data) if wa else None                         # Task 70
     queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]), files,
           event=dict(pk=row["pk"], version=v, name=name, data=data, post="problems"),
-          wa=whatsapp.spec(name, data, post, row["words"], files) if wa else None)
+          wa=whatsapp.spec(name, data, post, row["words"], files, crm) if wa else None)
 
     def note(old):
         if old is None or old.get("decided") != v or ((old.get("posted") or {}).get("findings")):

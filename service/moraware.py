@@ -66,6 +66,11 @@ MAX_OVERVIEWS = 4              # jobs matched by name only are looked up one by 
 # email's day (39), the day before (3) or 3 days before (2: a Friday's template sent on Monday); the 5 it corrected:
 # the email's day (4) and the day before (1). None was dated after its email. One more day for a Monday off.
 TEMPLATE_DAYS = 4
+# Task 70 (the shop, 2026-12-18: "Job name, moraware link"): a CNC program that cuts no piece of a stored template is
+# looked up by its own name, and a job by its whole name counts when its template is dated on the program's day or in
+# the PROGRAM_DAYS before. Of the 74 programs that cut a piece of one of the templater's emails, the program came a day
+# after the email (half of them), 6 days at most for 95%; two re-cuts came 88 days after.
+PROGRAM_DAYS = 14
 PART_DAYS = 1                  # a job whose name fits only in part: its template on the email's day or the day before (the 3 such: the day)
 TEMPLATE_TYPE = "Template"
 MAX_TIMELINES = 3              # jobs whose activities are read for one email (about 0.7 s each)
@@ -504,9 +509,10 @@ def template_days(answer: dict | None) -> list:
     return sorted(days)
 
 
-def _support(days, when: dt.date) -> dt.date | None:
-    """The template day that supports a job for an email of `when`: the latest on that day or in the TEMPLATE_DAYS before."""
-    ok = [d for d in days or () if when - dt.timedelta(days=TEMPLATE_DAYS) <= d <= when]
+def _support(days, when: dt.date, window: int = TEMPLATE_DAYS) -> dt.date | None:
+    """The template day that supports a job for an email of `when`: the latest on that day or in the `window` days before
+    (TEMPLATE_DAYS; a CNC program looked up by its own name, PROGRAM_DAYS)."""
+    ok = [d for d in days or () if when - dt.timedelta(days=window) <= d <= when]
     return max(ok) if ok else None
 
 
@@ -656,10 +662,12 @@ def form_for(result: dict | None, area: str | None) -> dict | None:
 
 
 def lookup(subject: str | None, email_text: str | None = None, customers=(), when: dt.date | None = None,
-           cfg: dict | None = None, areas=(), seen: dict | None = None) -> dict | None:
+           cfg: dict | None = None, areas=(), seen: dict | None = None, window: int = TEMPLATE_DAYS) -> dict | None:
     """The job of one email. None when the bridge is not set (off). Never raises; never takes longer than the budget.
     when: the email's day at the shop (`shop_day`); areas: the area part of each drawing's name, for the room words;
-    seen: a dict that is given everything the lookup looked at (a test of the match; never logged)."""
+    seen: a dict that is given everything the lookup looked at (a test of the match; never logged); window: how many
+    days before `when` a template date supports a job found by its whole name (Task 70: PROGRAM_DAYS for a CNC program
+    looked up by its own name, `when` the day it was saved)."""
     cfg = cfg or settings()
     if not cfg["url"]:
         return None
@@ -668,13 +676,13 @@ def lookup(subject: str | None, email_text: str | None = None, customers=(), whe
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         try:
-            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen).result(timeout=cfg["budget"])
+            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen, window).result(timeout=cfg["budget"])
         except SessionLost:              # signed out by a sign-in elsewhere: the bridge signs in again on the next call, once
             left = cfg["budget"] - (time.monotonic() - t0)
             if left < 1.0:
                 raise
             log.info("moraware: the session was lost; asking once more")
-            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen).result(timeout=left)
+            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen, window).result(timeout=left)
     except concurrent.futures.TimeoutError:
         out = dict(status="not reached", why=f"no answer in {cfg['budget']:g} s", calls=None)
     except Unreachable as exc:
@@ -691,7 +699,7 @@ def lookup(subject: str | None, email_text: str | None = None, customers=(), whe
     return out
 
 
-def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None) -> dict:
+def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None, window=TEMPLATE_DAYS) -> dict:
     bridge = make_bridge(cfg)
     calls = looked = 0
     cands: dict[int, dict] = {}
@@ -760,9 +768,10 @@ def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None) -> d
                 if said:
                     c.setdefault("said", said)
 
-        # the calendar: the jobs with a template on the email's day or just before it, each judged by its name
+        # the calendar: the jobs with a template on the email's day or just before it, each judged by its name (not for
+        # a CNC program looked up by its own name: only a job by the whole name can be its job, Task 70)
         try:
-            calendar, made = calendar_jobs(bridge, cfg, when - dt.timedelta(days=TEMPLATE_DAYS), when)
+            calendar, made = calendar_jobs(bridge, cfg, when - dt.timedelta(days=TEMPLATE_DAYS), when) if window == TEMPLATE_DAYS else (None, 0)
             calls += made
         except SessionLost:
             raise
@@ -792,11 +801,13 @@ def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None) -> d
         for c in todo[:MAX_TIMELINES]:
             read(c)
         for c in cands.values():
-            c["support"] = _support(c["templates"] if c.get("templates") is not None else c.get("calendar"), when)
+            c["support"] = _support(c["templates"] if c.get("templates") is not None else c.get("calendar"), when, window)
+            if window != TEMPLATE_DAYS and not c["by"] & FULL:
+                c["support"] = None                    # Task 70: a program by its own name: a part of a name never decides
         if not full and not any(_backed(c, when) for c in cands.values()):
             for c in [c for c in part if "templates" not in c and _recent(c, when)][:MAX_LAST_NAME]:
                 read(c)
-                c["support"] = _support(c.get("templates"), when)
+                c["support"] = _support(c.get("templates"), when, window) if window == TEMPLATE_DAYS else None
         for c in cands.values():                       # for the words: the day that supports it, else its template nearest to the email
             if c.get("templates") is not None:
                 day = c["support"] or _nearest(c["templates"], when)

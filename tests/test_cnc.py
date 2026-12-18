@@ -433,6 +433,30 @@ def test_s6_a_strip_narrower_than_the_waterjet_left_on_an_edge_is_said_plainly(t
     assert g["topic"] == "Strip left" and g["numbers"]["kind"] == "strip" and g["advice"] == f.advice
 
 
+def test_s6_at_a_technical_seam_marked_seam_no_strip_and_one_fact_line(tmp_path):
+    """Task 70 (the shop, 2026-12-18: "This is tecnhical seam programmed when blade or waterjet just make one piece
+    seamed ... So these 2 warnings should not appear at all"): the strip's twin above with the CNC programmer's word
+    "Seam" written across the gap: one top cut in two, so no strip and no pieces-too-close for the two; one INFO line
+    names the seam, its gap and its length."""
+    job = syn.niches()
+    job.texts = [("TEXTSLAYER", 40, "Seam", 51.6, 10.5, 0.7087, 90.0)]
+    ops = syn.plan(job)
+    ops.remove(jets(ops, piece=2)[0])
+    res = run(tmp_path, job, ops)
+    assert not [f for f in res["findings"] if f.rule in ("S6", "A3") and f.level in ("CRITICAL", "WARNING", "CHECK")]
+    (seam,) = [f for f in found(res, "S6", "INFO") if f.numbers.get("kind") == "seam"]
+    assert seam.title == 'Seam: B | C (technical seam, 4").' and seam.numbers["how"] == "marked"
+    assert seam.numbers["gap"] == pytest.approx(0.135, abs=0.001) and seam.numbers["length"] == pytest.approx(4.0, abs=0.01)
+    g = next(x for x in report.to_dict(res)["findings"] if x["rule"] == "S6")
+    assert g["topic"] == "Seam" and g["level"] == "INFO"
+    # the word far from the gap, or no word: a strip, as before
+    for texts in ([("TEXTSLAYER", 40, "Seam", 20.0, 30.0, 0.7087, 90.0)], []):
+        job.texts = texts
+        res = run(tmp_path, job, ops)
+        assert [f.topic for f in found(res, "S6", "WARNING")] == ["Strip left"]
+        assert not [f for f in found(res, "S6", "INFO") if f.numbers.get("kind") == "seam"]
+
+
 def test_s6_strips_in_several_places_are_said_once_per_edge_and_once_per_cause():
     """Task 64: two strips on one edge (one seam, the waterjet along the other piece at both its ends) get one title and
     one sentence; strips on two edges name each edge."""
@@ -593,20 +617,35 @@ def test_a7_a_line_that_ends_nowhere(tmp_path):
     assert any("No open line" in f.title for f in found(run(tmp_path, syn.vanity()), "A7", "INFO"))
 
 
-@pytest.mark.parametrize("from_edge, want", [(0.17, "CRITICAL"), (0.42, "WARNING"), (0.60, None)])
+@pytest.mark.parametrize("from_edge, want", [(0.17, "CRITICAL"), (0.30, "WARNING"), (0.42, None), (0.60, None)])
 def test_a8_a_top_laid_close_to_the_edge_of_the_slab(tmp_path, from_edge, want):
+    """Task 70 (the shop, 2026-12-18): a WARNING under 3/8" (0.42" was one under the 1/2" before), a CRITICAL under 1/4",
+    measured from the piece's edge where the blade cuts it."""
     res = run(tmp_path, syn.vanity(at=(13.0, from_edge)))
     hits = [f for f in found(res, "A8") if f.level in FLAGGED]
     assert [f.level for f in hits] == ([want] if want else [])
     if want:
         f = hits[0]
-        assert f.step == 1 and f.piece == "A" and "bottom edge of the slab" in f.title
-        assert f.numbers["piece_gap"] == pytest.approx(from_edge, abs=0.001)
+        assert f.step == 1 and f.piece == "A" and f.title.startswith("Step 1 cuts A's bottom edge ")
+        assert f.numbers["piece_gap"] == pytest.approx(from_edge, abs=0.001) and f.numbers["limit"] == (0.25 if want == "CRITICAL" else 0.375)
         assert f.numbers["least_stone"] == pytest.approx(from_edge - 0.135, abs=0.001)
         assert f.numbers["along"] == pytest.approx(59.5, abs=0.2) and f.numbers["off_slab"] == 0
         assert not found(res, "A8", "NOTE")          # a scanned outline: no word about a hand-drawn one
     else:
         assert any("closest piece edge" in f.title for f in found(res, "A8", "INFO"))
+
+
+def test_a8_counts_only_the_stretch_along_a_piece_never_the_waste(tmp_path):
+    """Task 70 (the shop, 2026-12-18: "Blade already left the actual piece and from that point we dont care if it is too
+    close to slab outer edge"): the top's front cut runs on 10" over waste, where the slab's edge comes up to 1/4" from
+    it; along the top the slab's edge is 0.6" away. Before Task 70 that stretch alone made a WARNING; now nothing."""
+    slab = [(0.0, 0.0), (43.0, 0.0), (76.0, 0.0), (76.5, 0.35), (86.0, 0.35), (86.05, 20.0), (86.03, 40.02), (43.0, 40.1), (-0.04, 40.03), (-0.05, 20.0)]
+    job = syn.vanity(at=(13.0, 0.6), slab=slab)
+    ops = syn.plan(job)
+    lengthen(blade(ops, 0, 0), 10.0)
+    res = run(tmp_path, job, ops)
+    assert [f for f in found(res, "A8") if f.level in FLAGGED] == []
+    assert any("No blade cut along a piece runs closer than 3/8\"" in f.title for f in found(res, "A8", "INFO"))
 
 
 def test_a8_a_blade_half_off_the_slab_and_a_hand_drawn_outline(tmp_path):

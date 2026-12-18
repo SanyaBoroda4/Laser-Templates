@@ -301,6 +301,32 @@ def test_a_strip_is_linked_only_with_a_sibling_or_the_customers_name(tmp_path):
     assert "Pieces B and C: corners not checked: a splash strip is drawn as a plain rectangle." in [x.title for x in found(res, "A9")]
 
 
+def test_a_technical_seam_by_the_template_one_top_cut_in_two(tmp_path):
+    """Task 70 (the shop, 2026-12-18: a technical seam is "programmed when blade or waterjet just make one piece seamed"):
+    two pieces one blade apart, the waterjet along one's edge only, so a strip stays on the other's edge (Task 64). When
+    the templater drew them as one top (their union, with the gap or without it, is his piece), they are a technical seam:
+    no strip, no pieces-too-close, one INFO line. When he drew two pieces (a case like the shop's Job T: two of his
+    pieces side by side), the strip stays a WARNING."""
+    one = dict(pts=syn.rect(0, 0, 22.3225, 4), colors="grgg")                 # 10 5/8" + the blade + 11 9/16", 4" deep
+    two = [dict(pts=syn.rect(0, 0, 10.625, 4), colors="grgr"), dict(pts=syn.rect(20, 0, 11.5625, 4), colors="grrg")]
+    left = syn.Piece(syn.rect(40, 10, 10.625, 4), jet_edges=(1,))
+    right = syn.Piece(syn.rect(50.76, 10, 11.5625, 4), jet_edges=(3,))
+    for name, pieces, seam in (("one top", [one], True), ("two tops", two, False)):
+        f = facts(tmp_path / name, pieces, name=f"demo - {name}")
+        job = syn.Job(name="3001 Demo niches", slab=syn.scan(80, 34), pieces=[left, right])
+        ops = syn.plan(job)
+        ops.remove([o for o in ops if o["kind"] == "jet" and o["piece"] == 1 and o["cutout"] is None][0])
+        prog, lay = syn.write(str(tmp_path / name), job, ops=ops)
+        res = cnc_check.check(prog, lay, templates=[f])
+        strips = [x for x in found(res, "S6", "WARNING") if x.topic == "Strip left"]
+        seams = [x for x in found(res, "S6", "INFO") if x.numbers.get("kind") == "seam"]
+        if seam:
+            assert strips == [] and len(seams) == 1 and seams[0].numbers["how"] == "template"
+            assert seams[0].title == 'Seam: A | B (technical seam, 4").' and not flagged(res, "A3")
+        else:
+            assert len(strips) == 1 and seams == []
+
+
 def test_a_piece_of_another_job_is_linked_to_its_own_template(tmp_path):
     kitchen = facts(tmp_path / "t1", [L_TOP, RUN], name="demo - kitchen")
     other = facts(tmp_path / "t2", [VANITY], name="jane roe - master")

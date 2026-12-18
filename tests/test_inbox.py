@@ -146,7 +146,8 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     for name in ("CNC_POST", "CNC_HOURS", "CNC_TZ", "CNC_NOTIFY_HOSTS", "TEMPLATER_NAME", "CNC_PROGRAMMER_NAME", "ANTHROPIC_API_KEY", "CNC_MACHINE",
-                 "CNC_WHATSAPP_URL", "CNC_CHANNELS", "CNC_WHATSAPP_FORMAT", "CNC_WHATSAPP_SHEET_FILE"):     # WhatsApp off (Task 68)
+                 "CNC_WHATSAPP_URL", "CNC_CHANNELS", "CNC_WHATSAPP_FORMAT", "CNC_WHATSAPP_SHEET_FILE",     # WhatsApp off (Task 68)
+                 "MORAWARE_BRIDGE_URL"):                                                                     # Moraware off (Task 70)
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CHECKER_API_KEY", KEY)
     monkeypatch.setenv("COURIER_KEY", COURIER)

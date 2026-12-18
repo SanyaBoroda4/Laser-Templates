@@ -74,6 +74,10 @@ INTO = "#d62f2f"             # what a slot or a cut does inside a piece
 DIM = "#222222"
 GREY = "#555555"
 SAVE = dict(dpi=DPI, metadata={"Software": None})   # the same drawing gives the same file
+SLOT_SEE = 0.3               # Task 70: a slot is a see-through band, so what lies under it stays in sight
+GAP_SEE = 0.25               # Task 70: the gap between two pieces too close, a light fill inside the gap only
+INSET_MAG = 6                # Task 70: a gap too narrow to see at the run's scale gets an inset magnified this many times at least
+INSET_GAP_PT = 10.0          # ... narrower than this many points across at the run's scale
 HD = 2                       # Task 68: with "hd" asked, each picture is also saved at this many times the density (2160 px
                              # wide), for WhatsApp ("Must very good resolution of the photo"): the same picture, sharper
 LEVEL_WORD = {"CRITICAL": "critical", "WARNING": "warning"}
@@ -362,10 +366,10 @@ def _base(ctx, thin: bool):
             k = (2.0 if thin else 3.5) / ctx.lay.ppu
             _line(ax, LineString([(q[0] + n[0] * k, q[1] + n[1] * k) for q in path]), win, color=pic.MITER_EDGE, lw=2.6 if thin else 5.5,
                   alpha=0.8, zorder=2)
-    for p in sc.pieces + sc.cutouts:
+    for p in sc.pieces + sc.cutouts:                 # Task 70: on a close-up over the slots, so both pieces' edges stay in sight
         mine = pieces_in is None or p.label in pieces_in or getattr(p, "piece", None) in pieces_in
-        _ring(ax, p.poly, win, color=pic.PIECE_EDGE, lw=(1.2 if thin else 2.2 if pieces_in and p.label in pieces_in else 1.4),
-              alpha=1.0 if mine or thin else 0.55, zorder=3)
+        _ring(ax, p.poly, win, color=pic.PIECE_EDGE, lw=(1.2 if thin else 1.8 if pieces_in and p.label in pieces_in else 1.2),
+              alpha=1.0 if mine or thin else 0.55, zorder=3 if thin else 5)
     for s in sc.steps:
         path = [tuple(q) for q in s.get("path") or []]
         kind = s.get("kind")
@@ -393,20 +397,23 @@ def _base(ctx, thin: bool):
             for a, b in ((tips[0], path[0]), (path[-1], tips[1])):
                 g = _band(tuple(a), tuple(b), half) if wide else None
                 if g is not None:
-                    _fill(ax, g, win, fc=pic.SLOT, ec="none", zorder=4)
+                    _fill(ax, g, win, fc=pic.SLOT, ec="none", alpha=SLOT_SEE, zorder=4)
                 elif not wide and math.dist(a, b) > 1e-9:
                     _line(ax, LineString([tuple(a), tuple(b)]), win, color=pic.SLOT, lw=3.0, zorder=4)
         if not wide:
             _line(ax, LineString(path), win, color=col, lw=3.0, alpha=0.8, zorder=4)
             continue
+        # Task 70 (the shop, 2026-12-18: "draw more elegantly so everything can be seen in details"): the slot a light,
+        # see-through band as wide as it is, with a thin line down its middle; the edges under it stay in sight
         for a, b in zip(path, path[1:]):
             g = _band(a, b, half)
             if g is not None:
-                _fill(ax, g, win, fc=col, ec="none", alpha=0.95 if steps_in else 0.7, zorder=4)
+                _fill(ax, g, win, fc=col, ec="none", alpha=SLOT_SEE, zorder=4)
+        _line(ax, LineString(path), win, color=col, lw=1.0, zorder=4.5)
     for u in sc.drawing.get("uncut") or []:          # what is left uncut when the program ends
         for line in u.get("lines") or []:
             if len(line) >= 2:
-                _line(ax, LineString(line), win, color=pic.UNCUT, lw=3.0 if thin else 5.0, zorder=6)
+                _line(ax, LineString(line), win, color=pic.UNCUT, lw=3.0, zorder=6)
 
 
 def _step_numbers(ctx):
@@ -532,13 +539,13 @@ def _c1(sc, f):
 
         def lines(ctx):
             g = _band(back, tip, half)               # the slot on the top face, its reach both ways from the dot
-            if g is not None and 2 * half * ctx.lay.ppu >= 3.0:
-                _fill(ctx.ax, g, ctx.win, fc=pic.SLOT, ec=pic.BLADE, lw=1.0, zorder=5)
+            if g is not None and 2 * half * ctx.lay.ppu >= 3.0:            # Task 70: see-through, the piece's edge in sight
+                _fill(ctx.ax, g, ctx.win, fc=pic.SLOT, ec=pic.BLADE, lw=0.8, alpha=0.55, zorder=4.6)
             elif g is not None:
                 _line(ctx.ax, LineString([back, tip]), ctx.win, color=pic.SLOT, lw=3.4, zorder=5)
             g = _band(edge, tip, half)
             if g is not None:
-                _fill(ctx.ax, g, ctx.win, fc=INTO, ec="none", zorder=7)
+                _fill(ctx.ax, g, ctx.win, fc=INTO, ec=INTO, lw=0.8, alpha=0.75, zorder=4.7)
             k = (half + 16.0 / ctx.lay.ppu)          # the distance to the piece, drawn beside the slot
             a, b = (stop[0] + n_[0] * k, stop[1] + n_[1] * k), (edge[0] + n_[0] * k, edge[1] + n_[1] * k)
             ctx.dims = [(a, b)] if gap >= 1 / 16 else []     # (the blade goes down right at the piece: nothing to measure)
@@ -607,15 +614,14 @@ def _c1(sc, f):
 
 
 def _a8(sc, f):
-    """The slab edge, the cut, the stone left outside it, the limit."""
+    """The slab edge, the cut, the piece's edge, the limit. Task 70 (the shop, 2026-12-18: only where the blade cuts the
+    piece counts): measured along the piece, from its edge to the slab's edge at the closest point the blade cuts it."""
     n = f.get("numbers") or {}
     at, edge = _pt(f.get("at")), _pt(n.get("edge_at"))
     gat, gedge = _pt(n.get("gap_at")), _pt(n.get("gap_edge"))
-    least, pgap, limit = _n(f, "least_stone"), _n(f, "piece_gap"), _n(f, "limit")
-    s = sc.step(f.get("step")) or {}
-    half = float(s.get("half_slot") or 0.07)
-    main = [gat, gedge] if f.get("level") == "CRITICAL" and gat and gedge else [at, edge]
-    main = [p for p in main if p] or [at]
+    least, pgap, limit = _n(f, "stone_at"), _n(f, "piece_gap"), _n(f, "limit")
+    least = least if least is not None else _n(f, "least_stone")
+    main = [p for p in ([gat, gedge] if gat and gedge else [at, edge]) if p] or [at]
     if len(main) == 2 and math.dist(main[0], main[1]) > 1e-9:  # a point 2" into the slab: the edge sits low in the picture
         u = _unit(main[1], main[0])
         main.append((main[0][0] + u[0] * 2.0, main[0][1] + u[1] * 2.0))
@@ -623,23 +629,18 @@ def _a8(sc, f):
 
     def lines(ctx):
         ctx.dims = []
-        if at and edge and least is not None and ctx.win.contains(Point(at)):
-            u = _unit(at, edge) if math.dist(at, edge) > 1e-9 else (0.0, 1.0)
-            a = (at[0] + u[0] * half, at[1] + u[1] * half)       # the blade's side toward the slab's edge
-            ctx.dims.append(("stone", a, edge))
-            _dim(ctx, a, edge, color=mk.SEV[f["level"]])
         if gat and gedge and pgap is not None and math.dist(gat, gedge) > 1e-9 and ctx.win.contains(Point(gat)):
             ctx.dims.append(("piece", gat, gedge))
-            _dim(ctx, gat, gedge)
+            _dim(ctx, gat, gedge, color=mk.SEV[f["level"]], lw=1.4)
 
     def texts(ctx):
         who = f.get("piece") or "the piece"
         for what, a, b in ctx.dims:
-            if what == "stone":
-                t = f"{inch(least)} of stone outside the blade" if least >= 0 else f"the blade is {inch(-least)} off the slab"
-                _dim_text(ctx, a, b, t, color=mk.SEV[f["level"]])
-            else:
-                _dim_text(ctx, a, b, f"{inch(pgap)} from {who} to the slab's edge")
+            _dim_text(ctx, a, b, f"{inch(pgap)} from {who} to the slab's edge", color=mk.SEV[f["level"]])
+        if least is not None and at is not None:     # the stone outside the blade there, beside the cut
+            t = f"{inch(least)} of stone outside the blade" if least >= 0 else f"the blade is {inch(-least)} off the slab"
+            if _say(ctx, at, t, DIM, near=_round(ctx, at, t, d=30.0 / ctx.lay.ppu), optional=True) is not None:
+                ctx.said.append(t)
         if limit is not None:
             t = f"limit {inch(limit)}"
             q = ctx.dims[0][2] if ctx.dims else (edge or at)
@@ -846,8 +847,8 @@ def _s6(sc, f, part=None):
                 own.append(LineString(line))
 
     def lines(ctx):
-        for g in own:
-            _line(ctx.ax, g, ctx.win, color=pic.UNCUT, lw=9.0, zorder=9)
+        for g in own:                                # Task 70: thin enough to show what lies under it
+            _line(ctx.ax, g, ctx.win, color=pic.UNCUT, lw=4.0, zorder=9)
         _hoop(ctx, at, pic.UNCUT, r_pt=22.0 if own else 18.0)
 
     def texts(ctx):
@@ -892,11 +893,12 @@ def _strip_shot(sc, f, part=None):
     jet = (d.get("step_kind") or s.get("kind")) == "jet"
 
     def lines(ctx):
-        for g in cuts:                               # the cut beside the strip, as wide as it really is
-            _fill(ctx.ax, g, ctx.win, fc=pic.JET if jet else pic.BLADE, ec="none", alpha=0.8, zorder=7)
-        if strip is not None:
-            _fill(ctx.ax, strip, ctx.win, fc=pic.UNCUT, ec="none", zorder=8)
-        _line(ctx.ax, edge, ctx.win, color=pic.PIECE_EDGE, lw=2.6, zorder=9)
+        for g in cuts:                               # the cut beside the strip, as wide as it really is: see-through (Task 70)
+            _fill(ctx.ax, g, ctx.win, fc=pic.JET if jet else pic.BLADE, ec=pic.JET if jet else pic.BLADE, lw=0.8, alpha=SLOT_SEE, zorder=7)
+        if strip is not None:                        # the strip itself: a light fill with a thin outline
+            _fill(ctx.ax, strip, ctx.win, fc=pic.UNCUT, ec="none", alpha=0.45, zorder=8)
+            _ring(ctx.ax, strip, ctx.win, color=pic.UNCUT, lw=1.0, zorder=8.5)
+        _line(ctx.ax, edge, ctx.win, color=pic.PIECE_EDGE, lw=1.8, zorder=9)
 
     def side(ctx, text, out, far, shares):
         """Spots for a text beside the edge, on one side of it (out: the strip's side; else the piece's), `far` past it."""
@@ -1129,6 +1131,76 @@ def _strip(ax, x0, x1, y0, y1, fc, ec="none", hatch=None, z=2):
     ax.add_patch(Patch([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], closed=True, fc=fc, ec=ec, hatch=hatch, lw=1.4, zorder=z))
 
 
+INSET_ROW_IN = 2.3           # Task 70: the row under the run that holds the inset (its words, then the inset itself)
+INSET_WORDS_IN = 0.62        # ... of it, the two lines of words above the inset
+
+
+def _a3_inset_draw(fig, sc, inset, narrow, wide, gap, groups, kerf, apart, col) -> list:
+    """Task 70 (the shop, 2026-12-18: "draw more elegantly so everything can be seen in details"): the inset of a gap too
+    narrow to see at the run's scale, INSET_MAG times or more: both pieces' edges, both passes' slots as see-through bands
+    with a thin line down their middle, the stone left between the two slots hatched with its width across it, at the
+    narrowest point. Above it, in words: how much it is magnified, and that width. Returns the words it wrote."""
+    x0, y0, iw, ih = inset["rect"]
+    W, H = fig.get_size_inches()
+    ix = fig.add_axes([x0 / W, y0 / H, iw / W, ih / H])
+    ix.set_xticks([])
+    ix.set_yticks([])
+    for sp in ix.spines.values():
+        sp.set_color(GREY)
+        sp.set_linewidth(1.0)
+    c, k = inset["centre"], inset["scale"]
+    hw, hh = iw / k / 2, ih / k / 2
+    ix.set_xlim(c[0] - hw, c[0] + hw)
+    ix.set_ylim(c[1] - hh, c[1] + hh)
+    ix.set_aspect("equal")
+    win = sbox(c[0] - hw, c[1] - hh, c[0] + hw, c[1] + hh)
+    ictx = SimpleNamespace(fig=fig, bg=ix, ax=ix, win=win, sc=sc, f=None, said=[], dims=[], focus=(
+        {n_ for grp in groups for n_ in grp}, None), lay=mk.Layout(72 * k, bounds=(c[0] - hw, c[0] + hw, c[1] - hh, c[1] + hh),
+                                                                    ax=ix, rel=REL))
+    _base(ictx, thin=False)                          # every cut in the window, as on the run: the A3's own bright
+    slots, steps = [], []
+    for grp in groups:
+        for n_ in grp:
+            s = sc.step(n_) or {}
+            path = [tuple(q) for q in s.get("path") or []]
+            half = float(s.get("half_slot") or kerf / 2)
+            slots += [g for a, b in zip(path, path[1:]) for g in [_band(a, b, half)] if g is not None]
+            if len(path) >= 2:
+                steps.append(n_)
+    gap_poly = _poly([narrow[0], wide[0], wide[1], narrow[1]])
+    stone = gap_poly.difference(unary_union(slots)) if gap_poly is not None and slots else None
+    for q in _parts(stone, ("Polygon",)) if stone is not None else []:
+        if q.area > 1e-6:                            # the stone left between the two slots
+            ix.add_patch(Patch(list(q.exterior.coords), closed=True, fc="#f3d9b1", ec=col, lw=0.8, hatch="///", zorder=4.2))
+    lo = (apart[0] - kerf) if apart else gap - 2 * kerf          # at the narrow end, as the section below says it
+    across = None
+    if stone is not None and lo > 1e-4:              # its width across it, a little way into the run from the narrow end
+        u = _unit(narrow[0], wide[0]) if math.dist(narrow[0], wide[0]) > 1e-9 else (1.0, 0.0)
+        d = min(0.15, math.dist(narrow[0], wide[0]) / 2)
+        a = (narrow[0][0] + u[0] * d, narrow[0][1] + u[1] * d)
+        b = (narrow[1][0] + u[0] * d, narrow[1][1] + u[1] * d)
+        seg = LineString([a, b]).intersection(stone)
+        segs = [g for g in _parts(seg, ("LineString",)) if g.length > 1e-6]
+        across = max(segs, key=lambda g: g.length) if segs else None
+    if across is not None:
+        (ax_, ay_), (bx_, by_) = across.coords[0], across.coords[-1]
+        n = _unit((ax_, ay_), (bx_, by_))
+        m, t = (-n[1], n[0]), 5.0 / 72 / k
+        for px, py in ((ax_, ay_), (bx_, by_)):
+            ix.plot([px - m[0] * t, px + m[0] * t], [py - m[1] * t, py + m[1] * t], color=col, lw=1.2, zorder=5)
+        ix.plot([ax_, bx_], [ay_, by_], color=col, lw=1.2, zorder=5)
+    if len(steps) == 2:
+        what = f"×{inset['mag']:.0f} at the narrowest point: the slots of steps {steps[0]} and {steps[1]}"
+    else:
+        what = f"×{inset['mag']:.0f} at the narrowest point: the two slots"
+    words = [what, (f"stone left between them: {_fd(lo)}" if lo > 1e-4 else "the two slots overlap here")]
+    y = y0 + ih + INSET_WORDS_IN - 0.04
+    for text, colour in zip(words, (GREY, col)):
+        fig.text(x0 / W, y / H, text, fontsize=MIN_PT, color=colour, weight="bold", va="top", ha="left")
+        y -= MIN_PT * 1.4 / 72
+    return words
+
+
 def a3_picture(data: dict, f: dict):
     """Task 59 (the shop, 2026-12-16: "in case piece are too close I want to see more clearly it, like the whole run where
     blade passed to close with measurements on the photo"): two pieces too close, in two panels. Above, the whole run:
@@ -1147,18 +1219,9 @@ def a3_picture(data: dict, f: dict):
     pieces = [x.strip() for x in str(f.get("piece") or "").split(",") if x.strip()]
     groups = [g if isinstance(g, list) else [g] for g in n.get("steps") or []]
     col = mk.SEV.get(f["level"], DIM)
-    H_IN = round(W_IN * 1.3, 2)
-    fig = plt.figure(figsize=(W_IN, H_IN), dpi=DPI, facecolor="white")
-    _title(fig, [(f"{f['level']} {f['id']} · {f.get('topic') or 'Pieces too close'}", TITLE_PT, col, True),
-                 (f"pieces {' and '.join(pieces)}: the whole run, then a section across the gap", SUB_PT, GREY, False)], 0.12, H_IN)
-    # ---- above: the run
-    top_h = (H_IN - TITLE_IN - 0.3) * 0.56
+    base_h = round(W_IN * 1.3, 2)
+    top_h = (base_h - TITLE_IN - 0.3) * 0.56
     aw = W_IN - 0.3
-    rect = [0.15 / W_IN, (H_IN - TITLE_IN - top_h) / H_IN, aw / W_IN, top_h / H_IN]
-    bg, ax = fig.add_axes(rect), fig.add_axes(rect)
-    for a in (bg, ax):
-        a.axis("off")
-    ax.patch.set_alpha(0.0)
     a0, b0 = narrow[0], wide[0]
     u = _unit(a0, b0)
     nv = (-u[1], u[0])
@@ -1179,6 +1242,19 @@ def a3_picture(data: dict, f: dict):
     # the whole stretch in the panel, whichever way it runs, 3" to spare all round; never closer than 10" across
     scale = min(aw / (max(xs) - min(xs) + 6.0), top_h / (max(ys) - min(ys) + 6.0), aw / 10.0)
     hw, hh = aw / scale / 2, top_h / scale / 2
+    # Task 70: a gap too narrow to see at the run's scale gets a row of its own under the run, magnified at its narrowest
+    needs = len(narrow) == 2 and gap is not None and gap * 72 * scale < INSET_GAP_PT
+    H_IN = base_h + (INSET_ROW_IN if needs else 0.0)
+    fig = plt.figure(figsize=(W_IN, H_IN), dpi=DPI, facecolor="white")
+    _title(fig, [(f"{f['level']} {f['id']} · {f.get('topic') or 'Pieces too close'}", TITLE_PT, col, True),
+                 (f"pieces {' and '.join(pieces)}: " + ("the run, its narrowest point, a section across" if needs else
+                                                        "the whole run, then a section across the gap"), SUB_PT, GREY, False)], 0.12, H_IN)
+    # ---- above: the run
+    rect = [0.15 / W_IN, (H_IN - TITLE_IN - top_h) / H_IN, aw / W_IN, top_h / H_IN]
+    bg, ax = fig.add_axes(rect), fig.add_axes(rect)
+    for a in (bg, ax):
+        a.axis("off")
+    ax.patch.set_alpha(0.0)
     for a in (bg, ax):
         a.set_xlim(cx - hw, cx + hw)
         a.set_ylim(cy - hh, cy + hh)
@@ -1188,25 +1264,43 @@ def a3_picture(data: dict, f: dict):
     ctx = SimpleNamespace(fig=fig, bg=bg, ax=ax, lay=lay, win=win, sc=sc, f=f, said=[], dims=[], focus=focus_of(f))
     _base(ctx, thin=False)
     edges = []
-    if len(narrow) == 2 and len(wide) == 2:
+    if len(narrow) == 2 and len(wide) == 2:          # Task 70 (the shop, 2026-12-18: "a fat orange line which overlaps literally
+        gap_poly = _poly([narrow[0], wide[0], wide[1], narrow[1]])     # everything"): a light fill inside the gap only, and its
+        if gap_poly is not None:                                       # two edges thin; everything else drawn on top
+            _fill(ax, gap_poly, win, fc=col, ec="none", alpha=GAP_SEE, zorder=3.5)
         edges = [LineString([narrow[0], wide[0]]), LineString([narrow[1], wide[1]])]
         for g in edges:
-            _line(ax, g, win, color=col, lw=6.0, zorder=8)
-    _dim(ctx, d0, d1, color=DIM, lw=2.0)
-    if gap is not None and len(narrow) == 2:
+            _line(ax, g, win, color=col, lw=1.2, zorder=6)
+    _dim(ctx, d0, d1, color=DIM, lw=1.0)
+    inset = None
+    if needs:                                        # the row under the run, and on the run a thin box where it looks
+        ih = INSET_ROW_IN - INSET_WORDS_IN - 0.2
+        nn = _unit(narrow[0], narrow[1])             # the gap fills about half the inset across, whichever way it runs
+        k = max(INSET_MAG * scale, min(0.5 * ih / max(gap * abs(nn[1]), 1e-6), 0.5 * aw / max(gap * abs(nn[0]), 1e-6)))
+        c = ((narrow[0][0] + narrow[1][0]) / 2, (narrow[0][1] + narrow[1][1]) / 2)
+        if math.dist(narrow[0], wide[0]) > 1e-9:     # the narrowest point a quarter in: most of the inset shows the run
+            ru = _unit(narrow[0], wide[0])
+            d = min(aw / k / 4, math.dist(narrow[0], wide[0]) / 2)
+            c = (c[0] + ru[0] * d, c[1] + ru[1] * d)
+        inset = dict(rect=(0.15, H_IN - TITLE_IN - top_h - INSET_WORDS_IN - 0.1 - ih, aw, ih), centre=c, scale=k, mag=k / scale)
+        mark = sbox(c[0] - aw / k / 2, c[1] - ih / k / 2, c[0] + aw / k / 2, c[1] + ih / k / 2)
+        _ring(ax, mark, win, color=GREY, lw=1.0, zorder=7)
+    if gap is not None and len(narrow) == 2:         # Task 70: short leaders
         t = f"{inch(gap)} apart"
-        _say(ctx, narrow[0], t, col, near=_round(ctx, narrow[0], t, d=26.0 / lay.ppu), always=True)
+        _say(ctx, narrow[0], t, col, near=_round(ctx, narrow[0], t, d=16.0 / lay.ppu), always=True)
         ctx.said.append(t)
     if gmax is not None and len(wide) == 2 and (gap is None or abs(gmax - gap) > 1e-4):
         t = f"{inch(gmax)} apart"
-        _say(ctx, wide[0], t, col, near=_round(ctx, wide[0], t, d=26.0 / lay.ppu), always=True)
+        _say(ctx, wide[0], t, col, near=_round(ctx, wide[0], t, d=16.0 / lay.ppu), always=True)
         ctx.said.append(t)
     if side is not None:                             # the length after the gaps: they are the point of the warning
         _dim_text(ctx, d0, d1, f"side by side {inch(side)}")
     _step_numbers(ctx)
     _letters(ctx, only_inside=True)
+    if inset is not None:                            # Task 70: the gap, too narrow to see at the run's scale, magnified
+        ctx.said += _a3_inset_draw(fig, sc, inset, narrow, wide, gap, groups, kerf, apart, col)
     # ---- below: the section across the gap at its narrow end, magnified
-    low_h = H_IN - TITLE_IN - top_h - 0.45
+    low_h = base_h - TITLE_IN - top_h - 0.45
     sx = fig.add_axes([0.15 / W_IN, 0.15 / H_IN, aw / W_IN, low_h / H_IN])
     sx.axis("off")
     g0 = gap if gap is not None else kerf * 2

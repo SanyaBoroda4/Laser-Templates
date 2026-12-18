@@ -375,8 +375,9 @@ def job_block(store, so_far, rec, templater: str = "the templater", customer_in=
     (before or after this one, with its slab and when it was sent), or still to program; a top cut at his seams counts
     once all its parts are in programs. And the job's programs: this one and those that hold pieces of the email, or
     whose name names its customer. Returns [dict(email, date, subject, count, here, others, todo, done, programs,
-    lines, crm)]; crm (Task 68): the email's job in Moraware as the template check matched it (status, strength, job_id,
-    name, url), or None."""
+    lines, crm, customer, received, areas)]; customer, received and areas (Task 70): the email's customer, when it came
+    and its drawings' areas, for the service's own Moraware lookup; crm (Task 68): the email's job in Moraware as the
+    template check matched it (status, strength, job_id, name, url), or None."""
     mine = {e["template"] for e in rec.get("pieces") or []}
     held = [t for t in store.templates if t.name in mine]
     if not held:
@@ -478,7 +479,8 @@ def job_block(store, so_far, rec, templater: str = "the templater", customer_in=
         crm = next((t.crm for t in ts if isinstance(t.crm, dict) and t.crm.get("status") == "match"), None)     # Task 68: the
         crm = {k: crm.get(k) for k in ("status", "strength", "job_id", "name", "url")} if crm else None          # job, for the chats
         out.append(dict(email=key, date=day, subject=subject, count=count, here=[n for _, n in here], here_kinds=here_kinds, labels=labels,
-                        backsplash=splash, seamed=seamed_here, crm=crm,
+                        backsplash=splash, seamed=seamed_here, crm=crm, customer=t0.customer or None, received=t0.received,
+                        areas=sorted({t.area for t in ts if t.area}),       # Task 70: what the service looks the job up by
                         others=[dict(program=prog, slab=h.get("slab"), sent=h.get("sent"), pieces=items) for prog, (h, items) in elsewhere.items()],
                         todo=todo, done=not todo, programs=[dict(program=h["program"], short=short.get(h["program"]), slab=h.get("slab"),
                                                                   sent=h.get("sent"), this=h["program"] == rec["program"]) for h in order],

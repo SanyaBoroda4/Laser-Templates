@@ -118,14 +118,17 @@ def program_job(name: str) -> str:
     return " ".join(s.split()) or str(name or "")
 
 
-def jobs(data: dict, name: str) -> tuple:
+def jobs(data: dict, name: str, crm: dict | None = None) -> tuple:
     """(the job's name for the first line, the Moraware lines). The job of the templater's email in Moraware, as the
     template check matched it (Task 67) and the job block of the check carries it (`jobs[].crm`): its name and its link
     when the match is sure; "job not sure", with no link, when it is not; "no job found" when there is none. Two jobs at
-    most; with no sure one, the job is the program's own name."""
+    most; with no sure one, the job is the program's own name. crm (Task 70): the service's own lookup of a program whose
+    job block has no match (`inbox.program_crm`): a sure job, its name and link; anything else, "job not sure"."""
     seen, sure, lines = set(), [], []
-    for j in data.get("jobs") or []:
-        c = j.get("crm") or {}
+    found = [j.get("crm") or {} for j in data.get("jobs") or []]
+    if not any(c.get("status") == "match" for c in found) and isinstance(crm, dict):
+        found = [crm if crm.get("status") == "match" else dict(status="match", strength="weak")]
+    for c in found:
         if c.get("status") != "match":
             continue
         key = c.get("job_id") or c.get("url") or c.get("name")
@@ -150,16 +153,17 @@ def jobs(data: dict, name: str) -> tuple:
 # ---------------------------------------------------------------------------------------------------------------------
 # the message
 # ---------------------------------------------------------------------------------------------------------------------
-def spec(name: str, data: dict, post: tuple, late: str | None, files: list) -> dict | None:
+def spec(name: str, data: dict, post: tuple, late: str | None, files: list, crm: dict | None = None) -> dict | None:
     """The parts of the WhatsApp message about one program, when the outbox gets it: None when WhatsApp gets none.
     post: what_to_post's answer (its first item the kind, its second the CRITICAL and WARNING rows of now); late: the
     words of when a program that came late was saved ("" when nothing says); files: the message's files (the sheet,
-    kind "picture"; the close-ups, kind "photo", with their finding's `id` and, when drawn, `hd`)."""
+    kind "picture"; the close-ups, kind "photo", with their finding's `id` and, when drawn, `hd`); crm: the service's own
+    Moraware lookup of the program (Task 70), when its job block names no job."""
     kind = post[0]
     if kind not in KINDS:
         return None
     rows = sorted((r for r in post[1] if r.get("level") in EMOJI), key=lambda r: 0 if r["level"] == "CRITICAL" else 1)
-    job, links = jobs(data, name)
+    job, links = jobs(data, name, crm)
     said = counts(rows)
     if kind == "clean now":
         first = f"{CLEAN} *{safe(job)}*: clean now"

@@ -388,6 +388,29 @@ def test_a_template_counts_on_the_emails_day_and_up_to_four_days_before(bridge, 
     assert moraware.TEMPLATE_DAYS == 4 and moraware.PART_DAYS == 1
 
 
+@pytest.mark.parametrize("days,strength", [(0, "sure"), (6, "sure"), (14, "sure"), (15, "weak"), (-1, "weak")])
+def test_a_cnc_program_by_its_own_name_counts_a_template_up_to_two_weeks_before_it(bridge, days, strength):
+    """Task 70: a CNC program that cuts no piece of a stored template is looked up by its own name; the program comes
+    some days after the template (a day for half of them, 6 days for 95%), so a template on the day it was saved or in
+    the PROGRAM_DAYS before supports the job by the whole name. No calendar is read for it."""
+    bridge.templates[901] = [ago(days)]
+    r = look_program("Lee Vance")
+    assert (r["status"], r["strength"], r["job_id"]) == ("match", strength, 901)
+    assert moraware.PROGRAM_DAYS == 14 and bridge.count("calendar") == 0
+
+
+def test_a_cnc_program_by_its_own_name_is_never_decided_by_a_part_of_a_name(bridge):
+    """For an email a job by the last name templated that day is sure (Task 67); a program's name gives no such day."""
+    assert look("Marcel tanner")["strength"] == "sure"
+    r = look_program("Marcel tanner")
+    assert r["status"] != "match" or r["strength"] == "weak"
+    assert look_program("Jane Doe")["strength"] == "sure"                # by the whole name, templated on the day
+
+
+def look_program(name, when=DAY):
+    return moraware.lookup(name, None, [], when=when, cfg=CFG, window=moraware.PROGRAM_DAYS)
+
+
 def test_of_two_jobs_by_the_name_the_one_with_the_template_date(bridge):
     """The shop's correction: two jobs by the customer's name; the old rules took the only one in "Leads with Layouts",
     made the day after the email, with no template date at all; the right one was templated on the email's day."""

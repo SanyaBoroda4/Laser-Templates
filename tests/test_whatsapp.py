@@ -8,6 +8,7 @@ import base64
 import io
 import os
 import sys
+from datetime import date
 
 import pytest
 
@@ -168,6 +169,100 @@ def test_moraware_sure_not_sure_or_no_job():
     assert whatsapp.jobs(dict(jobs=[dict(crm=sure), dict(crm=other)]), "x")[0] == "Jane Roe Kitchen + Jane Roe Vanity"
     # a link that is not https is not shown as one
     assert whatsapp.jobs(dict(jobs=[dict(crm=dict(sure, url="javascript:x"))]), "x")[1] == ["Moraware: Jane Roe Kitchen"]
+
+
+def test_moraware_as_the_service_found_it_itself():
+    """Task 70: the program's own lookup, when its job block names no job: a sure job, its name and link; anything else
+    "job not sure"; the job block's own match first; no lookup at all (Moraware off): "no job found", as before."""
+    sure = dict(status="match", strength="sure", job_id=9, name="Jane Roe_Kitchen", url=CRM_URL, by="program")
+    none = dict(jobs=[dict(crm=None)])
+    assert whatsapp.jobs(none, "1234567 Roe kitchen_2", sure) == ("Jane Roe Kitchen", ["Moraware: " + CRM_URL])
+    for other in (dict(sure, strength="weak"), dict(status="none", why="no job found by the name or the address"),
+                  dict(status="not reached", why="no answer in 12 s")):
+        assert whatsapp.jobs(none, "1234567 Roe kitchen_2", other) == ("Roe kitchen", ["Moraware: job not sure"])
+    block = dict(jobs=[dict(crm=dict(sure, job_id=7, name="Jane Roe_Vanity", url="https://crm.example/sys/job/7"))])
+    assert whatsapp.jobs(block, "x", sure) == ("Jane Roe Vanity", ["Moraware: https://crm.example/sys/job/7"])
+    assert whatsapp.jobs(none, "Roe", None) == ("Roe", ["Moraware: no job found"])
+
+
+class Lookups:
+    """Stands in for moraware.lookup (Task 70): what it was asked, and its answers in turn (the last one again after)."""
+
+    def __init__(self, *answers):
+        self.asked, self.answers = [], list(answers)
+
+    def __call__(self, subject, email_text=None, customers=(), when=None, cfg=None, areas=(), seen=None, window=4):
+        self.asked.append(dict(subject=subject, customers=list(customers), when=when, areas=list(areas), window=window))
+        return dict(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0])
+
+
+SURE = dict(status="match", strength="sure", job_id=9, name="Jane Roe_Kitchen", url=CRM_URL, template="2026-02-27", forms=[])
+
+
+def test_a_program_with_no_job_is_looked_up_once_by_its_own_name(wa, monkeypatch):
+    from service import moraware
+    monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
+    look = Lookups(SURE)
+    monkeypatch.setattr(moraware, "lookup", look)
+    saved(wa.known(), b"v1", [placed(EDGE_1)], name="1234567 Jane Roe Kitchen_2")
+    # no template of the templater's: by the program's own name, a template up to PROGRAM_DAYS before the day it was saved
+    assert look.asked == [dict(subject="Jane Roe Kitchen", customers=[], when=date(2026, 3, 2), areas=[], window=moraware.PROGRAM_DAYS)]
+    assert wa.gw.calls[-1]["text"].splitlines()[:2] == ["🔴 *Jane Roe Kitchen*: 1 CRITICAL", "Moraware: " + CRM_URL]
+    kept = wa.program("1234567 Jane Roe Kitchen_2")["crm"]
+    assert kept["by"] == "program" and kept["status"] == "match" and kept["url"] == CRM_URL
+    # saved again: the kept answer, never a second lookup; Telegram's message is as it was
+    saved(wa, b"v2", [placed(EDGE_1), placed(EDGE_2)], name="1234567 Jane Roe Kitchen_2")
+    assert len(look.asked) == 1 and len(wa.gw.calls) == 2 and wa.gw.calls[-1]["text"].splitlines()[1] == "Moraware: " + CRM_URL
+    assert all("Moraware" not in t for t in wa.texts())
+
+
+def test_a_program_of_an_email_is_looked_up_as_that_email(wa, monkeypatch):
+    from service import moraware
+    monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
+    look = Lookups(dict(status="none", why="no job found by the name or the address", candidates=[]))
+    monkeypatch.setattr(moraware, "lookup", look)
+    plain = wa.examine
+
+    def examine(*a):                                 # the job block of a template it cuts, stored before Moraware was on
+        got = plain(*a)
+        got["data"]["jobs"] = [dict(email="m1", subject="Jane Roe - kitchen", customer="Jane Roe", received="2026-02-27T21:30:00Z",
+                                    areas=["kitchen"], crm=None, lines=["The templater's email of Feb 27 (Jane Roe - kitchen): 1 top."])]
+        return got
+    monkeypatch.setattr(inbox, "examine", examine)
+    saved(wa.known(), b"v1", [placed(EDGE_1)])
+    # as the template check looks the email up: its subject, customer, rooms and the shop's day it came (Task 67's window)
+    assert look.asked == [dict(subject="Jane Roe - kitchen", customers=["Jane Roe"], when=date(2026, 2, 27), areas=["kitchen"],
+                               window=moraware.TEMPLATE_DAYS)]
+    assert wa.gw.calls[-1]["text"].splitlines()[:2] == ["🔴 *Demo kitchen*: 1 CRITICAL", "Moraware: job not sure"]
+    assert wa.program("Demo kitchen")["crm"]["by"] == "email" and wa.program("Demo kitchen")["crm"]["status"] == "none"
+
+
+def test_a_lookup_that_did_not_reach_moraware_says_not_sure_and_is_asked_again(wa, monkeypatch):
+    from service import moraware
+    monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
+    look = Lookups(dict(status="not reached", why="no answer in 12 s"), SURE)
+    monkeypatch.setattr(moraware, "lookup", look)
+    saved(wa.known(), b"v1", [placed(EDGE_1)])
+    assert wa.gw.calls[-1]["text"].splitlines()[1] == "Moraware: job not sure" and wa.program("Demo kitchen")["crm"]["status"] == "not reached"
+    saved(wa, b"v2", [placed(EDGE_1), placed(EDGE_2)])
+    assert len(look.asked) == 2 and wa.gw.calls[-1]["text"].splitlines()[:2] == ["🔴 *Jane Roe Kitchen*: 2 CRITICAL · saved again",
+                                                                                "Moraware: " + CRM_URL]
+
+
+def test_no_lookup_when_moraware_or_whatsapp_is_off_or_the_job_block_has_the_job(wa, monkeypatch):
+    from service import moraware
+    look = Lookups(SURE)
+    monkeypatch.setattr(moraware, "lookup", look)
+    saved(wa.known(), b"v1", [placed(EDGE_1)])                       # Moraware off: as before Task 70
+    assert look.asked == [] and wa.gw.calls[-1]["text"].splitlines()[1] == "Moraware: no job found"
+    monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
+    with_job(wa, monkeypatch, dict(status="match", strength="sure", job_id=101, name="Jane Roe_Kitchen", url="https://crm.example/sys/job/101"))
+    saved(wa, b"v2", [placed(EDGE_1), placed(EDGE_2)])               # the job block has the job: no lookup
+    assert look.asked == [] and wa.gw.calls[-1]["text"].splitlines()[1] == "Moraware: https://crm.example/sys/job/101"
+    monkeypatch.delenv("CNC_WHATSAPP_URL")
+    monkeypatch.setattr(inbox, "examine", wa.examine)
+    saved(wa, b"v3", [placed(EDGE_2)])                               # WhatsApp off: Telegram's message needs no lookup
+    assert look.asked == [] and len(wa.sent) == 3
 
 
 def test_the_question_of_the_orchestrator_is_its_one_ask_line(agent, monkeypatch):

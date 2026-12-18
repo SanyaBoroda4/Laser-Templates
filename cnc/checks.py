@@ -40,7 +40,8 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone",
           "A13": "Left for later"}
 KIND_TOPICS = {("S6", "strip"): "Strip left",       # Task 64: a rule's finding of its own kind (numbers["kind"]), its own words
-               ("S6", "long"): "Apron end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks"}        # Task 65
+               ("S6", "long"): "Apron end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks",        # Task 65
+               ("S6", "seam"): "Seam"}                                                                             # Task 70
 
 
 @dataclass
@@ -1053,6 +1054,94 @@ def _strip(job, r, g) -> dict | None:
                 cut=[[list(c) for c in x.exterior.coords] for x in getattr(there, "geoms", [there]) if x.geom_type == "Polygon" and x.area > 1e-6])
 
 
+def seams(job) -> list:
+    """Task 70 (the shop, 2026-12-18, on a strip left where two parts of one top meet: "This is tecnhical seam programmed
+    when blade or waterjet just make one piece seamed. The only thing is that blade eats some thickness of the material
+    so this eaten thickness must be eqaually added to 2 seamed pieces (half and half). So these 2 warnings should not
+    appear at all."): the technical seams of the program. Two pieces that face each other across one straight cut, no
+    wider apart than the blade's slot and SEAM_GAP_EXTRA, their facing edges parallel along the length they share, and
+    either one piece in the templater's drawing they come from (`how` "template": parts of one of his seamed tops, or
+    their union, with or without the gap, is one of his pieces), or a "Seam" the CNC programmer wrote by it (`how`
+    "marked"). A seam may cross a cut-out (a sink across it): its stretches on either side are one seam, and `length` is
+    the seam's line across the top, `stone` the stretches themselves. [dict(a, b, length, stone, gap, gap_max, segs, how)],
+    `segs` each stretch's (its edge on a, its edge on b), in the program's order of the pieces."""
+    if "seams" in job._cache:
+        return job._cache["seams"]
+    st, m = job.st, job.machine
+    widest = m.blade_kerf + limits.SEAM_GAP_EXTRA
+    P = [r for r in st.pieces if r.label]
+    out = []
+    for i in range(len(P)):
+        for j in range(i + 1, len(P)):
+            r1, r2 = P[i], P[j]
+            if r1.poly.distance(r2.poly) > widest:
+                continue
+            facing = [f for e1 in _straight_edges(r1.poly) for e2 in _straight_edges(r2.poly)
+                      if (f := _facing(e1, e2)) and f["gap_max"] <= widest]
+            if not facing:
+                continue
+            main = max(facing, key=lambda f: f["side"])
+            a0, u = main["seg"][0], unit(*main["seg"])
+            ts = [(q[0] - a0[0]) * u[0] + (q[1] - a0[1]) * u[1] for f in facing for q in f["seg"]]
+            how = _seam_proof(job, r1, r2, facing)
+            if how:
+                out.append(dict(a=r1.label, b=r2.label, length=max(ts) - min(ts), stone=sum(f["side"] for f in facing),
+                                gap=min(f["gap"] for f in facing), gap_max=max(f["gap_max"] for f in facing),
+                                segs=[[[list(q) for q in f["seg"]], [list(q) for q in f["seg2"]]] for f in facing], how=how))
+    job._cache["seams"] = out
+    return out
+
+
+def _seam_proof(job, r1, r2, facing) -> str | None:
+    """Why two close pieces are one top cut in two: "template" or "marked"; None when nothing says so. facing: the
+    stretches along which they face each other (`_facing`: seg on r1, seg2 on r2)."""
+    w1, w2 = getattr(getattr(r1, "match", None), "piece", None), getattr(getattr(r2, "match", None), "piece", None)
+    if w1 is not None and w2 is not None and getattr(w1, "whole", None) is not None and getattr(w1, "whole", None) is getattr(w2, "whole", None):
+        return "template"                            # two parts of one of the templater's tops, cut at his seam (Task 58)
+    gaps, centres = [], []
+    for f in facing:
+        (a, b), (c, d) = f["seg"], f["seg2"]         # r1's edge along the stretch, and across from it r2's
+        centres.append(LineString([((a[0] + c[0]) / 2, (a[1] + c[1]) / 2), ((b[0] + d[0]) / 2, (b[1] + d[1]) / 2)]))
+        g = Polygon([a, b, d, c])
+        gaps.append(g if g.is_valid else g.buffer(0))
+    centre = unary_union(centres)
+    for t in (job.lay.texts if job.lay is not None else []):
+        if (t.get("x") is not None and t.get("y") is not None and re.search(r"\bseam\b", str(t.get("text") or ""), re.I)
+                and centre.distance(Point(t["x"], t["y"])) <= limits.SEAM_MARK_NEAR):
+            return "marked"
+    if job.store is None or not len(job.store):
+        return None
+    from cnc import link
+    main = max(facing, key=lambda f: f["side"])
+    m1, m2 = _mid(*main["seg"]), _mid(*main["seg2"])
+    n = unit(m1, m2) if math.dist(m1, m2) > 1e-9 else (0.0, 0.0)          # from r1 across the gap to r2
+    filled = unary_union([r1.poly, r2.poly] + gaps)                      # with the gap: the slot's stone is the top's
+    shut = unary_union([r1.poly, affinity.translate(r2.poly, -n[0] * main["gap"], -n[1] * main["gap"])])   # without it
+    for g in (filled, shut):
+        g = g.buffer(0.002, join_style=2).buffer(-0.002, join_style=2)
+        if g.geom_type != "Polygon":
+            continue
+        for piece in job.store.near(g.area):
+            if link.ways(piece.poly, g):
+                return "template"                    # their union is one of his pieces (he drew no seam there)
+    return None
+
+
+def _on_seam(job, r, x) -> bool:
+    """Task 70: whether a strip x on piece r's edge lies on one of the program's technical seams: the piece across it is
+    r's partner at a seam, or the strip's edge lies on the seam's line."""
+    edge = LineString(x["edge"])
+    for sm in seams(job):
+        if r.label not in (sm["a"], sm["b"]):
+            continue
+        if x.get("along") in (sm["a"], sm["b"]) and x.get("along") != r.label:
+            return True
+        mine = 0 if r.label == sm["a"] else 1
+        if any(edge.distance(LineString([tuple(q) for q in pair[mine]])) <= job.machine.blade_kerf for pair in sm["segs"]):
+            return True
+    return False
+
+
 def _strip_says(job, r, group) -> str:
     """Task 64: the sentence after a strip's title: why it is there and what to do. group: the strips of one cause (the
     same piece across, as far away), one or more."""
@@ -1280,11 +1369,19 @@ def order(job) -> list:
     # of stone narrower than the waterjet stuck to its edge, said plainly
     # Task 65: an apron's end left long is a NOTE (`long_ends`); the little stone a switch between the blade and the waterjet
     # leaves on an edge is no finding at all (`_little`: an INFO line, no mark, no picture)
+    # Task 70: a strip left on the edge of a technical seam is no finding (`seams`, `_on_seam`); the seam is a fact line below
     for r in st.pieces + st.cutouts:
         if r.freed_at is None and r.touched:
             r.quiet = set()                          # the uncut lines of it that are no finding: not drawn orange
             sl = strips(job, r)
             if sl:
+                at_seam = [x for x in sl if _on_seam(job, r, x)]
+                for x in at_seam:
+                    edge = LineString(x["edge"])
+                    r.quiet |= {k for k, u in enumerate(r.uncut) if len(u) > 1 and LineString(u).distance(edge) < 0.01}
+                sl = [x for x in sl if not any(x is y for y in at_seam)]
+                if not sl:
+                    continue                         # free but for strips on a technical seam: one top cut in two
                 little = [(x, sw) for x in sl if (sw := _little(job, LineString(x["edge"]), x["length"])) is not None]
                 for x, _ in little:
                     edge = LineString(x["edge"])
@@ -1321,6 +1418,20 @@ def order(job) -> list:
                              lines + ([job.unknown_note.strip()] if job.unknown_note else []),
                              piece=r.label, numbers=dict(left=left, places=len(real), stretches=[[p[0], p[1], L] for p, L in real]),
                              at=(real[0][0] if real else r.outline.at)))
+    for sm in seams(job):                            # Task 70: each technical seam, a fact line of the report (never in a message)
+        a, b = sm["a"], sm["b"]
+        why = {"template": f"one of {poss(TEMPLATER)} tops cut in two", "marked": f"marked \"Seam\" by {PROGRAMMER}"}.get(sm["how"], "one top cut in two")
+        (p, q), (s_, t_) = max(sm["segs"], key=lambda pair: math.dist(*pair[0]))
+        F.append(Finding("S6", "INFO", f"Seam: {a} | {b} (technical seam, {inch(sm['length'])}).",
+                         [f"{a} and {b} face each other across one cut, {both(sm['gap'])}"
+                          + (f" to {both(sm['gap_max'])}" if sm["gap_max"] - sm["gap"] > 0.002 else "") + f" apart, a line of {both(sm['length'])} "
+                          + (f"across the top ({both(sm['stone'])} of it stone, the rest a cut-out the seam crosses)" if sm["length"] - sm["stone"] > 0.05
+                             else "across the top")
+                          + f": {why}. The stone the cut eats is shared by the two pieces, so a strip on its edges and the cut's own slot are "
+                          "no finding."],
+                         piece=f"{a}, {b}", numbers=dict(kind="seam", gap=sm["gap"], gap_max=sm["gap_max"], length=sm["length"], stone=sm["stone"],
+                                                         how=sm["how"]),
+                         at=((p[0] + q[0] + s_[0] + t_[0]) / 4, (p[1] + q[1] + s_[1] + t_[1]) / 4)))
     # S7: an outline no cut touches. INFO since Task 51 (the shop, 2026-12-16: "pieces that are not cut ... were just a part
     # of layout so no any notes at all should be given"): in the report and the record, never in a message
     for r in st.cutouts:
@@ -1588,9 +1699,10 @@ def a3(job) -> list:
     def blade_on(seg):
         line = LineString(seg)
         return sum(on for on in (z.intersection(line).length for is_blade, z in cuts if is_blade) if on > limits.CLOSE_TOOL_MIN)
+    seamed = {frozenset((sm["a"], sm["b"])) for sm in seams(job)}         # Task 70: a technical seam's own slot is no finding
     for i in range(len(P)):
         for j in range(i + 1, len(P)):
-            if P[i].poly.distance(P[j].poly) > limits.CLOSE_LOOK:
+            if P[i].poly.distance(P[j].poly) > limits.CLOSE_LOOK or frozenset((P[i].label, P[j].label)) in seamed:
                 continue
             rows = []
             for e1 in _straight_edges(P[i].poly):
@@ -1889,8 +2001,32 @@ def _piece_gaps(job):
     return out
 
 
+def _piece_along(job, P, on):
+    """Task 70: for each point P along a blade cut, the piece that lies along its slot (its outline within `on` of the
+    cut's line: half the slot and EDGE_ON_PIECE), and the nearest point of that piece's edge. Returns (index of the piece
+    in st.pieces or -1, the edge points)."""
+    pieces = job.st.pieces
+    pts = shapely.points(P)
+    best = np.full(len(P), np.inf)
+    who = np.full(len(P), -1)
+    for i, r in enumerate(pieces):
+        d = shapely.distance(pts, r.poly.exterior)
+        closer = (d <= on) & (d < best)
+        best[closer], who[closer] = d[closer], i
+    Q = np.array(P, dtype=float)
+    for i, r in enumerate(pieces):
+        sel = who == i
+        if sel.any():
+            Q[sel] = shapely.get_coordinates(shapely.shortest_line(pts[sel], r.poly.exterior))[1::2]
+    return who, Q
+
+
 def a8(job) -> list:
-    """A piece laid too close to the edge of the slab: the blade runs along the edge with stone on one side only."""
+    """A piece laid too close to the edge of the slab: the blade cuts its edge with stone on one side only. Task 70 (the
+    shop, 2026-12-18: "Blade already left the actual piece and from that point we dont care if it is too close to slab
+    outer edge"): only the stretch of a cut along which a piece lies (its edge within EDGE_ON_PIECE of the slot) counts,
+    measured from that piece's edge to the slab's edge; the stretch over waste, before the piece or after it, counts for
+    nothing. A WARNING under 3/8" (was 1/2"), a CRITICAL under 1/4", along EDGE_MIN_RUN or more."""
     st, m, lay = job.st, job.machine, job.lay
     slab = lay.slab
     if slab is None:
@@ -1925,17 +2061,24 @@ def a8(job) -> list:
         along = np.degrees(np.arccos(cosang)) <= limits.EDGE_ALONG
         if not along.any():
             continue
+        who, Q = _piece_along(job, P, kerf / 2 + limits.EDGE_ON_PIECE)
+        cuts = along & (who >= 0)                    # along the slab's edge AND along a piece: the only stretch that counts
+        if not cuts.any():
+            continue
         inside = shapely.contains_xy(inner, P[:, 0], P[:, 1])
         stone = np.where(inside, d, -d) - kerf / 2          # the stone left outside the blade; under 0: part of the blade is off the slab
-        rows, pts = stone[along], P[along]
-        k = int(rows.argmin())
-        least = float(rows[k])
-        if least >= 1.0:
+        q_in = shapely.contains_xy(inner, Q[:, 0], Q[:, 1])
+        pd = shapely.distance(shapely.points(Q), slab.exterior) * np.where(q_in, 1.0, -1.0)    # the piece's edge to the slab's edge
+        rows, gaps_, pts, qs, owners = stone[cuts], pd[cuts], P[cuts], Q[cuts], who[cuts]
+        k = int(gaps_.argmin())
+        if float(gaps_[k]) >= 1.0:
             continue
         step_len = L / n
-        hit = dict(step=s, least=least, gap=least + kerf, at=(float(pts[k][0]), float(pts[k][1])), side=_side(slab, pts[k]),
-                   off=min(L, float((rows < 0).sum()) * step_len), critical=min(L, float((rows + kerf < limits.EDGE_CRITICAL).sum()) * step_len),
-                   warning=min(L, float((rows + kerf < limits.EDGE_WARNING).sum()) * step_len))
+        hit = dict(step=s, least=float(rows.min()), piece_gap=float(gaps_[k]), at=(float(pts[k][0]), float(pts[k][1])),
+                   gap_at=(float(qs[k][0]), float(qs[k][1])), side=_side(slab, pts[k]), label=st.pieces[int(owners[k])].label,
+                   off=min(L, float((rows < 0).sum()) * step_len), critical=min(L, float((gaps_ < limits.EDGE_CRITICAL).sum()) * step_len),
+                   warning=min(L, float((gaps_ < limits.EDGE_WARNING).sum()) * step_len),
+                   stone_at=float(rows[k]))
         hit["level"] = ("CRITICAL" if hit["critical"] >= limits.EDGE_MIN_RUN else "WARNING" if hit["warning"] >= limits.EDGE_MIN_RUN else None)
         hits.append(hit)
     gaps = _piece_gaps(job)
@@ -1944,45 +2087,40 @@ def a8(job) -> list:
         if not h["level"]:
             continue
         s = h["step"]
-        label = next((r.label for r, _ in s.on if r.kind == "piece" and r.label), None)
-        g = gaps.get(label)
-        run = min((x for x in (g["runs"] if g else []) if x["side"] == h["side"]), key=lambda x: x["lo"], default=None)
-        piece_gap = run["lo"] if run else (g["d"] if g else None)
-        gap_at = run["lo_at"] if run else (g["at"] if g else None)
+        label = h["label"] or None
+        piece_gap, gap_at = h["piece_gap"], h["gap_at"]
         crit = h["level"] == "CRITICAL"
         limit = limits.EDGE_CRITICAL if crit else limits.EDGE_WARNING
         along = h["critical"] if crit else h["warning"]
-        who = f"Piece {label}" if label else "The piece"
-        title = f"Step {s.n}: the blade runs along {_side_words(h['side'])} for {inch(round(along))}"
+        edge = f"{label}'s {h['side']} edge" if label and h["side"] != "inner" else f"{label}'s edge" if label else "a piece's edge"
+        title = f"Step {s.n} cuts {edge} {against(max(piece_gap, 0.0), limit)} from the slab's edge"
         if crit:
-            title += (f". {who} is {against(piece_gap, limit)} from the slab's edge there" if piece_gap is not None else "")
+            title += f", along {inch(round(along))}"
             if h["off"] >= limits.EDGE_OFF_SAY:
                 title += f"; for {inch(round(h['off']))} part of the blade is off the slab"
             title += f". Limit {inch(limit)}."
         else:
-            title += (f" with {against(max(h['least'], 0.0), limit)} of stone outside it at the least"
-                      + (f" ({who[0].lower() + who[1:]} is {inch(piece_gap)} from the slab's edge on that side)" if piece_gap is not None else "")
-                      + f". Limit {inch(limit)}.")
-        lines = [f"Along {both(along)} of this cut the piece's edge is less than {inch(limit)} from the slab's edge. The least stone outside "
-                 f"the blade: {both(h['least'])}" + (" (under 0: part of the blade is off the slab)" if h["least"] < 0 else "") + f", at {point(h['at'])}."]
-        if piece_gap is not None:
-            lines.append(f"{who}'s edge to the slab's edge on that side, at the closest point: {both(piece_gap)}, at {point(gap_at)}.")
+            title += (f", along {inch(round(along))}, with {inch(max(h['stone_at'], 0.0))} of stone outside the blade there. "
+                      f"Limit {inch(limit)}.")
+        lines = [f"Along {both(along)} of this cut, where it cuts {edge}, the piece's edge is less than {inch(limit)} from the slab's edge: "
+                 f"{both(piece_gap)} at the closest, at {point(gap_at)}. The least stone outside the blade there: {both(h['least'])}"
+                 + (" (under 0: part of the blade is off the slab)" if h["least"] < 0 else "") + "."]
         if h["off"] >= limits.EDGE_OFF_SAY:
-            lines.append(f"Part of the blade is off the slab along {both(h['off'])}.")
-        lines.append(f"The blade is {dec(kerf)} thick: with the piece closer than that to the slab's edge it has stone on one side only.")
+            lines.append(f"Part of the blade is off the slab along {both(h['off'])} of it.")
+        lines.append(f"Only the stretch along a piece counts: what the blade does over waste, before the piece or after it, does not "
+                     f"matter. The blade is {dec(kerf)} thick: with the piece closer than that to the slab's edge it has stone on one side only.")
         e = nearest_points(slab.exterior, Point(h["at"]))[0]
-        e2 = nearest_points(slab.exterior, Point(gap_at))[0] if gap_at is not None else None
+        e2 = nearest_points(slab.exterior, Point(gap_at))[0]
         F.append(Finding("A8", h["level"], title, lines, piece=label or "", step=s.n,
-                         numbers=dict(along=along, least_stone=h["least"], piece_gap=piece_gap, off_slab=h["off"], limit=limit, side=h["side"],
-                                      edge_at=[e.x, e.y], gap_at=(list(gap_at) if gap_at is not None else None),
-                                      gap_edge=([e2.x, e2.y] if e2 is not None else None)),
+                         numbers=dict(along=along, least_stone=h["least"], stone_at=h["stone_at"], piece_gap=piece_gap, off_slab=h["off"],
+                                      limit=limit, side=h["side"], edge_at=[e.x, e.y], gap_at=list(gap_at), gap_edge=[e2.x, e2.y]),
                          at=h["at"]))
     if F and lay.drawn_by_hand():
         F.append(Finding("A8", "NOTE", "The slab outline in this layout was drawn by hand (few points, round sizes): the real edge may be closer still.",
                          numbers=dict(points=len(slab.exterior.coords) - 1)))
     if not F:
         near = min(gaps.items(), key=lambda kv: kv[1]["d"], default=None)
-        F.append(Finding("A8", "INFO", f"No blade cut runs along a slab edge closer than {inch(limits.EDGE_WARNING)}"
+        F.append(Finding("A8", "INFO", f"No blade cut along a piece runs closer than {inch(limits.EDGE_WARNING)} to the slab's edge"
                          + (f". The closest piece edge to the slab's edge: {both(near[1]['d'])} (piece {near[0]})." if near else "."),
                          numbers=dict(closest=(near[1]["d"] if near else None))))
     return F

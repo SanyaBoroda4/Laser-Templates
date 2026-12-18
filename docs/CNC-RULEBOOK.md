@@ -148,6 +148,12 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 - **The words:** "Piece C's left edge is not cut on its line: a 1/16" strip (0.055") of stone stays on it for 2 7/16"." Then: "Step 28 cuts along E's edge only, and E and C are one blade-width apart (0.135"). Cut that gap with one blade pass, or run the waterjet along C's edge too." The report adds where, the cuts across its ends, and why it matters. The message shows both sentences; its topic is "Strip left". Still a WARNING.
 - **Its picture:** the strip in orange with its width, the cut beside it at its real width with its step and the piece it runs along, and the piece's edge.
 
+**S6 and A3, a technical seam** (Task 70, 2026-12-18; the shop, on two strip WARNINGs of *Job W*: "This is tecnhical seam programmed when blade or waterjet just make one piece seamed. The only thing is that blade eats some thickness of the material so this eaten thickness must be eqaually added to 2 seamed pieces (half and half). So these 2 warnings should not appear at all").
+
+- **What it is:** two pieces that face each other across one straight cut, at most the blade's slot plus 1/32" apart, their facing edges parallel, and one of these: the CNC programmer wrote "Seam" by the cut (within 3" of it), or the two are one piece of the templater's (two parts of one of his tops at his seam, or their union, with the gap or without it, is one of his pieces within the slot's width).
+- **What it changes:** no "strip left" and no "not cut free" on the seam's own edges (their lines are not drawn orange), no finding about the seam cut's own slot, and no pieces-too-close (A3) for the two. One INFO line, in the report only: "Seam: A | D (technical seam, 25 5/8")."
+- **Not a seam:** two pieces the templater drew apart (*Job T*'s niche: two of his pieces side by side, one blade apart): their strip stays a WARNING. A pierce too close to the seam's pieces is judged as any pierce (*Job W*'s stays a WARNING).
+
 **S6, an apron's end left long** (Task 65, 2026-12-17). A program cut an island mitered all round and its four aprons (strips 2 7/8" wide, each with a mitered long edge), and left five of the eight apron ends uncut: the aprons come off 7/8" to 1 5/8" longer than drawn, and one as a single strip 11" and 32" past its two ends. The shop: "I knwow we cut it that way and everything was ok."
 
 - **The rule:** S6 is a NOTE, not a WARNING, when all of this holds:
@@ -250,14 +256,16 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - The shop: "when [the CNC programmer] places piece need to be cut very close to the edge of the slab ... when we were cutting blade went off. it was passing to close to the edge of the slab." His OK to 1/4" and 1/2": 2026-12-12.
 - Why the blade goes off: it is 0.135" thick and its centre runs 0.0675" outside the piece. With the piece closer than that to the slab's edge, the blade has stone on one side only and is pushed sideways.
 - For every blade cut the check steps along it every 0.1" and counts the points where the nearest slab edge runs within 20° of the cut. A cut that leaves through the slab's edge at a steep angle is not counted.
+- **Only where the blade cuts a piece's edge** (Task 70, 2026-12-18; the shop, on two WARNINGs of *Job V*: "the blade is already not cutting the piece B. So the blade leave piece B and we dont carry if it is too close to slab edge ... Blade already left the actual piece and from that point we dont care if it is too close to slab outer edge"). A point counts only when a piece's edge lies along the slot there (within 1/16" of the slot's side). The stretch of a cut that runs on through the waste to the slab's edge counts for nothing, however close to the edge it runs. The distance is measured along the piece: from the piece's edge to the slab's edge, where the blade cuts it.
 
-| The piece's edge to the slab's edge, along 3" or more | Stone left outside the blade | Verdict |
-|---|---|---|
-| under 1/4" | under 1/8", or none | CRITICAL |
-| under 1/2" | under 3/8" | WARNING |
-| 1/2" or more | 3/8" or more | ok |
+| The piece's edge to the slab's edge, where the blade cuts it, along 3" or more | Verdict |
+|---|---|
+| under 1/4" | CRITICAL |
+| under 3/8" (1/2" until Task 70; the shop, 2026-12-18) | WARNING |
+| 3/8" or more | ok |
 
-- The message names the step, the piece, the side of the slab, the piece's closest distance on that side, and for how many inches part of the blade is off the slab (from 1/2" on).
+- The message names the step, the piece and which of its edges, the distance along the piece, and how far: "Step 3 cuts B's right edge 13/32" from the slab's edge, along 6", with 1/4" of stone outside the blade there. Limit 3/8"." A CRITICAL adds for how many inches part of the blade is off the slab. Its picture measures the same distance, from the piece's edge to the slab's edge.
+- In the study of every program (Task 70): two WARNINGs of *Job V* went (the closest edge of B is 13/32" from the slab's edge, and the blade was near the edge only past B, in the waste).
 - A slab outline drawn by hand (9 points or fewer, its size on a 1/4" grid) adds a NOTE: the real edge may be closer still.
 - No slab outline in the layout → INFO: cannot be checked.
 

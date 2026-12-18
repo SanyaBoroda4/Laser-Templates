@@ -9,6 +9,7 @@ import base64
 import copy
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -113,9 +114,12 @@ def test_a8_the_slab_edge_the_cut_and_the_limit(tmp_path):
     assert f'{inch(n["piece_gap"])} from A to the slab\'s edge' in text and f'limit {inch(n["limit"])}' in text
 
 
-def test_a3_both_pieces_both_cuts_the_gap_and_the_limit(tmp_path):
+def test_a3_both_pieces_both_cuts_the_gap_and_the_limit(tmp_path, monkeypatch):
     """Task 59: two panels. Above, the run: both pieces, the gap at the narrow end; below, the section across the gap:
-    the two slots (here they overlap: the gap is under two blades' width) and what is between them."""
+    the two slots (here they overlap: the gap is under two blades' width) and what is between them. Task 70 (the shop,
+    2026-12-18: "a fat orange line which overlaps literally everything"): the gap a light fill inside it with its two
+    edges thin, the slots see-through, and a gap too narrow to see at the run's scale magnified 6 times or more at its
+    narrowest point, in a row of its own under the run, with the stone left between the two slots in words."""
     data = run(tmp_path, syn.strips(gap=0.2))
     f = the(data, "A3", "CRITICAL")
     n = f["numbers"]
@@ -123,15 +127,27 @@ def test_a3_both_pieces_both_cuts_the_gap_and_the_limit(tmp_path):
     fig, ax, lay, said = closeups.closeup(data, f)
     try:
         assert closeups.faults(fig, ax, lay) == []
-        assert len(fig.axes) == 3 and fig.get_size_inches()[1] > fig.get_size_inches()[0]        # upright, two panels
+        assert len(fig.axes) == 4 and fig.get_size_inches()[1] > fig.get_size_inches()[0]        # upright: the run, the inset, the section
         top = "\n".join(t.get_text() for t in ax.texts)
-        low = "\n".join(t.get_text() for t in fig.axes[2].texts)
+        low = "\n".join(t.get_text() for t in fig.axes[3].texts)
         head = "\n".join(t.get_text() for t in fig.texts)
+        widths = [ln.get_linewidth() for ln in ax.lines if ln.get_color() == closeups.mk.SEV["CRITICAL"]]
     finally:
         plt.close(fig)
     assert f'{inch(n["gap"])} apart' in top and "A" in top and "B" in top
-    assert head.startswith("CRITICAL F") and "Pieces too close" in head
+    assert head.startswith("CRITICAL F") and "Pieces too close" in head and "its narrowest point" in head
+    mag = int(re.search(r"×(\d+) at the narrowest point", head).group(1))
+    assert mag >= closeups.INSET_MAG and "the two slots overlap here" in head
+    assert widths and max(widths) <= 1.5                                                       # no fat line over the drawing
     assert "the two slots overlap: no stone left between them" in low and f'limit {inch(n["limit"])}' in low and "0.135" in low
+    # a gap that shows at the run's scale gets no inset: the two panels as before (an A3 runs 12" or more, so at its
+    # scale every gap under 5/8" is under 10 pt: here the threshold is lowered instead; this 0.2" gap is 1.4 pt)
+    monkeypatch.setattr(closeups, "INSET_GAP_PT", 1.0)
+    fig, ax, lay, said = closeups.closeup(data, f)
+    try:
+        assert closeups.faults(fig, ax, lay) == [] and len(fig.axes) == 3
+    finally:
+        plt.close(fig)
 
 
 def test_a4_the_left_over_the_slot_that_runs_into_it_and_both_sizes(tmp_path):
