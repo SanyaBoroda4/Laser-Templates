@@ -360,18 +360,18 @@ def test_a_check_that_fails_is_tried_three_times_and_told_in_the_status_only(eve
     assert len(every.gw.calls) == 1
 
 
-def test_a_check_that_takes_too_long_is_not_tried_again(every, monkeypatch):
+def test_a_check_that_takes_too_long_is_tried_once_more_only(every, monkeypatch):
     calls = []
 
     def slow(*a):
         calls.append(1)
-        raise inbox.CheckFailed(f"the checker took more than {inbox.OTHER_TIMEOUT_S} s")
+        raise inbox.CheckFailed(f"the checker took more than {inbox.CHECK_TIMEOUT_S} s")
     monkeypatch.setattr(inbox, "examine_other", slow)
     theirs(every, b"v1", [placed(EDGE_1)])
     for _ in range(3):
         every.tick(minutes=1)
         every.sweep()
-    assert len(calls) == 1 and every.gw.calls == [] and every.sent == []
+    assert len(calls) == 2 and every.gw.calls == [] and every.sent == []
     assert inbox.status(every.store)["programs"][0]["whose"] == "another manager's: checked for WhatsApp alone (the check failed)"
 
 

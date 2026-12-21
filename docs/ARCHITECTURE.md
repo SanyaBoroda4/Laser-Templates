@@ -396,7 +396,7 @@ Task 71. Telegram's way is not touched: a program that is not the shop's job is 
 - **What is posted** is what the shop's own jobs get there: a report with a CRITICAL or a WARNING, and "clean now"; a clean program is silent. Each chat has its own last message: WhatsApp's of such a program is `posted_whatsapp`. When a template makes the program the shop's after all, Telegram gets its first message, and WhatsApp only what is new to it ("checked again with a new template"), or nothing.
 - **Its result** is on the version, beside the reason it was skipped for: `other` (the counts, the findings, the drawings and forms used, the message, tries and errors); the checker's answer is `results/<pc>/<program>/<version>-w.json`. Its cuts go into the PC's cut index like any program's, so a slab's stone that another manager's program cut is known to the next check, the shop's too.
 - **The orchestrator** has its turn as for any program with a CRITICAL or a WARNING. It is told that no template of the templater's is known; an answer that names the templater is dropped unless one other person's drawing was used, and then the question goes to that one.
-- **A failure** is tried three times and shown in `/cnc/status`, in no chat. The check has 60 s (`OTHER_TIMEOUT_S`), and one that takes longer is not tried again: Telegram may be waiting behind it.
+- **A failure** is tried three times and shown in `/cnc/status`, in no chat. One that takes longer than its 120 s is tried once more only: Telegram may be waiting behind it.
 
 ### The run
 

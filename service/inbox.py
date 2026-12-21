@@ -115,7 +115,6 @@ CLAIM_S = 300                    # a claim older than this can be taken over (a 
 TRIES = 3                        # checks of one version
 SHAPES_TIMEOUT_S = 30
 CHECK_TIMEOUT_S = 120
-OTHER_TIMEOUT_S = 60             # a check for WhatsApp alone (Task 71; most take 2 to 6 s): Telegram may wait behind it
 KEPT_ARRIVALS = 50               # per file type of one program
 KEPT_VERSIONS = 20               # per program
 KEPT_RECENT = 50
@@ -1588,7 +1587,7 @@ def examine_other(store, part: str, name: str, mpf: dict, dxf: dict | None, own:
         who = set(drawers.values())
         env = {"TEMPLATER_NAME": (who.pop() if len(who) == 1 else "") or "another templater"} if templates else None
         data = _read(_child([*files, "--json", "--picture", str(tmp / "sheet.png"), "--templates", str(tmp / "templates"), "--stored", str(total),
-                             "--so-far", str(tmp / "so-far.json"), "--known", str(tmp / "known.json")], OTHER_TIMEOUT_S, tmp, env))
+                             "--so-far", str(tmp / "so-far.json"), "--known", str(tmp / "known.json")], CHECK_TIMEOUT_S, tmp, env))
         picture = (tmp / "sheet.png").read_bytes() if (tmp / "sheet.png").is_file() else None
     t3 = time.monotonic()
     if env:
@@ -2419,7 +2418,8 @@ def run_other(store, part: str, pk: str, entry: dict, who: str, done: dict) -> s
     known of its job, check it with that, and post what the shop's own jobs get there: a report with a CRITICAL or a
     WARNING, or "clean now". Telegram gets nothing: for it the program stays skipped. Kept on the version (`other`) and,
     for the next one, as WhatsApp's own last message (`posted_whatsapp`). A failure is tried again by the next sweeps,
-    three times in all (once when it took too long), and told in the status, not in a chat. Returns what happened."""
+    three times in all (twice when it took too long: Telegram may wait behind it), and told in the status, not in a chat.
+    Returns what happened."""
     path = f"{part}programs/{pk}.json"
     slug_pc, key = pk.split("/", 1)
     v, st, now = entry["version"], {}, store.now()
@@ -2513,8 +2513,8 @@ def run_other(store, part: str, pk: str, entry: dict, who: str, done: dict) -> s
             if not o or (o.get("claim") or {}).get("by") != who:
                 return None
             o.update(claim=None, error=_short(words, 300))
-            if "took more than" in words:                # the same files take as long the next time
-                o["tries"] = TRIES
+            if "took more than" in words:                # the same files take as long the next time: once more, and no third time
+                o["tries"] = max(int(o.get("tries") or 0), TRIES - 1)
             return old
         store.update(path, note)
         done["failed"] += 1
