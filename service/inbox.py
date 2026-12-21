@@ -21,7 +21,11 @@ in its folder (POST /cnc/heartbeat). This module is everything behind those two 
     outbox/<id>.json                     every message, for ever; state/outbox.json: the ones not delivered yet
     state/pending.json                   the programs with a version that has no result yet
     state/skipped.json                   the programs that were skipped as not the shop's job, for 30 days: they are
-                                         looked at again when a template comes in
+                                         looked at again when a template comes in; and, since Task 71, WhatsApp's queue
+                                         of every manager's programs (`wa`: what became of each)
+    state/whatsapp-scope.json            since when WhatsApp gets every manager's programs (Task 71)
+    state/whatsapp-hour.json             when the last reports went to WhatsApp: 20 an hour at most
+    state/moraware-files.json            the files of jobs in Moraware that were read (service/others.py)
     state/recent.json                    the last programs checked, for /cnc/status
     state/sweep.json                     which worker is sweeping
     state/late-request.json              the shop's one-off of Task 43: post the quiet CRITICALs saved since a day
@@ -32,6 +36,12 @@ Whose job a program is (the setting CNC_SCOPE, `mine` unless it says `all`): the
 fits a template the templater emailed to the shop, or when its file name holds the name of a customer of such a template
 of the last 90 days. Every other program is skipped: its files and its version are kept with the reason, nothing is
 posted, and no checklist changes.
+
+Every manager's programs (Task 71, 2026-12-21; the setting CNC_SCOPE_WHATSAPP, `all`): a program that is not the shop's
+job is checked all the same, for WhatsApp alone, with all that can be found of its job (service/others.py). Telegram's
+way is not touched by it: such a program is still skipped there, and its check (`run_other`) waits until nothing for
+Telegram is left to do. Only programs that arrive after WhatsApp was switched to every program are taken; at most
+WHATSAPP_PER_HOUR reports an hour go there, the rest wait in their order.
 
 A program is ready when its .mpf is stored and either the courier has said its folder is quiet, or 30 seconds have passed
 since the last file with that name arrived. The sweep (on every heartbeat and every /cnc/watch) runs the CNC checker on
@@ -72,6 +82,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from service import others
 from service import store as js
 from service import whatsapp
 from service.review import child_env
@@ -104,6 +115,7 @@ CLAIM_S = 300                    # a claim older than this can be taken over (a 
 TRIES = 3                        # checks of one version
 SHAPES_TIMEOUT_S = 30
 CHECK_TIMEOUT_S = 120
+OTHER_TIMEOUT_S = 60             # a check for WhatsApp alone (Task 71; most take 2 to 6 s): Telegram may wait behind it
 KEPT_ARRIVALS = 50               # per file type of one program
 KEPT_VERSIONS = 20               # per program
 KEPT_RECENT = 50
@@ -118,6 +130,10 @@ CHANNELS = ("telegram", "whatsapp")                 # the chats, in the order a 
 WHATSAPP_TIMEOUT_S = 150        # n8n answers after its last post: the text, the sheet and ten close-ups, 2 s apart
 WHATSAPP_WAITS = (0, 300, 900, 1800, 7200)          # seconds after a try ENDED (n8n may still be posting when one is cut off)
 WHATSAPP_PER_MINUTE = 20        # posts into the group from the shop's own phone: a message waits to keep under it
+WHATSAPP_PER_HOUR = 20          # reports in it (Task 71: with every manager's programs): the rest wait, in their order
+SCOPE_STATE = "state/whatsapp-scope.json"   # since when WhatsApp gets every program: {"since", "seen"}
+SCOPE_GONE_S = 900               # not seen for this long: it was switched off, and a new switch begins now (a restart takes two minutes)
+HOUR_STATE = "state/whatsapp-hour.json"     # {"sent": [when each report of the last hour began to go]}
 SILENT_MIN = 20                  # the courier was heard today and then not for this long
 MORNING_MIN = 60                 # ... or not at all by this long after the working day began
 NAMED_DAYS = 90                  # a program is told by its name only from the templates that came in within this long
@@ -287,10 +303,49 @@ def post_all() -> bool:
     return os.environ.get("CNC_POST", "").strip().lower() != "problems"
 
 
-def scope() -> str:
+def scope(chat: str = "telegram") -> str:
     """CNC_SCOPE. `mine` (the default): only the jobs of the templater's emails to the shop are checked and posted, and
-    every other program is skipped. `all`: every program is checked and posted."""
-    return "all" if os.environ.get("CNC_SCOPE", "").strip().lower() == "all" else "mine"
+    every other program is skipped. `all`: every program is checked and posted.
+    WhatsApp may have more (Task 71): CNC_SCOPE_WHATSAPP `all` sends it every manager's programs too; not set, it goes by
+    CNC_SCOPE. It never has less than Telegram."""
+    everywhere = os.environ.get("CNC_SCOPE", "").strip().lower() == "all"
+    if chat == "whatsapp" and os.environ.get("CNC_SCOPE_WHATSAPP", "").strip().lower() == "all":
+        return "all"
+    return "all" if everywhere else "mine"
+
+
+def others_on() -> bool:
+    """WhatsApp is on and gets every manager's programs, and Telegram only the shop's own jobs."""
+    return scope() == "mine" and scope("whatsapp") == "all" and on("whatsapp")
+
+
+def note_scope(store) -> str | None:
+    """Since when WhatsApp gets every manager's programs, as the job record keeps it: the moment a worker with the setting
+    first looked. A program that arrived before is never posted there (Task 71: "nothing from the backlog"). None while
+    the setting is off. Switched off for more than SCOPE_GONE_S, it begins anew; a worker without the setting (the old
+    copy, for the two minutes after a change) leaves the record as it is."""
+    if not others_on():
+        return None
+    now = store.now()
+    rec = store.get(SCOPE_STATE) or {}
+    if rec.get("since") and _age(store, rec.get("seen")) < SCOPE_GONE_S / 3:
+        return rec["since"]
+    out = {}
+
+    def change(old):
+        rec = old or dict(schema=SCHEMA, since=None, seen=None, switches=[])
+        new = not rec.get("since") or _age(store, rec.get("seen")) > SCOPE_GONE_S
+        if new:
+            rec["since"] = now
+            rec["switches"] = ([*(rec.get("switches") or []), now])[-20:]
+        rec["seen"] = now
+        out.update(since=rec["since"], new=new)
+        return rec
+    store.update(SCOPE_STATE, change)
+    if out.get("new"):
+        store.events([dict(what="whatsapp gets every program", since=now)])
+        log.info("cnc whatsapp: every manager's programs from now on")
+    return out["since"]
 
 
 def _people() -> tuple:
@@ -311,6 +366,8 @@ def whose(row: dict) -> str:
     if row.get("failed"):
         return "not checked (the check failed)"
     if row.get("skipped"):
+        if isinstance(row.get("other"), dict):       # Task 71
+            return f"another manager's: checked for WhatsApp alone ({row['other'].get('posted') or 'nothing to post'})"
         return f"skipped ({row['skipped']})"
     if row.get("mine") in ("shape", "name"):
         return f"{_people()[1]}'s (by {row['mine']})"
@@ -547,20 +604,23 @@ def _wa_posts(msg: dict) -> int:
     return max(1, 1 + len(wa.get("media") or []) - int(wa.get("posted") or 0))
 
 
-def _pace(recent: list, msg: dict, beat=None, n: int | None = None, limit: int = TELEGRAM_PER_MINUTE) -> None:
+def _pace(recent: list, msg: dict, beat=None, n: int | None = None, limit: int = TELEGRAM_PER_MINUTE, busy=None) -> bool:
     """A message waits until it keeps the posts of the last minute under `limit` (recent: (when, how many) of the
     messages sent so far in this round). For Telegram only a message with photos waits: Telegram refuses more than
     about 20 a minute, and a message refused half way is sent again whole. For WhatsApp (Task 68) every message, n its
-    posts, under WHATSAPP_PER_MINUTE: they come from the shop's own phone."""
+    posts, under WHATSAPP_PER_MINUTE: they come from the shop's own phone. busy (Task 71): asked while it waits; it stops
+    waiting when that says yes. Returns whether the message may go now."""
     if n is None:
         if not any(f.get("kind") == "photo" for f in msg.get("files") or []):
-            return
+            return True
         n = _posts(msg)
     while True:
         now = CLOCK()
         recent[:] = [(t, k) for t, k in recent if now - t < 60.0]
         if not recent or sum(k for _, k in recent) + n <= limit:
-            return
+            return True
+        if busy is not None and busy():
+            return False
         if beat is not None:
             beat()
         SLEEP(min(10.0, max(0.5, 60.0 - (now - recent[0][0]))))
@@ -644,40 +704,81 @@ def _send(store, part: str, path: str, chat: str, url: str, who: str, done: dict
     return msg, ok
 
 
-def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
+def _hour_wait(store) -> float:
+    """Seconds until WhatsApp may get another report: 0 while fewer than WHATSAPP_PER_HOUR went in the last hour."""
+    ages = sorted(_age(store, t) for t in (store.get(HOUR_STATE) or {}).get("sent") or [])
+    ages = [a for a in ages if a < 3600.0]
+    return 0.0 if len(ages) < WHATSAPP_PER_HOUR else max(1.0, 3600.0 - ages[WHATSAPP_PER_HOUR - 1])
+
+
+def _hour_count(store) -> None:
+    now = store.now()
+    store.update(HOUR_STATE, lambda old: dict(schema=SCHEMA, sent=[t for t in (old or {}).get("sent") or [] if _age(store, t) < 3600.0] + [now]))
+
+
+def deliver(store, part: str, who: str, done: dict, beat=None, chats=CHANNELS, busy=None) -> bool:
     """Sends every message of the outbox that has not been delivered, to each chat it is for on its own (Task 68): five
     tries at most in each, further and further apart, and a chat that fails never makes another one post it again. A
     message is claimed in a chat before it is sent there, so two workers never send the same one. beat: called before
     each message, so a sweep that is waiting for n8n is not taken for dead. A chat turned off since (CNC_CHANNELS, or
-    WhatsApp's address taken away) is waited for no more; Telegram with no address set waits, as it always did."""
+    WhatsApp's address taken away) is waited for no more; Telegram with no address set waits, as it always did.
+
+    Task 71: all of Telegram's messages first, then WhatsApp's. chats: only these now. busy: asked before each WhatsApp
+    message; when it says yes (something for Telegram came in) the rest wait, and this returns True. No more than
+    WHATSAPP_PER_HOUR reports an hour begin to go to WhatsApp; the rest wait, in their order, for `later`."""
     waiting = list((store.get(f"{part}state/outbox.json") or {}).get("waiting") or [])
     if not waiting:
-        return
+        return False
     urls = dict(telegram=notify_address()[0], whatsapp=whatsapp_address()[0])
     live = {c: on(c) for c in CHANNELS}
-    gone, recent = [], {c: [] for c in CHANNELS}
-    for mid in waiting:
-        path = f"{part}outbox/{mid}.json"
-        msg = store.get(path)
-        if msg is None or _done(msg):
-            gone.append(mid)
-            continue
-        for chat in _chats(msg):
-            if not live.get(chat) or urls.get(chat) is None:
+    gone, cut, soon = [], False, []
+    # the minute's posts: Telegram's of this round, WhatsApp's of every round of this worker (its messages are many now)
+    recent = dict(telegram=[], whatsapp=store.__dict__.setdefault("_whatsapp_posts", []))
+    last = {}
+    for chat in (c for c in CHANNELS if c in chats):
+        for mid in waiting:
+            if mid in gone:
+                continue
+            path = f"{part}outbox/{mid}.json"
+            msg = last[mid] = store.get(path)
+            if msg is None or _done(msg):
+                gone.append(mid)
+                continue
+            if chat not in _chats(msg) or not live.get(chat) or urls.get(chat) is None:
                 continue
             s = _chat_part(msg, chat)
-            if not s or not _due(store, s, who, NOTIFY_WAITS if chat == "telegram" else WHATSAPP_WAITS):
+            waits = NOTIFY_WAITS if chat == "telegram" else WHATSAPP_WAITS
+            if not s or not _due(store, s, who, waits):
+                if chat == "whatsapp" and s and not s.get("delivered") and not s.get("gave_up"):
+                    soon.append(max(1.0, waits[min(int(s.get("tries") or 0), len(waits) - 1)] - _age(store, s.get("last_try"))))
                 continue
+            fresh = chat == "whatsapp" and not int(s.get("posted") or 0)
             if chat == "telegram":
                 _pace(recent[chat], msg, beat)
             else:
-                _pace(recent[chat], msg, beat, n=_wa_posts(msg), limit=WHATSAPP_PER_MINUTE)
+                hold = _hour_wait(store) if fresh else 0.0
+                if hold:                             # the hour is full: this one and all behind it wait
+                    soon.append(hold)
+                    break
+                if (busy is not None and busy()) or not _pace(recent[chat], msg, beat, n=_wa_posts(msg), limit=WHATSAPP_PER_MINUTE, busy=busy):
+                    cut = True
+                    break
             before = _wa_posts(msg) if chat == "whatsapp" else _posts(msg)
             msg, ok = _send(store, part, path, chat, urls[chat], who, done, beat)
+            last[mid] = msg
             if ok:
                 recent[chat].append((CLOCK(), before))
-        if all(_chat_part(msg, c).get("delivered") or not live.get(c) for c in _chats(msg)):
+            if chat == "whatsapp":
+                s = _chat_part(msg, chat)
+                if fresh and (ok or int(s.get("posted") or 0)):
+                    _hour_count(store)
+                if not ok and not s.get("gave_up"):
+                    soon.append(float(waits[min(int(s.get("tries") or 0), len(waits) - 1)]))
+    for mid, msg in last.items():
+        if msg and mid not in gone and all(_chat_part(msg, c).get("delivered") or not live.get(c) for c in _chats(msg)):
             gone.append(mid)
+    if soon:
+        later(min(soon))
     if gone:
         def drop(old):
             if old is None:
@@ -685,6 +786,7 @@ def deliver(store, part: str, who: str, done: dict, beat=None) -> None:
             old["waiting"] = [m for m in old["waiting"] if m not in gone]
             return old
         store.update(f"{part}state/outbox.json", drop)
+    return cut
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1221,10 +1323,10 @@ def request_text(req: dict) -> str:
 # ---------------------------------------------------------------------------------------------------------------------
 # the check of one version (step 2 of the run): the CNC checker in a process of its own
 # ---------------------------------------------------------------------------------------------------------------------
-def _child(args: list, timeout: float, cwd: Path) -> bytes:
+def _child(args: list, timeout: float, cwd: Path, env: dict | None = None) -> bytes:
     cmd = [sys.executable, "-I", str(CNC), *args]
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=timeout, env=child_env(), cwd=cwd)
+        done = subprocess.run(cmd, capture_output=True, timeout=timeout, env=dict(child_env(), **(env or {})), cwd=cwd)
     except subprocess.TimeoutExpired:
         raise CheckFailed(f"the checker took more than {timeout:g} s") from None
     if done.returncode != 0:
@@ -1323,15 +1425,18 @@ def moraware_walls(templates: list) -> int:
     return n
 
 
-def program_crm(store, part: str, pk: str, name: str, data: dict, mpf: dict | None = None, dxf: dict | None = None) -> dict | None:
+def program_crm(store, part: str, pk: str, name: str, data: dict, mpf: dict | None = None, dxf: dict | None = None,
+                patient: bool = False) -> dict | None:
     """Task 70 (the shop, 2026-12-18: "Job name, moraware link"; only 3 of its 62 programs with a problem had a Moraware
     job through their templates): the job in Moraware of a program whose job block names none, looked up by the
     service itself through the bridge, read only, with Task 67's match, once per program: by the templater's email of a
     template it cuts (its subject, customer, rooms and day, as the template check looks an email up), else by the
-    program's own name (`whatsapp.program_job`), where only a job by its whole name, with a template dated on the day the
-    program was saved or in the `moraware.PROGRAM_DAYS` before, is sure. Kept on the program's record (`crm`, with `by`:
-    "email" or "program"); one that did not reach Moraware is asked again with the program's next message. None when
-    Moraware is off or the job block has a match. Never fails a message; logs no name."""
+    program's own name (`moraware.lookup_program`): by the customer and the house number in it (Task 71), or by the whole
+    name with a template dated on the day the program was saved or in the `moraware.PROGRAM_DAYS` before. Kept on the
+    program's record (`crm`, with `by`: "email" or "program"); one that did not reach Moraware is asked again with the
+    program's next message. patient (Task 71, a program checked for WhatsApp alone): nothing waits for the answer, and a
+    job that was not sure is asked for again with each new version. None when Moraware is off or the job block has a
+    match. Never fails a message; logs no name."""
     from service import moraware
     if not moraware.settings()["url"]:
         return None
@@ -1339,7 +1444,7 @@ def program_crm(store, part: str, pk: str, name: str, data: dict, mpf: dict | No
         return None
     path = f"{part}programs/{pk}.json"
     kept = (store.get(path) or {}).get("crm")
-    if isinstance(kept, dict) and kept.get("status") != "not reached":
+    if isinstance(kept, dict) and kept.get("status") != "not reached" and (not patient or kept.get("strength") == "sure"):
         return kept
     job = next((j for j in data.get("jobs") or [] if isinstance(j, dict) and j.get("subject")), None)
     try:
@@ -1350,8 +1455,7 @@ def program_crm(store, part: str, pk: str, name: str, data: dict, mpf: dict | No
         else:
             how = "program"
             saved, _ = saved_at(data, mpf, dxf)
-            got = moraware.lookup(whatsapp.program_job(name), None, [], when=moraware.shop_day(saved.isoformat()) if saved else None,
-                                  window=moraware.PROGRAM_DAYS)
+            got = moraware.lookup_program(name, when=moraware.shop_day(saved.isoformat()) if saved else None, patient=patient)
     except Exception:                    # noqa: BLE001  (never fails a message)
         got = dict(status="not reached", why="the lookup failed")
     if not got:
@@ -1435,6 +1539,64 @@ def examine(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str) 
             out["skipped"] = why_skipped(True)
     return dict(out, data=data, picture=picture,
                 seconds=dict(shapes=round(t1 - t0, 2), templates=round(t2 - t1, 2), check=round(t3 - t2, 2), total=round(t3 - t0, 2)))
+
+
+def learn(store, part: str, pk: str, name: str, sent, mpf: dict | None, dxf: dict | None) -> dict:
+    """What can be known of the job of a program that is not the shop's (Task 71, service/others.py): dict(crm: the job in
+    Moraware; files: how many it has there; known: what the CNC check is told; forms: whether its forms say anything)."""
+    crm = program_crm(store, part, pk, name, dict(program=dict(sent=sent)), mpf, dxf, patient=True)
+    files = others.from_moraware(store, crm)
+    return dict(crm=crm, files=files, known=others.known(crm), forms=others.has_forms(crm))
+
+
+def examine_other(store, part: str, name: str, mpf: dict, dxf: dict | None, own: str, learned) -> dict:
+    """The whole check of a program that is not the shop's job, for WhatsApp alone (Task 71): with every stored drawing that
+    is not the templater's (another manager's, or one of the job's files in Moraware), what the other programs cut, and
+    what is known of its job. learned(the program's send time) finds that out, before the drawings are picked: it may
+    bring one. The checker names the person whose drawings these are, not the templater. Returns dict(data, picture,
+    seconds, templates, drawn_by: whose drawings its pieces were found in; and what `learned` gave)."""
+    t0 = time.monotonic()
+    program = store.file(mpf["sha256"], part)
+    layout = store.file(dxf["sha256"], part) if dxf else None
+    if program is None or (dxf and layout is None):
+        raise CheckFailed("a file of this program is not in the store")
+    with tempfile.TemporaryDirectory(prefix="cnc-", ignore_cleanup_errors=True) as tmp:
+        tmp = Path(tmp)
+        (tmp / "in").mkdir()
+        (tmp / "templates").mkdir()
+        files = [str(tmp / "in" / (name + ".mpf"))]
+        Path(files[0]).write_bytes(program)
+        if layout is not None:
+            files.append(str(tmp / "in" / (name + ".dxf")))
+            Path(files[1]).write_bytes(layout)
+        drawing = _cam_drawing(store, part, own)
+        if drawing is not None:
+            (tmp / "in" / (name + ".asd")).write_bytes(drawing)
+        asked = _read(_child([*files, "--shapes"], SHAPES_TIMEOUT_S, tmp))
+        t1 = time.monotonic()
+        info = learned(asked.get("sent"))
+        t2 = time.monotonic()
+        templates, total = store.candidates(asked.get("shapes") or [], str(asked.get("program") or name), others=True)
+        wall = next((w for w in (info["known"].get("wall") or {}).values() if w.get("behind")), None)
+        for k, t in enumerate(templates):
+            if wall and not isinstance(t.get("crm"), dict):
+                t["crm_wall"] = dict(behind=wall["behind"], how=f'its Details form says "{wall["said"][:60]}"')
+            (tmp / "templates" / f"{k:03d}-{t['source']}.json").write_text(json.dumps(t), encoding="utf-8")
+        (tmp / "so-far.json").write_text(json.dumps(so_far(store, part, templates, own)), encoding="utf-8")
+        (tmp / "known.json").write_text(json.dumps(info["known"]), encoding="utf-8")
+        drawers = {t["source"]: str(t.get("drawn_by") or "") for t in templates}
+        who = set(drawers.values())
+        env = {"TEMPLATER_NAME": (who.pop() if len(who) == 1 else "") or "another templater"} if templates else None
+        data = _read(_child([*files, "--json", "--picture", str(tmp / "sheet.png"), "--templates", str(tmp / "templates"), "--stored", str(total),
+                             "--so-far", str(tmp / "so-far.json"), "--known", str(tmp / "known.json")], OTHER_TIMEOUT_S, tmp, env))
+        picture = (tmp / "sheet.png").read_bytes() if (tmp / "sheet.png").is_file() else None
+    t3 = time.monotonic()
+    if env:
+        data["templater"] = env["TEMPLATER_NAME"]    # the pictures for the chat name them too
+    linked = [p["template"] for p in (data.get("pieces") or []) + (data.get("others") or []) if isinstance(p.get("template"), dict)]
+    drawn = sorted({drawers.get(str(t.get("source"))) or "" for t in linked})
+    return dict(info, data=data, picture=picture, templates=len(templates), drawn_by=drawn,
+                seconds=dict(shapes=round(t1 - t0, 2), learned=round(t2 - t1, 2), check=round(t3 - t2, 2), total=round(t3 - t0, 2)))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1702,8 +1864,9 @@ def draw_photos(data: dict, ask: dict) -> dict:
             (tmp / "check.json").write_text(json.dumps(data), encoding="utf-8")
             (tmp / "ask.json").write_text(json.dumps(ask), encoding="utf-8")
             cmd = [sys.executable, "-I", str(CLOSEUPS), str(tmp / "check.json"), str(tmp / "out"), "--ask", str(tmp / "ask.json")]
+            env = dict(child_env(), **({"TEMPLATER_NAME": str(data["templater"])} if data.get("templater") else {}))     # Task 71
             try:
-                done = subprocess.run(cmd, capture_output=True, timeout=PHOTOS_TIMEOUT_S, env=child_env(), cwd=tmp)
+                done = subprocess.run(cmd, capture_output=True, timeout=PHOTOS_TIMEOUT_S, env=env, cwd=tmp)
             except subprocess.TimeoutExpired:
                 return dict(photos=[], failed=[dict(id="all", why=f"took more than {PHOTOS_TIMEOUT_S} s")])
             if done.returncode != 0:
@@ -2126,9 +2289,10 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
                 kept.update(result=f"{part}results/{pk}/{v}.json", report=store.put_file(str(data.get("report") or "").encode("utf-8"), part)[0],
                             picture=store.put_file(got["picture"], part)[0] if got.get("picture") else None)
                 store.b.write(kept["result"], js._dump(data))
-            if verdict["skipped"]:
+            if verdict["skipped"]:                       # `arrived` ...: for WhatsApp, which may take it (Task 71: run_other)
                 note = dict(version=v, reason=verdict["skipped"], name=name, layout=st["dxf"] is not None,
-                            shapes=got.get("shapes") or [], tried=got.get("tried") or [])
+                            shapes=got.get("shapes") or [], tried=got.get("tried") or [], arrived=ver.get("arrived"), mtime=ver.get("mtime"),
+                            quiet=quiet, **({"repost": True, "test": bool(st.get("test"))} if "whatsapp" in (st.get("only") or []) else {}))
         else:
             data = store.get(ver["result"])
             if data is None:
@@ -2140,15 +2304,21 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
         rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
         late = late_words(store, data, st["mpf"], st["dxf"]) if quiet and not skipped else None    # a CRITICAL is never quiet
         post = None if skipped else what_to_post(rec.get("posted"), rows, quiet, late is not None)
+        wpost, again = post, None
+        if post is not None and rec.get("posted_whatsapp"):     # Task 71: it was taken for another manager's so far, and WhatsApp
+            wpost = what_to_post(rec["posted_whatsapp"], rows, quiet, late is not None)                  # had its own report of it
+            if wpost and rec["posted_whatsapp"].get("version") == v:                                 # the same files, a new drawing
+                wpost, again = (None, None) if wpost[0] == "same" else (wpost, "checked again with a new template")
         if post is not None:
             only = st.get("only")
-            wa = post[0] in whatsapp.KINDS and on("whatsapp") and (only is None or "whatsapp" in only)   # Task 68
+            wa = wpost is not None and wpost[0] in whatsapp.KINDS and on("whatsapp") and (only is None or "whatsapp" in only)   # Task 68
             shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
             files = shots + program_files(name, data, kept, noted_report(store, part, kept, missed))
             crm = program_crm(store, part, pk, name, data, st["mpf"], st["dxf"]) if wa else None    # Task 70
             queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None), files,
                   event=dict(pk=pk, version=v, name=name, data=data, post=post[0]),
-                  wa=whatsapp.spec(name, data, post, late if quiet else None, files, crm) if wa else None, only=only, test=st.get("test"))
+                  wa=whatsapp.spec(name, data, wpost, late if quiet else None, files, crm, again=again) if wa else None, only=only,
+                  test=st.get("test"))
         # a skipped program is in no checklist: it is taken out of any it was in
         paths = tick(store, part, pk, v, {} if skipped else data, set(rec.get("areas") or []))
         counts = ({lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
@@ -2175,6 +2345,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
             old.update(decided=v, decisions=n, claim=None, areas=paths)
             if post is not None:
                 old["posted"] = dict(version=v, at=checked, message=mid, kind=post[0], findings=post[1], **({"late": True} if quiet else {}))
+                old.pop("posted_whatsapp", None)         # from here on both chats have had the same (Task 71)
             for gone in sorted((k for k in old["versions"] if k != v), key=lambda k: old["versions"][k].get("started") or "")[:-KEPT_VERSIONS + 1]:
                 del old["versions"][gone]
             return old
@@ -2208,6 +2379,159 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
              time.monotonic() - t0, how, kept.get("templates") or 0, c.get("CRITICAL", 0), c.get("WARNING", 0), c.get("CHECK", 0),
              f"message: {post[0]}" if post else "no message", f", {waited:.0f} s after its last file" if waited is not None else "")
     return "skipped" if skipped else "checked"
+
+
+def waiting_others(store, part: str) -> list:
+    """WhatsApp's queue of every manager's programs (Task 71), in the order they were saved: [(key, entry)] of the list of
+    skipped programs: those that arrived after WhatsApp was switched to every program, and those the shop asked to see
+    there (a re-post), whose check for WhatsApp has not been made. Never one of the first day, or of older files asked for."""
+    since = note_scope(store)
+    listed = ((store.get(f"{part}state/skipped.json") or {}).get("programs") or {}) if on("whatsapp") else {}
+    out = [(pk, e) for pk, e in listed.items() if isinstance(e, dict) and not e.get("wa")
+           and (e.get("repost") or (since and not e.get("quiet") and _t(e.get("arrived")) is not None and str(e["arrived"]) >= since))]
+    return sorted(out, key=lambda x: (str(x[1].get("mtime") or x[1].get("arrived") or ""), x[0]))
+
+
+def _other_done(store, part: str, pk: str, version: str, what: str) -> None:
+    """Marks a program of the list of skipped ones as through for WhatsApp, unless a newer version of it is there by now."""
+    def change(old):
+        e = ((old or {}).get("programs") or {}).get(pk)
+        if e is None or e.get("version") != version or e.get("wa") == what:
+            return None
+        e["wa"] = what
+        return old
+    store.update(f"{part}state/skipped.json", change)
+
+
+def _recent_other(store, part: str, row: dict, info: dict) -> None:
+    """Adds what came of the check for WhatsApp to the program's line of the last programs (/cnc/status)."""
+    def change(old):
+        for r in (old or {}).get("programs") or []:
+            if all(r.get(k) == row[k] for k in ("pc", "key", "version", "n")):
+                r["other"] = info
+                return old
+        return None
+    store.update(f"{part}state/recent.json", change)
+
+
+def run_other(store, part: str, pk: str, entry: dict, who: str, done: dict) -> str:
+    """The run for one program that is not the shop's job, for WhatsApp alone (Task 71): claim it, find out what can be
+    known of its job, check it with that, and post what the shop's own jobs get there: a report with a CRITICAL or a
+    WARNING, or "clean now". Telegram gets nothing: for it the program stays skipped. Kept on the version (`other`) and,
+    for the next one, as WhatsApp's own last message (`posted_whatsapp`). A failure is tried again by the next sweeps,
+    three times in all (once when it took too long), and told in the status, not in a chat. Returns what happened."""
+    path = f"{part}programs/{pk}.json"
+    slug_pc, key = pk.split("/", 1)
+    v, st, now = entry["version"], {}, store.now()
+
+    def claim(old):
+        st.clear()
+        st["go"] = "nothing"
+        if old is None:
+            return None
+        mpf, dxf, _, newest, _ = current(old)
+        ver = (old.get("versions") or {}).get(v)
+        if ver is None or newest != v or old.get("decided") != v or not ver.get("skipped"):
+            return None                              # a newer version is there, or it is the shop's own job by now
+        o = ver.get("other") or dict(tries=0)
+        if o.get("done"):
+            return None
+        c = o.get("claim") or {}
+        if c.get("by") not in (None, who) and _age(store, c.get("at")) < CLAIM_S:
+            st["go"] = "claimed"
+            return None
+        if o["tries"] >= TRIES:
+            st["go"] = "give up"
+            o.update(done=now, claim=None, failed=True)
+        else:
+            st["go"] = "check"
+            o.update(tries=o["tries"] + 1, claim=dict(by=who, at=now))
+        ver["other"] = o
+        st.update(mpf=mpf, dxf=dxf)
+        return old
+    rec, _ = store.update(path, claim)
+    if st["go"] == "claimed":
+        return "claimed"
+    if st["go"] == "nothing":
+        _other_done(store, part, pk, v, "not needed")
+        return "nothing"
+    name, n = rec["name"], int(rec.get("decisions") or 0)
+    row = dict(pc=slug_pc, key=key, version=v, n=n)
+    if st["go"] == "give up":
+        _other_done(store, part, pk, v, "failed")
+        _recent_other(store, part, row, dict(failed=True, posted="the check failed"))
+        log.warning("cnc others: a check given up after %d tries", TRIES)
+        return "failed"
+    mid = f"p-{slug_pc}-{key}-{v}-{n}-w"
+    t0 = time.monotonic()
+    try:
+        got = examine_other(store, part, name, st["mpf"], st["dxf"], pk, lambda sent: learn(store, part, pk, name, sent, st["mpf"], st["dxf"]))
+        data = got["data"]
+        kept = dict(result=f"{part}results/{pk}/{v}-w.json", report=store.put_file(str(data.get("report") or "").encode("utf-8"), part)[0],
+                    picture=store.put_file(got["picture"], part)[0] if got.get("picture") else None, seconds=got.get("seconds"),
+                    templates=got.get("templates"))
+        store.b.write(kept["result"], js._dump(data))
+        rows = [_row(f) for f in data.get("findings") or [] if f.get("level") in LEVELS]
+        last = rec.get("posted_whatsapp") or rec.get("posted")
+        post = what_to_post(last, rows, False)
+        if post is not None and (post[0] not in whatsapp.KINDS or not on("whatsapp")):
+            post = None                              # a clean program stays silent
+        other = dict(drawn_by=list(got.get("drawn_by") or []), forms=bool(got.get("forms")), files=got.get("files") or {})
+        if post is not None:
+            shots, missed = program_photos(store, part, mid, name, data, post, last, hd=True)
+            files = shots + program_files(name, data, kept, noted_report(store, part, kept, missed))
+            queue(store, part, mid, "program", program_text(name, data, post, rows), files,
+                  event=dict(pk=pk, version=v, name=name, data=data, post=post[0], result=kept["result"], other=other),
+                  wa=whatsapp.spec(name, data, post, None, files, got.get("crm"), other=other), only=["whatsapp"], test=bool(entry.get("test")))
+        paths = tick(store, part, pk, v, data, set(rec.get("areas") or []))      # its cuts: stone already cut from a slab is told by them
+        counts = {lv: int((data.get("counts") or {}).get(lv, 0)) for lv in ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")}
+        lost = {}
+
+        def close(old):
+            lost.clear()
+            ver = ((old or {}).get("versions") or {}).get(v) or {}
+            o = ver.get("other") or {}
+            if (o.get("claim") or {}).get("by") != who:
+                lost["it"] = True                    # another worker took this run over: its result stands
+                return None
+            at = store.now()
+            o.update(done=at, claim=None, error=None, by=f"cnc-check {_short(data.get('version') or '', 12)}", counts=counts, findings=rows,
+                     message=mid if post else None, posted=post[0] if post else None, sources=other, **kept)
+            ver["other"] = o
+            old["areas"] = paths
+            if post is not None:
+                old["posted_whatsapp"] = dict(version=v, at=at, message=mid, kind=post[0], findings=post[1])
+            return old
+        store.update(path, close)
+        if lost:
+            return "claimed"
+    except Exception as exc:                         # noqa: BLE001  (kept on the version, tried again by the next sweep)
+        words = str(exc) if isinstance(exc, (CheckFailed, js.StoreError)) else f"the check failed ({type(exc).__name__})"
+
+        def note(old):
+            o = (((old or {}).get("versions") or {}).get(v) or {}).get("other")
+            if not o or (o.get("claim") or {}).get("by") != who:
+                return None
+            o.update(claim=None, error=_short(words, 300))
+            if "took more than" in words:                # the same files take as long the next time
+                o["tries"] = TRIES
+            return old
+        store.update(path, note)
+        done["failed"] += 1
+        log.warning("cnc others: a check failed (%s)", type(exc).__name__)
+        store.events([dict(what="program check for whatsapp failed", pc=slug_pc, program=key, version=v, why=_short(words, 300))], part)
+        later(60.0)
+        return "failed"
+    _other_done(store, part, pk, v, post[0] if post else "clean")
+    _recent_other(store, part, row, dict(counts=counts, posted=post[0] if post else None, message=mid if post else None, seconds=kept["seconds"]))
+    store.events([dict(what="program checked for whatsapp", pc=slug_pc, program=key, version=v, counts=counts, message=mid if post else None,
+                       moraware=(got.get("crm") or {}).get("strength") or (got.get("crm") or {}).get("status"), drawings=len(other["drawn_by"]),
+                       seconds=kept["seconds"])], part)
+    done["others"] = done.get("others", 0) + 1
+    done["queued"] += 1 if post else 0
+    log.info("cnc others: checked in %.1f s, %d drawing(s) given, %d CRITICAL %d WARNING %d CHECK, %s", time.monotonic() - t0, kept["templates"] or 0,
+             counts["CRITICAL"], counts["WARNING"], counts["CHECK"], f"message: {post[0]}" if post else "no message")
+    return "checked"
 
 
 def _failed(store, part, pk, who, v, name, n, mid, first_day, words, done, kind, asked=None) -> str:
@@ -2505,7 +2829,9 @@ def repost_request(store, part: str) -> dict | None:
                 return None
             ver.update(result=None, report=None, picture=None, tries=0, failed=False, error=None, skipped=None, message=None,
                        late=True, repost=req.get("id"), repost_to=only, repost_test=bool(req.get("test")))
+            ver.pop("other", None)                       # another manager's program: checked for WhatsApp again too (Task 71)
             old.update(decided=None, posted=None, claim=None)
+            old.pop("posted_whatsapp", None)
             hold["entry"] = dict(pc=pk.split("/", 1)[0], key=pk.split("/", 1)[1], version=v, last_arrival=old["last_arrival"],
                                  mtime=mpf.get("mtime") or mpf["at"], initial=False)
             return old
@@ -2604,6 +2930,27 @@ def _sweep_lock(store, who: str, how: str, watching: bool = False) -> tuple:
     return out["yes"], out["watch"]
 
 
+def _for_whatsapp(store, who: str, done: dict, beat, busy, looked: set) -> bool:
+    """What a sweep does when nothing for Telegram is left (Task 71): WhatsApp's waiting messages, then every manager's
+    programs, each checked and its message sent. Stops as soon as a program comes in, and returns True: that is looked
+    at first, so Telegram never waits for this."""
+    for part in PARTS:
+        if deliver(store, part, who, done, beat, chats=("whatsapp",), busy=busy):
+            return not stopping.is_set()
+        for pk, e in waiting_others(store, part):
+            if (part, pk, e["version"]) in looked:
+                continue
+            if busy():
+                return not stopping.is_set()
+            if not beat():
+                return False
+            looked.add((part, pk, e["version"]))
+            run_other(store, part, pk, e, who, done)
+            if deliver(store, part, who, done, beat, chats=("whatsapp",), busy=busy):
+                return not stopping.is_set()
+    return False
+
+
 stopping = threading.Event()     # set when the worker shuts down: the sweep stops after the run in hand
 
 
@@ -2611,13 +2958,21 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
     """Checks every ready version that has no result, oldest first, and sends what waits in the outbox; with `watching`
     also looks for a silent courier. Running it twice, or in two workers at once, gives the same result as once."""
     who = who or _who()
-    done = dict(ran=False, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0)
+    done = dict(ran=False, checked=0, skipped=0, failed=0, queued=0, sent=0, not_sent=0)     # and `others`, when one was checked
     t0 = time.monotonic()
     if not _sweep_lock(store, who, "take", watching)[0]:
         return done
     done["ran"] = True
-    tried = set()
+    tried, looked = set(), set()
     beat = lambda: _sweep_lock(store, who, "beat")[0]        # noqa: E731
+
+    def busy() -> bool:
+        """A program came in that this sweep has not looked at: it goes before anything for WhatsApp (Task 71)."""
+        for part in PARTS:
+            for pk, e in ((store.get(f"{part}state/pending.json") or {}).get("programs") or {}).items():
+                if (part, pk) not in tried and is_ready(store, e, store.get(courier_path(part, e["pc"])) or {}):
+                    return True
+        return stopping.is_set()
     try:
         while True:
             ran = 0
@@ -2643,7 +2998,7 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
                     tried.add((part, pk))
                     run_one(store, part, pk, who, done)
                     ran += 1
-                    deliver(store, part, who, done, beat)
+                    deliver(store, part, who, done, beat, chats=("telegram",))
                 try:
                     late_request(store, part)            # the shop's one-off of Task 43, when it is asked for
                 except Exception as exc:                 # taken again after five minutes; the other messages go out all the same
@@ -2651,10 +3006,15 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
                 summaries(store, part)
                 if watching and not part:
                     watch(store)
-                deliver(store, part, who, done, beat)
+                deliver(store, part, who, done, beat, chats=("telegram",))
             if stopping.is_set():
                 break
             if not ran:
+                if _for_whatsapp(store, who, done, beat, busy, looked):
+                    watching = False                     # something for Telegram came in meanwhile: that first
+                    continue
+                if stopping.is_set():
+                    break
                 again, watching = _sweep_lock(store, who, "done")
                 if not again:
                     break
@@ -2664,9 +3024,9 @@ def sweep(store, who: str | None = None, watching: bool = False) -> dict:
         if stopping.is_set() or sys.exc_info()[0] is not None:
             _sweep_lock(store, who, "done")
             _sweep_lock(store, who, "done")              # twice: once may only have taken the "once more" away
-        if done["checked"] or done["skipped"] or done["failed"] or done["sent"] or done["not_sent"]:
-            log.info("cnc sweep: %d checked, %d skipped, %d failed, %d message(s) queued, %d sent, %d not sent, %.1f s", done["checked"],
-                     done["skipped"], done["failed"], done["queued"], done["sent"], done["not_sent"], time.monotonic() - t0)
+        if done["checked"] or done["skipped"] or done.get("others") or done["failed"] or done["sent"] or done["not_sent"]:
+            log.info("cnc sweep: %d checked, %d skipped, %d checked for WhatsApp alone, %d failed, %d message(s) queued, %d sent, %d not sent, %.1f s",
+                     done["checked"], done["skipped"], done.get("others", 0), done["failed"], done["queued"], done["sent"], done["not_sent"], time.monotonic() - t0)
     return done
 
 
@@ -2685,6 +3045,42 @@ def kick(watching: bool = False) -> None:
             return
         _state["running"] = True
     _pool.submit(_loop)
+
+
+awake = threading.Event()        # set when the service starts: only there may a timer start a sweep
+_timer = dict(it=None, at=0.0)
+
+
+def later(seconds: float) -> None:
+    """A sweep after so many seconds, for what waits for WhatsApp (the hour is full, a try to come): in the evening and on
+    a weekend no courier's heartbeat and no watch would start one (Task 71). One timer at a time, the sooner one."""
+    if not awake.is_set() or stopping.is_set():
+        return
+    seconds = min(max(float(seconds), 5.0), 3600.0) + 1.0
+    with _kick:
+        old, at = _timer["it"], time.monotonic() + seconds
+        if old is not None and old.is_alive():
+            if _timer["at"] <= at + 1.0:
+                return
+            old.cancel()
+        t = threading.Timer(seconds, kick)
+        t.daemon = True
+        _timer.update(it=t, at=at)
+        t.start()
+
+
+def work_waiting(store) -> bool:
+    """Something for WhatsApp waits in the job record: a message, or another manager's program. The service looks when it
+    starts, so that a restart in the evening does not leave it until the morning."""
+    for part in PARTS:
+        if waiting_others(store, part):
+            return True
+        for mid in (store.get(f"{part}state/outbox.json") or {}).get("waiting") or []:
+            msg = store.get(f"{part}outbox/{mid}.json") or {}
+            s = _chat_part(msg, "whatsapp") if "whatsapp" in _chats(msg) else {}
+            if s and not s.get("delivered") and not s.get("gave_up"):
+                return True
+    return False
 
 
 def _loop() -> None:
@@ -2718,7 +3114,9 @@ def status(store) -> dict:
     today = local(store, hours).date()
     out = dict(settings=dict(courier_key=courier_key_problem() or "set", notify="set" if url else why, post="all" if post_all() else "problems",
                              scope=scope(), hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"] or chats_problem,
-                             channels=chats, whatsapp="set" if wa_url else wa_why,
+                             channels=chats, whatsapp="set" if wa_url else wa_why, scope_whatsapp=scope("whatsapp"),
+                             whatsapp_every_program_since=(store.get(SCOPE_STATE) or {}).get("since") if others_on() else None,
+                             whatsapp_reports_last_hour=sum(1 for t in (store.get(HOUR_STATE) or {}).get("sent") or [] if _age(store, t) < 3600.0),
                              whatsapp_pictures=whatsapp.picture_format() + (" and the sheet as a file" if whatsapp.sheet_file() else "")),
                sweep={k: v for k, v in (store.get("state/sweep.json") or {}).items() if k in ("by", "at", "beat", "wanted")}, now=store.now())
     for part in PARTS:
@@ -2752,7 +3150,8 @@ def status(store) -> dict:
         here = lambda text: _t(text).astimezone(hours["tz"]).date() if _t(text) and hours["tz"] is not None else None      # noqa: E731
         block = dict(couriers=couriers,
                      programs=[dict(p, whose=whose(p)) for p in ((store.get(f"{part}state/recent.json") or {}).get("programs") or [])[:20]],
-                     skipped_today=sum(1 for e in skipped if here(e.get("at")) == today), waiting=waiting, outbox=outbox)
+                     skipped_today=sum(1 for e in skipped if here(e.get("at")) == today), waiting=waiting, outbox=outbox,
+                     whatsapp_waiting=len(waiting_others(store, part)))
         if part:
             out["test"] = block
         else:

@@ -640,6 +640,15 @@ def _email_wide(job, judged: dict) -> list:
                                  added=[c for cs in added.values() for c in cs], unjudged=unjudged))]
 
 
+def _twin(m):
+    """Task 71: the other part of the same top, cut at its seam, as big as this one within limits.TWIN and with other cut-outs;
+    None: there is none. The CNC programmer adds half the blade at a seam, so the outline cannot tell the two apart (half of
+    an island fitted the half without the sink, and its sink was "not in the drawing")."""
+    whole = getattr(m.piece, "whole", None)
+    return next((q for q in (whole.parts if whole is not None else []) if q.id != m.piece.id and len(q.cutouts) != len(m.piece.cutouts)
+                 and all(abs(a - b) <= limits.TWIN for a, b in zip(q.long_short, m.piece.long_short))), None)
+
+
 def a10(job) -> list:
     """Every piece of the program found in a template: is each cut-out the templater drew cut, as he drew it (the same
     size and place within CUTOUT_SAME), is one he said not to cut left out, and is anything cut that he did not draw? A
@@ -652,6 +661,11 @@ def a10(job) -> list:
     for r in job.st.pieces:
         m = r.match
         if m is None or m.black:
+            continue
+        if _twin(m) is not None:
+            judged[r.label] = None
+            F.append(Finding("A10", "INFO", f"The cut-outs of piece {r.label} are not judged against {poss(T)} drawing: {m.piece.whole.name} is cut at "
+                             "its seam into two parts of the same size, and only one of them has a cut-out.", piece=r.label, at=r.outline.at))
             continue
         got = each_way(m, lambda w: _a10_way(r, m, w))
         if got is None:
@@ -809,6 +823,23 @@ def _a9_way(r, m, way):
     return F, marks
 
 
+def _as_drawn(r, rows: list) -> list:
+    """Task 71, a drawing of another templater's: the corners he drew square himself, in one line per piece, not one each. (His
+    drawings have a radius where he wants one, 10 of 29 corners in the ones at hand; a top of his can have eight square
+    ones.) A radius he drew that is gone in the program stays a line of its own."""
+    own = [f for f in rows if f.rule == "A9" and f.level == "WARNING" and (f.numbers or {}).get("drawn", 1.0) < (f.numbers or {}).get("least", 0.0)]
+    if not own:
+        return rows
+    n = len(own)
+    one = Finding("A9", "WARNING", f"Piece {r.label}: {plural(n, 'corner that needs a radius is', 'corners that need a radius are')} square, as {T} drew "
+                  f"{'it' if n == 1 else 'them'}.",
+                  [f"At {point(f.at)}: an {f.numbers.get('stone')} corner." for f in own], piece=r.label,
+                  numbers=dict(square=n, least=own[0].numbers["least"]), at=own[0].at)
+    k = rows.index(own[0])
+    rest = [f for f in rows if f not in own]
+    return rest[:k] + [one] + rest[k:]
+
+
 def a9(job) -> list:
     F, unjudged, never = [], [], {}
     st = job.st
@@ -828,7 +859,7 @@ def a9(job) -> list:
         if got is None:
             F.append(Finding("A9", "INFO", f"The corners of piece {r.label} are not judged: {_more_ways(m)}.", piece=r.label, at=r.outline.at))
             continue
-        F += got[0]
+        F += got[0] if job.known is None else _as_drawn(r, got[0])
         job.corner_marks += got[1]
     for why, rs in never.items():        # one line for the pieces whose corners are never asked for a radius, and why
         F.append(Finding("A9", "INFO", f"Piece{'' if len(rs) == 1 else 's'} {listing(r.label for r in rs)}: corners not checked: {why}.",

@@ -38,7 +38,7 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "S6": "Not cut free", "S7": "No cuts", "A2": "Waterjet start", "A3": "Pieces too close", "A4": "Left-over", "P9": "Blade", "A12": "Miters",
           "A7": "Open line", "A8": "Slab edge", "LAYOUT": "Layout", "T1": "Template", "T2": "Flipped piece", "T3": "Area", "T4": "Template",
           "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone",
-          "A13": "Left for later"}
+          "A13": "Left for later", "M1": "Sink", "M2": "Faucet holes"}
 KIND_TOPICS = {("S6", "strip"): "Strip left",       # Task 64: a rule's finding of its own kind (numbers["kind"]), its own words
                ("S6", "long"): "Apron end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks",        # Task 65
                ("S6", "seam"): "Seam"}                                                                             # Task 70
@@ -78,6 +78,7 @@ class Job:
     jobs: list = field(default_factory=list)             # Task 58: what it means for the templater's whole email (areas.job_block)
     sinks: list = field(default_factory=list)            # A1: what was measured at each sink, for the picture
     corner_marks: list = field(default_factory=list)     # A9: each corner that needs a radius, for the picture
+    known: dict | None = None    # Task 71: what the caller knows of the job of a program with no template (cnc/known.py); None: not given
     _cache: dict = field(default_factory=dict)
 
     def stone(self, shrink: float = 0.0):
@@ -2162,6 +2163,12 @@ def layout_notes(job) -> list:
         kinds = [f"{n} {clean(kind, 20)} on layer {clean(layer, 20)}" for (kind, layer), n in sorted(lay.unknown.items())]
         F.append(Finding("LAYOUT", "NOTE", f"The layout has shapes on the piece layers that the reader does not draw: {listing(kinds)}.",
                          ["They were left out of every check."]))
+    from cnc.layout import TEMPLATE_EDGE_LAYERS
+    for r in job.st.pieces:                  # Task 71: a piece the CNC programmer left on the template program's layer
+        on = sorted({str(e.layer) for e in r.outline.edges if str(getattr(e, "layer", "")).upper() in TEMPLATE_EDGE_LAYERS})
+        if on:
+            F.append(Finding("LAYOUT", "INFO", f"{name(r, True)} is drawn on the layer {listing(clean(x, 30) for x in on)}, by the template program; "
+                             "the program cuts round it, so it is read as a piece.", piece=r.label, at=r.outline.at))
     for r in job.st.cutouts:                 # Task 51: a hole cut on its own, and a cut-out read on the template's layer
         if r.parent is None:
             F.append(Finding("LAYOUT", "INFO", f"{name(r, True)}: a hole cut on its own.",
@@ -2200,8 +2207,10 @@ WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S",
 
 def run(job) -> list:
     """Every check, in order. A check that fails on a program says so in a NOTE and the others still run."""
-    from cnc import template_checks          # it builds on this module
+    from cnc import known, template_checks          # they build on this module
     todo = [("P", program), ("P9", blade_note)] + (list(WITH_LAYOUT) + list(template_checks.WITH_TEMPLATES) if job.lay is not None else [("S", order)])
+    if job.known is not None:
+        todo.append(("M", known.checks))     # Task 71: after A1, whose measurements it completes
     F = []
     if job.lay is not None:
         try:

@@ -1014,6 +1014,20 @@ def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_p
     assert kept["questions"] == [KEEP, "Is the left return a wall or a panel?"]
 
 
+def test_a_question_about_the_pieces_is_dropped_when_the_seams_settle_it(tmp_path):
+    """Task 71: the review had asked the templater whether his splash is three separate pieces. His two seams say so (the shop,
+    2026-12-21: "Seam makes 2 pieces out of 1")."""
+    f = entry_of(synthetic.seam_splash, tmp_path)
+    assert next(r["value"] for r in f["checklist"] if r["row"] == "Seams") == "2: left end | strip, strip | right end"
+    asks = ["Is the sink splash three separate pieces, and should the strip run between the end pieces or under them?",
+            "Should the strip go under the end pieces?", "Where do you want the seams?", "Is it cut in three?", KEEP]
+    out = review.check(answer(questions_for_templater=asks), [f], [])
+    assert out["questions"] == [KEEP]
+    assert all(r["reason"].startswith("repeats a checklist row: the Seams row covers it") for r in out["rejected"]) and len(out["rejected"]) == 4
+    whole = entry_of(synthetic.full_height, tmp_path)                    # a splash with no seam: the question stands
+    assert review.check(answer(questions_for_templater=asks[:1]), [whole], [])["questions"] == asks[:1]
+
+
 def test_the_rulebooks_never_ask_topics_are_dropped():
     asks = ["Is the black outline behind the run the tall splash?", "What does 4 people HLF mean?",
             "Does the surround get a bevel profile?", "Which model is the drop-in sink?", "Are the small cut-outs outlets?",

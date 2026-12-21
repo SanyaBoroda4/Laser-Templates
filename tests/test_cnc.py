@@ -1296,6 +1296,34 @@ def test_an_oval_sink_drawn_on_green_eased_is_a_cut_out(tmp_path):
     assert [len(o.cutouts) for o in blind.outlines] == [0] and len(blind.template_segs) > 0
 
 
+def test_a_top_left_on_the_template_programs_layer_is_a_piece_and_its_sink_a_hole(tmp_path):
+    """Task 71: one top of a real remnant stood on GREEN_EASED, not on the piece layers: its sink hole was read as a piece cut
+    on the wrong side, and the top itself as a left-over (five false CRITICALs). Cut round from the outside, it is a piece."""
+    top = syn.Piece(syn.rect(4, 4, 70, 30), cutouts=[syn.Cutout(20, 10, 27.0, 15.5, r=4.0)])
+    job = syn.Job(name="made-up island", slab=syn.scan(110, 40), pieces=[top, syn.Piece(syn.rect(80, 4, 20, 25))])
+    whole = run(tmp_path, job)
+
+    def on_layer(drawn_layer):
+        (tmp_path / drawn_layer).mkdir()
+        prog, lay = syn.write(str(tmp_path / drawn_layer), job, edit_layout=lambda drawn: drawn[1:])
+        with open(lay, encoding="latin-1", newline="") as fh:
+            text = fh.read()
+        ents = "\r\n".join(syn._chain_ents(syn.chain(top.pts), drawn_layer, 3))
+        with open(lay, "w", encoding="latin-1", newline="") as fh:
+            fh.write(text.replace("  0\r\nENDSEC", ents + "\r\n  0\r\nENDSEC", 1))
+        return prog, lay
+    prog, lay = on_layer("GREEN_EASED")
+    res = cnc_check.check(prog, lay)
+    said = lambda r: [(f.rule, f.level, f.title) for f in r["findings"] if f.rule != "LAYOUT"]      # noqa: E731
+    assert said(res) == said(whole) and [(r.kind, r.label) for r in res["st"].rings] == [(r.kind, r.label) for r in whole["st"].rings]
+    assert [f.title for f in found(res, "LAYOUT", "INFO")] == [
+        'Piece A (70" × 30") is drawn on the layer GREEN_EASED, by the template program; the program cuts round it, so it is read as a piece.']
+    assert [o.kind for o in layout.read(lay).outlines] == ["piece", "piece"]                 # with no program known the layer is not read
+    # a layer nobody knows is still left out, and the hole then stands alone
+    prog, lay = on_layer("SOME_NOTES")
+    assert found(cnc_check.check(prog, lay), "C3", "CRITICAL")
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Task 53: the blade, read from the CAM's own drawing (.asd) beside the program
 # ---------------------------------------------------------------------------------------------------------------------

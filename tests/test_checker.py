@@ -441,11 +441,12 @@ def test_a_red_seam_across_a_top_is_left_out_and_reported(tmp_path):
     (sm,) = res["seams"]
     assert round(sm["length"], 3) == 25.5 and sm["crosses"] == ['the cooktop cut-out (30" × 20")', "the cooktop box"]
     (info,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "INFO"]
-    assert info.title == "1 seam drawn across the top (red line)"
+    assert info.title == "seams: 1: left piece | right piece"            # Task 71: the pieces the seam makes
     assert info.lines[0] == ('Seam 25 1/2" (25.500) long, from the back (red, 96") to the front (green, 95 3/4"), '
                              'across the cooktop cut-out (30" × 20") and the cooktop box.')
+    assert info.lines[1].startswith('The pieces after the seams: 48" × 25 1/2" left piece; 48" × 25 1/2" right piece. Each is checked on its own')
     j = tc.to_dict(res)["seams"]
-    assert j == [dict(piece='96" top', length=25.5, crosses=sm["crosses"], short=0.0, short_of=None,
+    assert j == [dict(piece='96" top', length=25.5, crosses=sm["crosses"], short=0.0, short_of=None, between=["left piece", "right piece"],
                       text='96" top: 25 1/2" across the cooktop cut-out and the cooktop box')]
 
 
@@ -1604,3 +1605,132 @@ def test_the_profile_words(tmp_path):
     assert tc.hearth_profile(data(), "mitered apron")["name"] == "mitered"
     assert tc.hearth_profile(data(), "the bevelled front, TBD")["open"] is True
     assert tc.hearth_profile(data(), "a beveler came")["name"] is None if tc.hearth_profile(data(), "a beveler came") else True    # not a whole word
+
+
+# ---------------------------------------------------------------------------- Task 71: a seam makes two pieces out of one
+def _warnings(res, rule=None):
+    return [(f.piece, f.title) for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK") and rule in (None, f.rule)]
+
+
+@pytest.mark.parametrize("past", [0.0, 1 / 32, 0.0356, 1 / 8])
+def test_a_splash_cut_at_its_seams_is_checked_piece_by_piece(tmp_path, past):
+    """The shop, 2026-12-21: "Seam makes 2 pieces out of 1. It is always red line which connect sides of one piece". The
+    seams carry straight on from the inner sides of the ends and end in the middle of the bottom line, or up to 1/8" past
+    it: the outline closes, and each piece has its size, its gaps, its polish and its outlets."""
+    res = tc.run(synthetic.seam_splash(str(tmp_path), past=past))
+    assert not res["open_chains"] and not [f for f in res["findings"] if f.rule == "R0" and f.severity != "INFO"]
+    left, strip, right = res["pieces"]
+    assert [p.part for p in res["pieces"]] == ["left end", "strip", "right end"] and all(p.tall for p in res["pieces"])
+    assert left.label == '12" × 17" left end' and right.label == '10" × 17" right end' and strip.label.startswith('80" × 3 ')
+    (g,) = tc.seam_groups(res)
+    assert g["words"] == "2: left end | strip, strip | right end"
+    data = tc.to_dict(res)
+    assert data["checklist"][:2] == [dict(row="Size", value="; ".join(t["size_long"] for t in res["talls"])), dict(row="Seams", value=g["words"])]
+    # the edge along a seam: no polish, no radius, no wall gap
+    seam_sides = [sd for p in res["pieces"] for sd in p.sides if sd.color == tc.SEAM]
+    assert len(seam_sides) == 4 and {sd.role for sd in seam_sides} == {"seam"}
+    assert not [g for g in res["gaps"] if g["side"].color == tc.SEAM]
+    assert not [c for c in res["corners"] if tc.SEAM in c["colors"]]
+    by = {t["part"]: t for t in res["talls"]}
+    assert by["left end"]["polish_words"] == 'right side 13 1/2"; top 12"' and by["strip"]["polish_words"] == "none"
+    assert by["right end"]["outlet_words"].startswith('1, 1 × 4" × 4"; 9" to 13" above the counter; centres from its left side: 5"')
+    assert by["left end"]["outlets"] == by["strip"]["outlets"] == []
+    assert _warnings(res, "R4") == [
+        ('12" × 17" left end', '1 1/4" to the wall on the left: on purpose?'),
+        (strip.label, "full-height splash: only a red line on the top edge, no black wall line: the installation gap cannot be measured"),
+        ('10" × 17" right end', "full-height splash: only a red line on the right edge, no black wall line: the installation gap cannot be measured")]
+
+
+@pytest.mark.parametrize("kw", [dict(past=0.2), dict(color=synthetic.Y), dict(color=synthetic.G)])
+def test_a_line_that_is_no_seam_is_left_as_it_was(tmp_path, kw):
+    """Too far past the line it should end on, or not red: no seam, and the outline does not close, as before."""
+    res = tc.run(synthetic.seam_splash(str(tmp_path), **kw))
+    assert res["seams"] == [] and res["open_chains"]
+
+
+def test_seams_that_end_on_windows_cut_a_splash_in_pieces(tmp_path):
+    res = tc.run(synthetic.window_splash(str(tmp_path)))
+    assert not res["open_chains"] and len(res["seams"]) == 6
+    assert [p.label for p in res["pieces"]] == ['100" × 15" top', '15" × 45" left side', '10" × 40" middle', '15" × 45" right side', '70" × 5" bottom']
+    (g,) = tc.seam_groups(res)
+    assert g["words"] == "6: top | left side, top | middle, top | right side, left side | bottom, middle | bottom, right side | bottom"
+    assert any("from the opening to the opening" in tc.seam_text(sm) for sm in res["seams"])
+    assert _warnings(res) == []                                      # walls 1/8" away; no wall and no counter at a window
+    assert [bool(sd.sits) for p in res["pieces"] if p.part == "top" for sd in p.sides] == [False] * len(res["pieces"][0].sides)
+    assert sum(sd.length for p in res["pieces"] for sd in p.sides if sd.sits) == pytest.approx(100.0)
+
+
+def test_the_facts_keep_the_splash_as_drawn_with_its_seams(tmp_path):
+    """The job record keeps the piece as the templater drew it, with his seams: the CNC check cuts it there itself, into the
+    same pieces (cnc/template.py). A cut-out's id is the facts'; it is named on the piece it lies in."""
+    sys.path.insert(0, os.path.dirname(HERE))
+    from cnc import template as ct
+    for make, parts in ((synthetic.seam_splash, 3), (synthetic.window_splash, 5), (synthetic.seam_top, 2), (synthetic.seam_gap, 2)):
+        res = tc.run(make(str(tmp_path)))
+        facts = json.loads(json.dumps(tc.facts(res)))
+        assert len(facts["pieces"]) == 1 and len(facts["pieces"][0]["seams"]) == len(res["seams"])
+        (p,) = ct.Template(facts=facts).pieces
+        assert len(p.parts) == parts
+        mine = res["cut"][id(res["wholes"][0])]
+        assert sorted(q.poly.area for q in p.parts) == pytest.approx(sorted(q.poly.area for q in mine), abs=0.05)
+    res = tc.run(synthetic.seam_splash(str(tmp_path)))
+    (cut,) = tc.cutout_list(res)
+    assert (cut["id"], cut["name"], cut["piece"], cut["centre"], cut["above"]) == ("p1c1", "outlet 1", '10" × 17" right end', 5.0, 9.0)
+    assert tc.facts(res)["pieces"][0]["cutouts"][0]["id"] == "p1c1"
+
+
+def test_each_piece_of_a_seamed_top_is_checked_on_its_own(tmp_path):
+    """The whole edge's middle value hides what is wrong on one side of the seam: the wall gap and the overhang."""
+    ok = tc.run(synthetic.seam_gap(str(tmp_path), right=1 / 16))
+    assert _warnings(ok) == [] and [p.label for p in ok["pieces"]] == ['96" top']
+    (g,) = tc.seam_groups(ok)
+    assert [q["short"] for q in g["pieces"]] == ['60" × 25 1/2" left piece: overhang 1 1/2"; gap to the wall 1/16"; polish 60"',
+                                                  '36" × 25 1/2" right piece: overhang 1 1/2"; gap to the wall 1/16"; polish 36"']
+    gap = tc.run(synthetic.seam_gap(str(tmp_path)))
+    assert _warnings(gap) == [('36" × 25 1/2" right piece', 'installation gap on the top edge is 0.200 in, should be 1/16" or 1/8"')]
+    over = tc.run(synthetic.seam_gap(str(tmp_path), right=1 / 16, overhangs=(1.5, 1.125)))
+    assert _warnings(over) == [('36" × 25 1/2" right piece', 'bottom edge overhang is 1 1/8", standard for a kitchen is 1 1/2"')]
+
+
+def test_a_seam_through_a_cut_out_makes_no_wall_of_its_edge(tmp_path):
+    """A piece beside a cooktop cut at the seam has the cut-out's edge in its outline: no wall, no front."""
+    res = tc.run(synthetic.seam_top(str(tmp_path)))
+    inner = [sd for q in res["cut"][id(res["wholes"][0])] for sd in q.sides if sd.inner]
+    assert len(inner) == 6 and {sd.color for sd in inner} == {"red"} and {sd.role for sd in inner} == {"cut-out"}
+    assert _warnings(res) == [('96" top', '1/16" installation gap cannot be confirmed')]        # of the top itself, as before
+
+
+# ---------------------------------------------------------------------------- Task 71: a wall line further out than 1/4"
+def test_a_wall_line_drawn_partly_as_an_arc_and_further_out_is_found(tmp_path):
+    """The shop, 2026-12-21, on a range splash: "agent did not notice the wall line on the right". It runs 3/4" from the
+    edge, below as a line, above as an arc bowed 1/32": found, measured, and asked with the number."""
+    res = tc.run(synthetic.far_wall(str(tmp_path)))
+    (row,) = [g for g in res["gaps"] if g.get("far")]
+    assert row["side"].name == "right end" and [s.kind for s in row["far"]] == ["LINE", "ARC"] and row["cover"] > 0.99
+    assert row["gap"][0] == pytest.approx(0.75, abs=0.001) and row["gap"][2] == pytest.approx(0.78, abs=0.005)
+    assert _warnings(res) == [('60" × 17 1/2" splash', '3/4" to the wall on the right: on purpose?')]
+    (f,) = [f for f in res["findings"] if f.severity == "WARNING"]
+    assert f.email["note"] == '**3/4"** to the wall: on purpose?' and f.lines[-1] == f"Ask {tc.TEMPLATER}: 3/4\" to the wall on the right: on purpose?"
+    assert not any("stone splash" in ln for ln in f.lines)
+    deep = tc.run(synthetic.far_wall(str(tmp_path), gap=1.25))                 # a 3 cm splash stands on the other wall?
+    (f,) = [f for f in deep["findings"] if f.severity == "WARNING"]
+    assert f.title == '1 1/4" to the wall on the right: on purpose?' and "room for the splash on that wall?" in f.lines[1]
+
+
+@pytest.mark.parametrize("kw", [dict(gap=1.6), dict(tilt=1.0), dict(share=0.4)])
+def test_a_line_too_far_leaning_or_too_short_is_no_wall_line(tmp_path, kw):
+    res = tc.run(synthetic.far_wall(str(tmp_path), **kw))
+    assert not [g for g in res["gaps"] if g.get("far")]
+    assert _warnings(res) == [('60" × 17 1/2" splash', "full-height splash: only a red line on the right end, no black wall line: the installation gap "
+                               "cannot be measured")]
+
+
+def test_an_arc_that_bows_is_not_read_as_a_straight_wall(tmp_path):
+    res = tc.run(synthetic.far_wall(str(tmp_path), bow=0.2))
+    (row,) = [g for g in res["gaps"] if g.get("far")]
+    assert [s.kind for s in row["far"]] == ["LINE"] and row["cover"] == pytest.approx(0.5, abs=0.01)      # the line alone
+
+
+def test_a_wall_line_beside_the_edge_is_measured_as_before(tmp_path):
+    res = tc.run(synthetic.far_wall(str(tmp_path), gap=0.125))
+    assert not [g for g in res["gaps"] if g.get("far")] and _warnings(res) == []

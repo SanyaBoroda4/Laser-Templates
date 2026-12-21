@@ -453,7 +453,7 @@ class Store:
         self.b.read("index/pieces.json")
 
     # ---- what the template check writes
-    def store_templates(self, items: list, email: dict | None, by: str, route: str = "", mark: bool = False) -> dict:
+    def store_templates(self, items: list, email: dict | None, by: str, route: str = "", mark: bool = False, drawn_by: str | None = None) -> dict:
         """Stores the drawings of one request. items: dict(name, data, result) per DXF, `result` the checker's own data
         for it (with its `facts`), or None when the checker could not read it: then only the file is kept.
         email: subject, thread_id, message_id, received_at. by: who made the reading ("template-check 0.32").
@@ -462,7 +462,8 @@ class Store:
         reader saw of the site: bare studs behind a sink, the sheetrock allowed for) is kept as the record's `site`; an
         item without one leaves the record's as it is. An item's `cutout_notes` (Task 46: the templater's instructions
         about its cut-outs, service/cutouts.py) replace the record's, also when there are none; an item without the key
-        (no review ran) leaves them as they are.
+        (no review ran) leaves them as they are. drawn_by (Task 71): whose drawing it is when it is not the templater's:
+        another manager's name, or where it was found; never beside the mark.
         Returns the counts. Running it again with the same input changes nothing."""
         t0 = time.monotonic()
         now = self.now()
@@ -519,6 +520,9 @@ class Store:
                     rec["checked"] = now
                 if mark and not rec.get("mine"):
                     rec.update(mine=True, mine_by=route or by, mine_since=now)
+                    rec.pop("drawn_by", None)
+                if drawn_by and not rec.get("mine") and rec.get("drawn_by") != drawn_by:
+                    rec["drawn_by"] = drawn_by
                 if site is not None and rec.get("site") != site:
                     rec.update(site=copy.deepcopy(site), site_at=now)
                 if notes is not None and rec.get("cutout_notes", []) != notes:     # the templater's cut-out notes (Task 46)
@@ -612,24 +616,27 @@ class Store:
         return sorted({str(t["crm"]) for t in idx.get("templates") or []
                        if t.get("crm") and (t.get("mine") or not mine) and str(t.get("received") or "") >= since})
 
-    def picked(self, idx: dict, shapes: list, program: str, mine: bool = False) -> list:
+    def picked(self, idx: dict, shapes: list, program: str, mine: bool = False, others: bool = False) -> list:
         """Which templates the index picks for a layout's outlines (their SHA-256, in order); with `mine` only among
-        the templates the CNC check counts."""
+        the templates the CNC check counts, with `others` (Task 71) only among the rest: the other managers' drawings."""
         from cnc import link
-        rows = [r for r in idx.get("pieces") or [] if isinstance(r, dict) and r.get("template") and (r.get("mine") or not mine)]
+        rows = [r for r in idx.get("pieces") or [] if isinstance(r, dict) and r.get("template") and (r.get("mine") or not mine)
+                and not (others and r.get("mine"))]
         return sorted(link.pick(rows, shapes, program))
 
-    def candidates(self, shapes: list, program: str, mine: bool = False, idx: dict | None = None) -> tuple:
+    def candidates(self, shapes: list, program: str, mine: bool = False, idx: dict | None = None, others: bool = False) -> tuple:
         """The stored templates a layout's outlines could be pieces of, for the link: it reads the index and opens only
         those. shapes: (square inches, long side, short side, a plain strip?) per outline. mine: only the templates
-        the CNC check counts. Returns (what cnc_check.check takes as `templates`: dict(facts, received, source) each,
-        by the name of their job; how many templates are stored in all, or how many of them count)."""
+        the CNC check counts; others: only the rest (Task 71), each with `drawn_by`. Returns (what cnc_check.check takes
+        as `templates`: dict(facts, received, source) each, by the name of their job; how many templates are stored in all,
+        or how many of them count)."""
         idx = self.index() if idx is None else idx
         out = []
-        picked = self.picked(idx, shapes, program, mine)
+        picked = self.picked(idx, shapes, program, mine, others)
         lines = {t["template"]: t for t in idx.get("templates") or [] if isinstance(t, dict) and t.get("template")}
         keys = {lines[sha].get("mail") for sha in picked if sha in lines and lines[sha].get("mail")}
-        siblings = sorted(sha for sha, t in lines.items() if t.get("mail") in keys and sha not in picked and (t.get("mine") or not mine))
+        siblings = sorted(sha for sha, t in lines.items() if t.get("mail") in keys and sha not in picked and (t.get("mine") or not mine)
+                          and not (others and t.get("mine")))
         for sha in picked + siblings:            # Task 58: also every other drawing of the same email, for the job block
             rec = self.get(f"templates/{sha}.json")
             if rec is not None and isinstance(rec.get("facts"), dict):
@@ -641,6 +648,7 @@ class Store:
                                                                                   **({"site": rec["site"]} if isinstance(rec.get("site"), dict) else {}),
                                                                                   **({"cutout_notes": rec["cutout_notes"]} if isinstance(rec.get("cutout_notes"), list) else {}),
                                                                                   **({"crm": rec["crm"]} if isinstance(rec.get("crm"), dict) else {}),
+                                                                                  **({"drawn_by": rec["drawn_by"]} if rec.get("drawn_by") else {}),
                                                                                   **({"subject": mails[0]["subject"]} if mails else {}))))
         if mine:
             total = sum(1 for t in idx.get("templates") or [] if t.get("mine"))

@@ -404,7 +404,8 @@ def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
             if x is not None and y is not None:
                 lay.pierce_marks.append(dict(x=x, y=y, r=_num(codes, 40), color=color))
             continue
-        if L in TEMPLATE_EDGE_LAYERS:        # kept apart: read only as a cut-out the waterjet cuts round (Task 51)
+        if L in TEMPLATE_EDGE_LAYERS:        # kept apart: read only as a cut-out the waterjet cuts round (Task 51), or as a
+            #                                  piece the program cuts round (Task 71)
             lay.other_layers[layer] += 1
             lay.template_segs.extend(_entity_segs(kind, codes, layer, color, n) or [])
             continue
@@ -420,12 +421,38 @@ def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
     if len(lay.segs) + len(lay.slab_segs) > MAX_LINES:
         lay.problem = f"the layout has more than {MAX_LINES:,} lines and arcs, too many to work out its outlines"
         return lay
+    _template_pieces(lay, cuts)
     _dimensions(lay, cuts)
     _cross_marks(lay)
     _shapes(lay, cuts)
     if not lay.problem:
         _template_holes(lay, jets)
     return lay
+
+
+def _template_pieces(lay, cuts):
+    """Task 71: a closed outline on a template layer that the program cuts round from the outside is a piece: the CNC
+    programmer left one top of five on the template program's own layer (2026-12-17), so its sink hole was taken for a
+    piece, cut on the wrong side, and the top itself for a left-over: five false CRITICALs. Its lines join those of the
+    pieces before the outlines are worked out. The blade tells the two apart: its line runs half a blade outside a piece,
+    and never outside a hole; a waterjet's path lies on either (the machine offsets it). (A hole: _template_holes.)"""
+    segs = [s for s in lay.template_segs if s.length > 1e-9]
+    if not segs or not cuts:
+        return
+    pts_of, _, _ = _snap(segs, limits.SAME_END)
+    for f in _faces([LineString(p) for p in pts_of]):
+        poly = Polygon(f.exterior)
+        if poly.area < limits.TEMPLATE_HOLE_MIN:
+            continue
+        ring = poly.exterior.length
+        band = poly.exterior.buffer(limits.TEMPLATE_HOLE_JET)
+        outside = band.difference(poly.buffer(limits.TEMPLATE_PIECE_OFF))
+        along, beyond = (sum(c.intersection(zone).length for c in cuts if c.intersects(zone)) for zone in (band, outside))
+        if along < limits.TEMPLATE_PIECE_SHARE * ring or beyond < limits.TEMPLATE_PIECE_BLADE * ring:
+            continue
+        own = {id(s) for s in segs if poly.exterior.distance(Point(s.mid)) <= 2 * limits.SAME_END}
+        lay.segs.extend(s for s in lay.template_segs if id(s) in own)
+        lay.template_segs = [s for s in lay.template_segs if id(s) not in own]
 
 
 def _template_holes(lay, jets):

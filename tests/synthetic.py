@@ -1145,3 +1145,91 @@ def range_splash(folder, past=1 / 16, width=60.0, height=17.5, notch=(30.0, 0.75
     for x, y in outlets:
         _box(m, x - 1.25, y, x + 1.25, y + 4.0, R)
     return _save(d, folder, name)
+
+
+def seam_splash(folder, past=1 / 32, ends=(12.0, 10.0), strip=(80.0, 3.5), height=17.0, wall=1.25, color=None,
+                name="demo - sink splash"):
+    """A U-shaped full-height splash under a window (Task 71): two ends `ends` wide and `height` tall with a strip
+    `strip` (long, tall) between them, drawn as one outline. The templater's seams: two red lines (`color`, another one)
+    that carry straight on from the inner side of each end, from the strip's top corners down to the bottom line, whose
+    middle bows up by 1/16", so they run `past` it, and end in the middle of a line. The tops and the inner sides green;
+    the wall line `wall` outside the left side; an outlet in the right end."""
+    d, m = _doc()
+    (a, b), (L, h), H = ends, strip, height
+    x0, x1 = a, a + L                                                       # where the strip begins and ends
+    W, bow = x1 + b, 1 / 16
+    at = lambda x: bow * (1 - abs(x - W / 2) / (W / 2))                     # noqa: E731  the bottom line, bowed up in its middle
+    m.add_line((0, 0), (W / 2, bow), dxfattribs=R)
+    m.add_line((W / 2, bow), (W, 0), dxfattribs=R)
+    m.add_line((W, 0), (W, H), dxfattribs=R)
+    m.add_line((W, H), (x1, H), dxfattribs=G)
+    m.add_line((x1, H), (x1, h), dxfattribs=G)
+    m.add_line((x1, h), (x0, h), dxfattribs=R)                              # the strip's top, under the window
+    m.add_line((x0, h), (x0, H), dxfattribs=G)
+    m.add_line((x0, H), (0, H), dxfattribs=G)
+    m.add_line((0, H), (0, 0), dxfattribs=R)
+    for x in (x0, x1):
+        m.add_line((x, h), (x, at(x) - past), dxfattribs=color or R)        # the seams
+    m.add_line((-wall, 0), (-wall, H + 0.1), dxfattribs=K)                   # the wall on the left
+    _box(m, x1 + b / 2 - 2, 9.0, x1 + b / 2 + 2, 13.0, R)
+    return _save(d, folder, name)
+
+
+def window_splash(folder, name="demo - window splash"):
+    """A full-height splash round two windows, cut in pieces by seams that end on the windows (Task 71): 100" × 60", two
+    green openings 30" × 40", six red lines: from each window's outer top corner to the side, from its outer bottom
+    corner to the foot, and between the two windows at their tops and at their bottoms. Wall lines 1/8" outside the top
+    and the sides."""
+    d, m = _doc()
+    W, H = 100.0, 60.0
+    _box(m, 0, 0, W, H, R)
+    left, right = (15.0, 5.0, 45.0, 45.0), (55.0, 5.0, 85.0, 45.0)
+    for x0, y0, x1, y1 in (left, right):
+        _box(m, x0, y0, x1, y1, G)
+    for p, q in (((0, 45.0), (15.0, 45.0)), ((85.0, 45.0), (W, 45.0)), ((15.0, 5.0), (15.0, 0)), ((85.0, 5.0), (85.0, 0)),
+                 ((45.0, 45.0), (55.0, 45.0)), ((45.0, 5.0), (55.0, 5.0))):
+        m.add_line(p, q, dxfattribs=R)
+    for p, q in (((-0.125, 0), (-0.125, H + 0.125)), ((-0.125, H + 0.125), (W + 0.125, H + 0.125)), ((W + 0.125, H + 0.125), (W + 0.125, 0))):
+        m.add_line(p, q, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def far_wall(folder, gap=0.75, bow=1 / 32, tilt=0.0, share=1.0, name="demo - range splash"):
+    """A full-height splash 60" × 17 1/2" whose wall on the right runs `gap` away from its edge (Task 71): below the
+    middle a line, above it an arc bowed `bow`, as the templating software writes a wall that is nearly straight.
+    tilt: the wall leans by so many inches over its height; share: how much of the edge the wall line runs beside, from
+    the foot. The walls on the left and along the top 1/8" away."""
+    d, m = _doc()
+    W, H = 60.0, 17.5
+    _box(m, 0, 0, W, H, R)
+    top = H * share
+    x = lambda y: W + gap + tilt * y / H                                    # noqa: E731
+    mid = top / 2
+    m.add_line((x(0), 0), (x(mid), mid), dxfattribs=K)
+    half = math.dist((x(mid), mid), (x(top), top)) / 2
+    r = (half * half + bow * bow) / (2 * bow)                               # the arc through both ends, bowed away from the splash
+    cx, cy = (x(mid) + x(top)) / 2 - (r - bow), (mid + top) / 2
+    turn = math.degrees(math.asin(half / r))
+    m.add_arc((cx, cy), r, -turn, turn, dxfattribs=K)
+    m.add_line((-0.125, 0), (-0.125, H + 0.125), dxfattribs=K)
+    m.add_line((-0.125, H + 0.125), (W + 0.125, H + 0.125), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def seam_gap(folder, left=1 / 16, right=0.2, overhangs=(1.5, 1.5), name="demo - kitchen seam gap"):
+    """A 96" x 25 1/2" kitchen run cut by a seam at 60" (Task 71): its back wall line `left` away along the left piece and
+    `right` away along the right one, and its front past the cabinet line by `overhangs` on the two pieces."""
+    d, m = _doc()
+    L, D, s = 96.0, 25.5, 60.0
+    m.add_line((0, 0), (L, 0), dxfattribs=G)
+    m.add_line((L, 0), (L, D), dxfattribs=R)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((s, D), (s, 0), dxfattribs=R)                                # the seam
+    m.add_line((0, overhangs[0]), (s, overhangs[0]), dxfattribs=K)
+    m.add_line((s, overhangs[1]), (L, overhangs[1]), dxfattribs=K)
+    m.add_line((-left, 0), (-left, D), dxfattribs=K)
+    m.add_line((0, D + left), (s, D + left), dxfattribs=K)
+    m.add_line((s, D + right), (L, D + right), dxfattribs=K)
+    m.add_line((L + left, D), (L + left, 0), dxfattribs=K)
+    return _save(d, folder, name)

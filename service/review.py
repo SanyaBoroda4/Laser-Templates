@@ -119,6 +119,10 @@ ROW_TOPICS = {
                rf"(?:open|not closed|gap|panel ends?|missing line){_NEAR}polish(?:ed|ing)?",       # the end of an overhang
                rf"polish(?:ed|ing)?{_NEAR}(?:open|not closed|gap|panel|missing line)"),          # left open (Task 27)
     "Splashes": (rf"splash(?:es)?{_NEAR}(?:height|tall|high)", rf"(?:height|how tall|how high){_NEAR}splash"),
+    # Task 71 (the shop, 2026-12-21: "Seam makes 2 pieces out of 1. It is always red line which connect sides of one piece"):
+    # the drawing's seams say which pieces there are and where they meet: never a question about it
+    "Seams": (r"seams?", r"seamed", rf"(?:separate|single|one|two|three|four|five|six|\d+) (?:\w+ ){{0,2}}pieces?",
+              rf"(?:runs?|goes|go|sits?) (?:between|under) the (?:\w+ ){{0,2}}(?:ends?|pieces?)", r"cut (?:in|into) (?:one|two|three|pieces)"),
     "Flat edge": (r"flat (?:edge|stretch|polish)",),
     "Edge profile": (r"bevel\w*", r"bull-?nose", r"ogee", r"edge profile", r"profile"),
     "Drawing": (rf"(?:outline|drawing)s?{_NEAR}(?:open|not closed|gaps?)", r"close (?:it|them|the outlines?)"),

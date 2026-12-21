@@ -501,6 +501,17 @@ def link(st, store, program: str) -> list:
         keep = {id(w) for w in best_ways([w[0] for _, w in out])}    # a piece that fits clearly worse than another is not the same geometry
         return [(piece, w) for piece, w in out if id(w[0]) in keep]
 
+    def holes_off(r, piece, ws) -> int:
+        """How many cut-outs, drawn or in the layout, have no partner when this piece lies on the outline the best way it can:
+        of two pieces of one drawing with the same outline (an island cut in half by a seam, Task 71) the one with this
+        outline's cut-outs is it."""
+        cuts = [c for c in st.rings if c.kind == "cut-out" and c.parent is r]
+        off = []
+        for w in ws:
+            met = sum(1 for c in place(piece, w, cuts).cuts if c.drawn is not None)
+            off.append(len(cuts) + len(piece.cutouts) - 2 * met)
+        return min(off, default=0)
+
     matches, taken, linked = [], set(), {}       # linked: id(template) -> how many pieces of this program are its pieces
 
     def take(r, found, order):
@@ -513,7 +524,7 @@ def link(st, store, program: str) -> list:
         groups = sorted(by_template.values(), key=lambda g: order(g[0][0].template))
         free = [g for g in groups if any(id(p) not in taken for p, _ in g)]
         group = (free or groups)[0]
-        group.sort(key=lambda pw: (id(pw[0]) in taken, pw[0].black, round(pw[1][0].fit, 5)))
+        group.sort(key=lambda pw: (id(pw[0]) in taken, pw[0].black, holes_off(r, *pw) if len(group) > 1 else 0, round(pw[1][0].fit, 5)))
         piece, w = group[0]
         m = Match(ring=r, piece=piece, ways=list(w), extra=id(piece) in taken,
                   also=[g[0][0].template.name for g in groups if g is not group])

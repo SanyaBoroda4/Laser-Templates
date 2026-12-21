@@ -776,6 +776,8 @@ def _a1(sc, f):
                     t = f"{inch(v)} to the panel:\n{inch(max(room, 0.0))} for the anchors (need {inch(n.get('limit') or 0.75)})"
                 else:
                     t = f"{inch(v)} to the panel" + (f" (limit {inch(lim_p)})" if lim_p else "")
+            elif what == "behind":                   # Task 71 (M1): no drawing says where the wall is
+                t = f"{inch(d)} behind it" + (f" (limit {inch(lim_w)})" if lim_w else "")
             else:
                 v = wall if wall is not None else d
                 t = f"{inch(v)} to the wall" + (f" (limit {inch(lim_w)})" if lim_w else "")
@@ -1057,7 +1059,7 @@ def _other(sc, f):
 
 
 SHOTS = {"C1": _c1, "A8": _a8, "A3": _a3, "A4": _a4, "A1": _a1, "C2": _jet, "C3": _jet, "S2": _jet, "A2": _jet, "S6": _s6, "A9": _a9,
-         "T2": _t, "T3": _t, "A10": _a10}
+         "T2": _t, "T3": _t, "A10": _a10, "M1": _a1}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

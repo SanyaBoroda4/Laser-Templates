@@ -7,7 +7,9 @@ How the job is found (the shop's words: the templater always names the customer 
   - the queries: the subject (and the customer part of each drawing's file name), cut into a name ("Pat Q") and an
     address ("414 Birch", also a partial one); the email's text only when those give nothing;
   - the candidates: jobs matched by name (the bridge's strength "strong", or every word of the name in the job's name,
-    one slip allowed: `_name_fits`) or by address (the house number and the street in the job's address or its name).
+    one slip allowed: `_name_fits`) or by address (the house number and the street in the job's address or its name;
+    since Task 71 the house number with at least one of the street's words counts, near spellings too, `address_kind`:
+    an email named only by "12 example court villas" for a job at 12 Example Court Vistas had found nothing).
     Since Task 67 also a job whose name fits only in part (`name_kind`, `_evidence`): the last name alone; the first
     name with a last name spelt close to the templater's or sounding like it; the first name with the street of his
     address; or the first name (or the one name he wrote) with a room word of the email that the job's name holds;
@@ -30,6 +32,10 @@ How the job is found (the shop's words: the templater always names the customer 
     it is not sure (`strength` "weak"): the line says "job not sure", and nothing of that job is passed on. No form is
     read, and no account or salesperson is kept (the shop, 2026-12-17: "i am afraid that agent will match to wrong job
     from moraware and the mistake will be carried over"). Never a silent guess.
+
+A CNC program is looked up by its own file name (`lookup_program`, Task 71): the customer's (or the builder's) name with
+the house number, when the file name has both ("Acme 414 bck" for "Acme - 414 Birch Ave"), else the whole name with a
+template dated on the program's day or in the PROGRAM_DAYS before (Task 70).
 
 What is read of a job: its name, link, list, account, salesperson and the day it was created (the overview), of each
 Details form the fields in FIELDS, and the days of its Template activities. Nothing else: never a phone number, an email
@@ -71,6 +77,11 @@ TEMPLATE_DAYS = 4
 # the PROGRAM_DAYS before. Of the 74 programs that cut a piece of one of the templater's emails, the program came a day
 # after the email (half of them), 6 days at most for 95%; two re-cuts came 88 days after.
 PROGRAM_DAYS = 14
+# Task 71 (the shop, 2026-12-21: every manager's programs, "maybe moraware job will be hard to find"): a program named by a
+# customer and a house number ("Acme 414 bck") is the one job that has both in its name. Of 60 such programs of the last
+# weeks each named one job; most had a template near the day too. Not older than this:
+NUMBER_DAYS = 1095             # three years: a house may take two from its first job to its last splash
+PROGRAM_BUDGET_S = 20.0        # a program is looked up in the background: a little longer than an email's check may wait
 PART_DAYS = 1                  # a job whose name fits only in part: its template on the email's day or the day before (the 3 such: the day)
 TEMPLATE_TYPE = "Template"
 MAX_TIMELINES = 3              # jobs whose activities are read for one email (about 0.7 s each)
@@ -79,10 +90,12 @@ MAX_TIED_FORMS = 3             # supported jobs that tie: their Details forms ar
 CALENDAR_KEEP = 64             # windows of the calendar kept in memory
 SHOP_TZ = "America/New_York"   # the shop's day (the setting CNC_TZ, as for the courier watch)
 FULL = frozenset({"name", "address"})                 # found by the whole name or the address
+NUMBER = "house number and street"                     # by the house number and at least one word of its street (Task 71)
+FIRM = FULL | {NUMBER}
 PART_RANK = {"close name": 2, "last name": 3, "first name and street": 3, "name and room": 3}
 # the Details form: Moraware's field name -> ours. Nothing outside this list is ever kept.
 FIELDS = {"Room type": "room", "Backsplash": "backsplash", "Sink Types": "sink_type", "Sink Installed As": "sink_installed",
-          "Edge": "edge", "Material Name": "material", "Supplier": "supplier", "Sq Ft": "sq_ft"}
+          "Edge": "edge", "Material Name": "material", "Supplier": "supplier", "Sq Ft": "sq_ft", "Faucet info": "faucet"}
 DETAILS_FORM = "Details"
 
 # words of a subject that name the room, not the customer or the street
@@ -98,6 +111,13 @@ NOT_NAMES = set("""house home homes residence residences project projects builde
 design designs llc inc co company group properties property custom homeowner personal client customer family
 contractors contracting renovation renovations remodel remodeling development developments realty rental rentals
 condo unit apt lot street road avenue drive lane court circle way place""".split())
+# words of a street that name no street by themselves (Task 71)
+STREET_TYPES = set("""st street rd road ave avenue dr drive ln lane ct court cir circle blvd boulevard way pl place hwy highway
+pkwy parkway trl trail ter terrace n s e w north south east west old new unit apt suite the of and""".split())
+# where the job's name ends in a CNC program's file name: a room, a piece, the stone, or what the CNC programmer adds (Task 71)
+PROGRAM_STOP = AREA_WORDS | set("""bck bcks bk fhbck fhbcks backs back slab leftover leftovers remnant remnants real redo recut
+quartz quartzite marble granite carrara carrera calacatta taj mahal pure ivory black white grill shelf shelves unit units addition
+tile mitered miter prelayout vertical garage club closet media cut test spare extra""".split())
 # the words of a drawing's name or a subject that say what the piece is, and the room each belongs to (Task 67: the shop,
 # of an email whose drawing was named "table": "one of them will [be] this ... with also "table" in the name")
 AREA_SIGNS = {"table": "table", "tables": "table", "kitchen": "kitchen", "kitchens": "kitchen", "island": "kitchen",
@@ -171,7 +191,7 @@ def shop_day(at) -> dt.date | None:
 
 
 class Bridge:
-    """The six read routes of the shop's bridge (the same ones its Moraware MCP server calls)."""
+    """The read routes of the shop's bridge (the same ones its Moraware MCP server calls)."""
 
     def __init__(self, url: str, key: str = "", timeout: float = CALL_S):
         import httpx
@@ -227,6 +247,23 @@ class Bridge:
     def activities(self, job_id: int) -> dict:
         """Every activity of one job, live."""
         return self._get("/api/scheduler/job-activities", {"jobId": int(job_id)})
+
+    def files(self, job_id: int) -> dict:
+        """The files kept with a job (Task 71): {"Files": [{"FileId", "Name", "Size", ...}]}, none of the quoting tool's."""
+        return self._get(f"/api/job/{int(job_id)}/files", {"includeCounterGo": "false"})
+
+    def file(self, file_id, limit: int) -> bytes:
+        """The bytes of one of them. The bridge answers a fault as JSON with 200: that is Unreachable too."""
+        import httpx
+        try:
+            r = self._send("GET", f"/api/files/{int(file_id)}", params={"kind": "job"})
+        except httpx.HTTPError as exc:
+            raise Unreachable(type(exc).__name__) from None
+        if r.status_code != 200 or "json" in r.headers.get("content-type", "").lower():
+            raise Unreachable(f"HTTP {r.status_code}")
+        if len(r.content) > limit:
+            raise Unreachable("too big")
+        return r.content
 
     def close(self):
         self.http.close()
@@ -360,20 +397,33 @@ def _tokens(text: str | None) -> list:
     return re.findall(r"[a-z0-9]+", (text or "").lower())
 
 
-def _address_fits(query: str, address: str | None) -> bool:
-    """The job's address has the query's house number and each of its street words (one slip allowed; the last word
-    may be cut short)."""
-    if not address:
-        return False
+def _split_tokens(text: str | None) -> list:
+    """As _tokens, with a number that stands against a word on its own: "unit7313" -> unit, 7313."""
+    return re.findall(r"[a-z]+|[0-9]+", (text or "").lower())
+
+
+def address_kind(query: str, text: str | None) -> str | None:
+    """How an address the templater wrote fits a job's address, or its name: "address" when the job has its house number
+    and each of its street's words (a slip or a near spelling allowed: "vistas" for Villas; the last word may be cut
+    short); NUMBER when it has the house number and at least one of them that names the street (Task 71: "the house number
+    with at least one street word counts"; a "Road" or a "West" names none); else None."""
+    if not text:
+        return None
     num, *street = query.split()
-    have = _tokens(address)
+    have = _tokens(text)
     if num.lower() not in have:
-        return False
+        return None
     words = [w for w in (re.sub(r"[^a-z0-9]", "", s.lower()) for s in street) if w]
     if not words:
-        return False
-    return (all(any(_close(w, h) for h in have) for w in words[:-1])
-            and any(h.startswith(words[-1]) or _close(words[-1], h) for h in have))
+        return None
+
+    def fits(w, last):
+        return any(_close(w, h) or _alike(w, h) or (last and h.startswith(w)) for h in have)
+    ok = [fits(w, k == len(words) - 1) for k, w in enumerate(words)]
+    named = [w for w, yes in zip(words, ok) if yes and len(w) >= 3 and w not in STREET_TYPES and not w.isdigit()]
+    if all(ok):
+        return "address"
+    return NUMBER if named else None
 
 
 def _name_fits(query: str, name: str | None) -> bool:
@@ -433,9 +483,12 @@ def _evidence(name: str | None, names, addresses, rooms=frozenset()) -> tuple[se
             if kind != "name" and said is None:
                 said = q
     for q in addresses:
-        if _address_fits(q, name):
-            kinds.add("address")
-    if kinds & FULL or not names:
+        kind = address_kind(q, name)
+        if kind:
+            kinds.add(kind)
+            if kind == NUMBER and said is None:
+                said = q
+    if kinds & FIRM or not names:
         return kinds, said
     people, have = _person_words(name), _tokens(name)
     firsts = [(q, w[0]) for q, w in ((q, _tokens(q)) for q in names) if w and len(w[0]) >= 3 and w[0] not in AREA_WORDS and w[0] not in NOT_NAMES]
@@ -566,11 +619,14 @@ def area_fit(words: set, c: dict) -> int:
 
 
 def _rank(c: dict) -> int:
-    """How well a candidate's name or address fits: 0 both, 1 the whole name or the address, then the partial ones."""
+    """How well a candidate's name or address fits: 0 both, 1 the whole name or the address, 1.5 the house number and a
+    word of its street, then the partial ones."""
     if FULL <= c["by"]:
         return 0
     if c["by"] & FULL:
         return 1
+    if NUMBER in c["by"]:
+        return 1.5
     return min([PART_RANK[k] for k in c["by"] if k in PART_RANK] or [9])
 
 
@@ -579,7 +635,7 @@ def _backed(c: dict, when: dt.date) -> bool:
     within PART_DAYS for one whose name fits only in part."""
     if not c.get("support"):
         return False
-    return bool(c["by"] & FULL) or (when - c["support"]).days <= PART_DAYS
+    return bool(c["by"] & FIRM) or (when - c["support"]).days <= PART_DAYS
 
 
 def decide(cands: list, when: dt.date, words=frozenset()) -> dict:
@@ -592,12 +648,12 @@ def decide(cands: list, when: dt.date, words=frozenset()) -> dict:
       - "none": with `why` and the candidates."""
     backed = [c for c in cands if _backed(c, when)]
     if not backed:
-        full = [c for c in cands if c["by"] & FULL]
+        full = [c for c in cands if c["by"] & FIRM]
         pick = choose(full, when)
         if pick["status"] == "match":
             pick["strength"] = "weak"
             return pick
-        near = [c for c in cands if c.get("support") and not c["by"] & FULL]
+        near = [c for c in cands if c.get("support") and not c["by"] & FIRM]
         if near:                                       # a like name templated some days before the email: named, never taken
             pick["candidates"] = (pick.get("candidates") or []) + _short(near)
             if not full:
@@ -606,7 +662,7 @@ def decide(cands: list, when: dt.date, words=frozenset()) -> dict:
     best = min(_rank(c) for c in backed)
     top = [c for c in backed if _rank(c) == best]
     if best >= 2:                                      # the name fits only in part: it is the template date that found the job
-        rivals = [c for c in cands if c["by"] & FULL and not c.get("support") and _recent(c, when)]
+        rivals = [c for c in cands if c["by"] & FIRM and not c.get("support") and _recent(c, when)]
         if rivals:
             return dict(status="none", why="a job by the name has no template date near the email, and a job with a like name has one",
                         candidates=_short(rivals + top))
@@ -672,17 +728,178 @@ def lookup(subject: str | None, email_text: str | None = None, customers=(), whe
     if not cfg["url"]:
         return None
     when = when or today()
+    return _timed(lambda: _lookup(subject, email_text, list(customers), when, cfg, list(areas or ()), seen, window), when, cfg)
+
+
+def address_asks(q: str) -> list:
+    """What the address search is asked, in order: the address as written, then its house number with the first word that
+    names the street (Task 71: the search wants every word, so one word spelt another way finds nothing)."""
+    num, *street = q.split()
+    first = next((w for w in street if len(w) >= 3 and w.lower().strip(".") not in STREET_TYPES), None)
+    short = f"{num} {first}" if first else q
+    return [q] if short.lower() == q.lower() else [q, short]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a CNC program, by its own file name (Task 70, Task 71)
+# ---------------------------------------------------------------------------------------------------------------------
+def program_words(name: str) -> dict:
+    """What a CNC program's file name says of its job: dict(names (the words of the customer or the builder), number (the
+    house number), street (the words after it), unit). The slab's number in front, the program's own number and the
+    slab's rooms after it are left out: "1234567 Acme 414 Birch BCK_24_Kitchen, Master" -> acme, 414, birch. The name
+    ends at the first word of a room, a piece or the stone (PROGRAM_STOP); a size ("139x48") is no number."""
+    s = re.sub(r"^\d{6,}\s*(?=[A-Za-z])|^\d{5,}\s+", "", str(name or "").strip())
+    head = re.split(r"_\d{1,3}(?=_|$)", s, maxsplit=1)[0]
+    unit = re.search(r"\bunits?\s+([a-z0-9]{1,6})\b", head, re.I)
+    out = dict(names=[], number=None, street=[], unit=unit.group(1).lower() if unit else None)
+    for k, raw in enumerate(re.split(r"[\s_.,/()-]+", head)):
+        w = re.sub(r"[^a-z0-9'x]", "", raw.lower()).replace("'", "")
+        if not w or re.fullmatch(r"\d+x\d+", w):
+            continue
+        if re.fullmatch(r"\d{1,5}[a-z]?", w):
+            if out["number"] is not None:
+                break
+            if len(w) == 1 and not out["names"]:     # "2 Jane Roe": two of them, no house number
+                continue
+            out["number"] = w
+            continue
+        if w in ("and", "of", "the") and (out["names"] or w == "the"):
+            continue
+        if w in PROGRAM_STOP or w.isdigit():
+            if out["names"] or out["number"]:
+                break
+            continue
+        if out["number"] is None:
+            out["names"].append(w)
+        elif len(out["street"]) < 3:
+            out["street"].append(w)
+    if out["number"] is None and unit and unit.group(1).isdigit():       # "Jane Roe Unit 7313": the number the job goes by
+        out["number"] = unit.group(1)
+    return out
+
+
+def program_fit(w: dict, name: str | None, address: str | None = None) -> tuple | None:
+    """How a job fits a program's file name by the house number: (the name fits, how many street words fit, the unit fits),
+    more is better; None when it does not: the job has the house number and either every word of the name, or a word of
+    the street. A number of one digit counts only with a word of the street."""
+    have = set(_split_tokens(name)) | set(_split_tokens(address))
+    number = w.get("number")
+    if not number or not {number, re.sub(r"[a-z]$", "", number)} & have:
+        return None
+    named = bool(w["names"]) and any(len(n) >= 3 for n in w["names"]) and all(any(_close(n, h) for h in have) for n in w["names"])
+    street = sum(1 for x in w["street"] if len(x) >= 3 and x not in STREET_TYPES and any(_close(x, h) or _alike(x, h) for h in have))
+    if not (named or street) or (len(number) < 2 and not street):
+        return None
+    unit = bool(w.get("unit")) and bool(re.search(rf"\bunit\s*{re.escape(w['unit'])}\b", (name or "").lower()))
+    return named, street, unit
+
+
+def _by_number(name: str, when: dt.date, cfg: dict) -> dict | None:
+    """The one job that has the program's house number with its customer's name, or with a word of its street, in Moraware's
+    own name or address; of several the one that fits best, then the one with a template dated on the program's day or in
+    the PROGRAM_DAYS before. None when there is none, or when several are left."""
+    w = program_words(name)
+    if not w["number"] or not (w["names"] or w["street"]):
+        return None
+    bridge, calls = make_bridge(cfg), 0
+    try:
+        cands: dict[int, dict] = {}
+
+        def add(job_id, c, fit):
+            made = _date(c.get("created"))
+            if fit and (made is None or made >= when - dt.timedelta(days=NUMBER_DAYS)):
+                cands.setdefault(int(job_id), dict(c, fit=fit))
+        for q in dict.fromkeys(" ".join(x) for x in ([*w["names"], w["number"]], [*w["street"][:1], w["number"]]) if len(x) > 1):
+            calls += 1
+            for m in bridge.by_name(q).get("Matches") or []:
+                add(m["JobId"], _candidate(m["JobId"], name=m.get("CustomerName"), url=m.get("LeadUrl"), created=m.get("CreationDate")),
+                    program_fit(w, m.get("CustomerName")))
+            if cands:
+                break
+        if not cands and w["street"]:
+            calls += 1
+            for m in bridge.by_address(f"{w['number']} {w['street'][0]}").get("Matches") or []:
+                add(m["JobId"], _candidate(m["JobId"], name=m.get("JobName"), url=m.get("JobUrl"), list=m.get("List") or m.get("Process"),
+                                           account=m.get("Account"), salesperson=m.get("Salesperson"), created=m.get("CreationDate")),
+                    program_fit(w, m.get("JobName"), m.get("Address")))
+        if not cands:
+            return None
+        best = max(c["fit"] for c in cands.values())
+        top = sorted((c for c in cands.values() if c["fit"] == best), key=lambda c: str(c.get("created") or ""), reverse=True)
+        for c in top[:MAX_TIMELINES]:
+            calls += 1
+            try:
+                c["templates"] = template_days(bridge.activities(c["job_id"]))
+            except SessionLost:
+                raise
+            except Unreachable:
+                c["templates"] = None
+            c["support"] = _support(c["templates"], when, PROGRAM_DAYS)
+        if len(top) > 1:
+            top = [c for c in top if c.get("support")]
+            if len(top) != 1:
+                return None
+        job = top[0]
+        calls += 2
+        ov = bridge.overview(job["job_id"])
+        acc = ov.get("Account") if isinstance(ov.get("Account"), dict) else {}
+        forms = details_forms(bridge.details(job["job_id"]))
+        day = job.get("support") or _nearest(job.get("templates"), when)
+        return dict(status="match", strength="sure", job_id=job["job_id"], url=ov.get("JobUrl") or job["url"], name=ov.get("JobName") or job["name"],
+                    list=ov.get("List") or ov.get("Process"), account=acc.get("AccountName"), salesperson=ov.get("Salesperson") or acc.get("Salesperson"),
+                    created=ov.get("CreationDate") or job["created"], matched_by=["name and house number" if job["fit"][0] else NUMBER], note=None,
+                    template=day.isoformat() if day else None, template_read=job.get("templates") is not None, said=None, found="program name",
+                    forms=forms, calls=calls)
+    finally:
+        bridge.close()
+
+
+def lookup_program(name: str, when: dt.date | None = None, cfg: dict | None = None, seen: dict | None = None,
+                   patient: bool = False) -> dict | None:
+    """The job of a CNC program by its own file name, as `lookup` answers: by the customer and the house number when the
+    file name has them (_by_number, Task 71), else by the whole name with a template dated on `when` (the day the program
+    was saved) or in the PROGRAM_DAYS before (Task 70). A job by a part of the name is never taken. patient: nothing else
+    waits for the answer (PROGRAM_BUDGET_S in place of the usual budget). Never raises."""
+    from service.whatsapp import program_job
+    cfg = cfg or settings()
+    if not cfg["url"]:
+        return None
+    if patient:
+        cfg = dict(cfg, budget=max(cfg["budget"], PROGRAM_BUDGET_S))
+    when = when or today()
+
+    def work():
+        got = _by_number(name, when, cfg)
+        if got is not None:
+            return got
+        out = _lookup(program_job(name), None, [], when, cfg, [], seen, PROGRAM_DAYS)
+        words, asked = program_words(name)["names"], [n.lower() for n in queries(program_job(name))[0]]
+        for plain in dict.fromkeys((" ".join(words), " ".join(words[:2]))):      # the name alone; then its first two words: a first
+            if (out.get("status"), out.get("strength")) == ("match", "sure"):    # and a last name, without who sent the customer
+                break
+            if len(plain.split()) < 2 or plain in asked:
+                continue
+            again = _lookup(plain, None, [], when, cfg, [], None, PROGRAM_DAYS)
+            if again.get("status") == "match" and (again.get("strength") == "sure" or out.get("status") != "match"):
+                out = again
+        return out
+    return _timed(work, when, cfg)
+
+
+def _timed(work, when: dt.date, cfg: dict) -> dict:
+    """Runs a lookup within its budget. A session lost to a sign-in elsewhere is asked once more; anything else that goes
+    wrong is "not reached". Never raises."""
     t0 = time.monotonic()
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         try:
-            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen, window).result(timeout=cfg["budget"])
+            out = pool.submit(work).result(timeout=cfg["budget"])
         except SessionLost:              # signed out by a sign-in elsewhere: the bridge signs in again on the next call, once
             left = cfg["budget"] - (time.monotonic() - t0)
             if left < 1.0:
                 raise
             log.info("moraware: the session was lost; asking once more")
-            out = pool.submit(_lookup, subject, email_text, list(customers), when, cfg, list(areas or ()), seen, window).result(timeout=left)
+            out = pool.submit(work).result(timeout=left)
     except concurrent.futures.TimeoutError:
         out = dict(status="not reached", why=f"no answer in {cfg['budget']:g} s", calls=None)
     except Unreachable as exc:
@@ -736,7 +953,8 @@ def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None, wind
             ov = bridge.overview(c["job_id"])
             acc = ov.get("Account") if isinstance(ov.get("Account"), dict) else {}
             c.update(name=ov.get("JobName") or c["name"], url=ov.get("JobUrl") or c["url"], list=ov.get("List") or ov.get("Process"),
-                     account=acc.get("AccountName"), salesperson=ov.get("Salesperson"), created=ov.get("CreationDate") or c["created"])
+                     account=acc.get("AccountName"), salesperson=ov.get("Salesperson") or acc.get("Salesperson"),
+                     created=ov.get("CreationDate") or c["created"])
 
     try:
         names, addresses = queries(subject, customers)
@@ -746,14 +964,26 @@ def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None, wind
             return dict(status="none", why="the subject names no customer and no address", candidates=[], calls=0)
         words = area_words(areas, subject)             # the rooms the email is about
         for q in addresses:
-            calls += 1
-            for m in (bridge.by_address(q).get("Matches") or []):
-                if not _address_fits(q, m.get("Address")):
-                    continue
-                c = cands.setdefault(int(m["JobId"]), _candidate(m["JobId"], name=m.get("JobName"), url=m.get("JobUrl"),
-                                                                list=m.get("List") or m.get("Process"), account=m.get("Account"),
-                                                                salesperson=m.get("Salesperson"), created=m.get("CreationDate")))
-                c["by"].add("address")
+            for ask in address_asks(q):                # the whole address, then its house number and the street's first word
+                calls += 1
+                try:
+                    found = bridge.by_address(ask).get("Matches") or []
+                except SessionLost:
+                    raise
+                except Unreachable:
+                    if ask == q:
+                        raise
+                    break                              # the shorter question is a help, never a reason to give up
+                hits = [(m, address_kind(q, m.get("Address")) or address_kind(q, m.get("JobName"))) for m in found]
+                for m, kind in ((m, kind) for m, kind in hits if kind):
+                    c = cands.setdefault(int(m["JobId"]), _candidate(m["JobId"], name=m.get("JobName"), url=m.get("JobUrl"),
+                                                                    list=m.get("List") or m.get("Process"), account=m.get("Account"),
+                                                                    salesperson=m.get("Salesperson"), created=m.get("CreationDate")))
+                    c["by"].add(kind)
+                    if kind == NUMBER:
+                        c.setdefault("said", q)
+                if any(kind for _, kind in hits):
+                    break
         for q in names:
             calls += 1
             for m in (bridge.by_name(q).get("Matches") or []):
@@ -793,8 +1023,8 @@ def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None, wind
         # the template days, live: of the candidates on the calendar first, then of the newest by the whole name or the
         # address; with none of those and nothing found, of the newest by the last name ("by last name and latest job
         # created")
-        full = [c for c in order(cands.values()) if c["by"] & FULL]
-        part = [c for c in order(cands.values()) if not c["by"] & FULL]
+        full = [c for c in order(cands.values()) if c["by"] & FIRM]
+        part = [c for c in order(cands.values()) if not c["by"] & FIRM]
         todo = ([c for c in full if c.get("calendar")]
                 + [c for c in part if any((when - d).days <= PART_DAYS for d in c.get("calendar") or ())]
                 + [c for c in full if not c.get("calendar") and not old(c)])
@@ -802,7 +1032,7 @@ def _lookup(subject, email_text, customers, when, cfg, areas=(), seen=None, wind
             read(c)
         for c in cands.values():
             c["support"] = _support(c["templates"] if c.get("templates") is not None else c.get("calendar"), when, window)
-            if window != TEMPLATE_DAYS and not c["by"] & FULL:
+            if window != TEMPLATE_DAYS and not c["by"] & FIRM:
                 c["support"] = None                    # Task 70: a program by its own name: a part of a name never decides
         if not full and not any(_backed(c, when) for c in cands.values()):
             for c in [c for c in part if "templates" not in c and _recent(c, when)][:MAX_LAST_NAME]:
@@ -919,7 +1149,8 @@ def line(result: dict | None, area: str | None = None) -> str | None:
     if result.get("note"):
         bits[0] += f", {result['note']}"
     if result.get("said"):
-        bits.append(f'found by its template date (the email says "{result["said"]}")')
+        how = "its house number and its template date" if NUMBER in (result.get("matched_by") or []) else "its template date"
+        bits.append(f'found by {how} (the email says "{result["said"]}")')
     if result.get("template"):
         bits.append(f"template {_day_words(result['template'], result.get('email_day'))}")
     bits.append(f"backsplash {form.get('backsplash') or 'not given'}")

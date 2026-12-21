@@ -5,7 +5,7 @@ program was sent is the program's own header).
 """
 from __future__ import annotations
 
-from cnc import layout, limits
+from cnc import known, layout, limits
 from cnc.checks import LEVELS, gone_when
 from cnc.template_checks import fit_text, marked_sides, tall_what, turn_text
 from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size, turned
@@ -110,6 +110,8 @@ def text(res) -> str:
                     out.append(f"  {a['line']}")
                     w = max(len(row["piece"]) for row in a["rows"])
                     out += [f"      {row['piece']:<{w}}  {row['status']}" for row in a["rows"]]
+
+    out += known.report_lines(res["job"])        # Task 71: only for a program checked with what is known of its job
 
     # ---- every step, in machine order
     sc = step_counts(st)
@@ -324,7 +326,7 @@ def to_dict(res) -> dict:
                      numbers=_num(f.numbers), at=_pt(f.at), **({"advice": f.advice} if getattr(f, "advice", "") else {})) for f in F]
     return dict(version=res["version"], program=program, layout=layout, machine=machine, pieces=pieces, cutouts=cutouts, others=others,
                 steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, templates=templates, areas=job.areas, jobs=job.jobs,
-                record=job.record, drawing=drawing(res), report=text(res))
+                record=job.record, drawing=drawing(res), report=text(res), known=job.known, not_checked=known.not_checked(job))
 
 
 def drawing(res) -> dict | None:
@@ -401,6 +403,7 @@ def _link(r) -> dict | None:
     if m is None:
         return None
     t = m.template
-    return dict(template=t.name, customer=t.customer, area=t.area, type=t.type, received=t.received, piece=m.piece.name, piece_id=m.piece.id,
+    return dict(template=t.name, source=t.source or None, customer=t.customer, area=t.area, type=t.type, received=t.received,
+                piece=m.piece.name, piece_id=m.piece.id,
                 kind=m.piece.kind, black=m.black, strip=m.piece.strip, turn=m.way.turn, flipped=m.flipped, fit=round(m.fit, 5),
                 ways=len(m.ways), settled=m.settled or None, also=list(m.also), extra=m.extra)

@@ -70,12 +70,27 @@ JOBS = {j["job_id"]: j for j in [
     job(1502, "Jenna Harlow_ pantry", "2026-11-02", lst="Jobs"),
     job(1601, "Nadia_vanity", "2026-12-01", lst="Jobs", templates=[ago(0)]),              # the email says "Nadia - vanity"
     job(1602, "Benji and Nadia Grove", "2026-10-23", lst="Jobs"),
+    # Task 71: an email named by its address alone, one word of it spelt another way
+    job(1701, "Dana Frost_77 Harbor Club Villas", "2026-06-20", lst="Jobs", templates=[ago(30), ago(1)]),
+    job(1702, "Hal Pine_78 Harbor Club Villas", "2026-11-20", lst="Jobs", templates=[ago(0)]),
+    # ... and the CNC programs of a builder, named by the house number
+    job(1801, "Marlin - 640 Quarry St", "2026-11-14", lst="Jobs", templates=[ago(5), ago(2)]),
+    job(1802, "Marlin - 2750 Slate Rd", "2026-12-05", lst="Jobs"),                          # no template date at all
+    job(1803, "KLM_3180 Cove Rd", "2025-03-05", lst="Jobs", templates=[ago(50), ago(3)]),   # 21 months old, still going
+    job(1804, "Ray Stone - 720 Heron Walk (Porter)", "2025-11-12", lst="Jobs"),
+    job(1805, "Marlin - 345 Garden (Left Side)", "2026-09-30", lst="Jobs", templates=[ago(90)]),
+    job(1806, "Marlin - 345 Garden (Right Side)", "2026-09-30", lst="Jobs", templates=[ago(4)]),
+    job(1807, "Marlin - 22 Dune Ln", "2020-01-10", lst="Dones"),                            # far too old
+    job(1808, "Nora Quill", "2026-11-01", lst="Jobs", templates=[ago(1)]),
 ]}
 STRONG = {"jane doe": [101], "john roe": [301, 302], "ann poe": [401], "bob loe": [501, 502], "old client": [601], "two rooms": [701],
           "lee vance": [901], "kim hale": [902], "robin denley": [1103]}
 WEAK = {"jane doe": [102], "dana smithon": [801, 802],     # the bridge says "weak" for a slip in the name, or two like names
         "marcel tanner": [1001, 1002, 1003], "robin denley": [1101, 1102], "sam vale": [1201, 1202], "cory mead": [1301, 1302],
-        "owen harlow": [1501, 1502], "nadia": [1601, 1602]}
+        "owen harlow": [1501, 1502], "nadia": [1601, 1602],
+        "marlin 640": [1801], "marlin 2750": [1802], "klm 3180": [1803], "porter 720": [1804], "marlin 345": [1805, 1806], "marlin 22": [1807],
+        "marlin": [1801, 1802, 1805, 1806]}
+STRONG["nora quill"] = [1808]
 ROOMS = {1201: "Outdoor Kitchen", 1202: "Fireplace"}
 
 
@@ -131,6 +146,7 @@ class FakeBridge:
         self._call(("address", text))
         words = text.lower().split()
         rows = [j for j in JOBS.values() if j["address"] and words[-1][:3] in j["address"].lower()]   # loose, as a search is
+        rows += [j for j in JOBS.values() if j["job_id"] > 1700 and all(w in j["name"].lower() for w in words)]     # every word (Task 71)
         return dict(Matches=[dict(JobId=j["job_id"], JobName=j["name"], JobUrl=f"https://crm.example/sys/job/{j['job_id']}",
                                   Account="Shop's Jobs", Salesperson="the shop", List=j["list"], Process=j["list"],
                                   CreationDate=j["created"], Address=j["address"]) for j in rows])
@@ -225,9 +241,9 @@ def test_an_address_only_match(bridge):
 def test_a_partial_address_the_last_word_may_be_cut_short(bridge):
     r = look("Re: 12 Exam - kitchen")
     assert (r["status"], r["job_id"]) == ("match", 101)
-    assert moraware._address_fits("12 Exam", "12 Example St, Springfield") and not moraware._address_fits("12 Exam", "120 Example St")
-    assert not moraware._address_fits("414 Birch", "1414 Birchwood Ln, Springfield")    # the number is a whole word
-    assert moraware._address_fits("77 harbourview plantaton", "77 Harbourview Plantation Dr")    # a slip in a long word
+    assert moraware.address_kind("12 Exam", "12 Example St, Springfield") == "address" and moraware.address_kind("12 Exam", "120 Example St") is None
+    assert moraware.address_kind("414 Birch", "1414 Birchwood Ln, Springfield") is None    # the number is a whole word
+    assert moraware.address_kind("77 harbourview plantaton", "77 Harbourview Plantation Dr") == "address"    # a slip in a long word
 
 
 def test_two_close_candidates_give_no_match_and_say_so(bridge):
@@ -944,3 +960,85 @@ def test_a_connection_that_fails_is_tried_once_more_and_a_slow_answer_is_not():
     with pytest.raises(httpx.ReadTimeout):                             # a slow answer is not asked for again
         b.details(101)
     assert len(b.http.asked) == 1
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 71: an address with a near spelling; a CNC program by its own name
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("asked, text, kind", [
+    ("77 harbor club vistas", "Dana Frost_77 Harbor Club Villas", "address"),           # every word, one of them nearly
+    ("77 harbor lofts", "Dana Frost_77 Harbor Club Villas", moraware.NUMBER),           # the number and one word of the street
+    ("77 harbour", "77 Harbor Club Villas, Springfield, SC 29000", "address"),
+    ("78 harbor club villas", "Dana Frost_77 Harbor Club Villas", None),                # another house
+    ("77 pine road", "77 Harbor Road", None),                                           # "Road" names no street
+    ("77 pine", "77 Harbor Road", None), ("77 harbor", None, None), ("77", "77 Harbor Road", None),
+])
+def test_the_house_number_with_at_least_one_word_of_the_street_counts(asked, text, kind):
+    assert moraware.address_kind(asked, text) == kind
+
+
+def test_an_email_named_by_its_address_alone_finds_the_job_through_a_near_spelling(bridge):
+    got = moraware.lookup("77 harbor club vistas", None, ["77 harbor club vistas"], when=DAY, cfg=CFG, areas=["sink splash"])
+    assert (got["status"], got["strength"], got["job_id"], got["matched_by"]) == ("match", "sure", 1701, ["address"])
+    # the search wants every word as it is written: with nothing found it is asked again, by the number and the street's first word
+    assert [c[1] for c in bridge.calls if c[0] == "address"] == ["77 harbor club vistas", "77 harbor"]
+    # one word of the street is enough, and the line says how it was found
+    got = moraware.lookup("77 harbor lofts", None, [], when=DAY, cfg=CFG)
+    assert (got["job_id"], got["strength"], got["matched_by"], got["said"]) == (1701, "sure", [moraware.NUMBER], "77 harbor lofts")
+    assert 'found by its house number and its template date (the email says "77 harbor lofts")' in moraware.line(got)
+
+
+def test_the_shorter_question_is_a_help_and_never_a_reason_to_give_up(bridge, monkeypatch):
+    real = bridge.by_address
+
+    def by_address(text, limit=10):
+        if text == "77 harbor":
+            raise moraware.Unreachable("HTTP 503")
+        return real(text, limit)
+    monkeypatch.setattr(bridge, "by_address", by_address)
+    got = moraware.lookup("77 harbor club vistas", None, [], when=DAY, cfg=CFG)      # the calendar's jobs still give it, by its name
+    assert (got["status"], got["job_id"], got["strength"]) == ("match", 1701, "sure")
+
+
+@pytest.mark.parametrize("name, names, number, street", [
+    ("1234567 Marlin 640 Quarry BCK_24_Kitchen, Master", ["marlin"], "640", ["quarry"]),
+    ("1234567Marlin 640 Leftover 1", ["marlin"], "640", []),                            # the slab's number against the name
+    ("Marlin 4410 120x40 Remnant", ["marlin"], "4410", []),                             # a size is no number
+    ("720 Porter Garage_2_Club Room", [], "720", ["porter"]),                           # after the number: a street, or whose house it is
+    ("2 Jane Roe Vanities", ["jane", "roe"], None, []),                                 # two of them
+    ("1234567 Chris Vale Unit 4021 Kitchen_2_Kitchen", ["chris", "vale"], "4021", []),
+    ("Nora Quill Vanities Newbrand_2", ["nora", "quill"], None, []),
+])
+def test_what_a_programs_file_name_says_of_its_job(name, names, number, street):
+    w = moraware.program_words(name)
+    assert (w["names"], w["number"], w["street"]) == (names, number, street)
+
+
+@pytest.mark.parametrize("name, job_id, how, template", [
+    ("Marlin 640 Leftover Island", 1801, "name and house number", ago(2)),
+    ("1234567 Marlin 640 Quarry BCK_22_Kitchen, Master", 1801, "name and house number", ago(2)),
+    ("Marlin 2750 Slab", 1802, "name and house number", None),                          # no template date: the number says it
+    ("1234567 KLM 3180 FHBCKs_6_Carrara", 1803, "name and house number", ago(3)),      # older than a year, and still going
+    ("1234567 720 Porter Garage_2_Club Room", 1804, moraware.NUMBER, None),
+    ("Marlin 345 Garden 52x28 Remnant", 1806, "name and house number", ago(4)),        # two with the number: the one templated now
+    ("1234567 Nora Quill Newbrand L shape_2_Kitchen, Vanity 2", 1808, "name", ago(1)),  # no number, and a word more than the customer's name
+])
+def test_a_program_finds_its_job_by_its_own_name(bridge, name, job_id, how, template):
+    got = moraware.lookup_program(name, when=DAY, cfg=CFG)
+    assert (got["status"], got["strength"], got["job_id"], got["matched_by"], got["template"]) == ("match", "sure", job_id, [how], template), got.get("why")
+    assert got["forms"] and got["url"].endswith(str(job_id))
+
+
+@pytest.mark.parametrize("name", ["Marlin 22 Vanity", "Marlin 999 Slab", "Marlin", "Totally Unknown Bar_2", "Slab 9"])
+def test_a_program_with_no_job_of_its_own_is_never_given_another(bridge, name):
+    got = moraware.lookup_program(name, when=DAY, cfg=CFG)
+    assert (got["status"], got.get("strength")) != ("match", "sure"), got
+
+
+def test_a_program_lookup_is_patient_only_when_nothing_waits_for_it(monkeypatch):
+    budgets = []
+    monkeypatch.setattr(moraware, "_timed", lambda work, when, cfg: budgets.append(cfg["budget"]) or dict(status="none"))
+    moraware.lookup_program("Marlin 640 Slab", when=DAY, cfg=CFG)
+    moraware.lookup_program("Marlin 640 Slab", when=DAY, cfg=CFG, patient=True)
+    assert budgets == [CFG["budget"], moraware.PROGRAM_BUDGET_S]
+    assert moraware.lookup_program("Marlin 640 Slab", when=DAY, cfg=dict(CFG, url="")) is None

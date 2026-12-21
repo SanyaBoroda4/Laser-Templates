@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C375-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C550-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -23,9 +23,9 @@
 | **17 s** from a saved program to the chat | measured when the courier's install was rehearsed: files saved, checked, message in the shop's chat |
 | **26¢** and **40 s** of AI per template email | medians of 12 test emails; two Claude calls, on average 47,000 tokens in and 3,200 out |
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
-| **17** template rules, **31** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
+| **17** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **1,414** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,550** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -35,7 +35,7 @@
 </picture>
 
 - **Template agent**, once per email. n8n picks up the templater's email (the DXF, a PDF, photos, a note). Code measures every edge of the drawing: the overhang past the cabinet line, the gap to each wall, walls out of square, the sinks, every corner's radius, the splashes. Then two Claude calls: a **job reader** describes the job from the note, the photos and the drawing pictures, and a **reviewer** judges the findings with the shop's rules. A **code gate** checks both answers before anything is used. Out come a short checklist with each finding marked on its picture, for the templater, and a summary for the shop's chat.
-- **CNC agent**, once per program. A small courier on the saw's PC uploads each file the moment the CNC programmer saves it. The agent reads the program and its layout, puts every cut in machine order and runs 31 checks: the round blade's slot running into the next piece, a piece too close to the slab's edge, a waterjet that starts in solid stone, a cut-out finished after its piece is free. It finds each piece in the templater's drawing by its shape alone, so it can check the sink against the cabinet and the wall, the radius at every corner, a piece laid out mirrored. Every program of the shop's own jobs gets a message with its sheet and report, clean or not, and a critical finding is never held back, not even for a file saved before the courier was watching. **No AI: every finding is measured.**
+- **CNC agent**, once per program. A small courier on the saw's PC uploads each file the moment the CNC programmer saves it. The agent reads the program and its layout, puts every cut in machine order and runs 33 checks: the round blade's slot running into the next piece, a piece too close to the slab's edge, a waterjet that starts in solid stone, a cut-out finished after its piece is free. It finds each piece in the templater's drawing by its shape alone, so it can check the sink against the cabinet and the wall, the radius at every corner, a piece laid out mirrored. Every program of the shop's own jobs gets a message with its sheet and report, clean or not, and a critical finding is never held back, not even for a file saved before the courier was watching. The programs of the shop's other managers, for whom no template comes in, are checked too, for the shop's WhatsApp group, with what the CRM's forms and any drawing at hand say, and each report names what it could not check. **No AI: every finding is measured.**
 - **Orchestrator agent**, once per finding. Every message of the CNC inbox passes through one place. When a program of the shop's own job has a critical finding or a warning, Claude gets the findings and **four read-only tools** over the job record (the template, the program's check, the area's checklist, the program's history) and answers in a fixed schema: whose it is (the templater, the CNC programmer, the operator, or unclear), why, the question to ask, and how urgent. Code checks the answer (every number must come from a tool or a finding, every finding it cites must exist), and three lines go under the message. Nothing is ever sent to anyone but the shop.
 - **The job record** is how they coordinate. The agents never call each other: each writes what it measured into one store and reads what the others wrote, and every step is logged as an event.
 
@@ -46,7 +46,7 @@
 flowchart LR
     G[Gmail<br/>the templater's email] --> N[n8n] --> T[Template agent<br/>measure · Claude reader · Claude reviewer · code gate]
     T --> E[Email to the templater]
-    P[Saw's PC<br/>AlphaCAM program + layout] --> C[Courier<br/>PowerShell] --> K[CNC agent<br/>31 checks, no AI]
+    P[Saw's PC<br/>AlphaCAM program + layout] --> C[Courier<br/>PowerShell] --> K[CNC agent<br/>33 checks, no AI]
     T --> R[(Job record<br/>Azure Blob Storage)]
     K --> R
     R --> O[Orchestrator agent<br/>Claude + read-only tools · code gate]
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,414 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,550 tests; the courier's need Windows
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
@@ -154,7 +154,7 @@ The answer holds the findings per drawing, the chat summary, the email to the te
 
 - **Moraware lookups** (live): each email's job found in the shop's CRM by its name, its address and the date of its template visit on the CRM's calendar, and its forms read (backsplash, sink, edge, material), read only, so that the sink rule knows whether a stone splash or tile goes behind the sink. A job with no template date near the email is named as "not sure" and nothing is taken from it. Next: a drawing sent again days after its template.
 - **WhatsApp** (live since December 2026): the CNC check's reports also in the shop's WhatsApp group, a short text with the job's CRM link, then the sheet and every close-up at twice the density; each chat with its own tries.
-- **Every manager's jobs**: today only the shop owner's own jobs are checked live; the offline study already checks every program.
+- **Every manager's jobs** (live since December 2026, in WhatsApp): every program is checked, whoever's job it is. With no template, its job is found in the CRM by the program's file name, and the job's forms and files and other templaters' drawings stand in; each report says what it had and what it could not check. Next: those drawings straight from the managers' emails.
 - **Telegram replies as verdicts**: a reply to a finding (right, wrong, already fixed) becomes a lesson that the reviewer and the orchestrator read next time.
 
 ## The rules
@@ -185,7 +185,7 @@ The full rulebook, with the reasoning behind each rule and the open questions: [
 </details>
 
 <details>
-<summary><b>The CNC check: 31 checks, no AI</b></summary>
+<summary><b>The CNC check: 33 checks, no AI</b></summary>
 
 | Checks | What they look for |
 |---|---|
@@ -194,6 +194,7 @@ The full rulebook, with the reasoning behind each rule and the open questions: [
 | S1–S7, the order of the cuts | A run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
 | A2–A8, the shop's own list | A waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs off the stone |
 | T1–T4, A1, A6, A9, against the templater's drawing | Each piece found in the stored templates by its shape. Then: a piece laid out as a mirror image, a sink cut-out too close to a cabinet panel or the back wall, a tall splash cut together with the counters, a square corner where the template check asks for a radius, a piece an earlier program already cut, a program taken for the shop's job by its name only |
+| M1–M2, a job with no template | The stone left behind a sink, whichever side the wall is on, against what a faucet and the splash need; three faucet holes against the spread the CRM's form gives |
 
 Each program gets a report and one sheet: every cut numbered in machine order, the blade's slots, a mark at each finding, and on a piece found in a template the colours of the templater's edges, the sink cabinet with the measured distances, and the radius at every corner that needs one. The rules, the machine's numbers and the results on ten sample programs: [docs/CNC-RULEBOOK.md](docs/CNC-RULEBOOK.md).
 </details>
@@ -207,24 +208,27 @@ Each program gets a report and one sheet: every cut numbered in machine order, t
 checker/template_check.py     the template check: reads the DXF, runs R0–R9, prints the report (--json, --facts)
 checker/markup.py             the pictures: one markup sheet per drawing, close-ups only for real problems, pictures for the email
 checker/email_rows.py         the email's checklist rows in words
+checker/legend.py             another template program's drawing, written again in the shop's legend
 cnc/cnc_check.py              the CNC check: reads a saw program and its layout, prints the report (--json, --picture)
 cnc/mpf.py, cnc/layout.py     its readers: the program, and the layout (a tolerant DXF reader)
 cnc/sequence.py, cnc/checks.py   the order of the cuts, and the checks P, C, S and A
 cnc/template.py, cnc/link.py     the facts of the stored templates; each piece found in its template by shape
 cnc/template_checks.py, cnc/areas.py   the checks against the templater's drawing; one area cut in several programs
+cnc/known.py                  a program with no template: what can be judged, and what was not checked
 cnc/machine.py, cnc/limits.py    the machine's numbers, and the shop's figures, each with its source
 cnc/report.py, cnc/picture.py    the report and the data; the sheet
 service/app.py                the web service: /check, /check-json, /cnc/templates and the CNC inbox's routes
 service/review.py, service/reader.py   the AI review: the job reader, the reviewer and the gate
 service/orchestrator.py       the orchestrator: every message of the CNC inbox, Claude's turn with read-only tools, its gate
 service/inbox.py              the CNC inbox: files from the saw's PC, the check when a program is complete, the message
+service/others.py             a job with no template: the CRM's forms and files, other templaters' drawings
 service/whatsapp.py           the CNC message for WhatsApp: a short text, the sheet, the close-ups at twice the density
 service/store.py              the job record: a folder or Azure Blob Storage behind one interface
 service/sink_wall.py          the sink against the back wall, after the job reader has seen the walls
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,414 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,550 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

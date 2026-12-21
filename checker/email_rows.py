@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import re
 
-ROWS = ("Size", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
+ROWS = ("Size", "Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
         "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges", "Drawing")   # the checker's EMAIL_ROWS
 BOTH = ("Front overhang", "Exposed end")          # these show the good values beside a problem; other rows one or the other
 TALL_BOTH = ("Wall gap", "Polish")                # ... and on a full-height splash (Task 45): every gap and every polish shown

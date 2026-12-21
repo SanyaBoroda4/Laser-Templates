@@ -30,7 +30,7 @@ DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic
             synthetic.wall_gap, synthetic.wedge_bar, synthetic.hearth, synthetic.surround, synthetic.dropped_line,
             synthetic.raised_bar, synthetic.bar_on_knee_wall, synthetic.l_bar, synthetic.gappy_kitchen, synthetic.open_sink,
             synthetic.outlet_splash, synthetic.sink_and_cooktop, synthetic.far_note, synthetic.long_line, synthetic.lines_join,
-            synthetic.range_notch, synthetic.seating_front]
+            synthetic.range_notch, synthetic.seating_front, synthetic.seam_splash, synthetic.window_splash, synthetic.far_wall, synthetic.seam_gap]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -622,6 +622,28 @@ def test_the_key_lists_only_what_is_drawn_on_the_picture(tmp_path, monkeypatch):
     _, (island,) = pictures(monkeypatch, tc.run(synthetic.island(str(tmp_path))), tmp_path / "i")
     assert "island: the overhang on each side" in panel_words(island) and "installation gap" not in panel_words(island)
     assert "Nothing to fix here" in panel_words(island)
+
+
+def test_a_seam_is_drawn_dashed_with_its_word_and_the_key_names_it(tmp_path, monkeypatch):
+    """Task 71: a seam is no edge: a dashed red line with "seam" beside it, on the sheet and on the phone picture; the pieces
+    it makes stay on one picture."""
+    res = tc.run(synthetic.seam_splash(str(tmp_path)))
+    assert len(markup.groups(res)) == 1                                  # three pieces, one splash, one picture
+    dashed, real = [], matplotlib.axes.Axes.plot
+
+    def spy(self, x, y, *a, **k):
+        ls = k.get("ls", k.get("linestyle"))
+        if k.get("color") == markup.EDGE["red"] and ls not in (None, "-", "solid"):
+            dashed.append((round(float(x[0]), 2), round(float(x[-1]), 2)))
+        return real(self, x, y, *a, **k)
+    with monkeypatch.context() as mp:
+        mp.setattr(matplotlib.axes.Axes, "plot", spy)
+        texts = [t[0] for t in drawn(mp, res, tmp_path / "m.png")]
+    assert texts.count("seam") >= 2 and {x for a in dashed for x in a} >= {12.0, 92.0}      # the two seams, at x 12 and x 92
+    _, (pic,) = pictures(monkeypatch, res, tmp_path / "g")
+    assert [s for s, _ in pic["texts"]].count("seam") == 2 and "seam, dashed red: the piece is cut in two there" in panel_words(pic)
+    _, (plain,) = pictures(monkeypatch, tc.run(synthetic.full_height(str(tmp_path))), tmp_path / "h")
+    assert "seam" not in panel_words(plain)
 
 
 def test_notes_that_do_not_fit_end_with_and_n_more(tmp_path, monkeypatch):

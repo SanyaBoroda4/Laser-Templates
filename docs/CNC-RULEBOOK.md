@@ -48,6 +48,7 @@ A minimal DXF that strict readers refuse, so the check has its own tolerant read
 - **Ends of lines within 0.002" of each other are one corner.** An outline left open by 1/2" or less is closed for the checks, and A7 reports the gap.
 - **The CNC programmer's dimensions are not outlines** (Task 49, 2026-12-15). He measures in the layout itself: a number (TEXT on a layer named like DIMENSIONS) and its lines on the piece layers: two arrows whose tips are that number apart (within 0.005"), a short shaft from each tip, and an extension line across each tip. His CAM draws an arrowhead 4" long and 1.334" wide; a shaft through it splits it in two halves. The reader takes these lines out before it looks for outlines, so they are never an open end (A7), a piece, a cut-out, an outlet or an outline with no cuts (S7), never something a slot runs into (C1, A1, A3), and the pictures draw them thin and grey. A shaft may go on as a leader toward the number (an elbow: up to 3 lines and 12" in all, ending free). An arrow of that size with no number near is taken too when it sits on a shaft of its own (whose ends meet no other line) and no cut of the program runs along that shaft; an open line that a cut runs along stays an A7 WARNING. A shaft or an extension line whose end meets another line (an outline's corner) is never taken. Since Task 51 (2026-12-16; the shop: "There is nothing wrong with it and I would not even give damn note about that") no line names them, in the report or a message; the record keeps them (`layout.dimensions`).
 - **A cut-out the template program drew on its own layer** (Task 51). The CNC programmer's drawing may carry over the edge layers of the templater's other program (`GREEN_EASED`, `RED_UNFINISHED`, `ORANGE_FLAT_POLISHED`, `YELLOW_DESIGNERS_EDGE`, `ORCHID_MITER`; of these, only `GREEN_EASED` is in the layouts so far). A closed outline on one is read as a cut-out when it lies inside a piece, clear of its other cut-outs, and the waterjet cuts round it (its runs within 0.1" of it along 80% of it or more): the oval sink of a powder vanity. An INFO says so.
+- **A top left on the template program's layer** (Task 71, 2026-12-21). One top of a remnant's five stood on `GREEN_EASED`, not on the piece layers. So its sink hole was read as a piece cut on the wrong side and the top itself as a left-over worth saving: five CRITICALs and two WARNINGs, all false. Now a closed outline on such a layer that the program's cuts follow along 60% of it or more, the blade's line just outside it along at least a quarter, is a piece, and what lies in it is its cut-out. (The blade tells the two apart: it runs half its width outside a piece, never outside a hole.) An INFO says so.
 - **A hole cut on its own** (Task 51; the shop: "Pierce is inside as basically the cut out is the garbage"). A closed outline that lies in no piece, has no cut-outs, is cut by the waterjet alone, whose first run starts at a pierce inside it and whose runs are offset into it, is the drop, not a piece: "Cut-out 1 (16 1/8" × 11 1/8"): a hole cut on its own." It is numbered, with no piece's letter, and A2 and C3 judge it as a hole.
 - **Stone already cut from this slab** (Task 49). An outline this program does not cut is stone already cut when an earlier program (sent before this one, under another name) has the same outline at the same place, its box within 0.01" and its area within 0.5%, and cut it. Then a slot into it is C1 INFO ("Step 12's slot runs 1 3/16" into where the 25 3/8" × 34 3/8" piece was cut on Dec 10 ("Job A slab"): that stone is gone."), the outline is S7 INFO, and the sheet draws it dashed grey, "cut Dec 10". What each program cut is in the job record (the PC's cut index, below); a layout moved as a whole matches nothing.
 
@@ -151,6 +152,7 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 **S6 and A3, a technical seam** (Task 70, 2026-12-18; the shop, on two strip WARNINGs of *Job W*: "This is tecnhical seam programmed when blade or waterjet just make one piece seamed. The only thing is that blade eats some thickness of the material so this eaten thickness must be eqaually added to 2 seamed pieces (half and half). So these 2 warnings should not appear at all").
 
 - **What it is:** two pieces that face each other across one straight cut, at most the blade's slot plus 1/32" apart, their facing edges parallel, and one of these: the CNC programmer wrote "Seam" by the cut (within 3" of it), or the two are one piece of the templater's (two parts of one of his tops at his seam, or their union, with the gap or without it, is one of his pieces within the slot's width).
+- **The templater's seams, however he draws them** (Task 71, 2026-12-21): the template check now reads a seam whose ends meet the outline in the middle of a line, one on a splash, and one that ends on a window; a template is cut at them here as there, so two pieces that meet at one are its technical seam.
 - **What it changes:** no "strip left" and no "not cut free" on the seam's own edges (their lines are not drawn orange), no finding about the seam cut's own slot, and no pieces-too-close (A3) for the two. One INFO line, in the report only: "Seam: A | D (technical seam, 25 5/8")."
 - **Not a seam:** two pieces the templater drew apart (*Job T*'s niche: two of his pieces side by side, one blade apart): their strip stays a WARNING. A pierce too close to the seam's pieces is judged as any pierce (*Job W*'s stays a WARNING).
 
@@ -276,6 +278,7 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - **What the check is given:** the facts of every stored template. The template checker writes them in its own run (the `facts` block of its data): each piece with its outline as drawn and the colour of every edge, every corner with its radius and whether rule R6 asks for a radius there, every cut-out and what it is, the sink cabinets with their lines, the closed black outlines. The CNC check reads those facts and never the template's file, and no rule of the template check is written a second time.
 - **A match:** the same area within 1%, then a rigid fit of the outer outline: a turn and a shift. The fit is the mean distance between the two outlines; within 0.01" it is a match. On the samples every match is within 0.001".
 - **Cut-outs are no part of the fit.** The CNC programmer adds sinks the templater left out, and a radius where the templater drew a square corner.
+- **Two pieces of one drawing with the same outline** (Task 71, 2026-12-21), an island cut in half by a seam, say: their cut-outs say which is which, before the fit does. The CNC programmer adds half the blade to a part at a seam, so sometimes only the wrong half still fits. Then nothing is claimed of its cut-outs (A10 INFO); before, the sink of the one half was "not in the drawing".
 - **A top cut at the templater's seams** (Task 58, 2026-12-16; the shop: "I know there must be 2 slabs and more pieces to cut").
   - The template checker writes the seams he drew across a top into its facts.
   - The CNC check splits the top there, and each part is a template piece of its own: "top 119 7/16" × 110 3/4" (part 1 of 3, at the seams)".
@@ -360,6 +363,21 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - Only the presence of a radius is checked, as in R6. No smallest size.
 - **R6 has one source.** A test runs on every made-up drawing, and the replay on every stored template: the corners the facts name as needing a radius and drawn square are exactly the corners R6 warns about.
 
+### A program with no template of the templater's
+
+Task 71, 2026-12-21; the shop: "agent does not have initial template files and maybe moraware job will be hard to find but still I want all jobs to be analyzed to the best of agent knowledge using all possible resources". Another manager's program gets every check of the program alone, as always. What a drawing would say comes from elsewhere, or is said to be missing:
+
+- **Another templater's drawing** that reached the shop, or a DXF among the job's files in Moraware, is used as the templater's own are: the link, the sink, the corners, the cut-outs. A drawing made with another template program names what each edge is by its layer (`RED_UNFINISHED`, `GREEN_EASED`, `ORANGE_FLAT_POLISHED`, `ORCHID_MITER`, `GRAY_SEAM` …) and is read in the shop's legend (`checker/legend.py`; its walls and dimensions are left out, that program draws both with the same lines). On a real splash program five pieces of five were found in such a drawing, three of them at its seams, within 0.0002". A9 asks for a radius at his exposed corners too, in one line per piece for the corners he drew square himself (he draws a radius where he wants one); a radius he drew that is gone in the program is a line of its own.
+- **The forms of the job in Moraware** (given to the check with `--known`) say what goes on the wall and what the faucet is. Two checks need them, and run only for such a program:
+
+| Rule | What | Level |
+|---|---|---|
+| M1 | **The stone behind a sink.** No drawing says on which side of a top the wall is, so the deeper side of an undermount sink's cut-out is taken as the back. When even that side has less than A1 asks for (a kitchen: 4 1/2" for the faucet and 1 1/4" for a stone splash or 3/8" for tile, by the form's Backsplash, a stone splash when it says nothing; a vanity: 5"), no way round has enough. Not for a cooktop's cut-out (19" deep or more; 18" with square corners), a drop-in, or a piece whose wall a drawing gives (A1) | WARNING; else INFO |
+| M2 | **Three faucet holes in a row** (1" to 2" across, evenly spaced, within 6" of a sink) against the form's Faucet info: another spread than it gives (8" or 4", by more than 1/2"), or a row of three where it says a single one | WARNING; the same spread: INFO |
+
+- **What could not be checked is said, with why:** "sink fit (no cabinet size)", "sizes and exposed corners (no template)", "the pieces and the slab (no layout came with the program)". The data has it for every program (`not_checked`); the report's text only for one checked this way.
+- On 300 programs M1 speaks on 11 of 182 sinks and M2 on none.
+
 ### One area, several programs
 
 - The shop: "[The templater] always sends a dxf with a all files for one area but [the CNC programmer] very often has to send 2 or more files for the same area as all pieces simply dont fit on one slab so agent must understand that it may take separatr few files from [the CNC programmer] to cut all pieces that are in [the templater's] initial dxf."
@@ -398,6 +416,7 @@ Three of the shop's checks need to know what the templater drew: where the cabin
 - **Every other program is skipped:** no report is posted, no checklist changes; the reason is kept with the program.
 - **A template that comes in later** makes the service look again at the programs it skipped in the last 30 days.
 - "As for now": the service has a switch (`CNC_SCOPE`) that checks every program again without new code.
+- **WhatsApp gets every manager's programs** (Task 71, 2026-12-21; the shop: "I want all the files from CNC checker to send to our newly created whatsapp group"). Telegram stays with the shop's own. Such a program is checked with all that can be found of its job ("A program with no template of the templater's", above), and what is posted is the same: a report with a CRITICAL or a WARNING, and "clean now". Only what arrives after the switch; at most 20 reports an hour.
 - The command itself checks whatever it is given. Whose job a program is belongs to the service: see ARCHITECTURE.md, "Whose job a program is".
 
 ## The message
@@ -467,7 +486,7 @@ Since Task 44 (2026-12-15: "I love to get pictures with details - not only text"
 ## What these files cannot show
 
 - **A wrong thickness.** A program that says 3/4" for a 1 1/4" job reads as a correct program for 3/4" stone. Catching it needs the job's material.
-- **Anything about a piece whose template is not stored.** Its sink, its corners and whether it is a tall splash are not judged.
+- **Most about a piece whose template is not stored.** Its size, its corners, its sink's cabinet and whether it is a tall splash are not judged; the stone behind its sink is (M1), when the program is checked with what is known of its job.
 - **What the operator changes at the machine,** and whether a note in the layout was followed.
 
 ## On the ten sample programs
@@ -544,3 +563,4 @@ For the shop:
 10. A sink cabinet with no cut-out in the layout is only reported. Should it be a question?
 11. A black outline the template check reads as a knee wall is treated like a tall splash: it must not be cut with the counters. Is that right?
 12. "Not programmed yet": should it ever become a warning (the day before the install, for example)?
+13. M1 on an island: with no wall behind its sink, is 4 1/2" for the faucet enough? With no drawing the check cannot tell an island from a run, and asks for the splash's thickness too.

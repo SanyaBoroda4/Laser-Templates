@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 
 from shapely.geometry import LineString, Point, Polygon
+from shapely.ops import nearest_points, polygonize, unary_union
 from shapely.ops import split as shapely_split
 
 from cnc import limits
@@ -33,6 +34,8 @@ MAX_BYTES = 8_000_000       # a facts file bigger than this is not read
 LEFT_OUT = "left out of the drawing"     # the templater's note about a box he did not draw: the whole email's (Task 50)
 SEAM_ON = 0.01              # in: a point of the whole piece lies on a part's outline this near it (Task 58)
 SEAM_PART_MIN = 4.0         # sq in: a sliver smaller than this, left by a seam drawn off the piece's corner, is no part
+SEAM_PAST = 1 / 8           # in: a seam ends on an edge, or on a cut-out, this near it (the template checker's figure, Task 71)
+SEAM_SHORT = 3.0            # in: an end that stops short is carried on at most this far
 
 
 def seg_points(s: dict, tol: float = ARC_TOL) -> list:
@@ -85,11 +88,51 @@ def seam_chord(poly: Polygon, p0, p1):
     return LineString([(a[0] - u[0] * 0.05, a[1] - u[1] * 0.05), (z[0] + u[0] * 0.05, z[1] + u[1] * 0.05)])
 
 
+def _ends_on(p, holes) -> bool:
+    """One end of a seam lies on a cut-out or a window of the piece."""
+    return any(h.exterior.distance(Point(p)) <= SEAM_PAST for h in holes if h.geom_type == "Polygon" and not h.is_empty)
+
+
+def _ring_parts(poly: Polygon, seams: list, holes) -> list:
+    """Task 71: the parts of a piece some of whose seams end on a cut-out or a window (a splash cut round its windows, a
+    top cut in front of and behind its cooktop): each seam cuts only where it was drawn, from edge to edge of the stone,
+    a cut-out's edge too. (The template checker cuts the same way: checker/template_check.py, pieces_at_seams.)"""
+    met = [h for h in holes if not h.is_empty and any(h.distance(LineString([sm["p0"], sm["p1"]])) <= SEAM_PAST for sm in seams)]
+    stone = poly.difference(unary_union(met)) if met else poly
+    edge, cuts = stone.boundary, []
+    for sm in seams:
+        ends = []
+        for p, q in ((sm["p0"], sm["p1"]), (sm["p1"], sm["p0"])):
+            d = math.dist(p, q)
+            if d < 1e-6:
+                break
+            u = ((p[0] - q[0]) / d, (p[1] - q[1]) / d)
+            if edge.distance(Point(p)) > SEAM_PAST and stone.contains(Point(p)):       # it stops short: carried on to the edge
+                way = LineString([p, (p[0] + u[0] * SEAM_SHORT, p[1] + u[1] * SEAM_SHORT)]).intersection(edge)
+                hits = [g for g in getattr(way, "geoms", [way]) if not g.is_empty]
+                ends.append(min((h.coords[0] for h in hits), key=lambda h: math.dist(h, p), default=tuple(p)))
+            else:
+                g = nearest_points(edge, Point(p))[0]
+                ends.append((g.x, g.y))
+        if len(ends) == 2 and math.dist(*ends) > 1e-6:
+            a, b = ends
+            d = math.dist(a, b)
+            u = ((b[0] - a[0]) / d * 1e-4, (b[1] - a[1]) / d * 1e-4)
+            cuts.append(LineString([(a[0] - u[0], a[1] - u[1]), a, b, (b[0] + u[0], b[1] + u[1])]))
+    rings = [LineString(r.coords) for g in getattr(stone, "geoms", [stone]) for r in [g.exterior, *g.interiors]]
+    return [g for g in polygonize(unary_union(rings + cuts)) if g.area >= SEAM_PART_MIN and stone.contains(g.representative_point())]
+
+
 def seam_parts(poly: Polygon, seams: list, holes=()) -> list:
     """The parts the seams cut a piece into, largest first (ties by place), each a polygon; [] when they cut it into
     fewer than two. holes: the cut-outs of the piece. One a seam runs through is a notch in the parts on both sides of
     the seam (half the cooktop opening on each, as the CNC programmer cuts them), so it is taken out of the stone first;
-    the seams are carried across the whole outline."""
+    the seams are carried across the whole outline. When a seam ends on a cut-out or a window, each cuts only where it
+    was drawn (Task 71, _ring_parts)."""
+    if any(_ends_on(sm["p0"], holes) or _ends_on(sm["p1"], holes) for sm in seams):
+        parts = _ring_parts(poly, seams, holes)
+        if len(parts) >= 2:
+            return sorted(parts, key=lambda g: (-round(g.area, 1), round(g.bounds[0], 2), round(g.bounds[1], 2)))
     chords = [c for c in (seam_chord(poly, sm["p0"], sm["p1"]) for sm in seams) if c is not None]
     crossed = [h for h in holes if not h.is_empty and any(c.intersects(h) for c in chords)]
     stone = poly

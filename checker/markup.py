@@ -169,6 +169,7 @@ EMAIL_KEY = (("overhang", OH, "overhang past the cabinet line"), ("off", OFF_LIN
              ("reveal", SINK, "sink: the reveal and lip used"), ("setback", SET, "setback: cut-out to the front edge and to the wall"),
              ("tall", LOOSE, "tall splash to come: approximate, templated later"), ("loose", LOOSE, "grey outline: not a piece"),
              ("open", OPEN_C, "dashed: the outline is open there (closed for the check)"),
+             ("seam", EDGE["red"], "seam, dashed red: the piece is cut in two there"),
              ("dims", DIM, "light grey: the templater's own labels"))
 TURN_POINTS = ("at", "point", "p")   # what the check stores as a point (a key or a field), a direction, or two points
 TURN_VECTORS = ("normal", "dir", "rt", "n_in")
@@ -612,6 +613,7 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None, on
         return not (max(s.p0[0], s.p1[0]) < x0 or min(s.p0[0], s.p1[0]) > x1 or max(s.p0[1], s.p1[1]) < y0 or min(s.p0[1], s.p1[1]) > y1) \
             or s.kind in ("ARC", "CIRCLE")
     loose = {s.handle for o in data.get("loose", []) for s in o["segs"]}
+    seams = {sm["seg"].handle for sm in res.get("seams", [])}
     sep = (lw / 2 + thin / 2 + BLACK_SEP_PT) * _inch_per_pt(ax)
     edges = [(sd.line, sd, p) for p in res.get("pieces", []) for sd in p.sides if sd.color in tc.OUTLINE_COLORS]
     for s in data["segs"]:
@@ -621,6 +623,9 @@ def draw_template(ax, res, lw=2.4, thin=0.9, texts=True, fs=9.0, window=None, on
         heavy = s.color in tc.OUTLINE_COLORS or s.color.startswith("colour#")
         if s.handle in loose:                        # a black outline that is not a piece (R0): light grey
             ax.plot(x, y, color=LOOSE, lw=thin * 1.4, zorder=2, solid_capstyle="round")
+            continue
+        if s.handle in seams:                        # a seam (Task 71): not an edge, dashed
+            ax.plot(x, y, color=colour(s.color), lw=lw * 0.85, zorder=3, ls=(0, (2.0, 1.3)), dash_capstyle="butt")
             continue
         if s.color == "black" and s.layer == tc.OUTLINE_LAYER and s.kind in ("LINE", "ARC"):
             dx, dy = black_shift(s, edges, sep)      # Task 45: the templater's wall line beside a red edge stays in sight
@@ -1252,12 +1257,15 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
                 later(60, label, ax, lay, c.x, c.y, txt, EDGE["red"], fs, box=False, target=lp["poly"],
                       optional=phone)            # an email picture: left out where it finds no room (the checklist says it)
     for sm in res.get("seams", []):
-        if not outer(sm["piece"]):
-            continue
+        if not outer(sm["piece"]) and not any(q.whole is sm["piece"] and outer(q) for q in pieces):    # (a splash's: on the
+            continue                                                                                  # pieces it makes)
+        kinds.add("seam")
         s0, fs = sm["seg"], sty["seam"]
-        nrm = tc.unit((-(s0.p1[1] - s0.p0[1]), s0.p1[0] - s0.p0[0]))
-        later(61, label, ax, lay, *beside(lay, s0.mid, nrm, "seam", fs, 6), "seam", EDGE["red"], fs, anchor=s0.mid,
-              near=[beside(lay, s0.mid, neg(nrm), "seam", fs, 6)])
+        e = tc.unit((s0.p1[0] - s0.p0[0], s0.p1[1] - s0.p0[1]))
+        nrm = (-e[1], e[0])
+        # beside it, else past one of its ends (a short seam in a low strip, Task 71); on a phone right after the piece names
+        later(11 if phone else 61, label, ax, lay, *beside(lay, s0.mid, nrm, "seam", fs, 6), "seam", EDGE["red"], fs, anchor=s0.mid,
+              near=[beside(lay, s0.mid, neg(nrm), "seam", fs, 6), beside(lay, s0.p1, e, "seam", fs, 8), beside(lay, s0.p0, neg(e), "seam", fs, 8)])
 
     # overhang past the cabinet line on every polished edge; islands in large type with an arrow; over 8" as a dimension
     bigs = {id(b["side"]): b for b in res.get("bigs", [])}
@@ -1338,7 +1346,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         kinds.add("gap")
         later(40, gap_label, ax, lay, g["side"], txt, GAP if fine else SEV["WARNING"], sty["gap"], flat=phone,
               optional=phone and bool(fine) and g["piece"].tall and g["side"].chord < SHORT_EDGE)    # a phone: where it fits
-    if any(p.wall_lines for p in pieces if outer(p)):
+    if any(p.wall_lines for p in pieces if outer(p)) or any(g.get("far") and outer(g["piece"]) for g in res.get("gaps", [])):
         kinds.add("wall")
     returned = {h for r in res["returns"] for h in r["_handles"]}
     for p in (q for q in res["pieces"] if q.tall and outer(q)):
@@ -1346,8 +1354,10 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             if sd.sits:
                 later(41, keyed, "nowall", gap_label, ax, lay, sd, "on the counter", NOWALL, sty["gap"], flat=phone, optional=phone)
             elif sd.color in tc.POLISHED and sd.chord >= 1.0 and not any(x.handle in returned for x in sd.segs):
-                kinds.add("polished")                # every polished stretch (a return has its own label, below)
-                later(41, gap_label, ax, lay, sd, f"polish {tc.inch(sd.length)}", EDGE["green"], sty["gap"], flat=phone)
+                # every polished stretch (a return has its own label, below); on a phone, on the pieces of a splash cut at
+                # seams (Task 71: more edges in the same room), where it fits: the checklist says each piece's polish
+                later(41, keyed, "polished", gap_label, ax, lay, sd, f"polish {tc.inch(sd.length)}", EDGE["green"], sty["gap"], flat=phone,
+                      optional=phone and bool(p.part))
         places = tc.outlet_places(p)
         if places:
             sizes = [o["size"] for o in places]
@@ -1491,8 +1501,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if outer(p):
             txt = p.label + ("  ·  raised bar" if id(p) in barred else "  ·  island" if tc.is_island(p) else "")
             tall = next((t for t in res.get("talls", []) if t["piece"] is p), None)
-            if tall is not None and tall["size_long"] != tall["size"]:      # Task 45: its tallest point too
-                txt = p.label + "  ·  " + tall["size_long"][len(tall["size"]) + 2:]
+            if tall is not None and tall["top_words"]:           # Task 45: its tallest point too
+                txt = p.label + "  ·  " + tall["top_words"]
             later(10, piece_label, ax, lay, p, txt, sty["piece"], near_first=phone)
     spots = radius_spots(res, keep, cutouts=inside)
     once = set()
@@ -1540,8 +1550,8 @@ def crossed_cutouts(res, keep=None) -> list:
     out = []
     if not ids:
         return out
-    for k, p in enumerate(res["pieces"], 1):
-        if keep is not None and not keep(p):
+    for k, p in enumerate(res.get("wholes") or res["pieces"], 1):
+        if keep is not None and not keep(p) and not any(q.whole is p and keep(q) for q in res["pieces"]):
             continue
         for j, loop in enumerate(tc.cutout_loops(res["data"], p), 1):
             if f"p{k}c{j}" in ids and not loop[3].is_empty:
@@ -1596,14 +1606,14 @@ def markup_sheet(res, out_png):
              fontsize=15, va="center", color="#333")
 
     findings_panel(side, marked, fireplace, bool(res.get("bars")), drawn["radii"] > 0, drawn["off"], flats=not others or bool(hearths),
-                   labels=labels)
+                   labels=labels, seams="seam" in drawn["kinds"])
     fig.savefig(out_png, **SAVE)
     cut = cut_count(ax)
     plt.close(fig)
     return dict(cut=cut)
 
 
-def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False, flats=True, labels=None):
+def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=False, flats=True, labels=None, seams=False):
     """The numbered findings, then the key; smaller type when there are many, and a cut-off line if still too many.
     A fireplace job has its own key: no cabinet lines, sinks, ranges, installation gap or corner rings there (R8).
     With a raised bar on the drawing (R1r) the key says what its green numbers are, and with an overhang off its standard
@@ -1622,6 +1632,8 @@ def findings_panel(side, marked, fireplace=False, bars=False, radii=False, off=F
         key += [(POL, "polish where the wall ends"), (BLK, "drawn black: polished or not?")]
     if radii:
         key.append((NOTE, 'R 1/4" = corner radius'))
+    if seams:
+        key.append((EDGE["red"], "seam, dashed red: the piece is cut in two there"))
     for fs, wrap in ((12.5, 50), (11, 58), (9.5, 66)):
         rows = [textwrap.fill(f.title if f.piece in ("job", "drawing") else f"{f.piece}: {f.title}", wrap) for _, f in marked]
         need = sum(r.count("\n") + 1 for r in rows) * fs * 1.32 + len(rows) * fs * 0.5
@@ -1678,6 +1690,9 @@ def groups(res, pairs=True):
         while root[x] != x:
             x = root[x]
         return x
+    for p in tops:                                   # the pieces of one splash, cut at its seams: always together (Task 71)
+        first = next((q for q in tops if p.whole is not None and q.whole is p.whole), p)
+        root[find(id(p))] = find(id(first))
     for r in res.get("ranges", []) if pairs else []:  # the two tops of a range opening
         if id(r["a"]) in root and id(r["b"]) in root:
             root[find(id(r["a"]))] = find(id(r["b"]))
@@ -2382,6 +2397,19 @@ def focus_picture(res, i, f, png, label_=None, words=None):
               always_lead=True)
     elif kind == "sink":
         draw_sink_fit(ax, lay, item["fit"], FOCUS_FS - 4, space=True)
+    g = next((g for g in res.get("gaps", []) if g.get("far") and f.rule == "R4" and math.dist(g["side"].middle, a) < 1e-6), None)
+    if g is not None:                                # Task 71: a wall line further out than a gap: bright, with the distance
+        for s in g["far"]:
+            x, y = seg_xy(s)
+            ax.plot(x, y, color=EDGE["black"], lw=FOCUS_LW * 0.6, zorder=5, solid_capstyle="round")
+        n = g["side"].normal
+        q = g["side"].line.interpolate(0.3 * g["side"].line.length).coords[0]
+        w = nearest_points(unary_union([LineString(s.points(0.1)) for s in g["far"]]), Point(q))[0].coords[0]
+        dim_arrow(ax, lay, q, w, 12, col, 2.0)
+        txt = tc.inch(g["gap"][1])
+        at = beside(lay, w, n, txt, FOCUS_FS, 10)
+        label(ax, lay, *at, txt, col, FOCUS_FS, ec=col, z=9, anchor=((q[0] + w[0]) / 2, (q[1] + w[1]) / 2),
+              near=[beside(lay, q, neg(n), txt, FOCUS_FS, 10)])
     f_marker(ax, lay, i, f, FOCUS_FS, res.get("pieces", []), a, txt=label_)
     draw_dims(ax, lay, res, FOCUS_DIM_FS, window=(x0, x1, y0, y1))
     fig.savefig(png, dpi=EMAIL_DPI, metadata={"Software": None}, facecolor="white")

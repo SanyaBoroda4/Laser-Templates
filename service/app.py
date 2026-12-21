@@ -65,6 +65,7 @@ from service import cutouts
 from service import email_note
 from service import inbox
 from service import moraware
+from service import others
 from service import review as ai
 from service import orchestrator
 from service import sink_wall
@@ -92,7 +93,7 @@ BETA_LINE = "<i>Beta: checked by code only.</i>"
 AI_BETA_LINE = "<i>Beta: measured by code, reviewed by AI. Every number comes from the code.</i>"
 CUT_LINE = "… message cut short: the rest is in the full report"
 MORE_AI_LINE = "<i>More AI notes in the full report.</i>"
-TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id", "received_at")
+TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id", "received_at", "templater")     # templater: /cnc/templates (Task 71)
 STORE_BUDGET_S = 5.0              # what writing to the job record may add to a check, at most
 STORE_ONLY_BUDGET_S = 60.0        # ... and what it may take on /cnc/templates, which does nothing else
 STORE_ASK_S = 60.0                # /health asks the store how it is at most this often
@@ -135,6 +136,7 @@ async def _lifespan(_app):
     """At the start the job record is opened once in the background, so the first request does not pay for the sign-in.
     At the end a sweep in hand is told to stop after the run it is on, and lets go of its lock."""
     inbox.stopping.clear()
+    inbox.awake.set()
     if os.environ.get("JOB_STORE", "").strip():
         _store_pool.submit(_warm_store)
     yield
@@ -149,8 +151,9 @@ def _warm_store() -> None:
         return
     orchestrator.replay_pending(store)               # a replay of the orchestrator asked for in the job record (Task 41)
     try:
-        if inbox.late_pending(store):                # the shop's one-off of Task 43: run now, not at the next watch
-            inbox.kick()
+        inbox.note_scope(store)                      # Task 71: since when WhatsApp gets every manager's programs
+        if inbox.late_pending(store) or inbox.work_waiting(store):    # the shop's one-off of Task 43, or something for
+            inbox.kick()                                              # WhatsApp: run now, not at the next watch
     except Exception:
         pass
 
@@ -248,7 +251,7 @@ def check_dxf(dxf: Path, email: Path | None, crm: Path | None = None) -> tuple[d
         return None, "checker output could not be read"
 
 
-LISTS = ("polish_returns", "islands", "sink_cabinets", "notes", "seams", "setbacks", "splashes", "range_openings", "install_gaps",
+LISTS = ("polish_returns", "islands", "sink_cabinets", "notes", "seams", "seam_groups", "setbacks", "splashes", "range_openings", "install_gaps",
          "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist", "sink_walls",
          "cutout_list")                          # from the checker's JSON
 
@@ -416,7 +419,7 @@ def crm_file(folder: Path, crm: dict | None, name: str) -> Path | None:
 # the job record (service/store.py)
 # ----------------------------------------------------------------------------
 def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict, route: str, budget: float = STORE_BUDGET_S,
-                   site: dict | None = None, crm: dict | None = None, notes: dict | None = None) -> dict | None:
+                   site: dict | None = None, crm: dict | None = None, notes: dict | None = None, drawn_by: str | None = None) -> dict | None:
     """Writes the drawings of one request into the job record: each file, its record and the facts of the template, from
     the checker run that has already happened. drawings: (name, bytes, the checker's own result, or None when it could not
     read the drawing). Returns None when the store is off; else how it went: {"ok": true, the counts} or {"ok": false,
@@ -424,7 +427,8 @@ def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict,
     site: what the job reader saw of the site (service/sink_wall.py), kept with each template for the CNC check.
     crm: what was read in Moraware for this email (service/moraware.py: `stored`), kept with each template.
     notes: {file name: [the templater's cut-out notes]} (service/cutouts.py: `for_store`), each kept with its template;
-    None (no review): the records keep the notes they have."""
+    None (no review): the records keep the notes they have. drawn_by (Task 71): another manager's drawings, stored without
+    the templater's mark."""
     global _store_failed
     if not os.environ.get("JOB_STORE", "").strip():
         return None
@@ -434,8 +438,9 @@ def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict,
 
     def work():
         # every route of this service carries the templater's emails to the shop: the templates are marked as such,
-        # and the CNC check counts them (service/inbox.py: whose job a program is)
-        return job_store.open_store().store_templates(items, email, by=f"template-check {VERSION}", route=route, mark=True)
+        # and the CNC check counts them (service/inbox.py: whose job a program is); all but the drawings another manager
+        # sent, which /cnc/templates is told of (Task 71)
+        return job_store.open_store().store_templates(items, email, by=f"template-check {VERSION}", route=route, mark=not drawn_by, drawn_by=drawn_by)
     try:
         done = _store_pool.submit(work).result(timeout=budget)
     except StoreTimeout:
@@ -471,7 +476,10 @@ def store_state() -> str:
 
 
 def store_only(items: list[tuple[str, BinaryIO, int]], fields: dict):
-    """/cnc/templates: runs the checker on each DXF for its job and its facts, and stores them. Nothing else."""
+    """/cnc/templates: runs the checker on each DXF for its job and its facts, and stores them. Nothing else. With
+    `templater` (Task 71: a first name) they are another manager's drawings: stored without the templater's mark, so that
+    no program becomes the shop's job by them, and read through checker/legend.py when another program made them."""
+    drawn_by = " ".join(re.sub(r"[^\w .'-]", " ", fields.get("templater") or "").split())[:40] or None
     if not os.environ.get("JOB_STORE", "").strip():
         return _error(503, "the job record is not configured on the server (no JOB_STORE setting)")
     files, ignored, drawings = [], [], []
@@ -488,10 +496,10 @@ def store_only(items: list[tuple[str, BinaryIO, int]], fields: dict):
                 src.seek(0)
                 with open(path, "wb") as fh:
                     shutil.copyfileobj(src, fh)
-                res, err = check_dxf(path, email)
+                res, err = check_dxf(others.in_our_legend(path) if drawn_by else path, email)
                 files.append(dict(name=name, ok=not err, error=err, job=None if err else res["job"], counts=None if err else res["counts"]))
                 drawings.append((name, path.read_bytes(), None if err else res))
-    stored = store_drawings(drawings, fields, "cnc/templates", budget=STORE_ONLY_BUDGET_S)
+    stored = store_drawings(drawings, fields, "cnc/templates", budget=STORE_ONLY_BUDGET_S, drawn_by=drawn_by)
     if not stored["ok"]:
         return _error(502, "the job record could not be written: " + stored["error"])
     return dict(version=VERSION, cnc_version=CNC_VERSION, files=files, ignored=ignored, store=stored)
@@ -649,6 +657,12 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; a profile only where the
             what = fe.get("heading") or "Polish"             # templater names one (Task 47)
             body.append(_Keep(f"<b>{what}:</b> {_e(_short(fe['short'], 300))}"))
+        groups = f.get("seam_groups") or []                 # Task 71: the seams, and the pieces they make ("left end | strip")
+        for g in groups:
+            of = f" ({_e(g['piece'])})" if len(groups) > 1 or not f.get("tall_splashes") else ""
+            body.append(_Keep(f"<b>Seams{of}:</b> {_e(_short(g['words'], 300))}"))
+            if not f.get("tall_splashes"):                  # (each piece of a full-height splash has its own block, next)
+                body += [_Keep(_e(_short(f"• {q['short']}", 300))) for q in g["pieces"]]
         for t in f.get("tall_splashes") or []:              # R9: one block per full-height splash (Task 45): its size, the gaps
             block = t.get("block") or [t["short"]]          # to the wall, the polish, its outlets
             body.append(_Keep(f"<b>Full-height splash:</b> {_e(_short(block[0], 200))}"))
@@ -665,7 +679,8 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
             if (cab.get("fit") or {}).get("installers"):
                 body.append(_Keep(INSTALLERS))
         for sm in f.get("seams") or []:
-            body.append(_Keep(f"<b>Seam:</b> {_e(_short(sm['text'], 200))}"))
+            if not sm.get("between"):                       # (told above, with the pieces it makes)
+                body.append(_Keep(f"<b>Seam:</b> {_e(_short(sm['text'], 200))}"))
         if f.get("setbacks"):
             body.append(_Keep("<b>Setbacks</b> (cut-out to the front edge and to the wall):"))
             body += [_Keep(_e(_short(f"• {r['short']}", 200))) for r in f["setbacks"]]

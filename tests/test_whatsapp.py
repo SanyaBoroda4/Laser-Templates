@@ -27,6 +27,9 @@ CRM_URL = "https://crm.example/sys/job/101"
 SHOT, SHOT_HD = b"\x89PNG\r\n\x1a\n close-up", b"\x89PNG\r\n\x1a\n close-up, twice the density"
 
 
+NONE_FITS = "No template of the templater's fits: checked from the CNC programmer's program"
+
+
 def placed(f, at=(10.0, 5.0)):
     """A finding with a place: it gets a close-up."""
     return dict(f, at=list(at))
@@ -95,7 +98,8 @@ def test_the_text_is_short_with_the_job_its_link_and_one_line_per_problem(wa, mo
         "Program: 1234567 Jane Roe Kitchen_2",
         "1. 🔴 *Slab edge*: " + EDGE_1["title"],                       # CRITICAL first, in the check's order
         "2. 🔴 *Slab edge*: " + EDGE_2["title"],
-        "3. 🟠 *Sink*: " + SINK_W["title"]]                             # no CHECK, no NOTE, no beta line, no report
+        "3. 🟠 *Sink*: " + SINK_W["title"],                             # no CHECK, no NOTE, no beta line, no report
+        NONE_FITS]                                                     # what it was checked with (Task 71)
     assert len(call["text"]) <= whatsapp.MAX and "<b>" not in call["text"]
     # then the sheet, with the job and the counts; then each close-up, CRITICAL first, numbered
     assert [(m["as"], m["caption"]) for m in call["media"]] == [
@@ -118,7 +122,7 @@ def test_more_than_six_problems_and_long_sentences_stay_within_700_characters(wa
     saved(wa.known(), b"v1", many)
     text = wa.gw.calls[0]["text"]
     lines = text.splitlines()
-    assert len(text) <= whatsapp.MAX and lines[0] == "🔴 *Demo kitchen*: 2 CRITICAL, 7 WARNINGS" and lines[1] == "Moraware: no job found"
+    assert len(text) - len(NONE_FITS) - 1 <= whatsapp.MAX and lines[-1] == NONE_FITS and lines[0] == "🔴 *Demo kitchen*: 2 CRITICAL, 7 WARNINGS" and lines[1] == "Moraware: no job found"
     assert [ln[:4] for ln in lines[3:9]] == ["1. 🔴", "2. 🔴", "3. 🟠", "4. 🟠", "5. 🟠", "6. 🟠"] and lines[9] == "+3 more on the picture"
     assert len(wa.gw.calls[0]["media"]) == 1 + 9 and wa.gw.calls[0]["media"][-1]["caption"].startswith("9/9 🟠")
     # a long name and long sentences: fewer lines that still say something, never lines too short to say anything
@@ -196,17 +200,26 @@ class Lookups:
         return dict(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0])
 
 
+class ByName(Lookups):
+    """Stands in for moraware.lookup_program (Task 71)."""
+
+    def __call__(self, name, when=None, cfg=None, seen=None, patient=False):
+        self.asked.append(dict(name=name, when=when, patient=patient))
+        return dict(self.answers.pop(0) if len(self.answers) > 1 else self.answers[0])
+
+
 SURE = dict(status="match", strength="sure", job_id=9, name="Jane Roe_Kitchen", url=CRM_URL, template="2026-02-27", forms=[])
 
 
 def test_a_program_with_no_job_is_looked_up_once_by_its_own_name(wa, monkeypatch):
     from service import moraware
     monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
-    look = Lookups(SURE)
-    monkeypatch.setattr(moraware, "lookup", look)
+    look = ByName(SURE)
+    monkeypatch.setattr(moraware, "lookup_program", look)
     saved(wa.known(), b"v1", [placed(EDGE_1)], name="1234567 Jane Roe Kitchen_2")
-    # no template of the templater's: by the program's own name, a template up to PROGRAM_DAYS before the day it was saved
-    assert look.asked == [dict(subject="Jane Roe Kitchen", customers=[], when=date(2026, 3, 2), areas=[], window=moraware.PROGRAM_DAYS)]
+    # no template of the templater's: by the program's own file name and the day it was saved; Telegram's message waits for the
+    # answer, so the usual budget holds
+    assert look.asked == [dict(name="1234567 Jane Roe Kitchen_2", when=date(2026, 3, 2), patient=False)]
     assert wa.gw.calls[-1]["text"].splitlines()[:2] == ["🔴 *Jane Roe Kitchen*: 1 CRITICAL", "Moraware: " + CRM_URL]
     kept = wa.program("1234567 Jane Roe Kitchen_2")["crm"]
     assert kept["by"] == "program" and kept["status"] == "match" and kept["url"] == CRM_URL
@@ -240,8 +253,8 @@ def test_a_program_of_an_email_is_looked_up_as_that_email(wa, monkeypatch):
 def test_a_lookup_that_did_not_reach_moraware_says_not_sure_and_is_asked_again(wa, monkeypatch):
     from service import moraware
     monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
-    look = Lookups(dict(status="not reached", why="no answer in 12 s"), SURE)
-    monkeypatch.setattr(moraware, "lookup", look)
+    look = ByName(dict(status="not reached", why="no answer in 12 s"), SURE)
+    monkeypatch.setattr(moraware, "lookup_program", look)
     saved(wa.known(), b"v1", [placed(EDGE_1)])
     assert wa.gw.calls[-1]["text"].splitlines()[1] == "Moraware: job not sure" and wa.program("Demo kitchen")["crm"]["status"] == "not reached"
     saved(wa, b"v2", [placed(EDGE_1), placed(EDGE_2)])
@@ -253,6 +266,7 @@ def test_no_lookup_when_moraware_or_whatsapp_is_off_or_the_job_block_has_the_job
     from service import moraware
     look = Lookups(SURE)
     monkeypatch.setattr(moraware, "lookup", look)
+    monkeypatch.setattr(moraware, "lookup_program", look)
     saved(wa.known(), b"v1", [placed(EDGE_1)])                       # Moraware off: as before Task 70
     assert look.asked == [] and wa.gw.calls[-1]["text"].splitlines()[1] == "Moraware: no job found"
     monkeypatch.setenv("MORAWARE_BRIDGE_URL", "https://bridge.example")
@@ -308,7 +322,7 @@ def test_only_reports_with_a_critical_or_a_warning_and_clean_now_go_to_whatsapp(
     assert [c["text"].splitlines()[0] for c in wa.gw.calls] == ["🟠 *Demo kitchen*: 1 WARNING",
                                                                "🟠 *Demo kitchen*: 1 WARNING · saved again, nothing changed",
                                                                "✅ *Demo kitchen*: clean now"]
-    assert wa.gw.calls[2]["media"] == [] and wa.gw.calls[2]["text"].splitlines()[-1] == "No CRITICAL or WARNING left in the cuts."
+    assert wa.gw.calls[2]["media"] == [] and wa.gw.calls[2]["text"].splitlines()[-2:] == ["No CRITICAL or WARNING left in the cuts.", NONE_FITS]
     assert len(wa.sent) == 4
     # the courier's own messages, a summary and a failed check never go there
     inbox.queue(wa.store, "", "courier-x-silent", "courier", "<b>The courier on X has not been heard from.</b>")

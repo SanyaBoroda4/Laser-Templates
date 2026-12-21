@@ -146,7 +146,7 @@ class World:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     for name in ("CNC_POST", "CNC_HOURS", "CNC_TZ", "CNC_NOTIFY_HOSTS", "TEMPLATER_NAME", "CNC_PROGRAMMER_NAME", "ANTHROPIC_API_KEY", "CNC_MACHINE",
-                 "CNC_WHATSAPP_URL", "CNC_CHANNELS", "CNC_WHATSAPP_FORMAT", "CNC_WHATSAPP_SHEET_FILE",     # WhatsApp off (Task 68)
+                 "CNC_WHATSAPP_URL", "CNC_CHANNELS", "CNC_WHATSAPP_FORMAT", "CNC_WHATSAPP_SHEET_FILE", "CNC_SCOPE_WHATSAPP",     # WhatsApp off (Task 68)
                  "MORAWARE_BRIDGE_URL"):                                                                     # Moraware off (Task 70)
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CHECKER_API_KEY", KEY)
@@ -1038,7 +1038,8 @@ def test_the_status_shows_the_courier_the_programs_what_waits_and_the_outbox(wor
     s = world.client.get("/cnc/status", headers={"X-Api-Key": KEY}).json()
     assert s["settings"] == dict(courier_key="set", notify="set", post="problems", scope="all", hours="Mon-Fri 08:00-17:00",
                                  time_zone="America/New_York", problem=None, channels=["telegram", "whatsapp"],
-                                 whatsapp="not set: WhatsApp is off", whatsapp_pictures="png")
+                                 whatsapp="not set: WhatsApp is off", whatsapp_pictures="png", scope_whatsapp="all",
+                                 whatsapp_every_program_since=None, whatsapp_reports_last_hour=0)
     (c,) = s["couriers"]
     assert (c["pc"], c["version"], c["settled"], c["waiting"], c["missing"], c["uploads"]["count"]) == ("SAW-PC", "1.0", True, 0, 0, 5)
     assert [(p["program"], p["counts"]["CRITICAL"], p["counts"]["WARNING"], p["posted"]) for p in s["programs"]] == [

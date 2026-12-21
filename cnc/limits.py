@@ -137,6 +137,8 @@ UNDER = 0.0005              # in: a distance is under its limit when it is this 
 # A10: the cut-outs as the templater drew them, and his notes about them (Task 46, the shop, 2026-12-15: "when [the CNC
 # programmer] sends file we need to see clearly that outlet is removed in cutting file")
 # ---------------------------------------------------------------------------------------------------------------------
+TWIN = 1 / 8                # in: two parts of one top, cut at its seam, this near each other in size cannot be told apart by their
+                            # outline: the CNC programmer adds half the blade (0.0675") to a part at the seam (Task 71)
 CUTOUT_SAME = 1 / 16        # in: a cut-out is cut as drawn when the program's is the same size and in the same place within this
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -208,6 +210,9 @@ GONE_AGAIN = 0.85           # a piece over this share of the larger of itself an
 TEMPLATE_HOLE_JET = 0.1     # in: the waterjet cuts round such an outline when its runs pass this near its edge ...
 TEMPLATE_HOLE_SHARE = 0.8   # ... along this share of it or more
 TEMPLATE_HOLE_MIN = 1.0     # sq in: a smaller closed shape on those layers is not read
+TEMPLATE_PIECE_SHARE = 0.6  # Task 71: cut along this share of it or more ...
+TEMPLATE_PIECE_BLADE = 0.25 # ... and along this share with the line of the cut outside it, it is a piece, not a hole
+TEMPLATE_PIECE_OFF = 0.02   # in: "outside" (the blade's line runs 0.0675" outside a piece)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # A12: what a mitered piece is for, by its shape, when no template says (Task 53, the planning chat's figures)

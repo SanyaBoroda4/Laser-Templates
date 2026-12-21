@@ -190,7 +190,7 @@ def architecture_svg(theme: str) -> str:
     arrow([(408, 110), (438, 110)])
 
     # the CNC agent
-    box(440, 420, 470, 140, "CNC agent", ["31 checks, measured by code, no AI"], t["orange"], tag="CNC inbox · per program")
+    box(440, 420, 470, 140, "CNC agent", ["33 checks, measured by code, no AI"], t["orange"], tag="CNC inbox · per program")
     for x, label in zip([456, 566, 676, 786], ["program", "layout", "templates", "cut order"]):
         chip(x, 490, 104, label, "code")
     arrow([(408, 492), (438, 492)])

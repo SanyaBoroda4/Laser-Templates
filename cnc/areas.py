@@ -477,7 +477,7 @@ def job_block(store, so_far, rec, templater: str = "the templater", customer_in=
         splash = sorted({str(f.get("backsplash")).strip() for t in ts for f in ((t.crm or {}).get("forms") or [])
                          if isinstance(f, dict) and f.get("backsplash")})
         crm = next((t.crm for t in ts if isinstance(t.crm, dict) and t.crm.get("status") == "match"), None)     # Task 68: the
-        crm = {k: crm.get(k) for k in ("status", "strength", "job_id", "name", "url")} if crm else None          # job, for the chats
+        crm = {k: crm.get(k) for k in ("status", "strength", "job_id", "name", "url", "salesperson")} if crm else None      # job, for the chats
         out.append(dict(email=key, date=day, subject=subject, count=count, here=[n for _, n in here], here_kinds=here_kinds, labels=labels,
                         backsplash=splash, seamed=seamed_here, crm=crm, customer=t0.customer or None, received=t0.received,
                         areas=sorted({t.area for t in ts if t.area}),       # Task 70: what the service looks the job up by

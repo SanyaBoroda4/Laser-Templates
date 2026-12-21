@@ -14,7 +14,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 | Colour | Meaning |
 |---|---|
 | Green | Exposed edge, eased and polished. A green sink cut-out is a polished (undermount) cut-out. |
-| Red | Unfinished edge against a wall or panel. A red cut-out is unpolished: a cooktop when it is large, a drop-in sink when smaller; a red sink cut-out is a drop-in sink; a very small red cut-out is an outlet. A straight red line across a top is a seam. |
+| Red | Unfinished edge against a wall or panel. A red cut-out is unpolished: a cooktop when it is large, a drop-in sink when smaller; a red sink cut-out is a drop-in sink; a very small red cut-out is an outlet. A straight red line across a top or a splash, from side to side, is a seam: it makes two pieces out of one, and on the picture it is dashed with the word "seam". |
 | Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). A notch edged yellow on its sides is where a slide-in range goes. On a hearth yellow is the flat edge and green the eased, polished edge (a profile only where the templater names one). |
 | Blue or black closed box inside a top | Sink cabinet box, where the sink goes. A box with a cooktop cut-out inside is the cooktop's cabinet. |
 | Black line inside a green edge | Cabinet line: where the cabinets stand under the top. |

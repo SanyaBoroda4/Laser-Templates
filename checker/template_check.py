@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.41, beta).
+Laser-Templates: countertop template checker (v0.42, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -94,10 +94,12 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 
 import ezdxf
+import numpy as np
+import shapely
 from shapely.geometry import LineString, Point, Polygon
-from shapely.ops import unary_union
+from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.41"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.42"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -150,10 +152,27 @@ LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular s
 INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
 INSTALL_GAPS = (1 / 16, 1 / 8)   # in, either is fine (the shop, 2026-12-07: "Installation gap can be 1/8 or 1/16")
 INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062 and 0.125
+# R4, a red edge with no wall line within 1/4" (Task 71, the shop, 2026-12-21, on a range splash whose wall runs 3/4" from its
+# right edge: "agent did not notice the wall line on the right"): the wall line is looked for further out
+WALL_FAR = 1.5             # in outside the red edge, at most
+WALL_FAR_ANGLE = 2.0       # deg: parallel to it within this
+WALL_FAR_SHARE = 0.5       # of the edge, at least, along which its parts (lines and nearly straight arcs) run together
+WALL_FAR_MIN = 1.0         # in: a part that runs beside the edge for less than this is not one
+WALL_BOW = 1 / 16          # in: an arc bowed less than this is read as a straight wall line
 NO_GAP = 1 / 32            # in, R4 on a full-height splash (Task 39): a red line closer than this to its wall line has no gap
 # seams (2026-12-04): a straight red line across a top, from the outline to the outline, is a seam, not an edge
 SEAM_SHORT_MAX = 1.5       # in, a seam may stop this far short of the edge (one stopped 11/16" short of a stepped-out front)
 SEAM_SHORT_CHECK = 1 / 16  # in, a seam that stops short by more than this is asked about
+# Task 71 (the shop, 2026-12-21: "Seam makes 2 pieces out of 1. It is always red line which connect sides of one piece of
+# counters"): on counters and on splashes, and also one that ends on a window or a cut-out of the piece
+SEAM = "seam"              # the "colour" of a piece's edge along a seam: no edge of the job, nothing judged on it (as OPEN)
+SEAM_PAST = 1 / 8          # in, a seam's end may lie this far past the line it ends on (as a line past a corner, TEE_MAX: the
+                           # templater draws it down to the corner's level, and the bottom line bows up by 1/32" or more)
+SEAM_MIN = 0.25            # in of stone, at least, that a seam cuts through
+SEAM_JOINTS = 24           # places where three lines meet, in one outline: more than this is no drawing of seams
+SEAM_TRIES = 600           # ... and this many ways of choosing the seams are looked at, at most
+SEAM_PART_MIN = 4.0        # sq in: a sliver smaller than this, left by a seam drawn off a corner, is no piece (cnc/template.py)
+SEAM_STRIP = 8.0           # in: between two ends, a piece no taller than this is called the strip
 STUB_MAX = 0.5             # in, an outline line shorter than this with one free end is a loose stub, left out
 SETBACK_ENDS = 1 / 16      # in, R3s: a cut-out side whose two ends are further apart than this from the edge: both given
 COOKTOP_MIN = 21.0         # in, a red cut-out this long or longer on its longer side is a cooktop; smaller, a drop-in sink
@@ -436,6 +455,7 @@ class Seg:
     a0: float = None          # degrees, as stored (counter-clockwise a0 -> a1)
     a1: float = None
     flipped: bool = False     # arc travelled clockwise (a1 -> a0)
+    drawn: float = None       # an edge along a seam (Task 71): the seam's length as the templater drew it
 
     @property
     def length(self):
@@ -451,7 +471,7 @@ class Seg:
 
     def reversed(self):
         return Seg(self.kind, self.layer, self.color, self.handle, self.p1, self.p0,
-                   self.center, self.r, self.a0, self.a1, not self.flipped)
+                   self.center, self.r, self.a0, self.a1, not self.flipped, self.drawn)
 
     def points(self, step=0.05):
         """Vertices along the segment in direction of travel (arcs are sampled)."""
@@ -491,6 +511,7 @@ class Side:
     segs: list
     normal: tuple = (0.0, 0.0)     # outward
     sits: bool = False             # R9: the bottom edge of a full-height splash, which stands on the counter: no wall
+    inner: bool = False            # Task 71: the edge of a cut-out or a window a seam runs into: no wall, no front
     name: str = ""
     role: str = ""                 # green: front / side / return ; red: wall
     behind: object = None          # the side an inward ray from this one hits first
@@ -571,6 +592,9 @@ class Piece:
     fp: str = ""                   # R8, a fireplace job: what the piece is (hearth, surround, mantel ...), fireplace_kinds()
     fp_how: str = ""               # ... and how that was told
     thin: bool = False             # under 10" one way and over 3 times as long: a strip
+    whole: object = None           # Task 71: a piece cut at the templater's seams: the piece as drawn ...
+    part: str = ""                 # ... and what it is of it ("left end", "strip", "top right")
+    seamed: bool = False           # it is cut at seams (Task 71)
 
     @property
     def outlets(self):
@@ -610,7 +634,7 @@ class Finding:
 
 # the rows of the email's checklist, in order (the shop, 2026-12-10: "We need very short beatiful note that will look like
 # table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it")
-EMAIL_ROWS = ("Size", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
+EMAIL_ROWS = ("Size", "Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
               "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges", "Drawing")
 
 
@@ -857,7 +881,7 @@ def name_sides(piece):
     """Plain four-sided piece: front / back / left end / right end. Anything else: named by where it sits on the sheet."""
     big = [s for s in piece.sides if s.chord >= RETURN_MAX]
     b = piece.bbox
-    piece.rect = len(big) == 4 and piece.poly.area / ((b[2] - b[0]) * (b[3] - b[1])) > 0.9
+    piece.rect = not piece.part and len(big) == 4 and piece.poly.area / ((b[2] - b[0]) * (b[3] - b[1])) > 0.9
     for sd in piece.sides:
         nx, ny = sd.normal
         if piece.rect:
@@ -893,9 +917,9 @@ def classify_sides(piece):
         if sd.color == "red":
             sd.role = "wall"
             continue
-        if sd.color == OPEN:
-            sd.role = "gap"               # R0: the straight line that closes a gap, for the check only
-            continue
+        if sd.color in (OPEN, SEAM):
+            sd.role = "gap" if sd.color == OPEN else "seam"      # R0: the straight line that closes a gap, for the check
+            continue                                             # only; an edge along a seam: no edge of the job (Task 71)
         if sd.color not in POLISHED:
             sd.role = "unmarked"          # an outline piece with no finish colour (black)
             continue
@@ -917,7 +941,7 @@ def classify_sides(piece):
         sd = sides[i]
         for k in range(1, n):
             nb = sides[(i + step * k) % n]
-            if nb.color == "red":
+            if nb.color in ("red", SEAM):            # at a seam the run carries on in the next piece, as into a wall
                 return "wall", nb
             if nb.chord < CONNECT_MAX and nb.chord < sd.chord:
                 continue                                   # a return or a clipped corner: look past it
@@ -1089,12 +1113,157 @@ def seam_fits(s, polys):
     return dict(seg=s, ends=ends, length=s.length)
 
 
+def joints(segs):
+    """The places where the ends of outline lines meet: ([dict(ends=[(line, end)], on=[the lines that pass there])],
+    {(line, end): its place}). An end that meets no other end belongs to a corner or a line within SEAM_PAST of it."""
+    places, of = [], {}
+    for i, s in enumerate(segs):
+        for e, pt in enumerate((s.p0, s.p1)):
+            n = next((n for n in places if dist(n["p"], pt) <= JOIN_TOL), None)
+            if n is None:
+                n = dict(p=pt, ends=[], on=[])
+                places.append(n)
+            n["ends"].append((i, e))
+            of[(i, e)] = n
+    lines = np.array([LineString(s.points(0.05)) for s in segs], dtype=object)
+    for n in places:
+        alone = len(n["ends"]) == 1
+        reach = SEAM_PAST if alone else JOIN_TOL
+        if alone:                                # drawn just past a corner, or just short of it
+            near = min((q for q in places if q is not n and len(q["ends"]) >= 2 and dist(q["p"], n["p"]) <= SEAM_PAST
+                        and all(i != n["ends"][0][0] for i, _ in q["ends"])), key=lambda q: dist(q["p"], n["p"]), default=None)
+            if near is not None:
+                near["ends"].append(n["ends"][0])
+                of[n["ends"][0]] = near
+                n["ends"] = []
+                continue
+        mine = {i for i, _ in n["ends"]}
+        d = shapely.distance(lines, Point(n["p"]))
+        hits = sorted((float(d[j]), j) for j in range(len(segs)) if j not in mine and d[j] <= reach)
+        n["on"] = [j for _, j in (hits[:1] if alone else hits)]
+    return [n for n in places if n["ends"]], of
+
+
+def seam_across(s, polys):
+    """A red line left out of the outline, with the closed outlines the rest makes: a seam when it lies across the stone
+    of the piece round its middle (the piece less the cut-outs and windows drawn in it). Each end lies on that stone's
+    edge (within 2 x JOIN_TOL, or up to SEAM_PAST past it) or stops short of it inside (SEAM_SHORT_MAX at most), one of
+    them at least is on it, and it does not run along an edge. Returns the seam as a dict, or None."""
+    mid = Point((s.p0[0] + s.p1[0]) / 2, (s.p0[1] + s.p1[1]) / 2)
+    home = [q for q in polys if q.buffer(-0.01).contains(mid)]
+    if not home:
+        return None
+    whole = max(home, key=lambda q: q.area)
+    holes = [q for q in polys if q is not whole and q.area < whole.area and whole.contains(q.representative_point())]
+    stone = whole.difference(unary_union(holes)) if holes else whole
+    if stone.intersection(LineString([s.p0, s.p1])).length < SEAM_MIN:
+        return None
+    edge, ends = stone.boundary, []
+    for a, b in ((s.p0, s.p1), (s.p1, s.p0)):
+        d = edge.distance(Point(a))
+        inside = stone.contains(Point(a))
+        if d <= 2 * JOIN_TOL or (d <= SEAM_PAST and not inside):
+            ends.append(dict(p=a, short=0.0))
+        elif inside and d <= SEAM_SHORT_MAX:
+            u = unit(sub(a, b))
+            ray = LineString([a, (a[0] + u[0] * 2 * SEAM_SHORT_MAX, a[1] + u[1] * 2 * SEAM_SHORT_MAX)])
+            hits = [Point(q).distance(Point(a)) for q in geom_points(ray.intersection(edge))] if ray.intersects(edge) else []
+            ends.append(dict(p=a, short=min(hits) if hits else d))
+        else:
+            return None
+    if all(e["short"] > 0 for e in ends):
+        return None
+    inner = [(s.p0[0] + (s.p1[0] - s.p0[0]) * k / 20, s.p0[1] + (s.p1[1] - s.p0[1]) * k / 20) for k in range(5, 16)]
+    if any(edge.distance(Point(q)) <= 0.05 for q in inner):
+        return None                              # runs along an edge: not a seam
+    return dict(seg=s, ends=ends, length=s.length)
+
+
+def seams_at_joints(outline, blacks):
+    """Task 71: the seams of an outline that does not close, told by its joints. In an outline every place joins two
+    line ends; at a seam's end a third line meets there, or the seam's end lies on a line. The red lines are left out one
+    by one until no place joins more than two, in every way that leaves no end open; a way counts when what is left closes
+    and every line left out is a seam (seam_across), and of several the one that leaves out the least. So the line that
+    carries straight on from an edge (a seam below the inside corner of a splash) and one between two windows are found
+    too. Returns the seams (dicts) of every group of lines where that works."""
+    places, of = joints(outline)
+    root = list(range(len(outline)))
+
+    def find(x):
+        while root[x] != x:
+            root[x] = root[root[x]]
+            x = root[x]
+        return x
+    for n in places:
+        ids = [i for i, _ in n["ends"]] + n["on"]
+        for j in ids[1:]:
+            root[find(j)] = find(ids[0])
+    start = {id(n): len(n["ends"]) + 2 * len(n["on"]) for n in places}
+    red = {i for i, s in enumerate(outline) if s.kind == "LINE" and s.color == "red" and s.length >= SEAM_MIN}
+    out = []
+    for g in sorted({find(i) for i in range(len(outline))}):
+        crowded = [n for n in places if find(n["ends"][0][0]) == g and start[id(n)] > 2]
+        if not crowded or len(crowded) > SEAM_JOINTS:
+            continue
+        ways, seen = [], set()
+
+        def leave(gone, count, crowded=crowded, ways=ways, seen=seen):
+            n = next((n for n in crowded if count[id(n)] > 2), None)
+            if n is None:
+                ways.append(gone)
+                return
+            for i, _ in n["ends"]:
+                if i not in red or i in gone or len(seen) >= SEAM_TRIES:
+                    continue
+                a, b = id(of[(i, 0)]), id(of[(i, 1)])
+                left = dict(count)
+                left[a] -= 1
+                left[b] -= 1
+                nxt = gone | {i}
+                if left[a] == 1 or left[b] == 1 or nxt in seen:        # an edge: without it another line ends in the open
+                    continue
+                seen.add(nxt)
+                leave(nxt, left)
+        leave(frozenset(), start)
+        good = []
+        for gone in ways:
+            loops, _ = close_outline([s for i, s in enumerate(outline) if find(i) == g and i not in gone], blacks)
+            if gone and all(ok for _, ok in loops):
+                polys = [chain_polygon(c) for c, _ in loops]
+                found = [seam_across(outline[i], polys) for i in sorted(gone)]
+                if all(found):
+                    good.append((round(sum(x["length"] for x in found), 6), sorted(gone), found))
+        if good:
+            out += min(good, key=lambda w: (w[0], w[1]))[2]
+    return out
+
+
 def find_seams(outline, blacks):
-    """When the outline does not close: leave out the loose stubs and the seams it closes without.
-    Returns (outline, loops, bridged, seams, stubs)."""
+    """When the outline does not close: leave out the loose stubs and the seams it closes without (seams_left_out), and
+    when it still does not close, the seams its joints tell (seams_at_joints, Task 71), as long as that closes more of
+    it. Returns (outline, loops, bridged, seams, stubs)."""
     loops, bridged = close_outline(outline, blacks)
     if all(ok for _, ok in loops):
         return outline, loops, bridged, [], []
+    best = seams_left_out(outline, blacks, loops, bridged)
+    stubs = stub_candidates(outline)
+    for loose in ([], stubs) if stubs else ([],):
+        if all(ok for _, ok in best[1]):
+            break
+        base = [s for s in outline if not any(s is t for t in loose)]
+        seams = seams_at_joints(base, blacks)
+        if not seams:
+            continue
+        rest = [s for s in base if not any(s is x["seg"] for x in seams)]
+        loops2, bridged2 = close_outline(rest, blacks)
+        if sum(not ok for _, ok in loops2) < sum(not ok for _, ok in best[1]):
+            best = rest, loops2, bridged2, seams, [dict(seg=t) for t in loose]
+    return best
+
+
+def seams_left_out(outline, blacks, loops, bridged):
+    """The loose stubs and the seams that meet the outline in a T without carrying on from an edge (2026-12-04): all of
+    them left out at once, those that turn out not to be seams put back. Returns as find_seams."""
     stubs = stub_candidates(outline)
     rest = [s for s in outline if not any(s is t for t in stubs)]
     cands = seam_candidates(rest)
@@ -1261,6 +1430,7 @@ def build_pieces(data):
             elif all(q.poly.intersection(box).area < 0.05 * box.area for q in pieces):
                 data["loose"].append(loose_outline(chain, box))     # R0: a black outline that is not a piece (2026-12-10)
     crosses = [pt["p"] for pt in data["points"]] + [s.center for s in data["segs"] if s.kind == "CIRCLE"]
+    data["wall_blacks"] = [s for s in blacks if s.handle not in box_handles]      # where a wall further out is looked for (R4)
     for s in blacks:
         if s.handle in box_handles:
             continue
@@ -1485,12 +1655,14 @@ def name_pieces(pieces):
     for p in pieces:
         minx, miny, maxx, maxy = p.bbox
         long_ = max(maxx - minx, maxy - miny)
-        if p.tall:                                       # R9: width x height, as it stands (Task 45: the height over most
-            def size(v, axis):                           # of its length, never a notch's depth)
-                d = next((d for d in p.dims if d.measured and d.axis == axis and abs(d.measured - v) < 1 / 32), None)
+        if p.tall or p.part:                             # R9: width x height, as it stands (Task 45: the height over most
+            def size(v, axis):                           # of its length, never a notch's depth); a piece cut at a seam: its
+                d = next((d for d in p.dims if d.measured and d.axis == axis and abs(d.measured - v) < 1 / 32), None)     # own size
                 return d.text.strip() + chr(34) if d else inch(v)
-            w, h, _ = upright_size(p)
-            p.label = f"{size(w, 'x')} × {size(h, 'y')} splash"
+            w, h, top = upright_size(p) if p.tall else (maxx - minx, maxy - miny, 0.0)
+            if p.seamed:                                 # a whole splash cut at seams: up to its tallest point
+                h = top
+            p.label = f"{size(w, 'x')} × {size(h, 'y')} {p.part or 'splash'}"
         elif p.kind == "top":
             dx = [d for d in p.dims if d.measured and abs(d.measured - long_) < 0.5]
             p.label = f"{dx[0].text.strip() + chr(34) if dx else inch(long_)} {p.fp or 'top'}"      # R8: '58" surround'
@@ -1674,7 +1846,7 @@ def measure_overhangs(pieces):
         if p.kind != "top":
             continue
         for sd in p.sides:
-            if sd.color != "green" or sd.role == "return":
+            if sd.color != "green" or sd.role == "return" or sd.inner:
                 continue
             L = sd.chord
             bands = cabinet_bands(parallel_inside(sd, p.cabinet_lines, max_off=30.0), L)
@@ -3216,7 +3388,7 @@ def rule_outlets(pieces, findings):
             f"Red (unpolished) cut-out{'s' if n != 1 else ''} no bigger than {inch(OUTLET_MAX)} either way: "
             f"{'outlet or switch boxes' if n != 1 else 'an outlet or switch box'} (1 to 3 gangs), not a sink. No setbacks, no sink checks."]
             + (["A piece with outlets is a splash: no overhang, sink or corner checks, as for a 4\" splash."] if p.kind == "splash" else [])
-            + ([f"Outlet {k} ({o['size']}): its centre {inch(o['centre'])} ({o['centre']:.3f}) from the left end, its bottom "
+            + ([f"Outlet {k} ({o['size']}): its centre {inch(o['centre'])} ({o['centre']:.3f}) from {'its left side' if p.part else 'the left end'}, its bottom "
                 f"{inch(o['above'])} ({o['above']:.3f}) above the counter." for k, o in enumerate(outlet_places(p), 1)] if p.tall else []),
             at=(c.x, c.y)))
 
@@ -3586,8 +3758,171 @@ def setback_json(r):
 # ----------------------------------------------------------------------------
 # R0 - seams across a top, and loose stubs left out of the outline (2026-12-04)
 # ----------------------------------------------------------------------------
-def describe_seams(data, pieces, cooktops):
-    """Each seam with the top it is on, what it crosses, and how far a free end stops short of the edge."""
+def seam_ends_on(sm, edge):
+    """The two points where a seam meets the edge of the stone: where its line crosses it at an end drawn on it or just
+    past it; at an end that stops short, where the line carried on reaches it."""
+    s, out = sm["seg"], []
+    for e in sm["ends"]:
+        p = e["p"]
+        u = unit(sub(p, s.p1 if dist(p, s.p0) <= dist(p, s.p1) else s.p0))
+        short = e["short"] > JOIN_TOL
+        ahead = 2 * SEAM_SHORT_MAX if short else SEAM_PAST + 0.05
+        back = 0.0 if short else min(SEAM_PAST + 0.05, 0.45 * s.length)
+        way = LineString([(p[0] - u[0] * back, p[1] - u[1] * back), (p[0] + u[0] * ahead, p[1] + u[1] * ahead)])
+        hits = geom_points(way.intersection(edge)) if way.intersects(edge) else []
+        q = min(hits, key=lambda h: dist(h, p), default=None)
+        out.append(q if q is not None else nearest_points(edge, Point(p))[0].coords[0])
+    return out
+
+
+def cut_at(segs, points):
+    """Outline lines cut in two where one of these points lies on them (not at their ends). The colour stays."""
+    out = []
+    for s in segs:
+        line = LineString(s.points(0.02)) if s.kind != "CIRCLE" else None
+        on = sorted((line.project(Point(q)), q) for q in points if line.distance(Point(q)) <= 0.01
+                    and min(dist(q, s.p0), dist(q, s.p1)) > JOIN_TOL) if line is not None else []
+        if not on:
+            out.append(s)
+            continue
+        stops = [s.p0] + [q for _, q in on] + [s.p1]
+        for a, b in zip(stops, stops[1:]):
+            if s.kind == "LINE":
+                out.append(replace(s, p0=a, p1=b))
+                continue
+            at = [math.degrees(math.atan2(q[1] - s.center[1], q[0] - s.center[0])) for q in ((b, a) if s.flipped else (a, b))]
+            out.append(replace(s, p0=a, p1=b, a0=at[0], a1=at[1]))
+    return out
+
+
+def pieces_at_seams(p, seams):
+    """Task 71 (the shop, 2026-12-21: "Seam makes 2 pieces out of 1"): the pieces the templater's seams cut one of his
+    pieces into, each a Piece of its own with the edges of the whole that lie on it, in their colours, and an edge of
+    the colour SEAM along each seam: no edge of the job, so nothing is judged on it. A cut-out or a window that a seam
+    runs into is part of the outline of the pieces beside it; the others stay cut-outs of the piece they lie in. A wall
+    line or a cabinet line of the whole counts for every piece it runs along. [] when the seams cut nothing off."""
+    mine = [sm for sm in seams if sm["piece"] is p]
+    if not mine:
+        return []
+    met = [lp for lp in p.inner_loops if any(LineString([sm["seg"].p0, sm["seg"].p1]).distance(lp["poly"]) <= SEAM_PAST for sm in mine)]
+    stone = p.poly.difference(unary_union([lp["poly"] for lp in met])) if met else p.poly
+    lines = list(p.segs) + [s for lp in met for s in lp["segs"]]
+    inside = {s.handle for lp in met for s in lp["segs"]}
+    corners = [q for s in lines for q in (s.p0, s.p1)]
+
+    def snap(q):                                 # a cut that ends at a corner ends exactly there
+        c = min(corners, key=lambda c: dist(c, q))
+        return c if dist(c, q) <= JOIN_TOL else q
+    cuts = []                                    # (seam, from, to): more than one where it crosses a cut-out
+    for k, sm in enumerate(mine):
+        a, b = seam_ends_on(sm, stone.boundary)
+        over = LineString([a, b]).intersection(stone) if dist(a, b) >= SEAM_MIN else None
+        got = [g for g in getattr(over, "geoms", [over]) if g is not None and g.geom_type == "LineString" and g.length >= SEAM_MIN / 2]
+        for g in got:
+            cuts.append((k, snap(g.coords[0]), snap(g.coords[-1]), sm["length"] if len(got) == 1 else None))
+    if not cuts:
+        return []
+
+    def longer(a, b, by=1e-4):                   # so that it surely crosses the line it ends on (a corner it ends at stays a
+        u = unit(sub(b, a))                      # point of it: past the corner alone it could miss both lines there)
+        return LineString([(a[0] - u[0] * by, a[1] - u[1] * by), a, b, (b[0] + u[0] * by, b[1] + u[1] * by)])
+    rings = [LineString(g.coords) for q in ([stone] if stone.geom_type == "Polygon" else list(stone.geoms)) for g in [q.exterior, *q.interiors]]
+    faces = [g for g in polygonize(unary_union(rings + [longer(a, b) for _, a, b, _ in cuts]))
+             if g.area >= SEAM_PART_MIN and stone.contains(g.representative_point())]
+    if len(faces) < 2:
+        return []
+    lines = cut_at(lines, [q for _, a, b, _ in cuts for q in (a, b)])
+    lines += [Seg("LINE", OUTLINE_LAYER, SEAM, f"seam-{k + 1}", a, b, drawn=drawn) for k, a, b, drawn in cuts]
+    out, low = [], p.bbox[1]
+    for g in faces:
+        ring = g.exterior
+        around = [s for s in lines if ring.distance(Point(s.mid)) <= 0.005 and max(ring.distance(Point(s.p0)), ring.distance(Point(s.p1))) <= JOIN_TOL]
+        loops = build_loops(around)
+        if len(loops) != 1 or not loops[0][1]:
+            return []                            # not worked out: the piece is checked as drawn
+        chain = loops[0][0]
+        q = Piece(chain, chain_polygon(chain), make_sides(chain, chain_ccw(chain)), kind="top", tall=p.tall, dims=p.dims,
+                  cabinet_lines=p.cabinet_lines, wall_lines=p.wall_lines, centerlines=p.centerlines, fp=p.fp, fp_how=p.fp_how, whole=p, part="piece")
+        q.marks = [m for m in p.marks if q.poly.distance(LineString([m.p0, m.p1])) <= 0.05]
+        q.inner_loops = [lp for lp in p.inner_loops if all(lp is not x for x in met) and q.poly.contains(lp["poly"].representative_point())]
+        q.holes = [h for h in p.holes if q.poly.contains(Point(h.center))]
+        q.apron = False
+        b = q.bbox
+        q.horizontal = b[2] - b[0] >= b[3] - b[1]
+        name_sides(q)
+        classify_sides(q)
+        q.peninsula = p.peninsula
+        for sd in q.sides:
+            sd.inner = any(s.handle in inside for s in sd.segs)
+            if sd.inner:
+                sd.role = "cut-out"
+        if p.tall:                               # only the edge at the foot of the whole splash stands on the counter
+            for sd in q.sides:
+                sd.sits = sd.color != SEAM and -sd.normal[1] >= math.cos(math.radians(45)) and sd.middle[1] <= low + 1.0
+        out.append(q)
+    out = name_parts(out, p)
+    for k, sm in enumerate(mine):
+        sm["between"] = [q.part for q in out if any(s.handle == f"seam-{k + 1}" for s in q.segs)]
+    return out
+
+
+def name_parts(parts, whole):
+    """What each piece cut at the seams is called, as drawn, and their order. Side by side: "left end", "strip" (no taller
+    than SEAM_STRIP or half the whole) or "middle", "right end"; two of them "left piece" and "right piece". One above the
+    other: "top piece", "middle", "bottom piece". Else by the sides of the whole they reach: "top", "left side", "bottom
+    right", "middle". A name used twice is numbered."""
+    B, boxes = whole.bbox, {id(q): q.bbox for q in parts}
+    W, H = B[2] - B[0], B[3] - B[1]
+
+    def line_up(lo, hi):
+        order = sorted(parts, key=lambda q: boxes[id(q)][lo] + boxes[id(q)][hi])
+        least = min(boxes[id(q)][hi] - boxes[id(q)][lo] for q in parts)
+        return order if all(boxes[id(b)][lo] >= boxes[id(a)][hi] - 0.1 * least for a, b in zip(order, order[1:])) else None
+    names = {}
+    order = line_up(0, 2)
+    if order:
+        for k, q in enumerate(order):
+            tall = boxes[id(q)][3] - boxes[id(q)][1]
+            names[id(q)] = (("left piece", "right piece")[k] if len(order) == 2 else "left end" if k == 0 else "right end" if k == len(order) - 1
+                            else "strip" if tall <= max(SEAM_STRIP, H / 2) else "middle")
+    elif line_up(1, 3):
+        order = line_up(1, 3)[::-1]
+        for k, q in enumerate(order):
+            names[id(q)] = "top piece" if k == 0 else "bottom piece" if k == len(order) - 1 else "middle"
+    else:
+        order = sorted(parts, key=lambda q: (-round(boxes[id(q)][3]), round(boxes[id(q)][0]), -q.poly.area))
+        for q in order:
+            b, near = boxes[id(q)], 0.5
+            left, right, top, bottom = b[0] <= B[0] + near, b[2] >= B[2] - near, b[3] >= B[3] - near, b[1] <= B[1] + near
+            wide, high = b[2] - b[0] >= 0.6 * W, b[3] - b[1] >= 0.6 * H
+            across = "" if left == right else "left" if left else "right"
+            up = "" if top == bottom else "top" if top else "bottom"
+            if up and across and wide != high:       # it reaches a corner of the whole, along one of its two sides
+                up, across = (up, "") if wide else ("", across)
+            names[id(q)] = f"{up} {across}" if up and across else up or (f"{across} side" if across else "middle")
+    twice = {n for n in names.values() if list(names.values()).count(n) > 1}
+    seen = {}
+    for q in order:
+        n = names[id(q)]
+        if n in twice:
+            seen[n] = seen.get(n, 0) + 1
+            n = f"{n} {seen[n]}"
+        q.part = n
+    return order
+
+
+def seams_words(seams, parts):
+    """'2: left end | strip, strip | right end': how many seams, and the pieces on both sides of each, in the pieces' order
+    (each pair once: a seam that runs into a cut-out goes on past it); '1' when the pieces were not worked out."""
+    order = [q.part for q in parts]
+    pairs = sorted({tuple(sorted(sm["between"], key=order.index)) for sm in seams if len(sm.get("between") or []) == 2},
+                   key=lambda w: [order.index(n) for n in w])
+    return f"{len(seams)}" + (": " + ", ".join(" | ".join(w) for w in pairs) if pairs else "")
+
+
+def describe_seams(data, pieces, cooktops, tall=False):
+    """Each seam with the top it is on, what it crosses, and how far a free end stops short of the edge. An end on a
+    cut-out of the piece (Task 71) has it as `on` ("the cooktop cut-out"; in a full-height splash, "the opening")."""
     out = []
     cook_ids = {id(r["cabinet"]) for r in cooktops}
     for sm in data.get("seams", []):
@@ -3598,7 +3933,7 @@ def describe_seams(data, pieces, cooktops):
             continue
         crosses = []
         for lp in p.inner_loops:
-            if line.intersects(lp["poly"]):
+            if line.intersection(lp["poly"]).length > SEAM_PAST:         # (one that only ends on it does not cross it)
                 crosses.append(f"the {CUTOUT_LABEL[lp['kind']]} ({size_text(*loop_size(lp['poly'], lp['segs'], right_for(p, lp['poly'])))})")
         for cab in p.sink_cabinets:
             if line.intersects(cab["poly"]):
@@ -3608,7 +3943,11 @@ def describe_seams(data, pieces, cooktops):
         ends = []
         for e in sm["ends"]:
             near = min(p.sides, key=lambda sd: sd.line.distance(Point(e["p"])))
-            ends.append(dict(e, side=near))
+            loop = min(p.inner_loops, key=lambda lp: lp["poly"].exterior.distance(Point(e["p"])), default=None)
+            on = None
+            if loop is not None and loop["poly"].exterior.distance(Point(e["p"])) < min(near.line.distance(Point(e["p"])), SEAM_PAST + 1e-9):
+                on = "opening" if tall and loop["kind"] != "outlet" else CUTOUT_LABEL[loop["kind"]]
+            ends.append(dict(e, side=near, on=on))
         out.append(dict(seg=s, piece=p, length=sm["length"], crosses=crosses, ends=ends))
     return out
 
@@ -3617,15 +3956,19 @@ def colour_tag(sd):
     return f"{sd.name} ({sd.color}, {inch(sd.length)})"
 
 
+def seam_end(e):
+    return e.get("on") or colour_tag(e["side"])
+
+
 def seam_text(sm):
     on = [e for e in sm["ends"] if e["short"] <= JOIN_TOL]
     short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
     txt = f"{inch(sm['length'])} ({sm['length']:.3f}) long, "
     if short:
         e = short[0]
-        txt += f"from the {colour_tag(on[0]['side'])} to {inch(e['short'])} ({e['short']:.3f}) short of the {colour_tag(e['side'])}"
+        txt += f"from the {seam_end(on[0])} to {inch(e['short'])} ({e['short']:.3f}) short of the {seam_end(e)}"
     else:
-        txt += f"from the {colour_tag(on[0]['side'])} to the {colour_tag(on[1]['side'])}"
+        txt += f"from the {seam_end(on[0])} to the {seam_end(on[1])}"
     return txt + (", across " + " and ".join(sm["crosses"]) if sm["crosses"] else ", across no cut-out or box")
 
 
@@ -3636,13 +3979,21 @@ def seam_short(sm):
             + (f", stops {inch(short[0]['short'])} short of the {short[0]['side'].name}" if short else ""))
 
 
-def rule_seams(seams, data, pieces, findings):
+def rule_seams(seams, data, pieces, findings, cut=None):
+    """R0: the seams the templater drew, one INFO per piece they cut. Task 71 (the shop, 2026-12-21: "Seam makes 2 pieces
+    out of 1. It is always red line which connect sides of one piece"): the pieces they make, each with its size; their
+    own checks are added to it later (check_seam_pieces). A seam that stops short of an edge is asked about."""
     for p in {id(sm["piece"]): sm["piece"] for sm in seams}.values():
         mine = [sm for sm in seams if sm["piece"] is p]
-        findings.append(Finding("R0", "INFO", p.label, f"{len(mine)} seam{'s' if len(mine) != 1 else ''} drawn across the top (red line)", [
-            f"Seam {seam_text(sm)}." for sm in mine]
-            + ["A seam is not an edge: it is left out of the outline, so the top reads as one piece."],
-            at=mine[0]["seg"].mid))
+        parts = (cut or {}).get(id(p)) or []
+        n = f"{len(mine)} seam{'s' if len(mine) != 1 else ''}"
+        findings.append(Finding("R0", "INFO", p.label,
+                                f"seams: {seams_words(mine, parts)}" if parts else f"{n} drawn across the {'splash' if p.tall else 'top'} (red line)",
+                                [f"Seam {seam_text(sm)}." for sm in mine]
+                                + ([f"The pieces after the seams: {'; '.join(q.label for q in parts)}. Each is checked on its own; an edge along "
+                                    "a seam is no exposed edge: no polish, no radius and no wall gap there."] if parts else
+                                   ["A seam is not an edge: it is left out of the outline, so the top reads as one piece."]),
+                                at=mine[0]["seg"].mid))
         for sm in mine:
             for e in (e for e in sm["ends"] if e["short"] > SEAM_SHORT_CHECK):
                 findings.append(Finding("R0", "CHECK", p.label, f"seam stops {inch(e['short'])} short of the {e['side'].name}", email=mail(
@@ -3662,7 +4013,58 @@ def seam_json(sm):
     short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
     return dict(piece=sm["piece"].label, length=round(sm["length"], 3), crosses=sm["crosses"],
                 short=round(short[0]["short"], 3) if short else 0.0, short_of=short[0]["side"].name if short else None,
-                text=seam_short(sm))
+                between=list(sm.get("between") or []), text=seam_short(sm))
+
+
+def check_seam_pieces(data, wholes, cut, job, rows, gaps, barred, findings, fireplace=False, tall=False):
+    """Task 71: every piece the seams cut a top into, checked on its own: its overhang past the cabinet line, its gap to
+    the wall and its polish, measured along its own edges. (The pieces of a full-height splash are checked like any
+    splash: they are the pieces of the run.) What each measures is added to the seams' INFO; a finding of its own only
+    where the piece fails and the top as a whole does not (a gap or an overhang wrong on one side of the seam, hidden in
+    the middle value of the whole edge). A run that goes on over the seam keeps its role: a piece's edge is a front, an
+    exposed side or a wall as on the whole top. Returns [dict(whole, piece, short)]."""
+    out = []
+    for p in wholes:
+        parts = cut.get(id(p)) or []
+        if not parts:
+            continue
+        info = next((f for f in findings if f.rule == "R0" and f.piece == p.label and f.title.startswith("seams: ")), None)
+        of = {sg.handle: sd for sd in p.sides for sg in sd.segs}
+        if not tall:
+            for sd in (sd for q in parts for sd in q.sides if sd.color in POLISHED and sd.segs[0].handle in of):
+                sd.role, sd.sure = of[sd.segs[0].handle].role, of[sd.segs[0].handle].sure
+        own = [] if fireplace or tall or id(p) in barred else measure_overhangs(parts)
+        found = rule_overhang(parts, own, dict(job))[0] if own else []
+        whole_rows = {id(r["side"]): r for r in rows if r["piece"] is p}
+        for r in own:                            # its overhang, where the whole edge's is another one
+            w = whole_rows.get(id(of.get(r["side"].segs[0].handle)))
+            if r.get("verdict") in ("short", "side over 1 in", "front or side?") and (w or {}).get("verdict") != r["verdict"]:
+                findings += [f for f in found if f.severity in ("CRITICAL", "WARNING", "CHECK") and f.at == r["side"].middle]
+        mine = [] if fireplace or tall else measure_gaps(parts, data.get("wall_blacks") or ())
+        asked = []
+        rule_gaps(parts, mine, asked)
+        whole_gaps = {id(g["side"]): g for g in gaps if g["piece"] is p}
+        for g in mine:                           # its gap, where the whole edge's is fine or was not measured
+            w = whole_gaps.get(id(of.get(g["side"].segs[0].handle)))
+            if g.get("gap") and not g.get("step") and not g.get("fine") and (w is None or w.get("fine") or not w.get("gap")):
+                findings += [f for f in asked if f.severity == "WARNING" and f.at == g["side"].middle]
+        for q in parts:
+            words = []
+            over = [inch(r["cab"][0]) for r in own if r["piece"] is q and r["cab"] and r["cab_cover"] >= 0.5]
+            if over:
+                words.append("overhang " + ", ".join(dict.fromkeys(over)))
+            met = [inch(g.get("fine") or g["gap"][1]) for g in mine if g["piece"] is q and g.get("gap") and not g.get("step")]
+            if met:
+                words.append("gap to the wall " + ", ".join(dict.fromkeys(met)))
+            elif any(g["piece"] is q and not g.get("step") for g in mine):
+                words.append("no wall line")
+            pol = sum(sg.length for sg in q.segs if sg.color in POLISHED and sg.handle in of)
+            if not tall:
+                words.append(f"polish {inch(pol)}" if pol >= 1 / 32 else "no polished edge")
+            out.append(dict(whole=p, piece=q, short=q.label + (": " + "; ".join(words) if words else "")))
+            if info is not None and words:
+                info.lines.append(f"{q.label}: {'; '.join(words)}.")
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -3839,6 +4241,11 @@ def upright_size(p):
         ys = [y for sd in p.sides if sd.normal[0] * sign >= 0.9 and abs(sd.middle[0] - at) <= 1.0 for y in (sd.p0[1], sd.p1[1])]
         if ys:
             ends.append(max(ys) - min(ys))
+            if p.part:                           # a seam's own length, as he drew it (Task 71: it runs 1/32" past the bottom line)
+                drawn = [sg.drawn for sd in p.sides for sg in sd.segs if sg.drawn and sd.normal[0] * sign >= 0.9 and abs(sd.middle[0] - at) <= 1.0]
+                if drawn and abs(sum(drawn) - ends[-1]) <= SEAM_PAST:
+                    ends[-1] = sum(drawn)
+                    tallest = max(tallest, ends[-1])
     n = max(40, min(2000, int(w / 0.25)))
     count = {}
     for k in range(n):
@@ -3858,8 +4265,8 @@ def mark_tall(pieces):
     no cabinet, sink, range or radius rules. Its bottom edge as drawn (splashes are drawn upright) stands on the counter:
     no wall there, so no R2 and no R4."""
     for p in pieces:
-        if p.kind == "splash" and (p.thin or not p.outlets or upright_size(p)[1] < TALL_MIN):     # a plain strip: not checked
-            continue
+        if p.kind == "splash" and (p.thin or not p.outlets or upright_size(p)[2] < TALL_MIN):     # a plain strip: not checked
+            continue                             # (its tallest point: a low strip between two tall ends is no plain strip, Task 71)
         p.kind, p.tall = "top", True
         low = p.bbox[1]
         for sd in p.sides:
@@ -3913,8 +4320,9 @@ def tall_splashes(pieces, gaps=(), returns=()):
     out = []
     for p in (x for x in pieces if x.tall):
         w, h, top = upright_size(p)
-        size = p.label.removesuffix(" splash")
-        size_long = size + (f", {inch(top)} at the tallest" if top - h >= 1.0 else "")
+        size = p.label.removesuffix(f" {p.part or 'splash'}")
+        top_words = f"{inch(top)} at the tallest" if top - h >= 1.0 else ""
+        size_long = (f"{p.part} " if p.part else "") + size + (f", {top_words}" if top_words else "")
         pol, pol_short = splash_polish(p)
         rets = [r for r in returns if r.get("_piece") is p and not r.get("black")]
         places = outlet_places(p)
@@ -3926,10 +4334,11 @@ def tall_splashes(pieces, gaps=(), returns=()):
             sizes = [o["size"] for o in places]
             lo, hi = min(o["above"] for o in places), max(o["top"] for o in places)
             outlet_words = (f"{len(places)}, " + ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes))
-                            + f"; {inch(lo)} to {inch(hi)} above the counter; centres from the left end: "
+                            + f"; {inch(lo)} to {inch(hi)} above the counter; centres from {'its left side' if p.part else 'the left end'}: "
                             + ", ".join(inch(o["centre"]) for o in places))
             block.append("Outlets: " + outlet_words)
-        out.append(dict(piece=p, width=w, height=h, tallest=top, size=size, size_long=size_long, polish=pol, polish_short=pol_short,
+        out.append(dict(piece=p, part=p.part, width=w, height=h, tallest=top, top_words=top_words, size=size, size_long=size_long, polish=pol,
+                        polish_short=pol_short,
                         outlets=places, block=block, gap_words=gap_words, gap_fine=gap_fine, polish_words=polish_words,
                         outlet_words=outlet_words, short=size_long + (f"; polish {pol}" if pol else "; no polished edge")))
     return out
@@ -3944,10 +4353,12 @@ def tall_gap_words(p, rows, fine_only=False):
         nx, ny = sd.normal
         return "at the sides" if abs(nx) >= abs(ny) else "along the top" if ny > 0 else "along the underside"
 
+    end = "side" if p.part else "end"            # a piece between seams (Task 71): its sides ("left end" may be its own name)
+
     def name(sd):
         nx, ny = sd.normal
         if abs(nx) >= abs(ny) and abs(sd.middle[0] - (minx if nx < 0 else maxx)) <= 1.0:
-            return "left end" if nx < 0 else "right end"
+            return f"left {end}" if nx < 0 else f"right {end}"
         return sd.name
     fine, other = {}, []
     for g in rows:
@@ -3990,17 +4401,19 @@ def tall_polish_words(p, rets):
             below[end] = below.get(end, 0.0) + sum(o.length for o in red)
         elif ny > 0 and sd.middle[1] >= top - 1.0:
             x = sd.middle[0]
-            at = " at the left end" if x - minx <= 6.0 else " at the right end" if maxx - x <= 6.0 else ""
+            at = (" at the left end" if x - minx <= 6.0 else " at the right end" if maxx - x <= 6.0 else "") \
+                if not p.part or sd.length < 0.6 * (maxx - minx) else ""
             tops.append(f"top {inch(sd.length)}{at}" + (", where the wall ends" if any(s.handle in used for s in sd.segs) else ""))
         elif ny > 0:
             ledges.append(inch(sd.length))
         else:
             under.append(f"underside {inch(sd.length)}")
     out = []
+    end = "side" if p.part else "end"            # a piece between seams (Task 71): its sides
     if set(ends) == {"left", "right"} and inch(ends["left"]) == inch(ends["right"]) and not below["left"] and not below["right"]:
-        out.append(f"{inch(ends['left'])} each end")
+        out.append(f"{inch(ends['left'])} each {end}")
     else:
-        out += [f"{e} end {inch(ends[e])}" + (f", above the {inch(below[e])} red" if below[e] else "") for e in ("left", "right") if e in ends]
+        out += [f"{e} {end} {inch(ends[e])}" + (f", above the {inch(below[e])} red" if below[e] else "") for e in ("left", "right") if e in ends]
     out += tops
     if ledges:
         out.append(f"{ledges[0]} ledge{'s' if len(ledges) > 1 else ''}" if len(set(ledges)) == 1 else "ledges " + ", ".join(ledges))
@@ -4025,7 +4438,7 @@ def rule_tall(job, talls, findings):
 
 
 def tall_json(t):
-    return dict(piece=t["piece"].label, width=round(t["width"], 3), height=round(t["height"], 3), tallest=round(t["tallest"], 3),
+    return dict(piece=t["piece"].label, part=t["part"], width=round(t["width"], 3), height=round(t["height"], 3), tallest=round(t["tallest"], 3),
                 size=t["size"], size_long=t["size_long"], polish=t["polish"], polish_short=t["polish_short"], short=t["short"],
                 block=list(t["block"]), gap_words=t["gap_words"], polish_words=t["polish_words"], outlet_words=t["outlet_words"],
                 outlets=[dict(size=o["size"], centre=round(o["centre"], 3), above=round(o["above"], 3)) for o in t["outlets"]])
@@ -4052,13 +4465,55 @@ def wall_step(piece, k):
     return sorted((reach(-1) == "red", reach(+1) == "red")) == [False, True]
 
 
-def measure_gaps(pieces):
+def far_wall(sd, blacks):
+    """R4, Task 71: the wall line of a red edge that has none within 1/4": the black lines, and arcs bowed less than
+    WALL_BOW, that run outside it within WALL_FAR, parallel to it within WALL_FAR_ANGLE, the nearest ones, joined along
+    the edge: together along WALL_FAR_SHARE of it or more. Returns (the lines, [(from, to) along the edge], how much of
+    the edge they cover), or None."""
+    u, n, L = sd.direction, sd.normal, sd.chord
+    if L < WALL_STEP_MAX:
+        return None
+    found = []
+    for s in blacks:
+        if s.kind == "ARC":
+            half = dist(s.p0, s.p1) / 2
+            if s.sweep >= 90 or s.r - math.sqrt(max(s.r ** 2 - half ** 2, 0.0)) >= WALL_BOW:
+                continue
+        elif s.kind != "LINE":
+            continue
+        if s.length < WALL_FAR_MIN or min(angle_between(u, unit(sub(s.p1, s.p0))), angle_between(u, unit(sub(s.p0, s.p1)))) > WALL_FAR_ANGLE:
+            continue
+        beside = [(a, dot(sub(q, sd.p0), n)) for q in resample(s.points(0.25), 0.25) for a in [dot(sub(q, sd.p0), u)] if -0.01 <= a <= L + 0.01]
+        if len(beside) < 2 or beside[-1][0] - beside[0][0] == 0:
+            continue
+        a0, a1 = min(a for a, _ in beside), max(a for a, _ in beside)
+        lo, hi = min(h for _, h in beside), max(h for _, h in beside)
+        if a1 - a0 < min(WALL_FAR_MIN, 0.5 * L) or lo <= NO_GAP or hi > WALL_FAR + 1e-6:
+            continue
+        found.append(((lo + hi) / 2, a0, a1, s))
+    if not found:
+        return None
+    near = min(f[0] for f in found)
+    mine = sorted((f for f in found if f[0] - near <= CAB_BAND), key=lambda f: f[1])
+    spans, end = [], None                        # the stretches of the edge they run along, joined
+    for _, a0, a1, _ in mine:
+        if spans and a0 <= spans[-1][1] + 0.5:
+            spans[-1][1] = max(spans[-1][1], a1)
+        else:
+            spans.append([a0, a1])
+    cover = sum(b - a for a, b in spans) / L
+    return ([f[3] for f in mine], [tuple(x) for x in spans], min(cover, 1.0)) if cover >= WALL_FAR_SHARE else None
+
+
+def measure_gaps(pieces, blacks=()):
+    """R4: every red edge that stands against a wall, and the gap to its black wall line along it (within 1/4"; with none
+    there, the one further out: far_wall, `far`). blacks: the black lines of the drawing a wall further out can be."""
     rows = []
     tops = [p for p in pieces if p.kind == "top"]
     for p in tops:
         wall = unary_union([LineString(s.points(0.05)) for s in p.wall_lines]) if p.wall_lines else None
         for k, sd in enumerate(p.sides):
-            if sd.color != "red" or sd.sits:             # R9: a splash stands on the counter there, no wall
+            if sd.color != "red" or sd.sits or sd.inner:             # R9: a splash stands on the counter there, no wall
                 continue
             if wall_step(p, k):
                 rows.append(dict(piece=p, side=sd, length=sd.chord, cover=0.0, ok_share=0.0, gap=None, splash=None, marks=[],
@@ -4073,6 +4528,13 @@ def measure_gaps(pieces):
             ok = sum(1 for d in near if any(abs(d - g) <= INSTALL_GAP_TOL for g in INSTALL_GAPS)) / len(near) if near else 0.0
             row = dict(piece=p, side=sd, length=sd.chord, cover=cover, ok_share=ok,
                        gap=(near[0], near[len(near) // 2], near[-1]) if near else None, splash=None, marks=[], step=False)
+            out = far_wall(sd, blacks) if not near and blacks else None
+            if out:                              # the wall runs further out (Task 71): the gap along the stretches it runs beside
+                line = unary_union([LineString(x.points(0.05)) for x in out[0]])
+                u = sd.direction
+                far = sorted(line.distance(Point(q)) for q in pts if any(a - 1e-6 <= dot(sub(q, sd.p0), u) <= b + 1e-6 for a, b in out[1]))
+                if far:
+                    row.update(gap=(far[0], far[len(far) // 2], far[-1]), cover=out[2], far=out[0])
             # the splash that stands on this edge, if it runs the whole edge: how long is it compared with the edge?
             for sp in (x for x in pieces if x.kind == "splash" and getattr(x, "belongs_to", None) is p):
                 b, t = sp.bbox, p.bbox
@@ -4135,6 +4597,16 @@ def rule_gaps(pieces, gaps, findings):
                                          f"Ask {TEMPLATER}: did you allow 1/16\" or 1/8\" there?"],
                                         at=g["side"].middle,
                                         email=mail("Wall gap", "**no gap**: red on the wall line. Did you allow 1/16\" or 1/8\"?", g["side"].name)))
+            elif g.get("far"):                   # the wall line runs further out than a gap (Task 71): asked, with the number
+                size, side_ = inch(g["gap"][1]), g["side"].name
+                where = side_.removesuffix(" edge").removesuffix(" end").removesuffix(" side")
+                findings.append(Finding("R4", "WARNING", p.label, f"{size} to the wall on the {where}: on purpose?", [
+                    f"{name.capitalize()}: the black wall line runs {size} ({g['gap'][0]:.3f} to {g['gap'][2]:.3f}) outside the red line"
+                    + (f", along {g['cover']:.0%} of the edge" if g["cover"] < 0.9 else "") + f". An installation gap is {inch(1 / 16)} or {inch(1 / 8)}."]
+                    + ([f"It is about the thickness of a stone splash ({inch(ON_WALL['stone'])}): room for the splash on that wall?"]
+                       if abs(g["gap"][1] - ON_WALL["stone"]) <= 1 / 8 else [])
+                    + [f"Ask {TEMPLATER}: {size} to the wall on the {where}: on purpose?"], at=g["side"].middle,
+                    email=mail("Wall gap", f"**{size}** to the wall: on purpose?", side_)))
             elif fine_gap(g["gap"][1]) is None:
                 findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 1/16\" or 1/8\"",
                                         [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
@@ -4298,13 +4770,13 @@ def polish_returns(piece, data):
                 prev, k = k, ahead(k)
             nxt = segs[k]
             corner, corner_r, oi, used = None, None, None, list(stretch)
-            if corner_arc(nxt) and nxt.color not in ("red", OPEN):
+            if corner_arc(nxt) and nxt.color not in ("red", OPEN, SEAM):
                 corner_r = nxt.r
                 corner = "black" if nxt.color == "black" else {"radius": nxt.r}
                 used.append(nxt)
-                if straightish(segs[ahead(k)]) and segs[ahead(k)].color not in ("red", OPEN):
+                if straightish(segs[ahead(k)]) and segs[ahead(k)].color not in ("red", OPEN, SEAM):
                     oi = ahead(k)
-            elif straightish(nxt) and nxt.color not in ("red", OPEN) and turn(prev, k) >= 10:
+            elif straightish(nxt) and nxt.color not in ("red", OPEN, SEAM) and turn(prev, k) >= 10:
                 corner, corner_r, oi = "square", 0.0, k
             onto = segs[oi] if oi is not None else None
             if black and (onto is None or onto.color not in POLISHED):
@@ -4783,8 +5255,8 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
             continue                 # shop rule: splashes are not templated, only drawn as plain rectangles. Their corners are not checked.
         side_of = {s.handle: sd for sd in p.sides for s in sd.segs}
         for c in loop_corners(p.segs, chain_ccw(p.segs)):
-            if OPEN in (c["before"].color, c["after"].color):
-                continue             # R0: at a gap closed for the check, nothing is judged
+            if OPEN in (c["before"].color, c["after"].color) or SEAM in (c["before"].color, c["after"].color):
+                continue             # R0: at a gap closed for the check, and where a seam ends, nothing is judged
             c.update(piece=p, where="outline", cutout=None, stone="outside" if c["convex"] else "inside",
                      side_a=side_of.get(c["before"].handle), side_b=side_of.get(c["after"].handle))
             rows.append(c)
@@ -4942,16 +5414,22 @@ def run(path, email_text=None, subject=None, crm=None):
     if tall:
         mark_tall(pieces)                 # R9: every piece but a plain strip is a full-height splash
     dims = read_dims(data, pieces)
-    name_pieces(pieces)
     no_cab = job["type"] in NO_CABINET_JOBS
     cooktops = [] if no_cab else cooktop_boxes(pieces)
-    seams = describe_seams(data, pieces, cooktops)
+    seams = describe_seams(data, pieces, cooktops, tall)
+    cut = {id(p): pieces_at_seams(p, seams) for p in pieces}     # Task 71: the pieces the seams make of one
+    for p in pieces:
+        p.seamed = bool(cut[id(p)])
+    name_pieces(pieces + [q for p in pieces for q in cut[id(p)]])
+    wholes = pieces
+    if tall:                                                     # each piece of a full-height splash is checked on its own
+        pieces = [q for p in wholes for q in cut[id(p)] or [p]]
     returns = [r for p in pieces for r in polish_returns(p, data)]
-    pre = outline_findings(data, pieces, open_chains, returns)
-    tee = tee_note(data, pieces)                                 # R0: a line drawn past a corner, read up to it (Task 45)
+    pre = outline_findings(data, wholes, open_chains, returns)
+    tee = tee_note(data, wholes)                                 # R0: a line drawn past a corner, read up to it (Task 45)
     if tee:
         pre.append(tee)
-    rule_seams(seams, data, pieces, pre)
+    rule_seams(seams, data, wholes, pre, cut)
     guess_job_type(job, pieces)
     rows = [] if no_cab else measure_overhangs(pieces)          # R8, R9: nothing about cabinet lines
     bars = [] if no_cab else raised_bars(data, pieces, rows, job, subject, email_text)   # R1r, before R1 judges a top
@@ -4976,8 +5454,8 @@ def run(path, email_text=None, subject=None, crm=None):
         walls = []
         findings.append(Finding("R2", "INFO", "job", f"walls not checked: a {job['type']} job has no splash", []))
     else:
-        walls = measure_walls(pieces)
-        rule_walls(pieces, walls, findings)
+        walls = measure_walls(wholes)        # a wall is one wall, whatever seams the stone on it has (Task 71)
+        rule_walls(wholes, walls, findings)
     if no_cab:
         survey, setbacks, sink_walls, behind = [], [], [], (None, "no sink on this job")
         findings.append(Finding("R3", "INFO", "job", "sinks not checked: a full-height splash has no sink" if tall
@@ -4997,8 +5475,9 @@ def run(path, email_text=None, subject=None, crm=None):
         findings.append(Finding("R4", "INFO", "job", "installation gap not checked: on a fireplace job a red edge "
                                 "stands on the floor or against the wall", []))
     else:
-        gaps = measure_gaps(pieces)
+        gaps = measure_gaps(pieces, data.get("wall_blacks") or ())
         rule_gaps(pieces, gaps, findings)
+    seam_pieces = check_seam_pieces(data, wholes, cut, job, rows, gaps, barred, findings, fireplace, tall)
     polish = rule_polish(data, pieces, findings, returns, fireplace, profile)
     corners = rule_corners(data, pieces, findings, fireplace, tall)
     ranges = [] if no_cab else range_openings(pieces)             # R8: on a fireplace job yellow is the flat edge
@@ -5015,7 +5494,7 @@ def run(path, email_text=None, subject=None, crm=None):
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
                 bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges, bars=bars,
-                talls=talls, sink_walls=sink_walls, behind=behind, crm=crm)
+                talls=talls, sink_walls=sink_walls, behind=behind, crm=crm, wholes=wholes, cut=cut, seam_pieces=seam_pieces)
 
 
 def gap_line(g):
@@ -5134,7 +5613,7 @@ def report(res):
         P("")
     P("PIECES")
     for p in res["pieces"]:
-        sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color not in ('red', OPEN) else ''} "
+        sides = ", ".join(f"{s.name} {s.color}{'/' + s.role if s.color not in ('red', OPEN, SEAM) else ''} "
                           f"{inch(s.length, 32 if s.color == OPEN else 16)}" for s in p.sides)
         P(f"  [{p.shown:6s}] {p.label:22s} {'' if p.rect else '(not a plain rectangle) '}{sides}")
         if p.kind == "splash" and p.outlets:
@@ -5151,6 +5630,10 @@ def report(res):
         P("SEAMS AND LOOSE STUBS   (left out of the outline)")
         for sm in res.get("seams", []):
             P(f"  {sm['piece'].label:22s} seam {seam_text(sm)}")
+        for g in seam_groups(res):                 # Task 71: the pieces the seams make
+            P(f"  {g['piece']:22s} Seams: {g['words']}")
+            for q in g["pieces"]:
+                P(f"  {'':22s}   {q['short']}")
         for st in d.get("stubs", []):
             s = st["seg"]
             P(f"  {'':22s} loose stub: {s.color} line {s.length:.3f} long at ({s.mid[0]:.2f}, {s.mid[1]:.2f}), one free end")
@@ -5360,6 +5843,26 @@ def sink_ok(r):
     return (lip or "lip given") + (" · fits" if fit and fit["sink"] is not None else "")
 
 
+def of_part(t, words):
+    """'left end: 1/16" at the sides': what is said of one piece of a full-height splash cut at seams (Task 71)."""
+    return f"{t['part']}: {words}" if t.get("part") else words
+
+
+def seam_groups(res):
+    """Task 71: per piece with seams, the seams in words and the pieces they make: [dict(piece (its label as drawn),
+    words ('2: left end | strip, strip | right end'), pieces ([dict(name, label, short)]))]. short: what was measured
+    on it, on a top; on a full-height splash each has its own block (tall_splashes)."""
+    out = []
+    for p in {id(sm["piece"]): sm["piece"] for sm in res.get("seams") or []}.values():
+        parts = (res.get("cut") or {}).get(id(p)) or []
+        if parts:
+            mine = [sm for sm in res["seams"] if sm["piece"] is p]
+            short = {id(x["piece"]): x["short"] for x in res.get("seam_pieces") or []}
+            out.append(dict(piece=p.label, words=seams_words(mine, parts),
+                            pieces=[dict(name=q.part, label=q.label, short=short.get(id(q), q.label)) for q in parts]))
+    return out
+
+
 def checklist(res):
     """The ✓ rows of the email to the templater: each item that is as it should be, with its values, each once. Rows with
     a problem come from the findings (Finding.email); the email shows a ✓ row only where no finding has the item."""
@@ -5370,6 +5873,7 @@ def checklist(res):
             out.append(dict(row=name, value=value))
     fine = [r for r in res["rows"] if r.get("verdict") in ("ok", "bar") and r["cab"]]
     row("Size", "; ".join(t["size_long"] for t in res.get("talls", [])))
+    row("Seams", "; ".join(x["words"] for x in seam_groups(res)))                       # Task 71
     row("Front overhang", once(span(r["cab"][1], r["cab"][2]) for r in fine if r["role"] == "front"))
     row("Exposed end", once(span(r["cab"][1], r["cab"][2]) for r in fine if r["role"] == "side"))
     row("Seating", once(span(r["cab"][1], r["cab"][2]) for r in res["rows"] if r.get("verdict") == "seating"))
@@ -5389,16 +5893,16 @@ def checklist(res):
     row("Cooktop", once(f"cut-out {size_text(*loop_size(lp['poly'], lp['segs'], right_for(p, lp['poly'])))}"
                         for p in res["pieces"] for lp in p.inner_loops if lp["kind"] == "cooktop"))
     if job["type"] == "splash" and any(t["outlet_words"] for t in res.get("talls", [])):     # R9 (Task 45): where each one is
-        row("Outlets", "; ".join(t["outlet_words"] for t in res["talls"] if t["outlet_words"]))
+        row("Outlets", "; ".join(of_part(t, t["outlet_words"]) for t in res["talls"] if t["outlet_words"]))
     elif job["type"] != "fireplace":
         sizes = [outlet_size(p, lp) for p in res["pieces"] for lp in p.outlets]
         row("Outlets", ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes)))
     row("Range opening", once(f"{span(min(r['values']), max(r['values']))} at 3 points" for r in res.get("ranges", []) if not r["narrow"]))
     if res.get("talls"):                                         # R9 (Task 45): where each gap is, and where to polish
-        row("Wall gap", "; ".join(t["gap_fine"] for t in res["talls"] if t["gap_fine"]))
+        row("Wall gap", "; ".join(of_part(t, t["gap_fine"]) for t in res["talls"] if t["gap_fine"]))
     else:
         row("Wall gap", once(inch(g["fine"]) for g in res.get("gaps", []) if g.get("fine")).replace(", ", " and "))
-    row("Polish", "; ".join([t["polish_words"] for t in res.get("talls", []) if t["polish_words"] != "none"]
+    row("Polish", "; ".join([of_part(t, t["polish_words"]) for t in res.get("talls", []) if t["polish_words"] != "none"]
                             + [("eased " if fe["hearth"] else "") + inch(fe["polish"])                  # a hearth: eased (Task 47)
                                for fe in res.get("fireplace", []) if fe["polish"] > 1e-6]))
     heights = [inch(x["height"]) for x in res.get("splashes", [])]
@@ -5504,6 +6008,7 @@ def to_dict(res):
                                                for s in i["sides"]]) for i in res["islands"]],
         notes=list(res.get("notes") or []),
         seams=[seam_json(sm) for sm in res.get("seams", [])],
+        seam_groups=seam_groups(res),
         setbacks=[setback_json(r) for r in res.get("setbacks", [])],
         splashes=[dict(piece=x["piece"].label, length=round(x["length"], 3), height=round(x["height"], 3), short=x["short"])
                   for x in res.get("splashes", [])],
@@ -5652,12 +6157,13 @@ def cutout_list(res):
     """Task 46: every cut-out drawn on every piece, as the job reader and the CNC check name it: [dict(piece (its label),
     id (as in the facts: p1c3), kind, name ('outlet 1'), size, centre (from the piece's left end to its centre, in), above
     (on a full-height splash, from the counter to its bottom; else None))]."""
-    out = []
-    for k, p in enumerate(res["pieces"], 1):
+    out, cut = [], res.get("cut") or {}
+    for k, p in enumerate(res.get("wholes") or res["pieces"], 1):       # (the facts' own numbers: Task 71)
         rows = []
         for j, (kind, _, segs, poly, _) in enumerate(cutout_loops(res["data"], p), 1):
             b, c = poly.bounds, poly.centroid
-            rows.append(dict(piece=p.label, id=f"p{k}c{j}", kind=kind, x=c.x, centre=round(c.x - p.bbox[0], 3),
+            q = next((q for q in cut.get(id(p)) or [] if q.poly.contains(c)), p) if p.tall else p     # the piece between seams it is in
+            rows.append(dict(piece=q.label, id=f"p{k}c{j}", kind=kind, x=c.x, centre=round(c.x - q.bbox[0], 3),
                              above=round(b[1] - p.bbox[1], 3) if p.tall else None,
                              size=outlet_size(p, dict(poly=poly, segs=segs)) if kind == "outlet" else size_text(*rect_size(poly))))
         names = cutout_number(rows)
@@ -5684,8 +6190,10 @@ def facts(res):
         wall            what goes on the wall behind the sinks, as the drawing and the email tell it (R3w): behind
                         ("stone", "tile" or None: not known) and how it is known
     Lengths in inches; points as [x, y] in the drawing's own coordinates, rounded to a millionth."""
-    data, job, pieces = res["data"], res["job"], res["pieces"]
+    data, job, pieces = res["data"], res["job"], res.get("wholes") or res["pieces"]
     rows, setbacks = res.get("corners") or [], res.get("setbacks") or []
+    if any(p.part for p in res["pieces"]):       # a full-height splash cut at seams: the corners of the splash as drawn (Task 71)
+        rows = corner_survey(data, pieces, tall=True)
     cabs = sink_cabinets(res.get("survey") or [])
     said = {id(c["_row"]["cabinet"]): c["kind"] for c in cabs}
     sink_rows = {id(c["_row"]["cabinet"]): c["_row"] for c in cabs}
@@ -5732,7 +6240,8 @@ def facts(res):
                         outline=[seg_json(s) for s in p.segs], corners=[corner_json(c) for c in corners], cutouts=cuts,
                         sink_boxes=boxes, centre_marks=[_xy(pt["p"]) for pt in data["points"] if p.poly.contains(Point(pt["p"]))],
                         centre_lines=[[_xy(s.p0), _xy(s.p1)] for s in p.centerlines],
-                        seams=[dict(p0=_xy(sm["seg"].p0), p1=_xy(sm["seg"].p1), length=round(sm["length"], 4), crosses=list(sm["crosses"]))
+                        seams=[dict(p0=_xy(sm["seg"].p0), p1=_xy(sm["seg"].p1), length=round(sm["length"], 4), crosses=list(sm["crosses"]),
+                                    **({"between": list(sm["between"])} if sm.get("between") else {}))       # Task 71: the two pieces it parts
                                for sm in res.get("seams") or [] if sm.get("piece") is p]))
     blacks = []
     for k, o in enumerate(data.get("loose", []), 1):

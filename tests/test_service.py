@@ -205,13 +205,28 @@ def test_seam_and_setback_lines_in_the_post(client, tmp_path):
     assert [s["text"] for s in f["seams"]] == ['96" top: 24 13/16" across the cooktop cut-out and the cooktop box, stops 11/16" short of the front']
     assert [r["short"] for r in f["setbacks"]] == ['96" top, cooktop cut-out: front 3", back 2 1/2"']
     lines = body["telegram_html"].splitlines()
-    i = lines.index('<b>Seam:</b> 96" top: 24 13/16" across the cooktop cut-out and the cooktop box, stops 11/16" short of the front')
-    assert lines[i + 1] == "<b>Setbacks</b> (cut-out to the front edge and to the wall):"
-    assert lines[i + 2] == '• 96" top, cooktop cut-out: front 3", back 2 1/2"'
+    i = lines.index('<b>Seams (96" top):</b> 1: left piece | right piece')      # Task 71: the pieces after the seam, each on its own
+    assert lines[i + 1].startswith('• 48" × 25 1/2" left piece: overhang 1 1/2"') and lines[i + 2].startswith('• 48" × 25 1/2" right piece: ')
+    assert lines[i + 3] == "<b>Setbacks</b> (cut-out to the front edge and to the wall):"
+    assert lines[i + 4] == '• 96" top, cooktop cut-out: front 3", back 2 1/2"'
+    assert any("seam stops 11/16\" short of the front" in ln for ln in lines)
     assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
     many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 3
     msg = svc.telegram_html("s", many)
-    assert len(msg) <= 3500 and msg.count("<b>Seam:</b>") == 3 and msg.count("• 96\" top, cooktop cut-out") == 3   # kept when cut
+    assert len(msg) <= 3500 and msg.count("<b>Seams (96\" top):</b>") == 3 and msg.count("• 96\" top, cooktop cut-out") == 3   # kept when cut
+
+
+def test_a_splash_cut_at_its_seams_in_the_post(client, tmp_path):
+    """Task 71: one line for the seams, then each piece with its own size, gaps, polish and outlets."""
+    body = post(client, upload(synthetic.seam_splash(str(tmp_path)))).json()
+    lines = body["telegram_html"].splitlines()
+    i = lines.index("<b>Seams:</b> 2: left end | strip, strip | right end")
+    heads = [ln for ln in lines[i + 1:] if ln.startswith("<b>Full-height splash:</b>")]
+    assert heads == ['<b>Full-height splash:</b> left end 12" × 17"', '<b>Full-height splash:</b> strip 80" × 3 1/2"',
+                     '<b>Full-height splash:</b> right end 10" × 17"']
+    assert '• Outlets: 1, 1 × 4" × 4"; 9" to 13" above the counter; centres from its left side: 5"' in lines
+    assert not any("No closed outline" in ln for ln in lines) and body["files"][0]["counts"]["CRITICAL"] == 0
+    assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
 
 
 def test_splashes_range_gap_and_big_overhang_lines_in_the_post(client, tmp_path):

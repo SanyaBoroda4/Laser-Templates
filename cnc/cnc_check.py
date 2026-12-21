@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""CNC check v0.18: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.19: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
                             [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
+                            [--known <json>]
     python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--machine <json>] [--templates ...] [--so-far <json>]
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] --shapes
 
@@ -18,6 +19,8 @@ in them by its shape; the checks A1, A6 and A9 and the checklist of each area ne
 index: the service). The report then counts the whole store, as it does when every template is given.
 --named: the caller holds this program to be a job of this customer, by its file name (a store that sorts programs by
 whose job they are: the service). When no outline of the layout fits a template, the report says so in a CHECK (T4).
+--known: what the caller knows of the job of a program that no drawing of the templater's fits (Task 71): what Moraware's
+forms say of the wall, the faucet and the sink. The checks M1 and M2 run with it, and only then (cnc/known.py).
 --so-far: what has been cut so far: a JSON list of the records of earlier programs (the `record` block of this check's
 --json output). A piece that an earlier program already cut is a warning.
 --shapes: no check. Prints the program's name, the time it was sent and the area and size of each outline of its layout,
@@ -27,7 +30,7 @@ It reads the program (.mpf), the layout (.dxf) and those two, and nothing else: 
 without the CAM and is kept for the record only. The program and the layout are untrusted input and are only ever read
 as text. Every finding is a measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.18"         # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.19"         # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json
@@ -39,14 +42,16 @@ if ROOT not in sys.path:                 # run as a script, with or without -I: 
     sys.path.insert(0, ROOT)
 
 
-def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None, named=None, asd_path=None) -> dict:
+def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None, named=None, asd_path=None,
+          known=None) -> dict:
     """Reads a program and, when given, its layout, and runs every check. Returns everything the report, the data and
     the picture are made from.
     templates: the stored templates: a template.Store, or a list of facts (JSON data); None: none were given, and the
     checks that need the templater's drawing say so. so_far: the records of the programs checked before this one.
     stored: how many templates the whole store holds, when `templates` is only the few that can fit.
     named: the customer whose name the caller found in the program's file name (T4). asd_path: the CAM's drawing with
-    the program; None: the .asd beside the program, if any (Task 53: the blade the checks use is read from it)."""
+    the program; None: the .asd beside the program, if any (Task 53: the blade the checks use is read from it).
+    known: what the caller knows of the job of a program with no template (cnc/known.py: read); None: not given."""
     import dataclasses
 
     from cnc import asd, checks, layout, limits, link, mpf, sequence, template
@@ -75,7 +80,7 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
     link.mark_tall(st)                       # the tall splashes, and whether this program cuts them
     sequence.name(st)                        # the letters, now that it is known what is cut
     job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness, store=store, so_far=list(so_far or []),
-                     named=str(named).strip() or None if named else None, blade=dict(blade, usual=list(usual)))
+                     named=str(named).strip() or None if named else None, blade=dict(blade, usual=list(usual)), known=known)
     findings = checks.run(job)
     return dict(version=CNC_VERSION, prog=prog, lay=lay, st=st, job=job, machine=m, overridden=overridden, thickness=thickness,
                 findings=findings, program_file=os.path.basename(program_path),
@@ -137,7 +142,7 @@ def read_so_far(path) -> list:
 
 
 def main(argv) -> int:
-    from cnc import mpf, report, template
+    from cnc import known, mpf, report, template
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("program", help="a program (.mpf), or a folder of programs and layouts")
@@ -150,6 +155,7 @@ def main(argv) -> int:
     ap.add_argument("--stored", metavar="N", type=int, help="how many templates the store holds in all, when --templates gives a few")
     ap.add_argument("--so-far", metavar="JSON", dest="so_far", help="what has been cut so far: the records of earlier programs")
     ap.add_argument("--named", metavar="CUSTOMER", help="the customer whose name the caller found in the program's file name")
+    ap.add_argument("--known", metavar="JSON", help="what is known of the job of a program with no template: Moraware's forms")
     ap.add_argument("--shapes", action="store_true", help="no check: print the name, the send time and the outlines' sizes as JSON")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
@@ -163,6 +169,7 @@ def main(argv) -> int:
     try:
         store = template.load(args.templates) if args.templates else None
         so_far = read_so_far(args.so_far) if args.so_far else []
+        given = known.read(args.known) if args.known else None
     except (OSError, ValueError) as exc:
         print(f"Not checked: {exc}", file=sys.stderr)
         return 1
@@ -222,7 +229,7 @@ def main(argv) -> int:
             return 1
         return 0
     try:
-        res = check(args.program, args.layout, args.machine, store, so_far, args.stored, args.named)
+        res = check(args.program, args.layout, args.machine, store, so_far, args.stored, args.named, known=given)
     except ValueError as exc:            # a machine file the check cannot take, or a program far too big to be one
         print(f"Not checked: {exc}", file=sys.stderr)
         return 1
