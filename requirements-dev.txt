@@ -1,0 +1,4 @@
+# for the tests on a PC, never for the deployed service (it installs requirements.txt alone, and this file is not in its zip)
+-r requirements.txt
+pytest-xdist==3.9.0
+execnet==2.1.2

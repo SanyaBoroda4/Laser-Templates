@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="the courier is 
 ROOT = Path(__file__).resolve().parent.parent
 COURIER = ROOT / "courier"
 POWERSHELL = shutil.which("powershell.exe") or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
-KEY = "courier-key-made-up-for-the-tests-0123456789"
+KEY = f"courier-key-made-up-for-the-tests-{os.getpid():010d}"      # one of its own per test process: a test looks for it on every command line of the PC
 NO_WINDOW = 0x08000000
 
 
@@ -539,7 +539,7 @@ def test_resend_only_for_a_file_of_the_watched_folder(courier, service, tmp_path
 # the first day
 # ---------------------------------------------------------------------------------------------------------------------
 def test_the_first_day_sends_the_last_thirty_days_and_only_notes_the_rest(courier, service):
-    c = courier(initial_gap_s=0.02, heartbeat_s=3)
+    c = courier(initial_gap_s=0, heartbeat_s=3)          # no gap: 0.02 s is one tick of the clock, and the order hung on it
     now = time.time()
     for k in range(500):                                 # 100 of the last 30 days, 400 older
         age = (k % 100) * 0.29 + 0.01 if k < 100 else 31 + (k % 400) * 0.5
@@ -799,6 +799,7 @@ def test_the_status_says_how_the_courier_is_doing(courier, service):
     assert run.returncode == 1 and "The courier is not installed in this folder" in run.stdout
 
 
+@pytest.mark.serial          # it counts the probe tasks of the whole PC, and an install test beside it makes one of its own
 def test_a_folder_is_tried_under_the_account_that_will_run_the_courier(courier, service):
     """The installer's look at the folder: a scheduled task that runs once under the account. Tried here under the
     signed-in user (the system account needs administrator rights). The task is gone afterwards."""
@@ -993,6 +994,7 @@ def test_the_install_from_start_to_finish_as_the_signed_in_user(tmp_path, servic
     assert ps("@(Get-ScheduledTask -TaskName 'File Courier probe*' -ErrorAction SilentlyContinue).Count").stdout.strip() == "0"
 
 
+@pytest.mark.serial          # the installer's look at the folder is a task on the PC, and the long install test beside it counts those
 @pytest.mark.parametrize("typed, said, todo", [
     ("{missing}\n\n\n", "NOT INSTALLED: no folder that can be opened was given.", "copy its path from the address bar"),
     ("{watched}\nshort\nshort\nshort\n", "NOT INSTALLED: no courier key was given.", "That is shorter than 32 characters"),
@@ -1011,6 +1013,7 @@ def test_an_install_that_cannot_go_on_says_why_and_leaves_nothing_behind(tmp_pat
     assert service.uploads == [] and service.beats == []
 
 
+@pytest.mark.serial          # the installer's look at the folder is a task on the PC, and the long install test beside it counts those
 def test_an_install_with_the_service_down_or_a_wrong_site_file(tmp_path, service):
     if is_admin():
         pytest.skip("run as administrator")

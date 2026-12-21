@@ -123,6 +123,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 ```bash
 pip install -r requirements.txt
 python -m pytest tests                                                  # 1,550 tests; the courier's need Windows
+python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
 python checker/markup.py out "jane doe - kitchen_Exploded View.dxf"      # out/markup-0.png
