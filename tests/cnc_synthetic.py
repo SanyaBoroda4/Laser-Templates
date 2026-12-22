@@ -370,6 +370,9 @@ def program_lines(job, ops, thickness=True, post="PI-SaberJet_V2", post_version=
     def jet_section():
         return [" M5 ", " M9 ", "SJ5_WATERJET_CUT_OFF", "T2 D1", "G100 JZ=0.0", "G100 JA=0.0", "G100 JC=180"]
     for op in ops:
+        if op["kind"] == "pause":    # Task 73: words on the operator's screen, then the machine waits until he presses Cycle Start
+            body += ([f'MSG ("{op["said"]}")'] if op.get("said") else []) + (["SJ8_PAUSEMACHINE"] if op.get("stop", True) else [])
+            continue
         want = "T1" if op["kind"] in ("blade", "miter") else "T2"
         if tool != want:
             body += blade_section() if want == "T1" else jet_section()
@@ -415,6 +418,14 @@ def program_lines(job, ops, thickness=True, post="PI-SaberJet_V2", post_version=
             body.append(f"G90 G0 X{num(ox)} Y{num(oy)} Z{num(rapid_z)} A0.0 ")
     body += [" M5 ", " M9 ", "SJ5_WATERJET_CUT_OFF", "SJ7_PUMP_STOP", "PARKMACHINE", "M30"]
     return head, body
+
+
+LEFTOVER = "Remove leftover - Paused - Press Cycle Start to continue"        # what the CNC programmer has on the operator's screen
+
+
+def pause(said=LEFTOVER, stop=True):
+    """A stop in the program (Task 73), to stand between two ops. stop=False: the words alone, with nothing that stops the machine."""
+    return dict(kind="pause", said=said, stop=stop)
 
 
 def program_text(job, ops, edit=None, **kw):
@@ -491,8 +502,9 @@ def layout_lines(job, ops=None, edit=None):
     return out + ["  0", "ENDSEC", "  0", "EOF"]
 
 
-def write(folder, job, ops=None, name=None, edit_program=None, edit_layout=None, layout=True, **kw):
-    """Writes the job's program and layout into `folder`. Returns (program path, layout path or None)."""
+def write(folder, job, ops=None, name=None, edit_program=None, edit_layout=None, layout=True, edit_text=None, **kw):
+    """Writes the job's program and layout into `folder`. Returns (program path, layout path or None). edit_text: a function that
+    takes the layout's whole text and returns it changed (`on_layer`)."""
     ops = plan(job) if ops is None else ops
     stem = name or job.name
     mpf = os.path.join(folder, stem + ".mpf")
@@ -501,8 +513,9 @@ def write(folder, job, ops=None, name=None, edit_program=None, edit_layout=None,
     if not layout:
         return mpf, None
     dxf = os.path.join(folder, stem + ".dxf")
+    text = "\r\n".join(layout_lines(job, ops, edit=edit_layout)) + "\r\n"
     with open(dxf, "w", encoding="latin-1", newline="") as fh:
-        fh.write("\r\n".join(layout_lines(job, ops, edit=edit_layout)) + "\r\n")
+        fh.write(edit_text(text) if edit_text else text)
     return mpf, dxf
 
 
@@ -549,6 +562,72 @@ def edge_marks(pts, edges, text="Miter", inside=0.984, height=1.378):
         m = ((a[0] + b[0]) / 2 - out_[0] * inside, (a[1] + b[1]) / 2 - out_[1] * inside)
         out.append(("TEXTSLAYER", 40, text, m[0], m[1], height, math.degrees(math.atan2(-out_[0], out_[1])) % 360))
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# words typed by hand, and the CAM's own drawing (.asd) (Task 73)
+# ---------------------------------------------------------------------------------------------------------------------
+def typed(word, x, y, quarter=0):
+    """A word typed by hand, as the layout has it: its strokes, letters 1" high, its lower left corner at (x, y), turned by quarter
+    turns to the left round that corner. A chain for Job.lines (on a piece layer) or `on_layer("TEXT", ...)`."""
+    from cnc import writing
+    out = []
+    for a, b, sag in writing.WORDS[word]:
+        a, b = (writing._turn(p, quarter) for p in (a, b))
+        a, b = (x + a[0], y + a[1]), (x + b[0], y + b[1])
+        if not sag:
+            out.append(("line", a, b, 0))
+            continue
+        c = math.dist(a, b)                          # an arc over this chord that rises by `sag`: its centre lies r - sag off the chord
+        r = (c * c / 4 + sag * sag) / (2 * sag)
+        u = unit(a, b)
+        m = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        out.append(("arc", a, b, (m[0] - u[1] * (r - sag), m[1] + u[0] * (r - sag)), True))
+    return out
+
+
+def on_layer(layer, *chains, color=2):
+    """An edit for `write(edit_text=...)`: these chains on a layer of their own: "TEXT", where the CAM puts the strokes of a word typed
+    by hand, "MITER" and "WATERJETMITERLAYER", where it draws the edges it miters."""
+    ents = "\r\n".join(ln for ch in chains for ln in _chain_ents(ch, layer, color))
+    return lambda text: text.replace("  0\r\nENDSEC", ents + "\r\n  0\r\nENDSEC", 1)
+
+
+def drawn_miter(a, b, thickness=1.25):
+    """A mitered edge from a to b (the piece on its left) as the CAM draws it on the layer MITER: one line beside the edge where the
+    blade comes out below, then nine lines of hatching between the two, each a little shorter."""
+    u = unit(a, b)
+    n, deep, L = (-u[1], u[0]), thickness * math.tan(math.radians(45.5)), math.dist(a, b)
+
+    def line(off, short):
+        return [("line", *((a[0] + u[0] * s + n[0] * off, a[1] + u[1] * s + n[1] * off) for s in (short, L - short)), 0)]
+    return [line(deep, 0.0)] + [line(deep * k / 10, 0.2 * k) for k in range(1, 10)]
+
+
+def asd_file(path, tools=(("TERMINATOR", 0.135, 7.4685),), texts=()):
+    """A made-up .asd: for each (name, width, radius) a tool record as the CAM writes it (the name twice, 260 bytes apart; the width
+    556 bytes after the first, the radius 564), and for each (text, box[, its insertion point, its angle]) a text's record: with no
+    insertion point it is one typed by hand, at (0, 0) whatever its place."""
+    import struct
+    data = bytearray(b"\x01\x02" * 500)
+    for name, width, radius in tools:
+        rec = bytearray(600)
+        nm = name.encode("ascii")
+        rec[0:len(nm)] = nm
+        rec[260:260 + len(nm)] = nm
+        struct.pack_into("<f", rec, 556, width)
+        struct.pack_into("<f", rec, 564, radius)
+        data += b"\x00" * 8 + rec
+    for text, box, *more in texts:
+        ins, angle = (more + [(0.0, 0.0), 0.0][len(more):])[:2]
+        four = struct.pack("<4d", *box)
+        rec = bytearray(80) + four + bytearray(14)   # its letters start 46 bytes after its first box
+        struct.pack_into("<2d", rec, 0, *ins)
+        struct.pack_into("<d", rec, 48, angle)
+        struct.pack_into("<i", rec, 122, len(text) + 1)
+        data += rec + (text + "\0").encode("utf-16-le") + four + b"\0\0\0\0" + struct.pack("<i", 9) + "AStencil".encode("utf-16-le") + b"\0" * 40
+    with open(path, "wb") as fh:
+        fh.write(bytes(data))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

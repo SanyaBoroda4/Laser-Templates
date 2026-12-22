@@ -116,15 +116,16 @@ def test_the_text_is_short_with_the_job_its_link_and_one_line_per_problem(wa, mo
 
 
 def test_more_than_six_problems_and_long_sentences_stay_within_700_characters(wa):
+    rule = {k: ("C6", "Slab edge") if k < 6 else ("A3", "Pieces too close") if k < 9 else ("S3", "Order") for k in range(1, 10)}     # three of a rule at most
     many = [placed(F("CRITICAL" if k < 3 else "WARNING", f"Step {k}: the blade runs along the edge of piece A for 43\" with only 1/8\" "
-                     f"of stone left beside it (piece A is 3/32\" from the slab's edge on that side), so it can chip. Limit 1/4\".", step=k))
-            for k in range(1, 10)]
+                     f"of stone left beside it (piece A is 3/32\" from the slab's edge on that side), so it can chip. Limit 1/4\".", step=k,
+                     rule=rule[k][0], topic=rule[k][1])) for k in range(1, 10)]
     saved(wa.known(), b"v1", many)
     text = wa.gw.calls[0]["text"]
     lines = text.splitlines()
     assert len(text) - len(NONE_FITS) - 1 <= whatsapp.MAX and lines[-1] == NONE_FITS and lines[0] == "🔴 *Demo kitchen*: 2 CRITICAL, 7 WARNINGS" and lines[1] == "Moraware: no job found"
     assert [ln[:4] for ln in lines[3:9]] == ["1. 🔴", "2. 🔴", "3. 🟠", "4. 🟠", "5. 🟠", "6. 🟠"] and lines[9] == "+3 more on the picture"
-    assert len(wa.gw.calls[0]["media"]) == 1 + 9 and wa.gw.calls[0]["media"][-1]["caption"].startswith("9/9 🟠")
+    assert len(wa.gw.calls[0]["media"]) == 1 + 6 and wa.gw.calls[0]["media"][-1]["caption"].startswith("6/6 🟠")       # of the lines in the text (Task 73)
     # a long name and long sentences: fewer lines that still say something, never lines too short to say anything
     sp = dict(head=["🔴 *Jane Roe 12 Oak St Unit C and Vanities*: 10 CRITICAL, 1 WARNING", "Moraware: no job found",
                     "Program: 1234567 Jane Roe 12 Oak St_4_Unit C and Vanities"], more=5, tail=[],

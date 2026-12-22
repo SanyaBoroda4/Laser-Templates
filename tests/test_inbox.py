@@ -704,7 +704,7 @@ def test_by_default_every_checked_program_gets_a_message_with_its_sheet_and_repo
 
 
 def test_a_long_message_is_cut_to_whole_lines(world):
-    many = [F("CRITICAL" if k < 6 else "WARNING", f"Step {k}: " + "the blade is <off> the slab & more. " * 12, step=k) for k in range(1, 15)]
+    many = [F("CRITICAL", f"Step {k}: " + "the blade is <off> the slab & more. " * 12, step=k) for k in range(1, 15)]      # each its own line
     saved(world.known(), b"v1", many + [dict(OPEN_C, title=f"{OPEN_C['title']} ({k})") for k in range(5)])
     text = world.sent[0]["text"]
     assert len(text) <= inbox.TELEGRAM_MAX and tags(text) <= {"<b>", "</b>", "<i>", "</i>"} and text.endswith(inbox.CLOSING)
@@ -1088,11 +1088,14 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
         assert world.sweep()["checked"] == 1
     first, second = world.sent[1], world.sent[2]
     lines = first["text"].splitlines()
-    assert lines[:2] == ["<b>CNC check (beta)</b> · Demo slab 1", "3 WARNINGs in the cuts. Cuts 1 top."]          # Task 58: the headline
+    assert lines[:2] == ["<b>CNC check (beta)</b> · Demo slab 1", "2 WARNINGs in the cuts. Cuts 1 top."]          # Task 58: the headline
     assert lines[2] == "Sent 03-02 09:41 · 1 piece, 1 cut-out · " + lines[2].split(" · ", 2)[2] and lines[2].endswith("steps · 1 1/4\"")
     assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in lines
     k = lines.index("<b>Chris's email of Mar 2 (demo - kitchen):</b> 3 tops.")                 # Task 58: the job block
-    assert all(ln.startswith("! <b>Left-over</b> · Step ") for ln in lines[3:k] if "Sink" not in ln)    # the slab is far bigger than the job
+    # the slab is far bigger than the job: one line for the left-over, whatever number of steps runs into it (Task 73)
+    (over,) = [ln for ln in lines[3:k] if "Sink" not in ln]
+    assert over == ("! <b>Left-over</b> · 80 1/4\" × 54\": step 3 runs 3 1/2\" into it (step 6 runs 3 3/8\" into it too). "
+                    "76 1/4\" × 54\" stays in one piece.")
     assert lines[k + 1:] == ["✓ Cut here: A kitchen L-top 96\" × 60\".",
                              "Still to program: kitchen 40\" × 25 1/2\"; kitchen 36\" × 25 1/2\".",
                              "Programs for this job so far: Demo slab 1 (slab 9000001, this one).", inbox.CLOSING]
@@ -1126,9 +1129,10 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     world.beat()
     world.sweep()
     again = world.texts()[3].splitlines()
-    assert again[0] == "<b>CNC check (beta)</b> · Demo slab 2 · saved again" and again[2].startswith("Sent 03-02 10:30 · 1 piece, 0 cut-outs · ")
-    assert again[3] == "<b>Fixed:</b>" and any(ln.startswith("✓ <b>Area</b> · Piece A (top 96\" × 60\" of \"demo - kitchen\") was already cut")
-                                               for ln in again[4:again.index("<b>Still there:</b>")])
+    # the second line says what the new save changed (Task 73)
+    assert again[0] == "<b>CNC check (beta)</b> · Demo slab 2" and again[1].startswith("Saved again at 10:30 am: no cuts any more for a 96\" × 60\" piece")
+    assert again[3].startswith("Sent 03-02 10:30 · 1 piece, 0 cut-outs · ") and again[4] == "<b>Fixed:</b>" and any(ln.startswith("✓ <b>Area</b> · Piece A (top 96\" × 60\" of \"demo - kitchen\") was already cut")
+                                               for ln in again[5:again.index("<b>Still there:</b>")])
     assert again[-5:-1] == ["✓ Cut here: A kitchen 40\" × 25 1/2\".", "Programmed before in Demo slab 1 (slab 9000001, Mar 2 09:41): kitchen L-top 96\" × 60\".",
                             "Still to program: kitchen 36\" × 25 1/2\".",
                             "Programs for this job so far: Demo slab 1 (slab 9000001, Mar 2 09:41), Demo slab 2 (slab 9000001, this one)."]
@@ -1292,7 +1296,7 @@ def test_two_jobs_on_one_slab_one_of_them_the_shops(sorting, tmp_path):
     assert world.sweep()["checked"] == 1
     lines = world.sent[0]["text"].splitlines()
     assert any(ln.startswith("! <b>Pieces too close</b>") for ln in lines)       # the whole program is checked: one slab, one cut
-    assert lines[1] == "3 WARNINGs in the cuts. Cuts 1 top and 1 more piece (60\" × 22\")."  # Task 58: the job block, the shop's job only
+    assert lines[1] == "2 WARNINGs in the cuts. Cuts 1 top and 1 more piece (60\" × 22\")."  # Task 58: the job block, the shop's job only
     k = next(i for i, ln in enumerate(lines) if ln.endswith("(demo - kitchen):</b> 3 tops."))
     assert lines[k + 1:k + 3] == ["✓ Cut here: B kitchen 40\" × 25 1/2\".", "Still to program: kitchen L-top 96\" × 60\"; kitchen 36\" × 25 1/2\"."]
     assert "other - bath" not in world.sent[0]["text"]

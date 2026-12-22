@@ -8,8 +8,10 @@ import math
 import os
 import subprocess
 import sys
+import types
 
 import pytest
+from shapely.geometry import Polygon
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -532,11 +534,14 @@ def test_pieces_are_named_by_size_and_equal_ones_by_place(tmp_path):
 def test_a2_an_outlet_run_started_on_its_edge(tmp_path):
     res = run(tmp_path, syn.backsplash(pierce=0.04))
     w = found(res, "A2", "WARNING")
-    assert {f.piece for f in w} == {"A1", "A3"}                                  # the two outlets; the round hole starts at its centre
+    ends = [f for f in w if f.numbers.get("kind") == "way out"]                  # Task 73: these two runs stop where they start, on the edge
+    assert {f.piece for f in w if f not in ends} == {"A1", "A3"}                 # the two outlets; the round hole starts at its centre
+    assert {f.step for f in ends} == {f.step for f in w if f not in ends}
     assert all(f.numbers["distance"] == pytest.approx(0.04, abs=0.005) for f in w)
     clean = run(tmp_path, syn.backsplash())
-    assert len(found(clean, "A2", "INFO")) == 3 and not found(clean, "A2", "WARNING")
-    assert all(f.numbers["distance"] == pytest.approx(1.2, abs=0.01) for f in found(clean, "A2", "INFO") if f.piece != "A2")
+    starts = [f for f in found(clean, "A2", "INFO") if f.numbers.get("kind") != "way out"]
+    assert len(starts) == 3 and not found(clean, "A2", "WARNING")
+    assert all(f.numbers["distance"] == pytest.approx(1.2, abs=0.01) for f in starts if f.piece != "A2")
 
 
 def test_a2_a_small_hole_is_started_at_its_centre(tmp_path):
@@ -584,7 +589,7 @@ def test_a4_a_blade_cut_made_longer_into_a_left_over(tmp_path):
     c = found(res, "A4", "CRITICAL")                 # the cut itself crosses the left-over (Task 51)
     assert len(c) == 1 and c[0].step == 2 and c[0].numbers["into"] > 20 > c[0].numbers["overrun"]
     assert c[0].numbers["left"][0] < info[0].numbers["width"]                     # what is left is smaller than what could be saved
-    assert c[0].title.startswith("Step 2 cuts up along A and B, 28 5/8\" through the ") and c[0].title.endswith(" is left in one piece.")
+    assert c[0].title == 'Left-over 139 1/2" × 46 1/2": step 2 cuts 28 5/8" through it. 63 1/4" × 79 1/2" stays in one piece.'
     assert [f.rule for f in flagged(res)] == ["A4"]
 
 
@@ -764,7 +769,7 @@ def test_texts_of_the_layout(tmp_path):
     lay = res["lay"]
     assert lay.slab_id == "9000001" and dict(lay.notes) == {"For Layout Only": 1, 'Move Slab 2" --->': 1}
     assert [o.kind for o in lay.outlines] == ["piece", "layout only", "piece"] and lay.outlines[0].part == "Part1"
-    assert 'Notes in the layout: "For Layout Only"; "Move Slab 2\\" --->"'.replace("\\", "") in report.text(res)
+    assert 'Notes in the layout: "Move Slab 2\\" --->"; "For Layout Only"'.replace("\\", "") in report.text(res)      # Task 73: the operator's first
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -819,7 +824,7 @@ def test_the_same_files_give_the_same_report_and_no_folder_in_it(tmp_path):
     assert json.dumps(report.to_dict(one), sort_keys=True) == json.dumps(report.to_dict(two), sort_keys=True)
     assert str(tmp_path) not in text and tmp_path.name not in text and os.path.basename(lay_path) in text
     for part in ("PIECES AND CUT-OUTS (1 piece, 1 cut-out)", "STEPS (18: 10 blade, 0 miter, 0 pierce, 8 waterjet)", "FINDINGS",
-                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 6 INFO",
+                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 7 INFO",
                  "TEMPLATES", "none given to this check: the pieces were not looked up in the templater's drawings",
                  "cut free at step 18", "sent 2026-01-05 09:30:00", 'Thickness: 1 1/4" (1.25)'):
         assert part in text, part
@@ -868,7 +873,7 @@ def test_the_command_prints_the_report_or_the_data(tmp_path):
     assert done.stdout == report.text(cnc_check.check(prog_path, lay_path))
     done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 6}   # one says: no templates given; one the blade (P9)
+    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 7}   # one says: no templates given; one the blade (P9)
     done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "missing.mpf")], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 1 and "No such program: missing.mpf" in done.stderr and str(tmp_path) not in done.stderr
 
@@ -949,7 +954,8 @@ def test_the_sheet_names_a_row_of_holes_once_and_writes_each_number_by_its_cut(t
         assert 'A1–A4: 4 holes 1 3/8" × 1 3/8"' in shown and not any(t.startswith("A1  ") for t in shown)
         assert lay.left_steps == [] and lay.left_cutouts == [] and picture.mk.text_clashes(ax) == []
         sheet_texts_ok(res, ax, lay)
-        assert not [ln for ln in ax.lines if (ln.get_gid() or "").startswith("l:")]
+        leads = [ln.get_xydata() for ln in ax.lines if (ln.get_gid() or "").startswith("l:")]
+        assert all(math.dist(xy[0], xy[-1]) < picture.NEAR_CUT for xy in leads) and len(leads) <= 1      # Task 73: with its arrow one label stands a little off
         assert {t.get_fontsize() for t in ax.texts if t.get_text().isdigit()} == {picture.STEP_FS} and picture.STEP_FS < 0.75 * 9.5
     finally:
         plt.close(fig)
@@ -961,7 +967,7 @@ def sheet_texts_ok(res, ax, lay):
     leader), or the key names it as left to the report; each piece has its letter; each cut-out its size, inside it or
     beside it (one label for same-size cut-outs in a row), or it is left to the report."""
     from cnc import picture
-    from shapely.geometry import LineString
+    from shapely.geometry import LineString, Point
     st = res["st"]
     texts = list(ax.texts)
     shown = {t.get_text() for t in texts}
@@ -972,10 +978,11 @@ def sheet_texts_ok(res, ax, lay):
             continue
         mine = [t for t in texts if t.get_text() == str(s.n)]
         assert len(mine) == (0 if s.n in lay.left_steps else 1), (s.n, len(mine), lay.left_steps)
-        for t in mine:
-            w, h = lay.measure(str(s.n), picture.STEP_FS, "bold", ("round", 0.25))
-            assert t.get_fontsize() == picture.STEP_FS
-            assert lay.rect(*t.get_position(), w, h).distance(LineString(s.pts)) <= reach, s.n
+        for t in mine:                                                           # Task 73: the number and its arrow are one label
+            label, cut = lay.step_labels[s.n], LineString(s.pts)
+            assert t.get_fontsize() == picture.STEP_FS and label.contains(Point(t.get_position())), s.n
+            assert label.distance(cut) <= reach, s.n
+            assert lay.step_arrows[s.n] is not None and lay.step_arrows[s.n].distance(cut) <= reach + lay.measure("88", picture.STEP_FS, "bold", ("round", 0.25))[0], s.n
     leads = {(ln.get_gid() or "")[2:]: ln for ln in ax.lines if (ln.get_gid() or "").startswith("l:")}
     for t in texts:                                                              # never a long leader to a number
         if t.get_text().isdigit() and (t.get_gid() or "")[2:] in leads:
@@ -1205,11 +1212,19 @@ def test_a3_two_passes_are_named_with_how_far_apart_they_run(tmp_path):
     (c,) = found(run(tmp_path, syn.strips(gap=0.20)), "A3", "CRITICAL")
     a, b = c.numbers["steps"]
     assert len(a) == len(b) == 1 and a != b
-    assert c.title == (f'Pieces A and B are 3/16" apart for 40". The CNC programmer cuts each edge with its own pass (steps {min(a + b)} and '
-                       f'{max(a + b)}), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common '
-                       'cut would be one pass, with the pieces 0.135" apart.')
+    # Task 73's words: what the second pass does to which edge, and why that is dangerous; the two passes and the way out in the report
+    assert c.title == (f'Step {max(a + b)} trims only 1/16" off B\'s left edge, for 40", right beside step {min(a + b)}\'s open slot: the blade has '
+                       'stone on one side only and can slide off.')
+    assert c.lines[0] == (f'Pieces A and B are 3/16" apart for 40", and the CNC programmer cuts each edge with its own pass (steps {min(a + b)} and '
+                          f'{max(a + b)}), about 1/16" apart: the second runs with part of the blade in the first one\'s slot. A common cut would be '
+                          'one pass, with the pieces 0.135" apart.')
     assert c.numbers["passes_apart"] == pytest.approx([0.065, 0.065], abs=0.002)
     (w,) = found(run(tmp_path, syn.strips(gap=0.50, length=20.0)), "A3", "WARNING")
+    # how much it trims, in words: a strip that begins at nothing is "up to" its widest
+    a, b = (types.SimpleNamespace(label=k, poly=Polygon([(x, 0), (x + 10, 0), (x + 10, 40), (x, 40)])) for k, x in (("A", 0), ("B", 10.2)))
+    side = [dict(side=40.0, seg=((10, 0), (10, 40)), seg2=((10.2, 0), (10.2, 40)))]
+    for apart, much in (((1 / 16, 1 / 16), 'only 1/16"'), ((1 / 16, 5 / 32), 'only 1/16" to 5/32"'), ((0.0, 5 / 32), 'up to 5/32"'), ((0.02, 0.02), 'under 1/32" (0.02)')):
+        assert checks._trims(a, b, side, [5], [2], apart, 40.0).startswith(f"Step 5 trims {much} off A's right edge, for 40\", right beside step 2's open slot: ")
     assert "each edge cut by its own pass (steps " in w.title and "so little stone is left between the two slots" in w.title
 
 
@@ -1218,13 +1233,50 @@ def test_a4_only_the_overrun_is_a_warning_and_a_left_over_that_keeps_its_size_is
     ops = syn.plan(job)
     lengthen(blade(ops, edge=1), 3.0)                # the slot's overrun runs in, not the cut
     (w,) = found(run(tmp_path, job, ops), "A4", "WARNING")
-    assert w.numbers["into"] < 4.32 and w.title.startswith("Step 2: the blade's slot runs ")
+    assert w.numbers["into"] < 4.32
+    assert w.title == 'Left-over 139 1/2" × 46 1/2": step 2 runs 1 5/8" into it. 139 1/2" × 44 1/2" stays in one piece.'
     ops = syn.plan(job)
     lengthen(blade(ops, edge=1), 1.0)                # a left-over of the same size is left all the same
     res = run(tmp_path, job, ops)
     assert not flagged(res)
     (i,) = found(res, "A4", "INFO")
     assert i.title.endswith("and the cuts leave one of that size.")
+
+
+def test_a4_each_left_over_is_one_finding_at_its_highest_level_that_names_every_step(tmp_path):
+    """Task 73 (the shop, 2026-12-22, on a message that listed one left-over three times): the step that spoils most, the others named."""
+    job = syn.big_slab()
+    ops = syn.plan(job)
+    left = blade(ops, edge=3)
+    u = syn.unit(left["b"], left["a"])
+    left["a"] = (left["a"][0] + u[0] * 3.0, left["a"][1] + u[1] * 3.0)           # step 4: its slot alone runs in
+    lengthen(blade(ops, edge=1), 30.0)                                           # step 2: the cut itself runs through it
+    (f,) = [f for f in found(run(tmp_path, job, ops), "A4") if f.level in FLAGGED]
+    assert (f.level, f.step, f.numbers["others"]) == ("CRITICAL", 2, [4])
+    assert f.title == ('Left-over 139 1/2" × 46 1/2": step 2 cuts 28 5/8" through it (step 4 runs 1 5/8" into it too). 63 1/4" × 79 1/2" '
+                       "stays in one piece.")
+    assert [ln.split(":")[0].split(" (")[0] for ln in f.lines] == ["The left-over", "Step 2", "Step 4"]        # the report: each step with its own words
+    ops = [o for o in ops if o is not left]                                      # its twin: one step alone, no others to name
+    (f,) = [f for f in found(run(tmp_path, job, ops), "A4") if f.level in FLAGGED]
+    assert f.numbers["others"] == [] and " too)" not in f.title
+
+
+def test_a_warning_carries_its_place_and_measure_in_a_few_words(tmp_path):
+    """Task 73: for the one line a message has for more than three WARNINGs of one rule, with the worst place."""
+    from cnc import checks
+    res = run(tmp_path, syn.strips(gap=0.50))
+    (f,) = found(res, "A3", "WARNING")
+    assert checks.in_short(f) == ('A | B, 1/2" apart', pytest.approx(0.5))
+    (row,) = [r for r in report.to_dict(res)["findings"] if r["rule"] == "A3"]
+    assert (row["short"], row["rank"]) == ('A | B, 1/2" apart', pytest.approx(0.5))
+    res = run(tmp_path, syn.strips(gap=0.20))                                    # a CRITICAL keeps its own line: it carries none
+    assert "short" not in next(r for r in report.to_dict(res)["findings"] if r["rule"] == "A3")
+    job = syn.big_slab()
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=1), 3.0)
+    (f,) = found(run(tmp_path, job, ops), "A4", "WARNING")
+    short, rank = checks.in_short(f)
+    assert short == 'step 2, 1 5/8" into 139 1/2" × 46 1/2"' and rank == pytest.approx(-1.598, abs=0.001)      # further in is worse
 
 
 def without_pierce(ops, cutout):
@@ -1289,7 +1341,7 @@ def test_an_oval_sink_drawn_on_green_eased_is_a_cut_out(tmp_path):
         fh.write(text)
     res = cnc_check.check(prog, lay)
     assert [(r.kind, r.label, getattr(r.outline, "layer", None)) for r in res["st"].rings] == [("piece", "A", None), ("cut-out", "A1", "GREEN_EASED")]
-    assert not found(res, "C2") and not found(res, "C3") and [f.level for f in found(res, "A2")] == ["INFO"]
+    assert not found(res, "C2") and not found(res, "C3") and [f.level for f in found(res, "A2")] == ["INFO", "INFO"]      # its start, and its end
     assert [f.title for f in found(res, "LAYOUT", "INFO")] == [
         'Cut-out A1 (12" × 12") in piece A is read on the layer GREEN_EASED, drawn by the template program; the waterjet cuts round it.']
     blind = layout.read(lay)                         # with no program known, the layer is not read
@@ -1327,21 +1379,7 @@ def test_a_top_left_on_the_template_programs_layer_is_a_piece_and_its_sink_a_hol
 # ---------------------------------------------------------------------------------------------------------------------
 # Task 53: the blade, read from the CAM's own drawing (.asd) beside the program
 # ---------------------------------------------------------------------------------------------------------------------
-def fake_asd(path, tools_):
-    """A made-up .asd: for each (name, width, radius) a tool record as the CAM writes it (the name twice, 260 bytes
-    apart; the width 556 bytes after the first, the radius 564), between filler bytes."""
-    import struct
-    data = bytearray(b"\x01\x02" * 500)
-    for name, width, radius in tools_:
-        rec = bytearray(600)
-        nm = name.encode("ascii")
-        rec[0:len(nm)] = nm
-        rec[260:260 + len(nm)] = nm
-        struct.pack_into("<f", rec, 556, width)
-        struct.pack_into("<f", rec, 564, radius)
-        data += b"\x00" * 8 + rec
-    with open(path, "wb") as fh:
-        fh.write(bytes(data))
+fake_asd = syn.asd_file
 
 
 def test_the_asd_reader_finds_each_tool_and_the_blade(tmp_path):
@@ -1510,7 +1548,7 @@ def test_a2_the_cut_outs_own_pierces_and_c2_are_as_before(tmp_path):
     ops = syn.plan(job)
     res = run(tmp_path, job, ops)
     assert not [f for f in found(res, "A2") if f.numbers.get("waste") and f.level != "INFO"]
-    assert [f.level for f in found(res, "A2") if not f.numbers.get("waste")] == ["INFO", "INFO", "INFO"]
+    assert [f.level for f in found(res, "A2") if not f.numbers.get("waste") and f.numbers.get("kind") != "way out"] == ["INFO"] * 3
     pierce = next(o for o in ops if o["kind"] == "pierce" and o["cutout"] == 0)
     pierce["at"] = (20.0, 20.0)
     start_at(jets(ops, cutout=0)[0], (20.0, 20.0))

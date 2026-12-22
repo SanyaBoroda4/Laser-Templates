@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""CNC check v0.19: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.20: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
                             [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
-                            [--known <json>]
+                            [--known <json>] [--save <n>]
     python cnc/cnc_check.py <folder> [--json] [--pictures <folder>] [--machine <json>] [--templates ...] [--so-far <json>]
-    python cnc/cnc_check.py <program.mpf> [<layout.dxf>] --shapes
+    python cnc/cnc_check.py <program.mpf> [<layout.dxf>] --shapes | --joints
 
 One program: the report as text, or with --json as data; --picture also draws its sheet. Without a layout the program
 and the order of its cuts are still checked, and a NOTE says that the geometry checks did not run.
@@ -21,16 +21,20 @@ index: the service). The report then counts the whole store, as it does when eve
 whose job they are: the service). When no outline of the layout fits a template, the report says so in a CHECK (T4).
 --known: what the caller knows of the job of a program that no drawing of the templater's fits (Task 71): what Moraware's
 forms say of the wall, the faucet and the sink. The checks M1 and M2 run with it, and only then (cnc/known.py).
+--save: which save of this program it is (the caller counts them): the sheet's header says "2nd save" (Task 73).
 --so-far: what has been cut so far: a JSON list of the records of earlier programs (the `record` block of this check's
 --json output). A piece that an earlier program already cut is a warning.
+--joints: no check. Prints the program's name, the time it was sent and the mitered and seam edges of its pieces, as JSON: what the
+other programs of its job are told (Task 73; in --so-far, the `joints` of a record). The records of programs of the same job count
+for that whether they were sent earlier or later.
 --shapes: no check. Prints the program's name, the time it was sent and the area and size of each outline of its layout,
 as JSON: what a store of many templates is asked with, to find the few templates worth giving to --templates.
 
-It reads the program (.mpf), the layout (.dxf) and those two, and nothing else: the CAM's own drawing cannot be read
-without the CAM and is kept for the record only. The program and the layout are untrusted input and are only ever read
-as text. Every finding is a measurement made by code. The same input always gives the same report, byte for byte.
+It reads the program (.mpf), the layout (.dxf), those two, and of the CAM's own drawing (.asd) beside the program the
+blade and the texts (cnc/asd.py). All of them are untrusted input and are only ever read as data. Every finding is a
+measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.19"         # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.20"         # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json
@@ -43,7 +47,7 @@ if ROOT not in sys.path:                 # run as a script, with or without -I: 
 
 
 def check(program_path, layout_path=None, machine_file=None, templates=None, so_far=None, stored=None, named=None, asd_path=None,
-          known=None) -> dict:
+          known=None, only_read=False, save=None) -> dict:
     """Reads a program and, when given, its layout, and runs every check. Returns everything the report, the data and
     the picture are made from.
     templates: the stored templates: a template.Store, or a list of facts (JSON data); None: none were given, and the
@@ -51,7 +55,9 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
     stored: how many templates the whole store holds, when `templates` is only the few that can fit.
     named: the customer whose name the caller found in the program's file name (T4). asd_path: the CAM's drawing with
     the program; None: the .asd beside the program, if any (Task 53: the blade the checks use is read from it).
-    known: what the caller knows of the job of a program with no template (cnc/known.py: read); None: not given."""
+    known: what the caller knows of the job of a program with no template (cnc/known.py: read); None: not given. save: which
+    save of this program it is, as the caller counted them (Task 73: the sheet's header says "2nd save"); None: not given.
+    only_read: the files are read and the order of the cuts worked out, and no check runs (Task 73: joints_of)."""
     import dataclasses
 
     from cnc import asd, checks, layout, limits, link, mpf, sequence, template
@@ -69,7 +75,8 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
     prog = mpf.read(program_path)
     if len(prog.ops) > limits.MAX_STEPS:
         raise ValueError(f"the program has {len(prog.ops)} cuts, more than the {limits.MAX_STEPS} the check takes")
-    lay = layout.read(layout_path, cuts=cut_lines(prog), jets=cut_lines(prog, "jet")) if layout_path else None
+    said = asd.texts(asd_path or asd.beside(program_path))          # Task 73: his words, some of which stand only there
+    lay = layout.read(layout_path, cuts=cut_lines(prog), jets=cut_lines(prog, "jet"), said=said) if layout_path else None
     thickness = prog.thickness if prog.thickness is not None else limits.USUAL_THICKNESS
     st = sequence.study(prog, lay, m, thickness, names=False)
     store = templates if templates is None or isinstance(templates, template.Store) else template.store(templates)
@@ -81,9 +88,9 @@ def check(program_path, layout_path=None, machine_file=None, templates=None, so_
     sequence.name(st)                        # the letters, now that it is known what is cut
     job = checks.Job(prog=prog, lay=lay, st=st, machine=m, thickness=thickness, store=store, so_far=list(so_far or []),
                      named=str(named).strip() or None if named else None, blade=dict(blade, usual=list(usual)), known=known)
-    findings = checks.run(job)
+    findings = [] if only_read else checks.run(job)
     return dict(version=CNC_VERSION, prog=prog, lay=lay, st=st, job=job, machine=m, overridden=overridden, thickness=thickness,
-                findings=findings, program_file=os.path.basename(program_path),
+                findings=findings, save=save, program_file=os.path.basename(program_path),
                 layout_file=os.path.basename(layout_path) if layout_path else None)
 
 
@@ -116,6 +123,15 @@ def shapes(program_path, layout_path=None) -> dict:
                 boxes=boxes)
 
 
+def joints_of(program_path, layout_path=None, machine_file=None) -> dict:
+    """What the other programs of a job are told of this one (Task 73): its name, when it was sent, and the mitered and seam
+    edges of its pieces (joints.rows). No check runs."""
+    from cnc import joints
+
+    res = check(program_path, layout_path, machine_file, only_read=True)
+    return dict(program=res["prog"].name, sent=res["prog"].sent, joints=joints.rows(res["job"]))
+
+
 def pairs(folder) -> tuple:
     """The programs of a folder, each with the layout of the same file name: ([(program, layout or None)], [layouts
     with no program]), by name."""
@@ -142,7 +158,7 @@ def read_so_far(path) -> list:
 
 
 def main(argv) -> int:
-    from cnc import known, mpf, report, template
+    from cnc import areas, known, mpf, report, template
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("program", help="a program (.mpf), or a folder of programs and layouts")
@@ -156,7 +172,9 @@ def main(argv) -> int:
     ap.add_argument("--so-far", metavar="JSON", dest="so_far", help="what has been cut so far: the records of earlier programs")
     ap.add_argument("--named", metavar="CUSTOMER", help="the customer whose name the caller found in the program's file name")
     ap.add_argument("--known", metavar="JSON", help="what is known of the job of a program with no template: Moraware's forms")
+    ap.add_argument("--save", metavar="N", type=int, help="which save of this program it is: the sheet's header says so from the 2nd on")
     ap.add_argument("--shapes", action="store_true", help="no check: print the name, the send time and the outlines' sizes as JSON")
+    ap.add_argument("--joints", action="store_true", help="no check: print the name, the send time and the mitered and seam edges as JSON")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -187,10 +205,19 @@ def main(argv) -> int:
         else:
             order = list(range(len(progs)))
         results, refused = {}, []
+        of_job = {}                      # Task 73: the joints of every program of the folder, for the others of its job, sent earlier or later
+        for k in order if len(progs) > 1 else []:
+            try:
+                of_job[k] = joints_of(*progs[k], args.machine)
+            except Exception:            # noqa: BLE001  (its own check says what is wrong with it)
+                continue
         for k in order:
             mpf_path, dxf_path = progs[k]
             try:
-                res = check(mpf_path, dxf_path, args.machine, store, so_far, args.stored)
+                mine = {h.get("program") for h in so_far if h.get("joints") is not None}
+                more = [dict(j, pieces=[]) for q, j in of_job.items() if q != k and j["joints"] and j["program"] not in mine
+                        and areas.same_job(j, of_job.get(k) or {})]
+                res = check(mpf_path, dxf_path, args.machine, store, more + so_far, args.stored)
             except ValueError as exc:    # far too big to be a program: said, and the others are still checked
                 refused.append(f"{os.path.basename(mpf_path)}: {exc}")
                 continue
@@ -221,15 +248,15 @@ def main(argv) -> int:
     if args.layout and not os.path.isfile(args.layout):
         print(f"No such layout: {os.path.basename(args.layout)}", file=sys.stderr)
         return 1
-    if args.shapes:
+    if args.shapes or args.joints:
         try:
-            print(json.dumps(shapes(args.program, args.layout), ensure_ascii=False))
+            print(json.dumps((joints_of if args.joints else shapes)(args.program, args.layout), ensure_ascii=False))
         except (OSError, ValueError) as exc:
             print(f"Not read: {exc}", file=sys.stderr)
             return 1
         return 0
     try:
-        res = check(args.program, args.layout, args.machine, store, so_far, args.stored, args.named, known=given)
+        res = check(args.program, args.layout, args.machine, store, so_far, args.stored, args.named, known=given, save=args.save)
     except ValueError as exc:            # a machine file the check cannot take, or a program far too big to be one
         print(f"Not checked: {exc}", file=sys.stderr)
         return 1

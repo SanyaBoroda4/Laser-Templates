@@ -82,7 +82,16 @@ JOBS = {j["job_id"]: j for j in [
     job(1806, "Marlin - 345 Garden (Right Side)", "2026-09-30", lst="Jobs", templates=[ago(4)]),
     job(1807, "Marlin - 22 Dune Ln", "2020-01-10", lst="Dones"),                            # far too old
     job(1808, "Nora Quill", "2026-11-01", lst="Jobs", templates=[ago(1)]),
+    # Task 73: programs named by a first name and a house number; the job is a builder's, at that number
+    job(1901, "Sable Homes - 4165 Juniper Loop", "2026-11-10", lst="Jobs"),
+    job(1902, "Sable Homes lot 12", "2026-11-10", lst="Jobs", address="7340 Larch Ct, Springfield, SC 29000", templates=[ago(6)]),
+    job(1903, "Sable Homes - 5120 Rowan St", "2026-10-01", lst="Jobs", templates=[ago(8)]),
+    job(1904, "Tern Point - 5120 Alder Way", "2026-10-20", lst="Jobs", templates=[ago(20)]),        # the same number, templated too
+    job(1905, "Sable Homes - 6230 Hazel Dr", "2026-10-01", lst="Jobs", templates=[ago(10)]),
+    job(1906, "Tern Point - 6230 Maple Ave", "2025-10-20", lst="Dones", templates=[ago(300)]),      # the same number, long done
+    job(1907, "Sable Homes - 8450 Aspen Rd", "2023-02-01", lst="Jobs", templates=[ago(4)]),         # made more than three years ago
 ]}
+INSTALLS = {1901: [ago(-13)]}                        # its install is thirteen days after DAY; no template date at all
 STRONG = {"jane doe": [101], "john roe": [301, 302], "ann poe": [401], "bob loe": [501, 502], "old client": [601], "two rooms": [701],
           "lee vance": [901], "kim hale": [902], "robin denley": [1103]}
 WEAK = {"jane doe": [102], "dana smithon": [801, 802],     # the bridge says "weak" for a slip in the name, or two like names
@@ -119,6 +128,7 @@ class FakeBridge:
         self.no_calendar, self.no_activities, self.mute, self.unlisted = no_calendar, no_activities, set(mute), set(unlisted)
         self.templates = {i: list(j["templates"]) for i, j in JOBS.items()}
         self.canceled = {}                           # job -> days of Template activities that were canceled
+        self.installs = {i: list(days) for i, days in INSTALLS.items()}
 
     def _call(self, what):
         self.calls.append(what)
@@ -149,7 +159,7 @@ class FakeBridge:
         rows += [j for j in JOBS.values() if j["job_id"] > 1700 and all(w in j["name"].lower() for w in words)]     # every word (Task 71)
         return dict(Matches=[dict(JobId=j["job_id"], JobName=j["name"], JobUrl=f"https://crm.example/sys/job/{j['job_id']}",
                                   Account="Shop's Jobs", Salesperson="the shop", List=j["list"], Process=j["list"],
-                                  CreationDate=j["created"], Address=j["address"]) for j in rows])
+                                  CreationDate=j["created"], Address=j["address"], Zip=(j["address"] or " ").split(" ")[-1]) for j in rows])
 
     def overview(self, job_id):
         self._call(("overview", job_id))
@@ -191,6 +201,8 @@ class FakeBridge:
                       Notes=f"call {PHONE}") for k, d in enumerate(self.templates.get(job_id, []))]
         rows += [dict(ActivityId=50 + k, Date=d, TypeName="Template", StatusName="Canceled", StatusType="Canceled", Notes="")
                  for k, d in enumerate(self.canceled.get(job_id, []))]
+        rows += [dict(ActivityId=70 + k, Date=d, TypeName="Install", StatusName="Scheduled", StatusType="Active", AssigneeName="Someone",
+                      Notes=f"call {PHONE}") for k, d in enumerate(self.installs.get(job_id, []))]
         return dict(JobId=job_id, Count=len(rows), Activities=rows, Source="live")
 
     def close(self):
@@ -1033,6 +1045,81 @@ def test_a_program_finds_its_job_by_its_own_name(bridge, name, job_id, how, temp
 def test_a_program_with_no_job_of_its_own_is_never_given_another(bridge, name):
     got = moraware.lookup_program(name, when=DAY, cfg=CFG)
     assert (got["status"], got.get("strength")) != ("match", "sure"), got
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 73: the house number alone gives a link, and nothing else
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name, job_id, day", [
+    ("1234567 Dmitri 4165 Kitchen_2", 1901, ago(-13)),                                  # by its install; it has no template date
+    ("Dmitri 7340 Kitchen_2_Kitchen", 1902, ago(6)),                                    # the number is in the job's address, not in its name
+    ("Dmitri 6230 Vanities_4", 1905, ago(10)),                                          # two at that number: the one at work now
+])
+def test_the_one_job_with_the_house_number_and_work_near_the_day_gives_its_link(bridge, name, job_id, day):
+    from service import others, whatsapp
+    got = moraware.lookup_program(name, when=DAY, cfg=CFG)
+    assert (got["status"], got["strength"], got["job_id"], got["day"]) == ("match", "number", job_id, day), got.get("why")
+    assert got["why"] == "by the house number alone" and got["url"] == f"https://crm.example/sys/job/{job_id}"
+    # only the link: no form, no manager, no template date, and nothing of it for a check
+    assert got["forms"] == [] and got["salesperson"] is None and got["account"] is None and got["template"] is None
+    assert bridge.count("details") == 0
+    assert others.known(got) == others.known(None) or not any((others.known(got) or {}).values())
+    title, lines = whatsapp.jobs({}, name, got)
+    assert title.startswith("Dmitri") and lines == [f"Moraware: https://crm.example/sys/job/{job_id} (by the house number)"] and PHONE not in str(got)
+
+
+@pytest.mark.parametrize("name, why", [
+    ("Dmitri 5120 Kitchen_2", "two jobs at that number were templated in these weeks"),
+    ("Dmitri 8450 Kitchen_2", "the only job with it was made more than three years ago"),
+    ("Dmitri 9999 Kitchen_2", "no job has it"),
+    ("Dmitri 29 Kitchen_2", "two digits: too many jobs have such a number in them"),
+    ("Dmitri 29000 Kitchen_2", "a ZIP code is no house number"),
+    ("Dmitri Kitchen_2", "there is none"),
+])
+def test_a_house_number_that_does_not_name_one_job_says_nothing(bridge, name, why):
+    got = moraware.lookup_program(name, when=DAY, cfg=CFG)
+    assert (got["status"], got.get("strength")) not in (("match", "sure"), ("match", "number")), why
+
+
+@pytest.mark.parametrize("days, kind, found", [
+    (60, "template", True), (61, "template", False), (-30, "install", True), (-31, "install", False), (0, "install", True), (5, "canceled", False),
+])
+def test_the_window_of_the_house_number(bridge, days, kind, found):
+    """A Template or an Install day from 60 days before the program to 30 days after it."""
+    bridge.installs, bridge.templates[1901] = {}, []
+    dict(template=bridge.templates, install=bridge.installs, canceled=bridge.canceled)[kind][1901] = [ago(days)]
+    got = moraware.lookup_program("Dmitri 4165 Kitchen_2", when=DAY, cfg=CFG)
+    assert (got.get("strength") == "number") is found
+
+
+def test_a_job_known_by_its_name_is_never_asked_by_its_number_alone(bridge):
+    got = moraware.lookup_program("Marlin 640 Leftover Island", when=DAY, cfg=CFG)
+    assert got["strength"] == "sure" and ("name", "640 kitchen") not in bridge.calls
+
+
+def test_a_name_search_that_fails_does_not_end_the_search_by_the_number(bridge, monkeypatch):
+    """A first name no job has makes the bridge search live, and that can take longer than a call may."""
+    real = bridge.by_name
+
+    def by_name(name, limit=10):
+        if "dmitri" in name.lower():
+            raise moraware.Unreachable("no answer")
+        return real(name, limit)
+    monkeypatch.setattr(bridge, "by_name", by_name)
+    got = moraware.lookup_program("Dmitri 4165 Kitchen_2", when=DAY, cfg=CFG)
+    assert (got["status"], got["strength"], got["job_id"]) == ("match", "number", 1901)
+    got = moraware.lookup_program("Dmitri 5120 Kitchen_2", when=DAY, cfg=CFG)            # and with neither: not reached, as before
+    assert got["status"] == "not reached"
+    got = moraware.lookup_program("Marlin 640 Dmitri Island", when=DAY, cfg=CFG)         # the search by name and number fails, the whole
+    assert (got["status"], got["job_id"]) == ("match", 1801)                             # name fails: the number names the same job
+
+
+def test_a_job_that_cannot_be_read_makes_the_number_say_nothing(bridge, monkeypatch):
+    """Which of two jobs it is, nobody can say while the days of one are not known."""
+    real = bridge.activities
+    monkeypatch.setattr(bridge, "activities", lambda i: real(i) if i != 1906 else (_ for _ in ()).throw(moraware.Unreachable("HTTP 500")))
+    got = moraware.lookup_program("Dmitri 6230 Vanities_4", when=DAY, cfg=CFG)
+    assert got.get("strength") != "number"
 
 
 def test_a_program_lookup_is_patient_only_when_nothing_waits_for_it(monkeypatch):

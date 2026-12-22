@@ -245,17 +245,17 @@ def mk_len(m) -> float:
     return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
 
 
-def test_a_marked_edge_cut_straight_is_a_check_and_one_cut_tilted_is_not(tmp_path):
+def test_a_marked_edge_cut_straight_is_a_warning_and_one_cut_tilted_is_not(tmp_path):
+    """Task 73: a WARNING; as a CHECK (Task 65) it never reached WhatsApp."""
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
     res = run(tmp_path / "a", mitered_job(marks=(0, 1, 2, 3), cut=(0,), text="XMiter"))       # one edge mitered, three cut straight
-    (c,) = found(res, "A12", "CHECK")
-    assert c.piece == "A" and c.numbers["sides"] == ["right", "top", "left"] and c.at is not None
-    assert c.title.startswith('A\'s right, top and left edges are marked "XMiter" in the layout, and steps ')
-    assert c.title.endswith("cut them straight: edge marked Miter, cut straight?")
+    (c,) = found(res, "A12", "WARNING")
+    assert c.piece == "A" and c.numbers["sides"] == ["right", "top", "left"] and c.at is not None and not found(res, "A12", "CHECK")
+    assert c.title == ('A\'s right, top and left edges, 12", 30" and 12", are marked "XMiter", but steps 2, 3 and 4 cut them straight, at 90°.')
     assert [ln.split(":")[0] for ln in c.lines] == ['Right edge, 12"', 'Top edge, 30"', 'Left edge, 12"']
     res = run(tmp_path / "b", mitered_job(marks=(0,), cut=(0,)))                # its one marked edge is the mitered one
-    assert not found(res, "A12", "CHECK") and [f.level for f in named(res)] == ["NOTE"] * len(named(res))
+    assert not found(res, "A12", "WARNING") and [f.level for f in named(res)] == ["NOTE"] * len(named(res))
 
 
 def test_marks_moved_off_the_edge_turned_or_written_outside_and_marks_that_name_no_edge():
@@ -296,12 +296,14 @@ def test_marked_edges_are_purple_on_the_sheet_and_on_the_close_ups(tmp_path):
             from shapely.geometry import Point
             assert top.poly.contains(Point(mid)) and top.ring.distance(Point(mid)) == pytest.approx(picture.MITER_IN_PT / lay.ppu, abs=1e-6)
         key = [t.get_text() for t in fig.axes[2].texts]
-        assert 'purple, inside an edge: the CNC programmer marked it "Miter" (45°)' in key
+        assert 'purple, inside an edge: mitered (cut at 45.5° or the CNC programmer marked it "XMiter")' in key
+        words = [t.get_text() for t in ax.texts if t.get_color() == picture.MITER_EDGE]      # Task 73: and says so, along the edge
+        assert "Miter 45.5°" in words and "Miter" in words
     finally:
         plt.close(fig)
     data = data_of(res)
-    check = next(f for f in data["findings"] if f["rule"] == "A12" and f["level"] == "CHECK")
-    fig, ax, lay, said = closeups.closeup(data, dict(check, level="WARNING"))       # (a CHECK gets no close-up of its own: drawn here to look)
+    warning = next(f for f in data["findings"] if f["rule"] == "A12" and f["level"] == "WARNING")
+    fig, ax, lay, said = closeups.closeup(data, warning)
     try:
         assert closeups.faults(fig, ax, lay) == []
         assert sum(1 for ln in ax.lines if ln.get_color() == picture.MITER_EDGE) >= 4 and 'marked "XMiter"' in said
@@ -353,7 +355,7 @@ def test_an_apron_marked_miter_with_its_long_edge_cut_tilted_by_the_waterjet_cou
     job.texts += syn.edge_marks(job.pieces[0].pts, (2,))
     res = run(tmp_path, job, long_end(job))
     assert [f.level for f in found(res, "S6")] == ["NOTE"]
-    assert [f.numbers["sides"] for f in found(res, "A12", "CHECK")] == [["top"]]             # and that edge, cut straight, is asked about
+    assert [f.numbers["sides"] for f in found(res, "A12", "WARNING")] == [["top"]]           # and that edge, cut straight, is a finding
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -512,14 +514,17 @@ def cross(x, y, w=0.755, h=1.0, lean=0.02):
     return [("line", (x + w, y), (x, y + h), 0)], [("line", (x + w + lean, y + h), (x + lean, y), 0)]
 
 
-def lines_dxf(*chains, layer="APS_GEOMETRY"):
-    return [["  0", "LINE", " 62", 2, "  8", layer, " 10", e[1][0], " 20", e[1][1], " 11", e[2][0], " 21", e[2][1]] for ch in chains for e in ch]
+def lines_dxf(*chains, layer="APS_GEOMETRY", color=2):
+    return [["  0", "LINE", " 62", color, "  8", layer, " 10", e[1][0], " 20", e[1][1], " 11", e[2][0], " 21", e[2][1]] for ch in chains for e in ch]
 
 
 def test_a_mark_drawn_as_two_crossed_lines_is_no_open_outline(tmp_path):
-    """The shop, 2026-12-17: "Sometime I see you confuse some remarks with cutting lines"."""
+    """The shop, 2026-12-17: "Sometime I see you confuse some remarks with cutting lines". (In yellow, the colour of his
+    words, such a mark is writing: Task 73, tests/test_cnc_writing.py. In any other colour this rule finds it.)"""
+    def lines_dxf(*chains):
+        return globals()["lines_dxf"](*chains, color=3)
     lay = layout.parse(dxf(*square("APS_GEOMETRY", 10, 10, 30), *lines_dxf(*cross(20, 20), *cross(30, 12))))
-    assert [tuple(round(v, 2) for v in c) for c in lay.cross_marks] == [(20.39, 20.5), (30.39, 12.5)]
+    assert [tuple(round(v, 2) for v in c) for c in lay.cross_marks] == [(20.39, 20.5), (30.39, 12.5)] and not lay.marks_loose
     assert not lay.loose_ends and len(lay.outlines) == 1 and len(lay.segs) == 4
     # its twins stay open lines, as before: an end on an outline's edge; two lines of different lengths; two long lines; one alone
     for chains in (cross(10.0 - 0.755, 20), (cross(20, 20)[0], [("line", (20.8, 21.2), (20.02, 20.0), 0)]),
@@ -528,7 +533,7 @@ def test_a_mark_drawn_as_two_crossed_lines_is_no_open_outline(tmp_path):
         assert not twin.cross_marks and twin.loose_ends, chains
     # through the check: no open-line warning, one line of fact
     job = syn.vanity()
-    job.lines = [(ch, 2) for ch in cross(40.0, 15.0) + cross(70.0, 15.0)]
+    job.lines = [(ch, 3) for ch in cross(40.0, 15.0) + cross(70.0, 15.0)]
     res = run(tmp_path, job)
     assert not found(res, "A7", "WARNING") and not [f for f in res["findings"] if f.level in ("CRITICAL", "WARNING", "CHECK")]
     (i,) = [f for f in found(res, "LAYOUT", "INFO") if f.numbers.get("marks")]

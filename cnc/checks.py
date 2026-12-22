@@ -28,7 +28,7 @@ from shapely.ops import nearest_points, unary_union
 
 from cnc import limits, mpf
 from cnc.sequence import band, kerf, rect, unit, zones
-from cnc.words import PROGRAMMER, TEMPLATER, against, both, cap, clean, dec, inch, listing, plural, point, poss, size
+from cnc.words import PROGRAMMER, TEMPLATER, against, both, cap, clean, dec, inch, listing, plural, point, poss, size, steps_words
 
 LEVELS = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
 # two words for each rule, for a short message
@@ -41,7 +41,8 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "A13": "Left for later", "M1": "Sink", "M2": "Faucet holes"}
 KIND_TOPICS = {("S6", "strip"): "Strip left",       # Task 64: a rule's finding of its own kind (numbers["kind"]), its own words
                ("S6", "long"): "Apron end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks",        # Task 65
-               ("S6", "seam"): "Seam"}                                                                             # Task 70
+               ("S6", "seam"): "Seam",                                                                             # Task 70
+               ("A2", "way out"): "Waterjet end"}                                                                  # Task 73
 
 
 @dataclass
@@ -79,6 +80,8 @@ class Job:
     sinks: list = field(default_factory=list)            # A1: what was measured at each sink, for the picture
     corner_marks: list = field(default_factory=list)     # A9: each corner that needs a radius, for the picture
     known: dict | None = None    # Task 71: what the caller knows of the job of a program with no template (cnc/known.py); None: not given
+    pauses: list = field(default_factory=list)           # Task 73: what the operator does at each pause of the program (pause_lines)
+    what: dict = field(default_factory=lambda: dict(lines=[], line=None))        # ... and what the pieces are (cnc/joints.py)
     _cache: dict = field(default_factory=dict)
 
     def stone(self, shrink: float = 0.0):
@@ -696,7 +699,8 @@ def _stop_advice(s, r, past: str | None, into: float, stop: float, n: dict | Non
 
 def c1(job) -> list:
     """The blade's slot on the top face must not cut into any piece (the shop, 2026-12-12: "blade leave cuts (4 or
-    5\"?) so this cut may touch next piece. This is very painful - we need to avoid that for sure.")."""
+    5\"?) so this cut may touch next piece. This is very painful - we need to avoid that for sure."). Task 73: stone that
+    is off the table since a pause of the program is not there to be cut into (`pause_lines` tells the operator)."""
     F, ahead, beside = [], [], []
     st = job.st
     solids = [(r, r.outline.solid) for r in st.pieces]
@@ -708,11 +712,17 @@ def c1(job) -> list:
             continue
         slot = unary_union([body] + runs)
         u = s.dir or (1.0, 0.0)
+        off = st.place_by(s.n)
         for group, level in ((shrunk, "CRITICAL"), (kept, "WARNING")):
             for r, g in group:
                 hit = slot.intersection(g)
                 if hit.area <= limits.SLOT_INTO:
                     continue
+                if off is not None:                      # Task 73: what the pause took off the table is not there any more
+                    g = g.difference(off)
+                    hit = slot.intersection(g)
+                    if hit.area <= limits.SLOT_INTO:
+                        continue
                 if level == "WARNING" and getattr(r, "gone", None):          # that stone is already gone (Task 49)
                     F.append(Finding("C1", "INFO", f"Step {s.n}'s slot runs {inch(_extent(hit, u))} into {gone_words(r.gone)}: that stone is gone.",
                                      piece=r.label, step=s.n, numbers=dict(into=_extent(hit, u), gone=r.gone["program"]), at=_at(hit)))
@@ -761,12 +771,14 @@ def c1(job) -> list:
             far = (tip[0] + d[0] * limits.SLOT_PROBE, tip[1] + d[1] * limits.SLOT_PROBE)
             probe = rect(tip, far, s.half)
             for r, g in shrunk:
+                if off is not None and st.is_gone(r, s.n):
+                    continue
                 x = probe.intersection(g)
                 if x.area > 0.0005:
                     ahead.append((Point(tip).distance(x), s.n, r.label))
         for run in runs:                 # the room beside the slot, to the pieces the cut is not for
             for r, sol in solids:
-                if id(r) not in on:
+                if id(r) not in on and not (off is not None and st.is_gone(r, s.n)):
                     dd = run.distance(sol)
                     if dd < limits.SLOT_PROBE:
                         beside.append((dd, s.n, r.label))
@@ -793,6 +805,12 @@ def _blade_through(job):
     return job._cache["blade through"]
 
 
+def _off_table(job, s) -> bool:
+    """Task 73: whether a step starts where the stone is off the table since a pause of the program."""
+    off = job.st.place_by(s.n)
+    return off is not None and off.contains(Point(s.start))
+
+
 def c2(job) -> list:
     """No waterjet start and no pierce on a piece."""
     F = []
@@ -804,6 +822,8 @@ def c2(job) -> list:
         if s.kind not in ("pierce", "jet"):
             continue
         p = Point(s.start)
+        if _off_table(job, s):                           # Task 73: no stone there any more
+            continue
         what = "the pierce" if s.kind == "pierce" else "the waterjet run starts"
         for group, level in ((pieces, "CRITICAL"), (kept, "WARNING")):
             for r, g in group:
@@ -1343,7 +1363,7 @@ def order(job) -> list:
     # S2: a waterjet run that starts in solid stone
     by_a2 = {first.n for _, first, _, _, verdict in _jet_first(job) if verdict == "edge"}      # A2 says it (Task 51)
     for s in st.steps:
-        if s.kind == "jet" and s.starts_in == "stone" and s.n not in by_a2:
+        if s.kind == "jet" and s.starts_in == "stone" and s.n not in by_a2 and not _off_table(job, s):
             F.append(Finding("S2", "CRITICAL", f"Step {s.n}: the waterjet run starts in solid stone at {point(s.start)}: not in a slot already cut and not at a pierce.",
                              [f"Line {s.op.line}. A run starts where a blade cut or an earlier run has already cut, or at its own pierce." + job.unknown_note],
                              piece=", ".join(s.labels), step=s.n, at=s.start))
@@ -1536,7 +1556,106 @@ def a2(job) -> list:
             F.append(Finding("A2", "INFO", fact + " S2 reports the missing pierce.", piece=r.label, step=first.n, numbers=nums, at=first.start))
         else:
             F.append(Finding("A2", "INFO", fact + f" At least {inch(limits.PIERCE_MIN)}: ok.", piece=r.label, step=first.n, numbers=nums, at=first.start))
-    return F + _a2_waste(job)
+    return F + _a2_waste(job) + _a2_way_out(job)
+
+
+def _way_out(s, machine):
+    """How a waterjet run ends (Task 73): (the last move that cuts, the way of the jet's middle from there to where it goes off).
+    While it cuts, its middle runs half a kerf off the programmed edge (G41: left of it, G42: right); the move after it (G40)
+    takes that back, and ends with the middle on its own end. One point: no move after the last cut. None for a run with no cut
+    on a side."""
+    moves = s.op.moves
+    cut = [k for k, mv in enumerate(moves) if mv.comp in ("G41", "G42")]
+    if not cut:
+        return None
+    last = moves[cut[-1]]
+    pts = [p for k, p in enumerate(last.points()) if k == 0 or math.dist(p, last.points()[k - 1]) > 1e-9]
+    if len(pts) < 2:
+        return None
+    u = unit(pts[-2], pts[-1])
+    k = machine.jet_line if last.comp == "G41" else -machine.jet_line
+    way = [(last.b[0] - u[1] * k, last.b[1] + u[0] * k)]
+    for mv in moves[cut[-1] + 1:]:
+        way += mv.points()[1:]
+    return last, way
+
+
+def _a2_way_out(job) -> list:
+    """Task 73 (the shop, 2026-12-22: "it looks like waterjet always goes a little bit away after it finishes the cut - so we need to
+    check it for every waterjet cut so it safely going away"): after its last cut the jet moves away from the stone, and only then
+    goes off. Where it goes off, its middle is WAY_OUT or more from every finished edge, and on the way there it cuts into no
+    finished piece. No move away at an edge: a WARNING. It goes off in finished stone or against it, or cuts into it on the way:
+    CRITICAL. A piece that is off the table by then counts no more. A tilted cut that is one macro line of the program (SJ12) says
+    nothing of its way out: the machine makes it."""
+    st, m = job.st, job.machine
+    F, fine, own = [], [], []
+    for s in st.steps:
+        if s.kind != "jet" or not s.op.moves:
+            continue
+        if s.op.end_line == s.op.line:
+            own.append(s.n)
+            continue
+        got = _way_out(s, m)
+        if got is None:
+            continue
+        last, way = got
+        end = way[-1]
+        stones = [(r, r.outline.solid) for r in st.pieces if not st.is_gone(r, s.n)]
+        if not stones:
+            continue
+        d, r, solid = min(((g.boundary.distance(Point(end)), q, g) for q, g in stones), key=lambda t: (t[0], t[1].label))
+        inside = next(((q, g) for q, g in stones if g.contains(Point(end))), None)
+        if inside is not None:
+            r, solid = inside
+            d = solid.boundary.distance(Point(end))
+        path = LineString(way) if len(way) > 1 and LineString(way).length > 1e-9 else None
+        deep = sorted(((m.jet_line - path.distance(g), q.label, q) for q, g in stones), key=lambda t: (-t[0], t[1])) if path is not None else []
+        e = nearest_points(solid.boundary, Point(end))[0]
+        nums = dict(kind="way out", distance=d, limit=limits.WAY_OUT, away=round(path.length, 4) if path is not None else 0.0, edge_at=[e.x, e.y])
+        where = f"The run ends at {point(end)} (line {last.line if path is None else s.op.moves[-1].line})"
+        rule_ = f"After its last cut the waterjet moves away from the stone, and only then goes off: {dec(limits.WAY_OUT)}\" or more from every " \
+                "finished edge (the shop, 2026-12-22)."
+        if inside is not None:
+            F.append(Finding("A2", "CRITICAL", f"Step {s.n}: the waterjet goes off in piece {r.label}, {inch(d)} inside its edge. It must move away "
+                             "from the finished stone before it stops.", [f"{where}, {both(d)} inside piece {r.label}.", rule_],
+                             piece=r.label, step=s.n, numbers=dict(nums, verdict="inside"), at=end,
+                             advice="Let the jet move off into the waste before it goes off."))
+        elif path is None and d < limits.WAY_OUT:
+            F.append(Finding("A2", "WARNING", f"Step {s.n}: the waterjet goes off where its last cut ends, at piece {r.label}'s edge, with no move away "
+                             "from the stone.", [f"{where}, {both(d)} from the edge.", rule_],
+                             piece=r.label, step=s.n, numbers=dict(nums, verdict="no move"), at=end,
+                             advice="Let the jet move off into the waste before it goes off."))
+        elif d < limits.WAY_OUT - 1e-6:
+            F.append(Finding("A2", "CRITICAL", f"Step {s.n}: the waterjet goes off against piece {r.label}'s edge, {inch(d)} from it. It must move away "
+                             "from the finished stone before it stops.", [f"{where}, its middle {both(d)} from the edge; the jet is {dec(m.jet_kerf)} wide.", rule_],
+                             piece=r.label, step=s.n, numbers=dict(nums, verdict="against"), at=end,
+                             advice="Let the jet move further off into the waste before it goes off."))
+        elif deep and deep[0][0] > limits.WAY_OUT_TOUCH:
+            into, _, q = deep[0]
+            g = path.intersection(q.outline.solid)
+            hit = g if not g.is_empty else nearest_points(path, q.outline.solid)[0]
+            hit = hit.representative_point() if hit.geom_type != "Point" else hit
+            e = nearest_points(q.outline.solid.boundary, hit)[0]
+            if not g.is_empty:                       # its middle runs through the stone: as deep as it gets, not the least
+                into = m.jet_line + max(q.outline.solid.boundary.distance(Point(p)) for p in _coords(path.segmentize(0.02)) if q.outline.solid.covers(Point(p)))
+            F.append(Finding("A2", "CRITICAL", f"Step {s.n}: on its way out, after its cut, the waterjet runs {inch(into)} into piece {q.label}. It must move "
+                             "away from the finished stone before it stops.",
+                             [f"{where}, {both(d)} from the nearest finished edge; on the way there it cuts {both(into)} into piece {q.label} near "
+                              f"{point((hit.x, hit.y))}.", rule_],
+                             piece=q.label, step=s.n, numbers=dict(nums, verdict="crosses", into=into, edge_at=[e.x, e.y]), at=(hit.x, hit.y),
+                             advice="Let the jet move off to the side of the waste."))
+        else:
+            fine.append((d, s, r))
+    if fine and not F:
+        d, s, r = min(fine, key=lambda t: (round(t[0], 6), t[1].n))
+        n = len(fine)
+        F.append(Finding("A2", "INFO", f"Waterjet: {f'all {n} runs move' if n > 2 else 'both runs move' if n == 2 else 'its one run moves'} away before {'they stop' if n > 1 else 'it stops'}.",
+                         [f"Where it goes off, the jet's middle is {dec(limits.WAY_OUT)}\" or more from every finished edge: the least {both(d)} "
+                          f"(step {s.n}, piece {r.label})."]
+                         + ([f"{plural(len(own), 'tilted cut')} (step{'s' if len(own) > 1 else ''} {listing(own)}) {'are' if len(own) > 1 else 'is'} one macro line "
+                             "each: how the machine moves off after it is not in the program."] if own else []),
+                         numbers=dict(kind="way out", runs=n, least=d, macros=own)))
+    return F
 
 
 def _a2_waste(job) -> list:
@@ -1558,7 +1677,7 @@ def _a2_waste(job) -> list:
         if s.kind != "pierce":
             continue
         p = Point(s.start)
-        if any(g.contains(p) for g in taken) or slots.contains(p):
+        if any(g.contains(p) for g in taken) or slots.contains(p) or _off_table(job, s):
             continue
         b = next((q for q, g in lines if g.contains(p)), None)
         if b is not None:                            # Task 65: on a blade cut's line, where the waterjet takes over from the blade
@@ -1684,14 +1803,40 @@ def _pass_gap(seg, seg2, s1, l1, s2, l2) -> tuple | None:
     return (min(gaps), max(gaps)) if gaps else None
 
 
+def _trims(r1, r2, bad, on_1, on_2, seps, side) -> str:
+    """Task 73: A3's sentence for two passes whose slots overlap: what the later one does. 'Step 7 trims only 1/16" to 5/32"
+    off A's left edge, for 26 11/16", right beside step 1's open slot: the blade has stone on one side only and can slide
+    off.' (The shop, 2026-12-22, on a program whose first slot had been open since before a pause.)"""
+    lo, hi = seps
+    if hi - lo < 0.02:
+        much = f"only {inch(lo)}" if lo >= 1 / 32 else inch(lo)                   # "under 1/32" says it itself
+    else:
+        much = f"only {inch(lo)} to {inch(hi)}" if lo >= 1 / 32 else f"up to {inch(hi)}"
+    tail = "the blade has stone on one side only and can slide off."
+    if max(on_1) > max(on_2):
+        r, late, first, seg = r1, on_1, on_2, "seg"
+    else:
+        r, late, first, seg = r2, on_2, on_1, "seg2"
+    edge = f"{r.label}'s {_ring_side(r.poly, _mid(*max(bad, key=lambda f: f['side'])[seg]))} edge"
+    if min(late) > max(first):                           # every pass of the one edge comes after every pass of the other
+        slots = f"step {first[0]}'s open slot" if len(first) == 1 else f"the open slots of steps {listing(first)}"
+        who = f"Step {late[0]} trims" if len(late) == 1 else f"Steps {listing(late)} trim"
+        return f"{who} {much} off {edge}, for {inch(side)}, right beside {slots}: {tail}"
+    every = sorted(set(on_1) | set(on_2))
+    return (f"Steps {listing(every)} run side by side along {edge}, for {inch(side)}, {much.replace('only ', '')} apart: the later one of two "
+            f"passes trims {much}, right beside an open slot: {tail}")
+
+
 def a3(job) -> list:
     """Pieces too close for two blade cuts. Task 51 (the shop, 2026-12-16: common cuts are "not a critical warning but
     agent can make a regular note"): one pass whose slot makes the edges of both pieces is a common cut, a NOTE; two
-    passes keep their levels, and the words say which steps they are and how far apart they run."""
+    passes keep their levels, and the words say which steps they are and how far apart they run. Task 73: where the passes
+    of one edge run after a pause that took the other piece off the table, it is too close to nothing. Two passes whose
+    slots overlap stay CRITICAL whoever is off the table: the second runs beside an open slot, with stone on one side only."""
     F = []
     st, m = job.st, job.machine
     P = st.pieces
-    cuts = [(s.is_blade, LineString(s.pts).buffer(limits.CLOSE_TOOL_REACH)) for s in st.steps if s.kind != "pierce" and len(s.pts) > 1]
+    cuts = [(s.is_blade, LineString(s.pts).buffer(limits.CLOSE_TOOL_REACH), s.n) for s in st.steps if s.kind != "pierce" and len(s.pts) > 1]
     blades = [(s, LineString(s.pts)) for s in st.steps if s.is_blade and len(s.pts) > 1]
     lines = {s.n: line for s, line in blades}
     steps_by = {s.n: s for s, _ in blades}
@@ -1699,7 +1844,15 @@ def a3(job) -> list:
 
     def blade_on(seg):
         line = LineString(seg)
-        return sum(on for on in (z.intersection(line).length for is_blade, z in cuts if is_blade) if on > limits.CLOSE_TOOL_MIN)
+        return sum(on for on in (z.intersection(line).length for is_blade, z, _ in cuts if is_blade) if on > limits.CLOSE_TOOL_MIN)
+
+    def alone(r1, r2, f):                                # Task 73: one edge is cut only once the other piece is off the table
+        for other, seg in ((r2, f["seg"]), (r1, f["seg2"])):
+            line = LineString(seg)
+            ns = [n for is_blade, z, n in cuts if is_blade and z.intersection(line).length > limits.CLOSE_TOOL_MIN]
+            if ns and all(st.is_gone(other, n) for n in ns):
+                return True
+        return False
     seamed = {frozenset((sm["a"], sm["b"])) for sm in seams(job)}         # Task 70: a technical seam's own slot is no finding
     for i in range(len(P)):
         for j in range(i + 1, len(P)):
@@ -1728,7 +1881,8 @@ def a3(job) -> list:
                         f["verdict"] = None
                     elif g < 2 * m.blade_kerf - limits.CLOSE_OVERLAP_TOL:
                         f["verdict"] = "overlap"
-                    elif g < limits.CLOSE_WARNING and f["side"] >= limits.CLOSE_MIN_SIDE and f["blade"] >= limits.CLOSE_MIN_SHARE * f["side"]:
+                    elif (g < limits.CLOSE_WARNING and f["side"] >= limits.CLOSE_MIN_SIDE and f["blade"] >= limits.CLOSE_MIN_SHARE * f["side"]
+                          and not (st.stops and alone(P[i], P[j], f))):
                         f["verdict"] = "tight"
                     else:
                         f["verdict"] = None
@@ -1770,11 +1924,10 @@ def a3(job) -> list:
                         lines_out.append(f"So the stone left between the two slots is {both(max(0.0, s_lo - k_))}"
                                          + (f" to {both(max(0.0, s_hi - k_))}" if s_hi - s_lo >= 0.0005 else "") + ".")
                 if overlap and named:
-                    strip = ((f"a strip of {inch(s_lo)}" if s_lo < 1 / 32 else f"a {inch(s_lo)} strip") if s_hi - s_lo < 0.02
-                             else f"a strip of {inch(s_lo)} to {inch(s_hi)}")
-                    title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)}. {cap(PROGRAMMER)} cuts each edge with its own pass ({which}), "
-                             f"{gap_words} apart, so the second pass trims {strip} with part of the blade in the first slot. A common cut would "
-                             f"be one pass, with the pieces {dec(m.blade_kerf)}\" apart.")
+                    title = _trims(P[i], P[j], bad, on_a, on_b, (s_lo, s_hi), side)
+                    lines_out.insert(0, f"Pieces {a} and {b} are {apart} apart for {inch(side)}, and {PROGRAMMER} cuts each edge with its own pass "
+                                     f"({which}), {gap_words} apart: the second runs with part of the blade in the first one's slot. A common "
+                                     f"cut would be one pass, with the pieces {dec(m.blade_kerf)}\" apart.")
                 elif overlap:
                     title = (f"Pieces {a} and {b} are {apart} apart for {inch(side)} with a blade cut along both edges: under {inch(2 * m.blade_kerf)} "
                              f"the two slots overlap, and the blade has stone on one side only.")
@@ -1834,7 +1987,9 @@ def _best_rect(free, xs, ys, need, res):
 
 
 def a4(job) -> list:
-    """Save the left-over: a blade cut must not run into a piece of the slab that could be kept."""
+    """Save the left-over: a blade cut must not run into a piece of the slab that could be kept. Task 73 (the shop,
+    2026-12-22: "it has so many noise and fake warnings"): one finding for a left-over, at its highest level: the step that
+    spoils most of it, the others named. A slot into a part of the slab that is off the table since a pause spoils nothing."""
     st, m, lay = job.st, job.machine, job.lay
     need, res = limits.LEFTOVER, limits.LEFTOVER_GRID
     words = f"{inch(need[0])} × {inch(need[1])}"
@@ -1853,7 +2008,9 @@ def a4(job) -> list:
         if s.is_blade:
             body, runs = s.slot()
             if body is not None:
-                blade.append((s, unary_union([body] + runs).buffer(limits.LEFTOVER_CUT)))
+                z = unary_union([body] + runs).buffer(limits.LEFTOVER_CUT)
+                off = st.place_by(s.n)
+                blade.append((s, z if off is None else z.difference(off)))
         elif s.kind == "jet" and len(s.pts) > 1:
             other.append(LineString(s.pts).buffer(m.jet_line + limits.LEFTOVER_CUT))
         elif s.kind == "pierce":
@@ -1864,33 +2021,35 @@ def a4(job) -> list:
     _, x, y, w, h = pot
     inner = box(x, y, x + w, y + h).buffer(-limits.LEFTOVER_INSIDE)
     saved = f"{inch(w)} × {inch(h)}"
-    left = f"{inch(act[3])} × {inch(act[4])}" if act else f"nothing of {words}"
+    left = f"{inch(act[3])} × {inch(act[4])}" if act else f"nothing of {words} or more"
     place = f"its lower left corner at {point((x, y))}"
     F = []
     keeps = act is not None and act[0] >= pot[0] - 0.5 * res * res      # the cuts leave a left-over of the same size: nothing lost
+    hits = []                            # every blade cut that runs into it: (the cut itself crosses it, how far, step, where)
     for s, z in blade:
         g = z.intersection(inner)
         if g.area > limits.LEFTOVER_HIT and not keeps:
             b = g.bounds
             run = max(b[2] - b[0], b[3] - b[1])
-            if run > s.reach_top + limits.LEFTOVER_CUT:         # the cut itself crosses the left-over, not only the blade's overrun
-                F.append(Finding("A4", "CRITICAL", f"Step {s.n} cuts {_cut_words(job, s)}, {inch(run)} through the {saved} left-over: "
-                                 + (f"{inch(act[3])} × {inch(act[4])} is left in one piece." if act else f"nothing of {words} is left in one piece."),
-                                 [f"The left-over: {dec(w)} × {dec(h)}, {place}. The cut runs {both(run)} into it, more than the blade runs past "
-                                  f"the end of a cut ({both(s.reach_top)}): the cut itself crosses it, and a big piece is spoiled (the shop, "
-                                  "2026-12-16). The blade should stop before it and the waterjet finish the cut."],
-                                 piece=", ".join(s.labels), step=s.n, numbers=dict(width=w, height=h, x=x, y=y, into=run, overrun=s.reach_top,
-                                                                             left=(list(act[3:5]) if act else None),
-                                                                             left_at=(list(act[1:3]) if act else None)),
-                                 at=_at(g)))
-                continue
-            F.append(Finding("A4", "WARNING", f"Step {s.n}: the blade's slot runs {inch(run)} into a left-over of {saved} that could be saved. "
-                             f"With the programmed cuts {left} is left.",
-                             [f"The left-over: {dec(w)} × {dec(h)}, {place}. A left-over of {words} or more is worth saving: "
-                              "the blade should stop before it and the waterjet finish the cut."],
-                             piece=", ".join(s.labels), step=s.n, numbers=dict(width=w, height=h, x=x, y=y, into=run, left=(list(act[3:5]) if act else None),
-                                                                         left_at=(list(act[1:3]) if act else None)),
-                             at=_at(g)))
+            # through: the cut itself crosses the left-over, not only the blade's overrun
+            hits.append((run > s.reach_top + limits.LEFTOVER_CUT, run, s, _at(g)))
+    if hits:
+        through, run, s, at = max(hits, key=lambda t: (t[0], round(t[1], 3), -t[2].n))         # the step that spoils most
+        rest = sorted((t for t in hits if t[2] is not s), key=lambda t: t[2].n)
+        what = f"cuts {inch(run)} through it" if through else f"runs {inch(run)} into it"
+        lines = [f"The left-over: {dec(w)} × {dec(h)}, {place}. A left-over of {words} or more is worth saving: the blade should stop "
+                 "before it and the waterjet finish the cut."]
+        for t, r_, q, _ in sorted(hits, key=lambda t: t[2].n):
+            lines.append(f"Step {q.n} ({_cut_words(job, q)}): {both(r_)} into it, "
+                         + (f"more than the blade runs past the end of a cut ({both(q.reach_top)}): the cut itself crosses it, and a big piece "
+                            "is spoiled (the shop, 2026-12-16)." if t else "the blade's slot past the end of the cut."))
+        F.append(Finding("A4", "CRITICAL" if through else "WARNING",
+                         f"Left-over {saved}: step {s.n} {what}{_spoil_too(rest)}. {cap(left)} stays in one piece.", lines,
+                         piece=", ".join(s.labels), step=s.n,
+                         numbers=dict(width=w, height=h, x=x, y=y, into=run, left=(list(act[3:5]) if act else None),
+                                      left_at=(list(act[1:3]) if act else None), others=[t[2].n for t in rest],
+                                      **({"overrun": s.reach_top} if through else {})),
+                         at=at))
     if not F and keeps:
         F.append(Finding("A4", "INFO", f"A left-over of {saved} can be saved ({place}), and the cuts leave one of that size.",
                          numbers=dict(width=w, height=h, x=x, y=y, left=list(act[3:5]), left_at=list(act[1:3])), at=(x + w / 2, y + h / 2)))
@@ -1898,6 +2057,20 @@ def a4(job) -> list:
         F.append(Finding("A4", "INFO", f"A left-over of {saved} can be saved ({place}). No blade cut runs into it.",
                          numbers=dict(width=w, height=h, x=x, y=y), at=(x + w / 2, y + h / 2)))
     return F
+
+
+def _spoil_too(rest) -> str:
+    """Task 73: ' (steps 10 and 14 run 3 3/4" into it too)': the other steps that run into the same left-over."""
+    says = []
+    for through in (True, False):
+        mine = [(q.n, run) for t, run, q, _ in rest if t is through]
+        if not mine:
+            continue
+        ns, runs = [n for n, _ in mine], sorted({inch(r) for _, r in mine})
+        far = max(r for _, r in mine)
+        verb = ("cuts" if len(ns) == 1 else "cut") if through else ("runs" if len(ns) == 1 else "run")
+        says.append(f"{steps_words(ns)} {verb} {'' if len(runs) == 1 else 'up to '}{inch(far)} {'through' if through else 'into'} it")
+    return f" ({', '.join(says)} too)" if says else ""
 
 
 def _cut_words(job, s) -> str:
@@ -2130,6 +2303,99 @@ def a8(job) -> list:
 # ---------------------------------------------------------------------------------------------------------------------
 # all of them
 # ---------------------------------------------------------------------------------------------------------------------
+def _part_words(slab, g) -> str:
+    """Where a part of the slab lies: 'the top strip', 'the left part of the slab (58 5/16" × 73 3/8")'."""
+    x0, y0, x1, y1 = slab.bounds
+    b = g.bounds
+    w, h = b[2] - b[0], b[3] - b[1]
+    fx, fy = ((b[0] + b[2]) / 2 - x0) / (x1 - x0), ((b[1] + b[3]) / 2 - y0) / (y1 - y0)
+    wide, tall = w >= 0.9 * (x1 - x0), h >= 0.9 * (y1 - y0)
+    if wide and not tall:
+        side = "top" if fy > 0.5 else "bottom"
+    elif tall and not wide:
+        side = "left" if fx < 0.5 else "right"
+    else:
+        up, across = ("upper" if fy > 0.55 else "lower" if fy < 0.45 else ""), ("left" if fx < 0.45 else "right" if fx > 0.55 else "")
+        side = " ".join(x for x in (up, across) if x) or "middle"
+    return f"the {side} strip" if _is_strip(g) else f"the {side} part of the slab ({size(w, h)})"
+
+
+def _is_strip(g) -> bool:
+    b = g.bounds
+    w, h = b[2] - b[0], b[3] - b[1]
+    return max(w, h) >= 3 * min(w, h)
+
+
+def pause_lines(job) -> list:
+    """Task 73: what the operator does at each pause of the program, for the report, the sheet ("For the operator") and the
+    message; no level: it is no finding. A pause is a stop the CNC programmer put in ("Remove leftover - Paused - Press
+    Cycle Start to continue"): stone comes off the table there, and later slots may run into its place. [dict(after, line,
+    said, text, pieces: the letters taken off, parts: the stone as polygons, into: [[step, how far, letter or None]])]."""
+    st, slab = job.st, job.lay.slab if job.lay is not None else None
+    out, before = [], []
+    for stop in st.stops:
+        parts = [g for g in stop.parts if not any(g.intersection(q).area > 0.5 * g.area for q in before)]
+        before += parts
+        head = (f"Pause after step {stop.after}" if stop.after else "Pause before step 1") + (f" (\"{clean(stop.pause.said, 60)}\")" if stop.pause.said else "")
+        row = dict(after=stop.after, line=stop.pause.line, said=clean(stop.pause.said, 60), pieces=[], parts=parts, into=[])
+        out.append(row)
+        if not parts:
+            row["text"] = f"{head}: every part of the slab is cut again later, so nothing comes off the table there." if slab is not None else f"{head}."
+            continue
+        whole = unary_union(parts)
+        gone_ = [r for r in st.pieces if r.poly.intersection(whole).area > 0.5 * r.poly.area]
+        row["pieces"] = labels = [r.label for r in gone_]
+        drops = [c.poly for c in st.cutouts]
+        waste = [g for g in parts if g.area >= limits.PAUSE_SAY and not any(g.intersection(r.poly).area > 0.5 * g.area for r in gone_)
+                 and not any(g.intersection(d).area > 0.5 * g.area for d in drops)]
+        into = []                                        # the later slots into its place: into a piece's, else into the stone named
+        for s in st.steps[stop.after:]:
+            body, runs = s.slot()
+            if body is None:
+                continue
+            slot = unary_union([body] + runs)
+            for r in gone_:
+                hit = slot.intersection(r.poly.buffer(-limits.SLOT_SHRINK))
+                if hit.area > limits.SLOT_INTO:
+                    into.append([s.n, _extent(hit, s.dir or (1.0, 0.0)), r.label])
+        if labels:
+            them = "it" if len(labels) == 1 else "them"
+            total = sum(g.area for g in waste)
+            if not waste:
+                beside = ""
+            elif len(waste) == 1 or waste[0].area >= 0.5 * total:
+                beside = f" and the {'strip' if _is_strip(waste[0]) else 'left-over'} beside {them}"
+            else:
+                beside = f" and the {'strips' if all(_is_strip(g) for g in waste) else 'stone'} beside {them}"
+            what = listing(labels) + beside
+        else:
+            big = [g for g in waste if g.area >= 0.25 * waste[0].area][:3] if waste else parts[:1]
+            what = listing(_part_words(slab, g) for g in big)
+            for s in st.steps[stop.after:]:
+                body, runs = s.slot()
+                if body is not None:
+                    hit = unary_union([body] + runs).intersection(unary_union(big))
+                    if hit.area > limits.SLOT_INTO:
+                        far = _extent(hit, s.dir or (1.0, 0.0))
+                        if far >= 1 / 32:
+                            into.append([s.n, far, None])
+        row["into"] = into
+        text = f"{head}: take {what} off the table."
+        if into:
+            ns = sorted({n for n, _, _ in into})
+            far = max(d for _, d, _ in into)
+            whose = sorted({w for _, _, w in into if w}, key=lambda x: (len(x), x))
+            place = ("its place" if len(big) == 1 else "their place") if not whose else f"{whose[0]}'s place" if len(whose) == 1 else f"the place of {listing(whose)}"
+            text += (f" {cap(steps_words(ns))} {'runs' if len(ns) == 1 else 'run'} {'' if len({inch(d) for _, d, _ in into}) == 1 else 'up to '}{inch(far)} "
+                     f"into {place}.")
+        starts = [s.n for s in st.steps[stop.after:] if s.kind in ("jet", "pierce") and whole.buffer(limits.PAUSE_RIM).contains(Point(s.start))
+                  and s.starts_in != "slot"]
+        if starts:
+            text += f" {cap(steps_words(starts))} {'starts' if len(starts) == 1 else 'start'} there."
+        row["text"] = text
+    return out
+
+
 def blade_note(job) -> list:
     """Task 53: the blade the checks use. Read from the CAM's drawing (.asd): the usual one is INFO; another blade a
     NOTE, with its numbers and the usual ones, and the checks use it. No .asd, or no blade in it: the usual numbers."""
@@ -2205,6 +2471,39 @@ WITH_LAYOUT = (("C1", c1), ("C2", c2), ("C3", c3), ("C5", c5), ("C6", c6), ("S",
                ("A8", a8), ("A11", a11), ("A13", a13), ("LAYOUT", layout_notes))
 
 
+def in_short(f) -> tuple | None:
+    """Task 73: where a finding is and its measure in a few words, and how bad it is (the lowest is the worst): for the one line a message
+    has for more than three WARNINGs of one rule ('Pieces too close: 6 places, the worst A | B, 3/8" apart'). None: its numbers give no
+    measure to put them in order by."""
+    n = f.numbers or {}
+
+    def v(key):
+        x = n.get(key)
+        return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+    step, piece = f"step {f.step}, " if f.step else "", f"piece {f.piece}" if f.piece else "it"
+    if f.rule == "A3" and v("gap") is not None:
+        return f"{f.piece.replace(', ', ' | ')}, {inch(v('gap'))} apart", v("gap")
+    if f.rule == "A4" and v("into") is not None:
+        return f"{step}{inch(v('into'))} into {inch(n['width'])} × {inch(n['height'])}", -v("into")
+    if f.rule == "A8" and v("piece_gap") is not None:
+        return f"{piece}, {inch(v('piece_gap'))} from it", v("piece_gap")
+    if f.rule == "C1" and v("into") is not None:
+        return f"{step}{inch(v('into'))} into {piece if f.piece else 'a shape kept for later'}", -v("into")
+    if f.rule == "C2" and v("inside") is not None:
+        return f"{step}{inch(v('inside'))} inside {piece if f.piece else 'a shape kept for later'}", -v("inside")
+    if f.rule == "C6" and v("off") is not None:
+        return f"{step}{inch(abs(v('off')))} off at {piece}", -abs(v("off"))
+    if f.rule == "A2" and v("distance") is not None:
+        return f"{step}{inch(v('distance'))} from {piece}", v("distance")
+    if f.rule == "S6" and n.get("kind") == "strip" and v("length") is not None:
+        return f"{piece}, {inch(v('length'))} long", -v("length")
+    if f.rule == "S6" and v("left") is not None:
+        return f"{piece}, {inch(v('left'))} not cut", -v("left")
+    if f.rule == "A7" and v("gap") is not None:
+        return f"a gap of {inch(v('gap'))}", -v("gap")
+    return None
+
+
 def run(job) -> list:
     """Every check, in order. A check that fails on a program says so in a NOTE and the others still run."""
     from cnc import known, template_checks          # they build on this module
@@ -2238,6 +2537,21 @@ def run(job) -> list:
                 raise
             F.append(Finding(rule, "NOTE", f"The check {rule} could not run on these files ({type(exc).__name__}).",
                              ["The other checks ran. Tell the developer: this is a fault in the checker, not in the program."]))
+    try:
+        job.pauses = pause_lines(job)    # Task 73: what the operator does at each pause: no finding, a line of its own
+    except Exception as exc:              # noqa: BLE001
+        if os.environ.get("CNC_DEBUG"):
+            raise
+        F.append(Finding("P8", "NOTE", f"What comes off the table at the program's pauses could not be read ({type(exc).__name__}).",
+                         ["Tell the developer: this is a fault in the checker, not in the program."]))
+    try:
+        from cnc import joints
+        job.what = dict(lines=joints.lines(job), line=joints.one_line(job))      # Task 73: "What this is"
+    except Exception as exc:              # noqa: BLE001
+        if os.environ.get("CNC_DEBUG"):
+            raise
+        F.append(Finding("A12", "NOTE", f"What the pieces are to each other could not be worked out ({type(exc).__name__}).",
+                         ["Tell the developer: this is a fault in the checker, not in the program."]))
     if job.lay is None:
         F.append(Finding("LAYOUT", "NOTE", "No layout with this program's name: only the program and the order of its cuts were checked.",
                          ["The checks that need the pieces and the slab did not run: C1 to C6, S3 to S7, A1 to A9, and the link to the templates."]))

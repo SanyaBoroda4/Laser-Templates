@@ -10,6 +10,9 @@ How the stone is cut through:
 
 An outline is cut free at the step after which less than FREE_LEFT of it is still not cut through.
 
+A pause (Task 73): the operator takes stone off the table and goes on. From the pause on, every part of the slab that is
+cut loose by then and that no later step cuts is off the table.
+
 Names: the pieces this program cuts are A, B, C ... by size, the largest first; pieces of the same size (areas within
 SAME_SIZE) in the order of their lower left corners. Cut-outs are A1, A2 ... by their piece, left to right.
 """
@@ -131,6 +134,17 @@ class Step:
 
 
 @dataclass
+class Stop:
+    """A pause of the program, and the parts of the slab that are off the table from then on (Task 73)."""
+    pause: object                # mpf.Pause
+    parts: list = field(default_factory=list)            # [Polygon], the largest first
+
+    @property
+    def after(self) -> int:
+        return self.pause.after
+
+
+@dataclass
 class Study:
     steps: list
     rings: list
@@ -138,6 +152,30 @@ class Study:
     through: object = None       # everywhere the stone is cut through when the program ends
     top: object = None           # everywhere the top face is cut
     first_jet: int | None = None # the first pierce or waterjet run
+    stops: list = field(default_factory=list)            # [Stop]: the program's pauses, in order
+    _gone: dict = field(default_factory=dict)
+
+    def gone_by(self, n: int):
+        """The stone that is off the table when step n runs: what the pauses before it took away, as one shape; None when
+        nothing is."""
+        parts = [g for s in self.stops if s.after < n for g in s.parts]
+        key = len(parts)
+        if key not in self._gone:
+            self._gone[key] = unary_union(parts) if parts else None
+        return self._gone[key]
+
+    def place_by(self, n: int):
+        """The same, with its rim: PAUSE_RIM wider, so that nothing of a slot along its edge is left standing in it."""
+        key = ("place", sum(len(s.parts) for s in self.stops if s.after < n))
+        if key not in self._gone:
+            g = self.gone_by(n)
+            self._gone[key] = None if g is None else g.buffer(limits.PAUSE_RIM)
+        return self._gone[key]
+
+    def is_gone(self, r, n: int) -> bool:
+        """Whether an outline is off the table when step n runs: more than half of its stone is."""
+        g = self.gone_by(n)
+        return g is not None and r.poly.intersection(g).area > 0.5 * r.poly.area
 
     @property
     def pieces(self) -> list:
@@ -228,6 +266,24 @@ def kerf(op, machine, thickness):
     return zones(op, machine, thickness, tol=0.0)[0]
 
 
+def off_table(slab, steps, after, through) -> list:
+    """The parts of the slab that are off the table after a pause (Task 73): cut loose by the steps up to `after`
+    (`through`: everywhere they cut through the stone), and cut by no later step: none of its lines runs more than
+    PAUSE_CUT in the part. The largest first."""
+    if slab is None or through is None:
+        return []
+    later = [LineString(s.pts) for s in steps if s.n > after and s.kind != "pierce" and len(s.pts) > 1]
+    rest = slab.difference(through)
+    out = []
+    for g in getattr(rest, "geoms", [rest]):
+        if g.geom_type != "Polygon" or g.area < limits.PAUSE_PART:
+            continue
+        core = g.buffer(-limits.CUT_TOL)
+        if not any(line.intersection(core).length > limits.PAUSE_CUT for line in later):
+            out.append(g)
+    return sorted(out, key=lambda g: (-round(g.area, 2), g.bounds))
+
+
 def _stretches(ring, zone):
     """The parts of an outline that are not cut through: [(middle point, length)], longest first, and their total."""
     rest = ring if zone is None else ring.difference(zone)
@@ -256,6 +312,7 @@ def study(prog, lay, machine, thickness, names: bool = True) -> Study:
                 rings.extend(Ring(c, "cut-out", parent=r) for c in o.cutouts)
     slab = lay.slab if lay is not None else None
     steps, through, top, cut_top, cut_through, prev_end = [], None, None, None, None, None
+    pauses, cut_by = list(getattr(prog, "pauses", None) or []), {}
     for n, op in enumerate(prog.ops, 1):
         pts = op.points()
         s = Step(n=n, kind=op.kind, op=op, start=op.start, end=op.end if op.end is not None else op.start, pts=pts,
@@ -304,6 +361,8 @@ def study(prog, lay, machine, thickness, names: bool = True) -> Study:
                 if r.freed_at is None and r.kind != "layout only" and r.ring.difference(through).length < limits.FREE_LEFT:
                     r.freed_at = n
                     s.frees.append(r)
+        if any(p.after == n for p in pauses):
+            cut_by[n] = through          # what is cut through when the machine stops there
         steps.append(s)
         prev_end = s.end
     for r in rings:                      # a hole cut on its own: the drop, not a piece (Task 51)
@@ -313,7 +372,8 @@ def study(prog, lay, machine, thickness, names: bool = True) -> Study:
         if r.freed_at is None:
             r.stretches, r.left, r.uncut = _stretches(r.ring, through)
     st = Study(steps=steps, rings=rings, thickness=thickness, through=through, top=top,
-               first_jet=next((s.n for s in steps if s.kind in ("pierce", "jet")), None))
+               first_jet=next((s.n for s in steps if s.kind in ("pierce", "jet")), None),
+               stops=[Stop(p, off_table(slab, steps, p.after, cut_by.get(p.after))) for p in pauses])
     if names:
         name(st)
     return st

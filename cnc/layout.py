@@ -17,6 +17,11 @@ What a layout holds:
     its notch; his edge marks "Miter" and "XMiter" to the edge they are written across (`Outline.miters`); and an
     outline that holds the pieces, that no cut runs along and that does not fit on the slab is a frame, not a piece;
     a mark drawn as two crossed lines (an X) is taken out before the outlines are looked for
+  - Task 73: all his words, one per place, from the TEXT of the layout, the texts of the .asd and the words that are only
+    strokes (cnc/writing.py). Yellow strokes on a piece layer that touch no longer line are writing, never an open line, a
+    piece or a hole; writing that cannot be read is `Layout.unread`. Each of his marks (X, #, Seam, Miter) is tied to the
+    edge it names (`Outline.marks`); all his other words are `Layout.said`. The layers MITER and WATERJETMITERLAYER hold
+    the CAM's own drawing of a mitered edge (`Layout.miter_lines`, `Layout.jet_miter_lines`), no outline and no open line
 """
 from __future__ import annotations
 
@@ -32,16 +37,18 @@ from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
 
-from cnc import limits
+from cnc import limits, writing
 
 PIECE_LAYERS = {"0", "APS_GEOMETRY", "EXTERNAL"}
+TEXT_LAYER = "TEXT"                 # Task 73: a word typed by hand stands here as strokes
+MITER_LAYER, JET_MITER_LAYER = "MITER", "WATERJETMITERLAYER"          # ... and the CAM's drawing of a mitered edge on these two
 # the edge layers of the templater's other program (its legend in the private rulebook), which the CNC programmer's
 # drawings may carry over: a closed outline on one is read only when it lies inside a piece and the waterjet cuts round
 # it (Task 51: an oval sink on GREEN_EASED). Of these, only GREEN_EASED is in the layouts of Dec 16.
 TEMPLATE_EDGE_LAYERS = {"RED_UNFINISHED", "GREEN_EASED", "ORANGE_FLAT_POLISHED", "YELLOW_DESIGNERS_EDGE", "ORCHID_MITER"}
 SLAB_LAYER = "EDGEOFSLAB"
 PIERCE_LAYER = "PIERCE"
-QUIET_TEXT_LAYERS = {"SABERJET_TABLE", "LEGEND", "DIMENSIONS"}        # the table's zones, the legend, dimension labels
+QUIET_TEXT_LAYERS = writing.QUIET_LAYERS                               # the table's zones, the legend, dimension labels
 CLOSE_GAP = 0.5             # in: an outline open by no more than this is closed for the check (A7 still reports it)
 ARC_TOL = 0.002             # in: an arc is drawn with chords no further than this from it
 # The layout is untrusted input. A real one has a few hundred lines that do not cross and a few dozen closed outlines;
@@ -158,6 +165,8 @@ class Outline:
     layer: str | None = None     # a cut-out read on a template layer (TEMPLATE_EDGE_LAYERS), its layer; else None
     notes: list = field(default_factory=list)           # Task 65: the CNC programmer's words that label it, as written
     miters: list = field(default_factory=list)          # Task 65: its edges he marked "Miter": dict(text, at, line, side)
+    marks: list = field(default_factory=list)           # Task 73: every mark of his at its edge: dict(kind ("exposed", "appliance",
+                                                        # "seam", "miter"), text, at, line, side, key, corner (at a rounded corner))
 
     @property
     def ring(self):
@@ -211,6 +220,12 @@ class Layout:
     frames: list = field(default_factory=list)           # outlines drawn round the pieces that are no stone to cut (Task 65)
     miter_loose: list = field(default_factory=list)      # "Miter" marks tied to no edge (Task 65): dict(text, at)
     cross_marks: list = field(default_factory=list)      # marks drawn as two crossed lines, an X (Task 65): where each is
+    text_strokes: list = field(default_factory=list)     # yellow strokes on the layer TEXT: words typed by hand (Task 73)
+    said: list = field(default_factory=list)             # his notes, those for the operator first (writing.notes)
+    unread: list = field(default_factory=list)           # writing that could not be read: [dict(at, strokes)]
+    marks_loose: list = field(default_factory=list)      # his marks tied to no edge: dict(kind, text, at)
+    miter_lines: list = field(default_factory=list)      # the lines on the layer MITER, and ...
+    jet_miter_lines: list = field(default_factory=list)  # ... on WATERJETMITERLAYER: how the CAM draws a mitered edge
     outlines: list = field(default_factory=list)         # the top outlines: pieces and layout-only shapes (cut-outs inside)
     loose_ends: list = field(default_factory=list)       # A7: dict(at, gap, to, on_line, n)
     loose_more: int = 0                                  # open ends beyond the first MAX_LOOSE: counted, not looked at
@@ -360,15 +375,15 @@ def _entity_segs(kind, codes, layer, color, n):
     return None
 
 
-def read(path: str, name: str | None = None, cuts=None, jets=None) -> Layout:
+def read(path: str, name: str | None = None, cuts=None, jets=None, said=None) -> Layout:
     """cuts: the program's cuts as lines (shapely), so that an arrow along which the program cuts is not taken for a
-    dimension of the CNC programmer's; None: not known."""
+    dimension of the CNC programmer's; None: not known. said: the texts of the .asd (asd.texts), or None."""
     with open(path, "r", encoding="latin-1", newline="") as fh:
         text = fh.read()
-    return parse(text, name if name is not None else os.path.splitext(os.path.basename(path))[0], cuts, jets)
+    return parse(text, name if name is not None else os.path.splitext(os.path.basename(path))[0], cuts, jets, said)
 
 
-def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
+def parse(text: str, name: str = "", cuts=None, jets=None, said=None) -> Layout:
     lay = Layout(name=name)
     pairs, stopped = read_pairs(text)
     if stopped is not None:
@@ -411,12 +426,17 @@ def parse(text: str, name: str = "", cuts=None, jets=None) -> Layout:
             continue
         if L not in PIECE_LAYERS and L != SLAB_LAYER:
             lay.other_layers[layer] += 1
+            own = {TEXT_LAYER: lay.text_strokes, MITER_LAYER: lay.miter_lines, JET_MITER_LAYER: lay.jet_miter_lines}.get(L)
+            if own is not None:              # Task 73: a word typed by hand, or a mitered edge as the CAM draws it
+                own.extend(s for s in _entity_segs(kind, codes, layer, color, n) or []
+                           if s.length > 1e-9 and (L != TEXT_LAYER or (s.kind != "circle" and s.color == limits.WRITE_COLOR)))
             continue
         segs = _entity_segs(kind, codes, layer, color, n)
         if segs is None:
             lay.unknown[(kind, layer)] += 1
             continue
         _take(lay, L, segs)
+    _writing(lay, said, cuts)
     _texts(lay)
     if len(lay.segs) + len(lay.slab_segs) > MAX_LINES:
         lay.problem = f"the layout has more than {MAX_LINES:,} lines and arcs, too many to work out its outlines"
@@ -496,6 +516,34 @@ def _take(lay, L, segs):
             lay.template_segs.extend(segs)
 
 
+def _writing(lay, said, cuts):
+    """Task 73: every word the CNC programmer wrote, one per place, into `lay.texts`: the TEXT of the layout, the texts of the
+    .asd (`said`), and words that are only strokes, on the layer TEXT or, broken up, on a piece layer. Those strokes leave the
+    lines of the layout: writing is never an open line, a piece or a hole (the shop, 2026-12-22, on a "Miter" read as fifteen open
+    lines: "F5 - F17 is absolute noise and should be avoided for future")."""
+    broken = []
+    segs = [s for s in lay.segs if s.length > 1e-9]
+    if len(segs) <= MAX_LINES and any(s.color == limits.WRITE_COLOR and s.kind != "circle" and s.length <= limits.WRITE_LONG for s in segs):
+        at = writing.take(segs, _groups([LineString(s.points()) for s in segs], 2 * limits.SAME_END), cuts)
+        broken = [segs[i] for i in at]
+        gone = {id(s) for s in broken}
+        lay.segs = [s for s in lay.segs if id(s) not in gone]
+    strokes = lay.text_strokes + broken
+    words, left = writing.read([writing.stroke(s) for s in strokes])
+    boxes = [shapely.box(*a["box"]).buffer(0.1) for a in said or [] if a["hand"]]
+    rest = [strokes[i] for i in left if not any(b.contains(Point(strokes[i].mid)) for b in boxes)]      # a word turned: the .asd has it
+    if rest and len(rest) <= writing.MAX_STROKES:
+        geoms = [LineString(s.points()) for s in rest]
+        for g in _groups(geoms, limits.WORD_NEAR):
+            c = unary_union([geoms[i] for i in g]).envelope.centroid
+            lay.unread.append(dict(at=(c.x, c.y), strokes=len(g)))
+    elif rest:
+        c = rest[0].mid
+        lay.unread.append(dict(at=c, strokes=len(rest)))
+    lay.texts = writing.merge(lay.texts, said, words)
+    lay.said = writing.notes(lay.texts)
+
+
 def _texts(lay):
     notes = Counter()
     for t in lay.texts:
@@ -504,7 +552,8 @@ def _texts(lay):
             lay.slab_id = s[6:].strip() or None
             lay.slab_id_at = (t["x"], t["y"]) if t["x"] is not None and t["y"] is not None else None
             continue
-        if (t["layer"].upper() in QUIET_TEXT_LAYERS or not s or s in ("X", "#") or re.fullmatch(r"Part\s*\d+", s, re.I)):
+        if (t["layer"].upper() in QUIET_TEXT_LAYERS or not s.strip() or not s.isprintable() or s in ("X", "#") or re.fullmatch(r"Part\s*\d+", s, re.I)
+                or writing.NOT_HIS.match(s)):
             continue
         notes[s] += 1
     lay.notes = sorted(notes.items(), key=lambda kv: (kv[0].lower(), kv[0]))
@@ -956,6 +1005,7 @@ def _shapes(lay, cuts=None):
         o.part = next((t["text"] for t in inside if re.fullmatch(r"Part\s*\d+", t["text"], re.I)), None)
     _words(lay, top, cuts)
     _miter_marks(lay, top)
+    _edge_marks(lay, top)
     lay.outlines = sorted(top, key=lambda o: (-round(o.poly.area, 3), round(o.poly.bounds[0], 3), round(o.poly.bounds[1], 3)))
     for k, o in enumerate(lay.outlines, 1):
         o.id = k
@@ -989,7 +1039,7 @@ def is_word(t: dict) -> bool:
     mark, a part number or the slab's ID."""
     s = str(t.get("text") or "").strip()
     return bool(s) and not (str(t.get("layer") or "").upper() in QUIET_TEXT_LAYERS or s in ("X", "#") or s.upper().startswith("SLABID")
-                            or re.fullmatch(r"Part\s*\d+", s, re.I))
+                            or re.fullmatch(r"Part\s*\d+", s, re.I) or writing.NOT_HIS.match(s))
 
 
 def _owner(top, p) -> tuple:
@@ -1122,7 +1172,11 @@ def _miter_marks(lay, top) -> None:
         if s.lower() not in limits.MITER_MARKS or t["x"] is None or t["y"] is None or str(t.get("layer") or "").upper() in QUIET_TEXT_LAYERS:
             continue
         p = (t["x"], t["y"])
-        got = _marked_edge(top, p, t.get("rot") or 0.0, t.get("height") or 0.0)
+        if t.get("hand"):                            # Task 73: typed by hand: known by its middle, its angle is not
+            hit = _mark_edge(top, p)
+            got = (hit[0], hit[1]) if hit is not None else None
+        else:
+            got = _marked_edge(top, p, t.get("rot") or 0.0, t.get("height") or 0.0)
         if got is None:
             lay.miter_loose.append(dict(text=s, at=p))
             continue
@@ -1130,6 +1184,60 @@ def _miter_marks(lay, top) -> None:
         key = tuple(sorted([(round(line[0][0], 3), round(line[0][1], 3)), (round(line[-1][0], 3), round(line[-1][1], 3))]))
         if not any(m["key"] == key for m in o.miters):
             o.miters.append(dict(text=s, at=p, line=line, side=side_of(o.poly, line), key=key))
+
+
+def _mark_edge(rings, p):
+    """The edge a mark names, by where its middle stands (Task 73; measured: 0.2" to 1.1" from its edge, inside the outline whose
+    edge it is, a hole's marks in the hole): the nearest edge, within MARK_NEAR, of the smallest outline that holds it, else of the
+    nearest one. (outline, the edge as points, whether it is a straight edge) or None."""
+    pt = Point(p)
+    inside = [o for o in rings if o.poly.contains(pt)]
+    o = min(inside, key=lambda o: (o.poly.area, o.poly.bounds)) if inside else None
+    if o is None or o.ring.distance(pt) > limits.MARK_NEAR:
+        o = min(rings, key=lambda o: (o.ring.distance(pt), o.poly.bounds), default=None)
+    if o is None or o.ring.distance(pt) > limits.MARK_NEAR:
+        return None
+    q = o.ring.interpolate(o.ring.project(pt))
+    line = _side(o, (q.x, q.y))
+    return o, line, len(line) == 2 and math.dist(line[0], line[1]) >= limits.MARK_EDGE_MIN
+
+
+def edge_key(line) -> tuple:
+    """An edge, whichever way round its ends are given."""
+    return tuple(sorted([(round(line[0][0], 3), round(line[0][1], 3)), (round(line[-1][0], 3), round(line[-1][1], 3))]))
+
+
+def _edge_marks(lay, top) -> None:
+    """Task 73 (the shop, 2026-12-22: "I want agent to reflect same text as in asd file - in particular where is the seam line and
+    where is the miter"): each of his marks at the edge it names (`Outline.marks`, of a piece or of a cut-out: one entry per edge and
+    kind). A mark at a rounded corner (written at an angle, or nearest an arc or a very short edge) says `corner`; one tied to no edge
+    is kept in `lay.marks_loose`. A "Miter" is tied as `Outline.miters` has it."""
+    rings = top + [c for o in top for c in o.cutouts]
+    for t in lay.texts:
+        s = str(t.get("text") or "").strip()
+        kind = writing.kind_of(s)
+        p = writing.place(t)
+        if kind is None or p is None or str(t.get("layer") or "").upper() in QUIET_TEXT_LAYERS:
+            continue
+        if kind == "miter":
+            continue                                 # below, from `miters`: the same edge for the checks and the sheet
+        got = _mark_edge(rings, p)
+        if got is None:
+            lay.marks_loose.append(dict(kind=kind, text=s, at=p))
+            continue
+        o, line, straight = got
+        rot = t.get("rot")
+        corner = not straight or (rot is not None and limits.MARK_TURNED < rot % 90 < 90 - limits.MARK_TURNED)
+        key = edge_key(line)
+        old = next((m for m in o.marks if m["key"] == key and m["kind"] == kind), None)
+        if old is None:
+            o.marks.append(dict(kind=kind, text=s, at=p, line=line, side=side_of(o.poly, line), key=key, corner=corner))
+        elif old["corner"] and not corner:
+            old.update(at=p, corner=False)
+    for o in rings:
+        for m in o.miters:
+            straight = len(m["line"]) == 2 and math.dist(m["line"][0], m["line"][1]) >= limits.MARK_EDGE_MIN
+            o.marks.append(dict(kind="miter", text=m["text"], at=m["at"], line=m["line"], side=m["side"], key=edge_key(m["line"]), corner=not straight))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

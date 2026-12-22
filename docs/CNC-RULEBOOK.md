@@ -6,13 +6,13 @@ The people: **the templater** measures the job and draws the template; **the CNC
 
 ## How the check works
 
-- **It reads two files:** the program the saw runs (`.mpf`) and the layout saved beside it (`.dxf`, same file name). The CAM's own drawing (`.asd`) cannot be read without the CAM; it is kept for the record and never read.
+- **It reads two files:** the program the saw runs (`.mpf`) and the layout saved beside it (`.dxf`, same file name). Of the CAM's own drawing (`.asd`), which cannot be opened without the CAM, it reads two things and nothing else: the blade's record (P9) and the texts with their places (Task 73).
 - **It is given two more things when they exist:** the stored templates, as the facts the template checker wrote for each (see "The link to the templater's drawings"), and what the programs before this one cut. It never reads a template's own file.
 - **Every finding is a measurement made by code.** There is no AI in this check. The same input always gives the same report.
 - **Levels,** as in the template check: CRITICAL, WARNING, CHECK, NOTE, INFO. A CHECK is a question; a NOTE is worth knowing; INFO is what was measured where nothing is wrong.
 - **A program with no layout** is still checked: the program itself and the order of its cuts. A NOTE says that the checks which need the pieces did not run. A layout with no program is listed and not checked.
 - **It never guesses.** A line of the program it does not know is kept as a NOTE with its line number, nothing in it is acted on, and reading goes on.
-- **Not checked at this stage:** edge colours and polish marks (the shop, 2026-12-12: polishing is done by hand after the pieces come off the table), and the X and # marks in the layout.
+- **Not checked at this stage:** edge colours and polish marks (the shop, 2026-12-12: polishing is done by hand after the pieces come off the table). The CNC programmer's X and # marks are read and shown since Task 73, and bring no finding.
 
 ## The two files
 
@@ -25,6 +25,7 @@ Text in a Siemens-style dialect, written by the CAM's post for the machine. In t
 - **The blade section.** Each cut is a rapid move to its start, a plunge to 1/8" below the slab, and one straight cut. A miter cut is one line that gives its start, its end, its feeds, the thickness, the angle and the depth.
 - **The waterjet section.** First every pierce (a hole made before a run starts there). Then every run: jet on, a chain of straight moves and arcs, jet off. The programmed path is the stone's edge; the control offsets the jet to the left (`G41`) or the right (`G42`) of its travel.
 - **The waterjet tilted to finish a mitered corner** (Task 62, 2026-12-16). Where a miter blade cut stops short of a corner, the CNC programmer finishes the corner with the waterjet tilted to 45.5° (his CAM draws it yellow). In the program it is one line, `SJ12_MITERCUT_WATERJET("G41", x1, y1, x2, y2, 12, 45.5, 0, 0, 1.25)`: a straight run from (x1, y1) to (x2, y2), on the side `G41` or `G42`, at the angle (45.5), through the thickness (1.25). The check reads it as a waterjet run that cuts through, tilted: S2 judges where it starts from its own start (every one in the study starts in a slot the blade already cut), S6 counts it as cutting through, the step list names it "waterjet 45.5°", the record keeps its angle and side, and the sheet's key says "waterjet at 45.5°: steps …, tilted to finish a mitered corner". Before, it was a line the reader did not know (P8), so S6 said such corners were not cut through: four false S6 corners on one kitchen (*Job U*). `SJ16_ARC_MITER_SET(1)` stands right before a waterjet run whose moves carry the tilt (`SJ15_MITER_ANGLE(45.5)`, `A45.5`) and `SJ16_ARC_MITER_SET(0)` right after it: a setting with no motion. The reader takes both as known lines, and the run's tilt as its angle.
+- **A pause** (Task 73, 2026-12-22; 6 of 303 programs have one): `MSG ("Remove leftover - Paused - Press Cycle Start to continue")` and `SJ8_PAUSEMACHINE`. The machine waits while the operator takes stone off the table. See "A pause of the program", below.
 - **The end:** pump stop, park, `M30`.
 
 ### The layout
@@ -40,8 +41,24 @@ A minimal DXF that strict readers refuse, so the check has its own tolerant read
 - **His edge marks "Miter" and "XMiter"** (Task 65; the shop, 2026-12-17: "all 4 edges are cut under 45 degree and it is clearly stated as text "MIter" on each edge ... I want agent to read such kind of thinga and pull that info and then ... pain those stone edges into pink or purple as it is 45 degree cut").
   - His CAM writes such a mark at the middle of an edge, 0.98" in from it, 1.38" tall, turned so that its letters stand up towards the edge and cross it. Where he moved the edge afterwards (a miter's allowance), the mark stayed: in 290 programs the edge is 0.73" to 1.37" from the mark, and the nearest edge is not always the right one (in a strip under 2" wide the far edge is nearer).
   - So a mark names the edge straight "up" from where it is written, in the outline that holds it, within the letters' height plus 1". With no edge that way: the nearest edge within 1", of that outline or, written in none, of the nearest. A mark that names no edge is listed in an INFO line and drawn nowhere.
-  - "X" alone is not a mark (the shop has not said what it means), nor is a mark cut short ("Mit").
-  - Each marked edge is its whole straight side. The report's piece list has them ("A  …  · marked "Miter" on all 4 edges"), the sheet and the close-ups draw them purple, and A12 (below) names them in every message and asks about a marked edge that is cut straight.
+  - A mark cut short ("Mit") is none. "X" alone and "#" mean something else ("Every word he wrote", below).
+  - Each marked edge is its whole straight side. The report's piece list has them ("A  …  · marked "Miter" on all 4 edges"), the sheet and the close-ups draw them purple, and A12 (below) names them in every message and warns of a marked edge that is cut straight.
+- **Every word he wrote** (Task 73, 2026-12-22; the shop: "agent also needs to pick up all possible information from [the CNC programmer's] files too. ... I want agent to reflect same text as in asd file - in particular where is the seam line and where is the miter").
+  - **Three sources, one word per place:** the TEXT of the layout; the texts of the `.asd` beside it, with their places; and words that are only strokes in the layout. A word he types by hand is one of those: it has no place in the `.asd` (its insertion point is 0,0), and the layout has it as yellow lines. Of the 475 hand-typed words in 303 programs 467 are read from their strokes. Until then such words were missed in 116 programs.
+  - **Yellow strokes are writing, on whatever layer:** lines and arcs in colour 2, none longer than 1 1/2", that hang together with no longer line. They are never an open line, a piece or a hole. In *Job Y* he had broken the word "Miter" up before he saved again, and its strokes stood on a piece layer: fifteen false A7 WARNINGs. In the 303 programs that is 39 strokes in three programs (one "Miter", nine "X"), and no real outline. Writing that cannot be read is one line in the report's text, never a finding.
+  - **What his marks mean,** compared with the templater's colours in the 65 programs that have his template:
+
+    | Mark | Meaning | Proof |
+    |---|---|---|
+    | X | an exposed, polished edge | 333 of 342 marks lie on his green edges |
+    | # | an edge next to an appliance | 44 of 46 lie on yellow edges |
+    | none | a wall | only 7 of 558 red edges have a mark |
+    | Seam | the edge meets another piece | |
+    | Miter, XMiter | the edge is cut at 45° | |
+
+  - X and # are shown, small and grey, one per straight edge and none at a rounded corner. They bring no finding.
+  - **All his other words are notes,** and are shown where he wrote them. Those for the operator (with an arrow, or one of the words move, use, keep, check, block, remove, pause: "Move Slab 6" --->", "Keep cutoff for miters") come first, under "For the operator". Not notes: a part's own name, the slab's ID, numbers alone, the table's own letters and numbers, the title block of a template program.
+- **How the CAM draws a miter is no outline either** (Task 73). Layer MITER (27 of 303 programs) has one line along the edge where the blade comes out below, at thickness × tan 45.5° (1.272" for 1 1/4" stone), and nine lines of hatching. Layer WATERJETMITERLAYER (7 programs) has three lines as short across an edge the waterjet miters. Both make their edge a mitered one. Layers BLADE_MITER and WATERJET_MITER are the table's limits for tilted cuts, no edges.
 - **A frame drawn round the pieces is not a piece** (Task 65). One layout had a 177" × 51 1/2" outline on the piece layers, on a 137" slab, with ten pieces inside it. Read as a piece, it made every piece its cut-out and every sink cut-out a piece: 41 false C1 CRITICALs (every blade cut read as a slot into a piece), 22 false C3, a C5 and 41 C6. A top outline that holds other outlines, along which the program cuts nothing (under 2% of its outline) and that does not fit on the slab (2% of it or more lies outside the slab's own, scanned outline) is a frame: what it holds are the pieces, a NOTE says so, and the report's Layout lines name it.
 - **A mark drawn as two crossed lines is not an open outline** (Task 65; the shop, 2026-12-17: "Sometime I see you confuse some remarks with cutting lines"). Two layouts have the CAM's "X" edge marks as geometry on the piece layer, not as text: two lines 1 1/4" long that cross at their middles. Each was read as two open outlines ("An outline in the layout is open: a gap of 23/32" …"): 18 false A7 WARNINGs. Two straight lines of the same length, no longer than 2", that cross within 0.05" of both their middles at 30° or more, with no end on any other line, are a mark: taken out before the outlines are looked for, and said in one INFO line. A crossed pair with an end on an outline, of different lengths, or longer, stays an open line.
 - **Sizes: a piece is named by its own size** (Task 56, 2026-12-16; the shop: "ok" to naming every piece by its own size). The CNC programmer lays pieces a little turned on the slab, and a turned piece's box on the slab's axes is bigger than the piece: 0.2° on a 74 5/8" × 40 9/16" island makes a box of 74 3/4" × 40 13/16". So every line that names a piece or a cut-out by its size gives its own size: its box turned with it. The turn is the direction most of its straight edges run in (edges of 1" or more, by their length; arcs never count, so a round hole is never turned), up to 5°. Further off, it is not a piece laid a little turned, and its box is its size. That holds for the findings and the message, the report and the sheet's labels, the orchestrator's data, and the record. The box on the slab stays where it is the point: where a piece lies, the left-over rectangles, the distances to the slab's edge. An outline turned more than 0.1° has its turn in the report's piece list ("A   74 5/8" × 40 9/16" (turned 0.2°)") and in the record, never in a message. The link to the templater's drawings does not change.
@@ -182,6 +199,17 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
   - **Kept and marked for the shop to look at (four):** pierces that stand beside a blade cut's slot, 0.05" to 0.1" from its side, 7/32" to 5/16" from a finished edge. They are not on the blade's line, and the run each starts crosses the slot.
   - **Not a cut line, gone:** the frame (64 CRITICAL and 49 WARNING in one program, now 10 and 1), the leftover with a box beside its corner (13 and 13, now 0 and 4), and the X marks drawn as crossed lines (18 A7 WARNINGs in two programs).
 
+### A pause of the program
+
+Task 73, 2026-12-22. *Job Y*'s first report called a slot into a piece CRITICAL that the operator had taken off the table two steps before, at the program's own pause ("Remove leftover").
+
+- **The rule:** from the pause on, every part of the slab that no later step cuts is off the table. A part stays when a later step's line runs more than 1/4" in it.
+- **No finding then:** a later slot into its place is not C1 and not A4, a start or a pierce there is not C2 or S2, and A3 says nothing of the neighbour that is gone.
+- **What the reader gets instead,** without a level: "Pause after step 5 ("Remove leftover"): take C and the strip beside it off the table. Step 6 runs 4 5/16" into C's place." In the report, on the sheet under "For the operator" with that stone lightly hatched, and as one line in the message.
+- **What stays:** a pass that runs along an earlier open slot with less than a blade's width of stone between them (A3). It has stone on one side only, whoever is off the table.
+- A message to the operator with no pause after it stays a line the reader does not know (P8). A pause with no message counts as one.
+- In the six programs with a pause nine C1, one A3 and two A4 went, and every other finding stayed.
+
 ### The shop's own list
 
 The shop listed nine mistakes to catch (2026-12-12). Six of them need only these two files. A1 (the sink against the cabinet and the wall), A6 (tall splashes) and A9 (a radius on every exposed corner) need the templater's drawing: they follow in "The checks against the templater's drawing". A5 is C1; the second half of A7 is S6.
@@ -196,6 +224,12 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - **Every pierce in the waste, not only in a cut-out's drop** (Task 61; the shop, 2026-12-16: "when we start cutting with waterjet right away it can chip the stone as it is kind shooting into the stone. And with cut outs it is clear but also we need to avoid start cutting with waterjet anything without pierce (not cut outs), anything. it shall start with pierce and then approach the stone cut and start cutting actual cuts"). A pierce outside every piece, cut-out and shape kept for later, and not in a slot the blade already cut, is at least 1/2" from the finished edge of every piece this program cuts; nearer → WARNING, with the distance: "Step 49: the waterjet pierces 1/4" (0.2354) from piece A's edge. Pierce at least 1/2" away in the waste and lead in, or the stone can chip there." Its picture shows the pierce, the piece's edge and the distance. With none nearer, one INFO line gives the nearest. A pierce on a piece stays C2's, one inside a cut-out A2's own above, a run that starts in solid stone with no pierce S2's: those three are unchanged.
 - **A pierce on a blade cut's line, where the waterjet takes over, is the switch itself** (Task 65; the shop, 2026-12-17: "It is jsut normal fabrication process"). The blade came down a one-blade gap between two pieces and stopped where its slot on top would have run into the piece below; the waterjet pierced on the blade's own line, 9/32" past the end of that slot, in a corridor 27/32" wide (7/16" from the piece below), and ran back up the gap. No place on that line is 1/2" from every piece. So a pierce that stands in a blade cut's slot on the top face, or within 1/2" past its end, no further than 0.01" beside the slot, is not asked for a distance: one INFO line names it ("2 pierces stand on a blade cut's line, where the waterjet takes over from the blade: step 19 and 20, on the line of step 11."). A pierce beside the line, or further past the slot, is judged as before.
 - **The 1/2" is not confirmed by the shop.** It was put in by the planning side; the CNC programmer's own pierces sit about 1 1/4" from the edge.
+- **Every run moves away before it stops** (Task 73; the shop, 2026-12-22: "it looks like waterjet always goes a little bit away after it finishes the cut - so we need to check it for every waterjet cut so it safely going away"). After its last cut the jet moves away from the stone, and only then goes off: straight runs and tilted ones.
+  - Fine: where it goes off, its middle is at least 0.05" from every finished edge, and it cuts into no finished stone on the way. Usual is a move of 1/16" sideways.
+  - No move away → WARNING. It goes off in finished stone or against it, or cuts into it on the way → CRITICAL: "Step 75: on its way out, after its cut, the waterjet runs 1/32" into piece C."
+  - Only pieces and cut-outs this program cuts count. A mitered corner that is one line of the program (`SJ12_MITERCUT_WATERJET`) says nothing of its way out: the machine makes it.
+  - When all is well, one INFO line, on the sheet too: "Waterjet: all 6 runs move away before they stop."
+  - In 303 programs: 3,098 runs, 19 of them such one-line corners. Each of the others moves away, and two of them wrongly: *Job Z*'s tilted run that touches its neighbour, and a test piece.
 
 **A3. Pieces too close for two blade cuts.**
 
@@ -210,6 +244,7 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 | 5/8" or more | ok |
 
 - A pass makes an edge where the side of its slot lies within 0.01" of it. Since Task 51 the words say what the program does: "Pieces B and D are 3/16" apart for 25 9/16". The CNC programmer cuts each edge with its own pass (steps 39 and 50), about 1/16" apart, so the second pass trims a 1/16" strip with part of the blade in the first slot. A common cut would be one pass, with the pieces 0.135" apart." The passes' distance is measured where each makes its own edge.
+- **Two slots that overlap, in new words** (Task 73, 2026-12-22): they say what the later pass does. "Step 7 trims only 1/16" to 5/32" off A's left edge, for 26 11/16", right beside step 1's open slot: the blade has stone on one side only and can slide off." The level is the same.
 
 **A4. Save the left-over.**
 
@@ -217,6 +252,7 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - The left-over is the slab, 1/4" in from its edge, minus the pieces and minus every other shape in the layout (the ones no cut touches and the ones marked "For Layout Only"). The check finds the largest free rectangle of at least 36" × 23", either way round, parallel to the table, on a 1/4" grid.
 - A blade cut whose slot on the top face runs into that rectangle further than the blade runs past the end of a cut (4.32" in 1 1/4" stone): the cut itself crosses the left-over → CRITICAL (Task 51; the shop, 2026-12-16: "a big piece is really spoiled with that cut"): "Step 4 cuts down from the slab's top edge to B, 31 1/4" through the 54" × 32 1/4" left-over: 46 1/2" × 34 1/4" is left in one piece."
 - Only the blade's overrun runs into it → WARNING, with the step and both sizes: what could be saved, and what is left with the programmed cuts.
+- **One finding per left-over** (Task 73, 2026-12-22; the shop: "it has so many noise and fake warnings"): at its highest level, for the step that spoils most of it, the others named: "Left-over 139 1/2" × 46 1/2": step 2 cuts 28 5/8" through it (step 4 runs 1 5/8" into it too)." The report has each step's own words. In 303 programs that makes 95 findings of 228.
 - The cuts still leave a left-over of the same size → no finding (an INFO says so).
 - Otherwise INFO: the size of the left-over, or "nothing of 36\" × 23\" or more".
 
@@ -225,6 +261,7 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - The shop: "sometime [the templater] leave sone lines disconnected - and [the CNC programmer] can miss it too so agent must be sure that all line are connected and there are not interruptions."
 - A line or arc on the piece layers whose end meets no other end within 0.002" → WARNING, with the place and the gap. An end that stops on the middle of another line is a WARNING too.
 - The other half of this check is S6: every outline is cut all the way round.
+- The strokes of a word are no lines of an outline (Task 73: "Every word he wrote", above).
 
 **A12. Miters: every 45° cut named, and the templater's purple edges** (Task 53, 2026-12-16; the shop: "I need agent to distinguis cuts under 45 degree either it is miter or waterfalls ... In the report nothing says that it is 45 degree").
 
@@ -232,8 +269,13 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - **What it is for:** the templater's template it is (its name says waterfall; he drew the edge purple), else its shape: narrower than 8", mitered along its long side: a mitered edge strip; mitered on every side: mitered all round (to its aprons); 12" or more each way, no longer than 48", one mitered edge: a waterfall or panel; 18" or deeper, mitered at an end: the counter's end of a miter joint.
 - **Against the templater's drawing** (a piece found in his template): a 45° cut along an edge he did not draw purple → CRITICAL (that edge cannot be made square again); a purple edge the program cuts square, with no tilted cut along it → WARNING (it can still be mitered). A rectangle can lie more ways than one in his template: a finding stands only when every way gives it. So on a strip that fits both ways round (an apron), a miter on the wrong long edge is not caught (turned round, that edge is the purple one); two mitered long edges where he drew one are.
 - **The CNC programmer's marks** (Task 65, 2026-12-17; "The layout", above). One more INFO line for the program, in every message, names every edge he marked, on the pieces it cuts and on the outlines it does not: "Miter marks · The CNC programmer marked 16 edges "Miter": A all 4 edges; D its left, top and right edges; …"; "… marked 4 edges "XMiter": the 18 1/2" × 61 1/8" outline (not cut here) all 4 edges."
-  - **A marked edge cut straight is a CHECK,** one per piece: "A's bottom, left and top edges are marked "XMiter" in the layout, and steps 2, 3 and 4 cut them straight: edge marked Miter, cut straight?" An edge is cut straight when cuts with the tool upright make half of it or more and tilted cuts (the blade, or the waterjet at an angle) less than half. An edge no cut makes is S6's, not this.
-  - In 290 programs: 112 marks in 21 programs, every one tied to an edge; two CHECKs (a panel marked "XMiter" on all four edges and mitered on one; an apron's end marked "Miter" that the waterjet cuts upright).
+  - **A marked edge cut straight is a WARNING** (Task 73, 2026-12-22; a CHECK before, so it never reached WhatsApp), one per piece: "B's top edge, 48", is marked "Miter", but step 14 cuts it straight, at 90°. The edge it joins is mitered (the job's other program, step 5)." An edge is cut straight when cuts with the tool upright make half of it or more and tilted cuts (the blade, or the waterjet at an angle) less than half. An edge no cut makes is S6's, not this.
+  - In 290 programs: 112 marks in 21 programs, every one tied to an edge; two CHECKs (a panel marked "XMiter" on all four edges and mitered on one; an apron's end marked "Miter" that the waterjet cuts upright). In 303 programs, with the words read since Task 73: three WARNINGs: that panel, that apron's end (*Job Z*) and *Job Y*'s waterfall leg.
+- **Mitered edges, seams, and who joins whom** (Task 73, 2026-12-22; the shop, on two red lines beside each other: "It is the cut under 45 degree. ... It is island with damn waterfall and thickness of the stone is 1.25"").
+  - **A mitered edge** has a tilted cut along it (the blade, or the waterjet at an angle), or the CAM's drawn miter, or his word. All of them get the purple edge and "Miter 45.5°"; "Miter" alone when no cut there is tilted. **A seam edge** has his word "Seam".
+  - **Two edges are one joint** when both are mitered, or both are seams, and their lengths agree within 1/4": first in this program, then in the other programs of the same job. With two possible partners none is named. A program is of the same job when its name has the same words and it was sent within 45 days. A joint with a piece of another program is named from 12" on, and never with a second copy of the same piece.
+  - **What a piece is:** as above, and one more: a piece 30" to 44" across the joint, joined to a top by a miter, is a waterfall leg. A top with a leg and X on both long sides is an island with a waterfall.
+  - **"What this is":** five short lines at most, at the head of the sheet's findings, in the report, and one of them in the message: "Island with a waterfall, 1 1/4" stone. A: the top, 89 7/8" × 48", sink cut-out. B: the waterfall leg at A's right end, 36 1/2" × 48". A | B: mitered seam, 48" (steps 4 and 3)."
 - **Sizes:** what a mitered piece is for is judged on its own size, its box turned with it when it lies a little off the slab's axes (`own_size`, up to `TURNED_MAX`, 5°), and since Task 56 the words give that size too, as every line of the report does.
 
 **A13. The job's memory: what was cut, and what is still to cut** (Task 54, 2026-12-16; the shop: "I need agent to keep some kind of memory of what is cutted for the job what will be cutted"; "wherever the job is done in 2 parts (first counters and then backsplashes) then we cut it in 2 steps. First counters always, Then backsplashes. ... Another scenario is when we do waterfalls"; "Regarding pieces that are not cut they were just a part of layout so no any notes at all should be given").
@@ -442,7 +484,18 @@ Task 58, 2026-12-16; the shop: "WHat the hell is this. Absolutely no info."
   - each piece of the templater's drawings: "A · kitchen bar 87 11/16" × 15"";
   - each shape kept for later, with its size: "later · 19" × 15"".
   - Since Task 64 a name with no room inside its piece stands right above or below it, with no line; with no room there either, the piece keeps its letter and the name goes to the panel on the right ("E = niches 10 5/8" × 4"").
-- **Purple on the sheet** (Task 65): an edge the CNC programmer marked "Miter" has a purple band just inside it, on a piece this program cuts and on an outline it does not; the key says "purple, inside an edge: the CNC programmer marked it "Miter" (45°)".
+- **Purple and teal on the sheet** (Task 65; Task 73): a mitered edge has a purple band just inside it and "Miter 45.5°" along it, a seam edge a teal one and "Seam", on a piece this program cuts and on an outline it does not. His X and # are small and grey.
+- **One line per cause in a message** (Task 73, 2026-12-22; the shop: "absolute noise and should be avoided for future"): more than three WARNINGs of one rule are one line, with their count and the worst place: "Pieces too close: 6 places, the worst A | B, 3/8" apart". Each CRITICAL keeps its own line. The sheet and the report show every place.
+- **A program that was saved again** (Task 73). *Job Y* was saved twice within six minutes, the second time with the cuts of one more piece. That piece took the letter of another, and the same two problems were listed as "Fixed" and as "New".
+  - A piece is known by its place and its size, never by its letter or its steps; a finding by its rule and its place or its piece.
+  - The second line says what changed: "Saved again at 3:35 pm: cuts added for a 48" × 36 1/2" piece (steps 12 to 15, 17)". Then what is fixed, and "(new)" or "(still there)" on each line. When the check itself has a newer version since, "No longer found" stands for "Fixed".
+  - A pause that was put in or taken out comes first in that line. In stone of another thickness, a cut that only stops a little earlier or later on its own line is the same cut (the slot past its end has another length there): *Job Y*'s other program, saved again the next morning for 1 3/8" stone in place of 1 1/4", differed in 14 of its 18 cuts, and three of them were really cut differently.
+  - The sheet's header says "sent Dec 21, 3:35 pm · 2nd save".
+  - No message waits for a next save: 6 of 212 programs were saved twice.
+- **An arrow beside every step number** (Task 73; the shop, 2026-12-22: "So small arrows next to each cut number is a must"): the way the blade or the waterjet runs there, in the cut's colour. Number and arrow are one label and cover no line and no text.
+  - It is tried in two sizes. Where a sheet would lose a number that has room without its arrow, all its numbers stand as before and small arrow heads lie on the cuts (7 of 302 sheets).
+  - The label of a run under 4" may stand a little past its end.
+  - On 302 sheets, 154 of about 8,200 numbers find no room; without arrows it was 197. The close-ups stay as they are.
 - **The sheet's numbers** (Task 64, 2026-12-17; the shop: "this is way too oversaturated pic. You decided to outline each cut with arrows and now I cant see anything. Maybe number of cut can be close to actual cuts with smaller font"):
   - Each step's number is 70% of its old size and stands right beside its own cut: a blade cut's at its middle first, a waterjet run's next to the run.
   - A pierce has no number of its own: its dot shows it, and the run it starts has the number.
@@ -464,7 +517,7 @@ Task 59, 2026-12-16; the shop: "I dont want to fractions in 64. Better in 1/32."
 
 **Since Task 59** (2026-12-16; the shop: "first these 2 files attached like main reports. Then all warnings separate pics zoomed in and lines highlighted even better for clarity"), a message comes in this order:
 1. **The sheet first,** as a file, full size, with the message's text as its caption. A text too long for a caption is posted right above it.
-2. **Then one picture per CRITICAL and WARNING,** ten at most, CRITICAL first; past ten, the last caption says how many more are on the sheet.
+2. **Then one picture per CRITICAL and WARNING,** ten at most, CRITICAL first; past ten, the last caption says how many more are on the sheet. In WhatsApp only those of the lines in the text, six at most (Task 73).
    - Each picture is zoomed to its finding. The finding's own cuts are drawn bright, as wide as their slots, with big step numbers; everything else is thin and faded.
    - Each caption starts with the level and the number: "WARNING F2 · Pieces too close: …".
    - The labels are big enough to read on a phone; a long one with no room on one line goes on two.
@@ -541,6 +594,10 @@ Copies of three of the real programs with one thing changed. The made-up jobs of
 | The sink moved 2" along its cabinet | A1 WARNING: 21/32" from a panel, under 2" |
 | A dimension drawn in the layout, its number 20" from its line | nothing: one INFO line (Task 49) |
 | A piece laid over stone an earlier program cut from the slab | A11 CRITICAL |
+| The pause taken out of a program whose later slot runs into the place of a piece that is off the table | C1 CRITICAL (nothing with the pause: Task 73) |
+| A waterjet run that goes off on the piece's edge, or on the piece's side of it | A2 WARNING, A2 CRITICAL |
+| An edge marked "Miter" cut with the blade upright | A12 WARNING |
+| The word "Miter" as yellow strokes on a piece layer | nothing: read as the word (Task 73) |
 
 The made-up jobs carry the rest: the templater forgot a radius and the CNC programmer added it (ok) or did not (WARNING); a tall splash cut with a counter (WARNING), not cut (INFO), cut alone (INFO); a piece cut in two programs (WARNING); a program sent again, and the same layout under another name (no warning).
 

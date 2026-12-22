@@ -20,6 +20,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
+from datetime import datetime
 
 from cnc import limits
 from cnc.words import size
@@ -43,11 +45,12 @@ def _turn(r) -> dict:
     return dict(turn=round(t, 2)) if abs(t) > limits.TURN_SHOWN else {}
 
 
-def record(prog, st) -> dict:
+def record(prog, st, joints=None) -> dict:
     """What one program holds of which template: the entry this program adds to "what has been cut so far". Since Task 49
     also every outline it cuts, template or not (`outlines`: label, box, area, its points; since Task 56 its own size in
     words and, past TURN_SHOWN, its turn), so that a later program on
-    the same slab knows that stone is gone (service/inbox.py keeps them in the PC's cut index)."""
+    the same slab knows that stone is gone (service/inbox.py keeps them in the PC's cut index). joints (Task 73): the mitered
+    and seam edges of its pieces (joints.rows), for the job's other programs."""
     pieces = []
     for r in st.rings:
         m = r.match
@@ -79,7 +82,8 @@ def record(prog, st) -> dict:
         if lt.get("from"):                           # left for later by an earlier program: it keeps that program's name
             o.update({"from": lt["from"], "since": lt.get("since")})
         (later if lt["cls"] == "still to cut" else assumed).append(o)
-    return dict(program=prog.name, sent=prog.sent, layout=signature(st), pieces=pieces, outlines=outlines, later=later, assumed=assumed)
+    return dict(program=prog.name, sent=prog.sent, layout=signature(st), pieces=pieces, outlines=outlines, later=later, assumed=assumed,
+                **({"joints": joints} if joints is not None else {}))
 
 
 def same_box(a: dict, b: dict) -> bool:
@@ -107,11 +111,17 @@ def still_to_cut(records) -> list:
     return open_
 
 
+def joints_only(rec: dict) -> bool:
+    """A record that says only which edges of its program are mitered or seams (Task 73, cnc/joints.py): nothing of what it cut."""
+    return bool(rec.get("joints")) and not any(rec.get(k) for k in ("pieces", "outlines", "later", "used"))
+
+
 def in_order(records) -> list:
-    """Records by the time their program was sent; of two with one name the later one (a program sent again)."""
+    """Records by the time their program was sent; of two with one name the later one (a program sent again). One that holds joints alone
+    says nothing of what was cut, and is left out."""
     last = {}
     for k, h in enumerate(records):
-        if isinstance(h, dict) and h.get("program"):
+        if isinstance(h, dict) and h.get("program") and not joints_only(h):
             last[h["program"]] = (h.get("sent") or "", k, h)
     return [h for _, _, h in sorted(last.values(), key=lambda t: (t[0], t[1]))]
 
@@ -324,6 +334,34 @@ def job_name(t, p, several: bool) -> str:
         bare = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())          # noqa: E731
         lead = p.kind if bare(area) and bare(area) in bare(p.kind) else f"{area} {p.kind}"     # "full height": the kind says it
     return f"{lead} {size(*p.long_short)}"
+
+
+def family(name) -> str:
+    """The words that all the programs of one job share (Task 73): a program's name without the slab's number in front, and
+    without the program's own number at its end and what follows it: '1234567 Job B 45 Kitchen_2_Kitchen' is 'job b 45 kitchen'."""
+    s = re.sub(r"_\d+(_.*)?$", "", " ".join(str(name or "").split()))
+    s = re.sub(r"^(\d+\s+)+(?=\D)", "", s)
+    return " ".join(s.lower().split())
+
+
+def short_program(name) -> str:
+    """A program's name within its job, as the shop says it: 'Kitchen_2': the last word before its number, and its number."""
+    s = " ".join(str(name or "").split())
+    m = re.search(r"([^\s_]+_\d+)(?:_.*)?$", s)
+    return m.group(1) if m else re.sub(r"^(\d{5,}\s+)", "", s)[:40]
+
+
+def same_job(a: dict, b: dict) -> bool:
+    """Whether two records are of programs of one job (Task 73): their names have the same words (`family`), and they were sent
+    within JOB_DAYS of each other (not known: they count)."""
+    fa = family(a.get("program"))
+    if not fa or fa != family(b.get("program")):
+        return False
+    try:
+        d = [datetime.strptime(str(x.get("sent"))[:10], "%Y-%m-%d") for x in (a, b)]
+    except ValueError:
+        return True
+    return abs((d[0] - d[1]).days) <= limits.JOB_DAYS
 
 
 def short_names(names) -> dict:

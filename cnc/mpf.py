@@ -14,6 +14,8 @@ What a program holds, in the order the machine runs it:
     `SJ5_WATERJET_CUT_OFF` is one run of G1, G2 and G3 moves (arc centres as `I = AC(...) J = AC(...)`), with G41, G42
     or G40. The programmed path is the stone's edge; the control offsets the jet to the left (G41) or the right (G42)
     of its travel
+  - a pause (Task 73): `MSG ("Remove leftover - Paused - Press Cycle Start to continue")` puts those words on the
+    operator's screen, and `SJ8_PAUSEMACHINE` right after it stops the machine until he presses Cycle Start
   - the end: `SJ7_PUMP_STOP`, `PARKMACHINE`, `M30`
 
 The reader never guesses and never stops: a line it does not know is kept, with its number, and nothing in it is
@@ -40,6 +42,8 @@ KNOWN_M = {3, 5, 8, 9, 30}
 # macros with no arguments that the reader knows, and what the reader does with them
 QUIET_MACROS = {"SJ0_BR_INIT", "TRAORI", "BLK_ASST_BLADE", "BLK_ASST_WATERJET", "BLK_ASST_PIERCE", "SJ7_PUMP_STOP",
                 "PARKMACHINE"}
+PAUSE = "SJ8_PAUSEMACHINE"
+_SAID = re.compile(r'\s*"([^"]*)"\s*\Z')          # what a MSG puts on the screen
 END = ("SJ7_PUMP_STOP", "PARKMACHINE", "M30")
 BLADE, JET = "T1", "T2"
 
@@ -111,6 +115,19 @@ class Op:
 
 
 @dataclass
+class Pause:
+    """A stop in the program (Task 73): the machine waits until the operator presses Cycle Start."""
+    line: int
+    screen: str                          # what the MSG right before it puts on the screen; "" when there is none
+    after: int                           # how many steps come before it: 5 = after step 5
+
+    @property
+    def said(self) -> str:
+        """The CNC programmer's own words, without the post's " - Paused - Press Cycle Start to continue"."""
+        return re.split(r"\s+-\s+Paused\b", self.screen, maxsplit=1, flags=re.I)[0].strip()
+
+
+@dataclass
 class Program:
     name: str                            # the file's name without its ending
     header: dict = field(default_factory=dict)
@@ -121,6 +138,7 @@ class Program:
     unknown: list = field(default_factory=list)         # (line, text, why)
     jet_problems: list = field(default_factory=list)    # (kind, line, more): see P6
     empty_plunges: list = field(default_factory=list)   # lines of a blade plunge with no cut after it
+    pauses: list = field(default_factory=list)          # [Pause]: where the machine waits for the operator (Task 73)
     rpm: list = field(default_factory=list)             # every spindle speed
     tail: list = field(default_factory=list)            # the last statements, for P3
     lines: int = 0
@@ -214,6 +232,7 @@ def parse(text: str, name: str = "") -> Program:
     jet_on = False
     cur = None                           # the blade cut or the waterjet run being read
     dry = []                             # lines of feed moves in the waterjet section with the jet off
+    screen = None                        # a MSG whose pause has not come yet: (line, raw, words)
     statements = []
 
     def unknown(n, raw, why):
@@ -248,6 +267,9 @@ def parse(text: str, name: str = "") -> Program:
             _header(prog, comment)
             continue
         statements.append(code)
+        if screen is not None and code != PAUSE:                  # words on the screen with no pause right after them
+            unknown(screen[0], screen[1], "a message with no pause after it")
+            screen = None
         if re.match(r"G4\s", code) and comment.strip():          # a header line: a short dwell with a comment
             if re.match(rf"G4\s+{NUM}\Z", code):
                 _header(prog, comment)
@@ -263,7 +285,10 @@ def parse(text: str, name: str = "") -> Program:
                 vals = [float(a) for a in args]
             except ValueError:
                 vals = None
-            if macro == "SJ1_THICKNESS" and vals and len(vals) == 1:
+            said = _SAID.match(mm.group(2)) if macro == "MSG" else None
+            if said:
+                screen = (n, raw, said.group(1))
+            elif macro == "SJ1_THICKNESS" and vals and len(vals) == 1:
                 prog.thickness = vals[0]
                 prog.thicknesses.append(vals[0])
             elif macro == "SJ11_MITERCUT_BLADE" and vals and len(vals) == 10:
@@ -312,6 +337,10 @@ def parse(text: str, name: str = "") -> Program:
                 elif dry:
                     prog.jet_problems.append(("no on", n, list(dry)))
                 dry = []
+            elif code == PAUSE:
+                close_blade()            # a cut before the pause is a step before it
+                prog.pauses.append(Pause(line=n, screen=screen[2] if screen else "", after=len(prog.ops)))
+                screen = None
             elif code not in QUIET_MACROS:
                 unknown(n, raw, "a macro the reader does not know")
             continue
@@ -408,6 +437,8 @@ def parse(text: str, name: str = "") -> Program:
         cur.end, cur.feed, cur.end_line = new[:2], feed, n
         if z is not None and z not in cur.depths:
             cur.depths.append(z)
+    if screen is not None:
+        unknown(screen[0], screen[1], "a message with no pause after it")
     close_blade()
     if jet_on:
         close_jet(prog.lines, missing_off=True)

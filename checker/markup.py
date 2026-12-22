@@ -498,6 +498,33 @@ class Layout:
         self._read = (len(ax.lines), len(ax.patches))
         self._tree = None
 
+    def _lines(self):
+        """The lines drawn so far, in a tree; None when there are none."""
+        self._sync()
+        if self._geoms and self._tree is None:
+            self._tree, self._hwa = shapely.STRtree(self._geoms), np.array(self._hw)
+        return self._tree
+
+    def off_lines(self, shapes, gap=None):
+        """What free_shape asks of a text's box, of many shapes at once and without the texts: True for each that stays on
+        the sheet, clear of every line and of every place kept clear. The lines stay where they are, so a place can be judged
+        once and then be tried with one arrangement of the texts after the other (the CNC check's step numbers, Task 73)."""
+        ok = np.ones(len(shapes), bool)
+        if not len(shapes):
+            return ok
+        gap = self.gap if gap is None else gap
+        if self.bounds is not None:
+            x0, x1, y0, y1 = self.bounds
+            b = shapely.bounds(shapes)
+            ok &= (b[:, 0] >= x0) & (b[:, 2] <= x1) & (b[:, 1] >= y0) & (b[:, 3] <= y1)
+        for g in self.keepout:
+            ok &= ~shapely.intersects(shapes, g)
+        tree = self._lines()
+        if tree is not None:
+            i, j = tree.query(shapes, predicate="dwithin", distance=gap + float(self._hwa.max()))
+            ok[i[shapely.dwithin(shapes[i], tree.geometries.take(j), gap + self._hwa[j])]] = False
+        return ok
+
     def gap_for(self, fs):
         """The margin a text fs points big keeps round it, in drawing inches: MARGIN_PT (times k), or with `rel` (an
         email picture, Task 21: "Keep a clear gap of at least a third of the text's height") that share of fs if more."""
@@ -519,12 +546,10 @@ class Layout:
             return False
         if any(shapely.dwithin(g, e, gap + hw) for e, hw in extra):
             return False
-        self._sync()
-        if self._geoms:
-            if self._tree is None:
-                self._tree, self._hwa = shapely.STRtree(self._geoms), np.array(self._hw)
-            idx = self._tree.query(g, predicate="dwithin", distance=gap + float(self._hwa.max()))
-            if len(idx) and shapely.dwithin(g, self._tree.geometries.take(idx), gap + self._hwa[idx]).any():
+        tree = self._lines()
+        if tree is not None:
+            idx = tree.query(g, predicate="dwithin", distance=gap + float(self._hwa.max()))
+            if len(idx) and shapely.dwithin(g, tree.geometries.take(idx), gap + self._hwa[idx]).any():
                 return False
         return True
 

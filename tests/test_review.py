@@ -282,6 +282,7 @@ def test_settings_come_from_the_environment(env, monkeypatch, tmp_path):
     assert review.settings()["mode"] == "split"                               # the default
 
 
+@pytest.mark.serial          # it measures the seconds the checks take: beside other tests they can take more than the ten it allows
 def test_the_review_gets_only_the_time_the_checks_left(env, monkeypatch, tmp_path):
     fake = use(monkeypatch, FakeClient(answer=answer(summary="ok")))
     monkeypatch.setattr(svc, "REQUEST_BUDGET_S", 60)

@@ -11,6 +11,11 @@ by the planning side and is waiting for his word.
 # ---------------------------------------------------------------------------------------------------------------------
 PIERCE_MIN = 0.5            # in from the finished edge to where the first run starts. NOT CONFIRMED by the shop: the
                             # planning side's figure; the CNC programmer's own pierces sit about 1 1/4" away
+WAY_OUT = 0.05              # in: where a waterjet run goes off, the jet's middle is this far or more from every finished edge (Task 73;
+                            # the shop, 2026-12-22: "it looks like waterjet always goes a little bit away after it finishes the cut - so we
+                            # need to check it for every waterjet cut so it safely going away"; measured in 303 programs: 1/16" is usual,
+                            # the least 0.054")
+WAY_OUT_TOUCH = 0.005       # in: ... and on its way there it cuts no deeper than this into a finished piece
 SMALL_HOLE = 1.25           # in across: a hole smaller than this has no room for PIERCE_MIN, so the run starts at its centre
 SMALL_HOLE_CENTRE = 0.0625  # in: how far from the centre that start may be
 JET_ON_EDGE = 0.02          # in: a waterjet run of a cut-out that starts this close to its edge starts on it (Task 51; the shop,
@@ -272,6 +277,62 @@ FRAME_OUT = 0.02            # ... and this share of it or more lies outside the 
 # was read as two open outlines; the shop, 2026-12-17: "Sometime I see you confuse some remarks with cutting lines")
 CROSS_MARK_MAX = 2.0        # in: each of its two lines is no longer than this ...
 CROSS_MARK_MID = 0.05       # ... they are the same length and cross within this of both their middles, and no end meets a line
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 73: the CNC programmer's words and marks (the shop, 2026-12-22: "I want agent to reflect same text as in asd file - in
+# particular where is the seam line and where is the miter"). Measured on 303 programs
+# ---------------------------------------------------------------------------------------------------------------------
+WRITE_COLOR = 2             # yellow: the colour of a word he typed by hand, as strokes in the layout
+WRITE_LONG = 1.5            # in: none of its strokes is longer (the longest measured: 1 1/4"). A yellow line on a piece layer no longer
+                            # than this that hangs together with no longer line is writing, never an outline or an open line
+WORD_SAME = 0.05            # in: a text of the .asd and one of the layout are the same when they are written this near
+WORD_NEAR = 0.6             # in: a word read from strokes and a text of the .asd are one when their middles are this near
+MARK_NEAR = 1.75            # in: a mark names the nearest edge within this of its middle (measured: 0.2" to 1.1", the furthest 1.57")
+MARK_EDGE_MIN = 1.0         # in: a straight edge shorter than this has no mark on the sheet
+MARK_TURNED = 10.0          # degrees off the slab's axes: an X written so stands at a rounded corner, not at an edge
+NOTE_LINE_ALONG = 0.1       # in: two texts are two lines of one note when they start this near under each other ...
+NOTE_LINE_DOWN = 9.5        # ... and no more than this many letter heights apart (measured: 1.5 to 9)
+OPERATOR_WORDS = r"\b(move|use|keep|check|blocks?|remove|pause)\b"      # a note with one of these, or an arrow, is for the operator
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 73: the joints (the shop, 2026-12-22: "It is the cut under 45 degree. ... It is island with damn waterfall and thickness of the
+# stone is 1.25"")
+# ---------------------------------------------------------------------------------------------------------------------
+JOINT_SAME = 0.25           # in: two mitered edges, or two seam edges, whose lengths differ by no more than this can be one joint
+JOINT_FACING = 1.5          # in: ... and they are the two sides of one slot when they lie no further apart than this (measured: 0.5"
+                            # to 1.2" between two mitered edges)
+JOINT_AWAY = 12.0           # in: a joint with a piece of another program is named from this length on; a shorter one (a strip's end,
+                            # the stone behind a sink) only when the same two pieces have two such edges
+COPY_SAME = 0.1             # in: two pieces of two programs with the same marked edges on the same sides, all this near in length, are
+                            # two copies of one shape (two apartments), not the two sides of a joint
+JOB_DAYS = 45               # days: two programs whose names have the same words are of one job when they were sent within this
+WHAT_LINES = 5              # the block "What this is": no more lines than this
+LEG_MIN, LEG_MAX = 30.0, 44.0      # in across the joint: a piece joined to a top by a miter is a waterfall leg
+MITER_DRAWN_MAX = 3.0       # in: the CAM's hatching of a mitered edge lies no further than this from its line (measured: 1.2" and 1.3")
+MITER_LINES_MAX = 4000      # lines of such drawings that are looked at (a real layout has 160 at most)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 73: a pause of the program (six of 303 programs, 2026-12-22: "Remove leftover - Paused - Press Cycle Start to continue"):
+# the operator takes stone off the table and goes on. The planning side's reading of those words, from the six programs
+# ---------------------------------------------------------------------------------------------------------------------
+PAUSE_CUT = 0.25            # in: a later step cuts a part of the slab when its line runs more than this in it: that part stays
+PAUSE_PART = 1.0            # sq in: a smaller part of the slab is not looked at
+PAUSE_RIM = 0.05            # in: a part that is off the table is taken this much wider: the rim of its own cuts (CUT_TOL and more, and
+                            # less than the narrowest cut, the waterjet's 0.08")
+PAUSE_SAY = 10.0            # sq in: waste smaller than this is not named in the operator's line
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 73: a program that was saved again (cnc/changes.py): what is the same in both saves
+# ---------------------------------------------------------------------------------------------------------------------
+SAVED_SIZE = 0.0625         # in: a piece has the same size when its width and its height differ by no more than this
+SAVED_PLACE = 0.25          # in: ... and lies where it lay when no side of its box moved further than this
+SAVED_SHARED = 0.5          # a piece of another size is the same piece when this share of the two boxes is one
+SAVED_NEAR = 1.0            # in: a finding is the same when one of its rule stands this near (measured from its piece)
+SAVED_STEP = 0.02           # in: a cut is the same when it runs where it ran, within this ...
+SAVED_LEAD = 0.5            # ... but where the waterjet starts and goes off in the waste may move this far
+SAVED_THICKNESS = 2.0       # ... and in stone of another thickness the blade may stop, and the waterjet take over, this many times the
+                            # difference earlier or later on the same line: the slot past the end of a cut has another length then (at 1 3/8"
+                            # it is 0.17" longer than at 1 1/4"). The case: a program saved again for 1 3/8" stone, 14 of its 18 cuts so
 
 # ---------------------------------------------------------------------------------------------------------------------
 # the program

@@ -809,6 +809,10 @@ def _jet(sc, f):
         if rule == "C2":
             d = _n(f, "inside")
             t = f"{inch(d)} inside the edge of {who}"
+        elif rule == "A2" and n.get("kind") == "way out":            # Task 73: how the run ends
+            v = n.get("verdict")
+            t = (f"{inch(_n(f, 'into'))} into {who}" if v == "crosses" else f"{inch(_n(f, 'distance'))} inside {who}" if v == "inside" else
+                 "no move away from the edge" if v == "no move" else f"{inch(_n(f, 'distance'))} from the edge of {who}")
         elif rule == "A2":
             d, lim = _n(f, "distance"), _n(f, "limit")
             t = f"{inch(d)} from the edge" + (f" of piece {who}" if n.get("waste") else "") + (f" (at least {inch(lim)})" if lim is not None else "")
@@ -823,6 +827,8 @@ def _jet(sc, f):
             _say(ctx, at, t, mk.SEV[f["level"]], near=_round(ctx, at, t, d=22.0 / ctx.lay.ppu), always=True)
             ctx.said.append(t)
         start = "pierce" if s.get("kind") == "pierce" else "the run starts here"
+        if n.get("kind") == "way out":
+            start = "on its way out" if n.get("verdict") == "crosses" else "the jet goes off here"
         _say(ctx, at, start, pic.JET, near=_round(ctx, at, start, d=18.0 / ctx.lay.ppu), optional=True)
     return SimpleNamespace(focus=focus, lines=lines, texts=texts)
 

@@ -35,7 +35,8 @@ How the job is found (the shop's words: the templater always names the customer 
 
 A CNC program is looked up by its own file name (`lookup_program`, Task 71): the customer's (or the builder's) name with
 the house number, when the file name has both ("Acme 414 bck" for "Acme - 414 Birch Ave"), else the whole name with a
-template dated on the program's day or in the PROGRAM_DAYS before (Task 70).
+template dated on the program's day or in the PROGRAM_DAYS before (Task 70). When none of that makes a job sure, the house
+number alone gives one job's link, and nothing else of it (Task 73, `_by_number_alone`; `strength` "number").
 
 What is read of a job: its name, link, list, account, salesperson and the day it was created (the overview), of each
 Details form the fields in FIELDS, and the days of its Template activities. Nothing else: never a phone number, an email
@@ -81,9 +82,16 @@ PROGRAM_DAYS = 14
 # customer and a house number ("Acme 414 bck") is the one job that has both in its name. Of 60 such programs of the last
 # weeks each named one job; most had a template near the day too. Not older than this:
 NUMBER_DAYS = 1095             # three years: a house may take two from its first job to its last splash
+# Task 73 (the shop, 2026-12-22, of a program named by a first name and a house number: the message said "job not sure", and its job
+# is the one of a builder at that number): a house number of ALONE_DIGITS digits or more that exactly one job has, with a Template or
+# an Install day from ALONE_BEFORE days before the program to ALONE_AFTER days after it, gives that job's link and nothing else
+ALONE_DIGITS = 3
+ALONE_BEFORE, ALONE_AFTER = 60, 30
+ALONE_JOBS = 5                 # jobs with that number whose activities are read; with more of them nothing is said
 PROGRAM_BUDGET_S = 20.0        # a program is looked up in the background: a little longer than an email's check may wait
 PART_DAYS = 1                  # a job whose name fits only in part: its template on the email's day or the day before (the 3 such: the day)
 TEMPLATE_TYPE = "Template"
+INSTALL_TYPE = "Install"
 MAX_TIMELINES = 3              # jobs whose activities are read for one email (about 0.7 s each)
 MAX_LAST_NAME = 2              # with no job by the whole name: the newest jobs by the last name that are read ("by last name and latest job created")
 MAX_TIED_FORMS = 3             # supported jobs that tie: their Details forms are read for the room
@@ -92,6 +100,7 @@ SHOP_TZ = "America/New_York"   # the shop's day (the setting CNC_TZ, as for the 
 FULL = frozenset({"name", "address"})                 # found by the whole name or the address
 NUMBER = "house number and street"                     # by the house number and at least one word of its street (Task 71)
 FIRM = FULL | {NUMBER}
+ALONE = "house number alone"                           # by the house number and nothing else (Task 73): its link, never a fact
 PART_RANK = {"close name": 2, "last name": 3, "first name and street": 3, "name and room": 3}
 # the Details form: Moraware's field name -> ours. Nothing outside this list is ever kept.
 FIELDS = {"Room type": "room", "Backsplash": "backsplash", "Sink Types": "sink_type", "Sink Installed As": "sink_installed",
@@ -550,11 +559,11 @@ def choose(cands: list, when: dt.date) -> dict:
 # ---------------------------------------------------------------------------------------------------------------------
 # the template date (Task 67)
 # ---------------------------------------------------------------------------------------------------------------------
-def template_days(answer: dict | None) -> list:
-    """The days of a job's Template activities, oldest first: the dated ones that were not canceled."""
-    days = set()
+def template_days(answer: dict | None, types=(TEMPLATE_TYPE,)) -> list:
+    """The days of a job's Template activities, oldest first: the dated ones that were not canceled. types: of these activities."""
+    days, types = set(), {t.lower() for t in types}
     for a in (answer or {}).get("Activities") or []:
-        if (a.get("TypeName") or "").strip().lower() != TEMPLATE_TYPE.lower() or (a.get("StatusType") or "").strip().lower() == "canceled":
+        if (a.get("TypeName") or "").strip().lower() not in types or (a.get("StatusType") or "").strip().lower() == "canceled":
             continue
         d = _date(a.get("Date"))
         if d:
@@ -854,11 +863,57 @@ def _by_number(name: str, when: dt.date, cfg: dict) -> dict | None:
         bridge.close()
 
 
+def _by_number_alone(name: str, when: dt.date, cfg: dict) -> dict | None:
+    """Task 73: the one job that has the program's house number (ALONE_DIGITS digits or more) in its address or its name, and a
+    Template or an Install day from ALONE_BEFORE days before the program to ALONE_AFTER after it. Its link and its name are all that is
+    taken (`strength` "number"). None when no job has it, when two have, or when one of them could not be read: never a guess."""
+    number = program_words(name)["number"] or ""
+    if len(re.sub(r"[a-z]$", "", number)) < ALONE_DIGITS:
+        return None
+    wanted = {number, re.sub(r"[a-z]$", "", number)}
+    first, last = when - dt.timedelta(days=ALONE_BEFORE), when + dt.timedelta(days=ALONE_AFTER)
+    bridge, calls = make_bridge(cfg), 2
+    try:
+        cands: dict[int, dict] = {}
+
+        def add(m, name_, url, text, **kw):
+            made = _date(m.get("CreationDate"))
+            if wanted & set(_split_tokens(text)) and (made is None or when - dt.timedelta(days=NUMBER_DAYS) <= made <= last):
+                cands.setdefault(int(m["JobId"]), _candidate(m["JobId"], name=name_, url=url, created=m.get("CreationDate"), **kw))
+        for m in bridge.by_address(number, 50).get("Matches") or []:
+            street = str(m.get("Address") or "").replace(str(m.get("Zip") or "\0"), " ")       # a ZIP code is no house number
+            add(m, m.get("JobName"), m.get("JobUrl"), f"{street} {m.get('JobName') or ''}", list=m.get("List") or m.get("Process"))
+        # the name search with a word that many jobs have: a number that no job's name holds must not start the bridge's live search
+        for m in bridge.by_name(f"{number} kitchen", 25).get("Matches") or []:
+            add(m, m.get("CustomerName"), m.get("LeadUrl"), m.get("CustomerName"))
+        if not cands or len(cands) > ALONE_JOBS:
+            return None
+        near = []
+        for c in cands.values():
+            calls += 1
+            days = [d for d in template_days(bridge.activities(c["job_id"]), (TEMPLATE_TYPE, INSTALL_TYPE)) if first <= d <= last]
+            if days:
+                near.append((c, _nearest(days, when)))
+        if len(near) != 1:
+            return None
+        c, day = near[0]
+        return dict(status="match", strength="number", why="by the house number alone", job_id=c["job_id"], url=c["url"], name=c["name"], list=c["list"],
+                    account=None, salesperson=None, created=c["created"], matched_by=[ALONE], note=None, template=None, template_read=True,
+                    day=day.isoformat(), said=None, found="program name", forms=[], calls=calls)
+    except SessionLost:
+        raise
+    except Unreachable:                                # one of them could not be read: which is the one, nobody can say
+        return None
+    finally:
+        bridge.close()
+
+
 def lookup_program(name: str, when: dt.date | None = None, cfg: dict | None = None, seen: dict | None = None,
                    patient: bool = False) -> dict | None:
     """The job of a CNC program by its own file name, as `lookup` answers: by the customer and the house number when the
     file name has them (_by_number, Task 71), else by the whole name with a template dated on `when` (the day the program
-    was saved) or in the PROGRAM_DAYS before (Task 70). A job by a part of the name is never taken. patient: nothing else
+    was saved) or in the PROGRAM_DAYS before (Task 70). A job by a part of the name is never taken. With no sure job: the
+    link of the one job with the program's house number (_by_number_alone, Task 73). patient: nothing else
     waits for the answer (PROGRAM_BUDGET_S in place of the usual budget). Never raises."""
     from service.whatsapp import program_job
     cfg = cfg or settings()
@@ -868,10 +923,7 @@ def lookup_program(name: str, when: dt.date | None = None, cfg: dict | None = No
         cfg = dict(cfg, budget=max(cfg["budget"], PROGRAM_BUDGET_S))
     when = when or today()
 
-    def work():
-        got = _by_number(name, when, cfg)
-        if got is not None:
-            return got
+    def by_name():
         out = _lookup(program_job(name), None, [], when, cfg, [], seen, PROGRAM_DAYS)
         words, asked = program_words(name)["names"], [n.lower() for n in queries(program_job(name))[0]]
         for plain in dict.fromkeys((" ".join(words), " ".join(words[:2]))):      # the name alone; then its first two words: a first
@@ -883,6 +935,23 @@ def lookup_program(name: str, when: dt.date | None = None, cfg: dict | None = No
             if again.get("status") == "match" and (again.get("strength") == "sure" or out.get("status") != "match"):
                 out = again
         return out
+
+    def work():
+        out, failed = None, False
+        for search in (lambda: _by_number(name, when, cfg), by_name):
+            try:
+                out = search()
+            except SessionLost:
+                raise
+            except Exception as exc:                   # noqa: BLE001  (a name no job has: the bridge then searches live, one search at
+                log.info("moraware: a search by name failed (%s)", type(exc).__name__)    # a time, and that can take longer than CALL_S)
+                out, failed = None, True
+            if out is not None and (out.get("status"), out.get("strength")) == ("match", "sure"):
+                return out
+        alone = _by_number_alone(name, when, cfg)
+        if alone is None and failed:                   # what the search that failed knows, nobody can say
+            raise Unreachable("a search by name failed")
+        return alone or out
     return _timed(work, when, cfg)
 
 
@@ -1116,6 +1185,8 @@ def _day_words(day: str | None, email_day: str | None) -> str:
 
 def unsure(result: dict | None) -> str | None:
     """Why a matched job is not sure (Task 67), in a few words, or None when it is sure (or there is no match)."""
+    if result and result.get("status") == "match" and result.get("strength") == "number":
+        return "it was found by the house number alone"
     if not result or result.get("status") != "match" or result.get("strength") != "weak":
         return None
     if result.get("template"):
@@ -1141,7 +1212,7 @@ def line(result: dict | None, area: str | None = None) -> str | None:
             return f"{c['name']} ({', '.join(bits)})"
         names = ", ".join(one(c) for c in result.get("candidates") or [])
         return "Moraware: no sure match" + (f"; candidates: {names}" if names else f" ({result.get('why')})")
-    if result.get("strength") == "weak":
+    if unsure(result):
         return (f"Moraware: job not sure: {result['name']} ({result['list'] or 'no list'}), {unsure(result)}; "
                 "nothing is taken from it")
     form = form_for(result, area) or {}

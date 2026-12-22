@@ -5,10 +5,12 @@ program was sent is the program's own header).
 """
 from __future__ import annotations
 
+from collections import Counter
+
 from cnc import known, layout, limits
-from cnc.checks import LEVELS, gone_when
-from cnc.template_checks import fit_text, marked_sides, tall_what, turn_text
-from cnc.words import TEMPLATER, both, clean, dec, inch, listing, plural, point, poss, size, turned
+from cnc.checks import LEVELS, gone_when, in_short
+from cnc.template_checks import fit_text, marked_sides, sides_words, tall_what, turn_text
+from cnc.words import PROGRAMMER, TEMPLATER, both, cap, clean, dec, inch, listing, plural, point, poss, size, turned
 
 KIND_WORD = {"blade": "blade", "miter": "miter", "pierce": "pierce", "jet": "waterjet"}
 STARTS = {"slot": "starts in a slot already cut", "pierce": "starts at its pierce", "stone": "STARTS IN SOLID STONE"}
@@ -62,13 +64,23 @@ def text(res) -> str:
             b = g.bounds
             out.append(f"  A frame of {size(b[2] - b[0], b[3] - b[1])} is drawn round pieces: no cut runs along it and it does not fit on the "
                        "slab, so it is not a piece")
-        if lay.notes:
-            out.append("  Notes in the layout: " + "; ".join(f'"{clean(s, 60)}"' + (f" ×{n}" if n > 1 else "") for s, n in lay.notes))
+        if lay.said:                                 # Task 73: his words that are no marks, those for the operator first
+            said = Counter(n["text"] for n in lay.said)
+            out.append("  Notes in the layout: " + "; ".join(f'"{clean(s, 120)}"' + (f" ×{n}" if n > 1 else "") for s, n in said.items()))
+        if lay.marks_loose:                          # a mark that stands at no edge the check knows
+            many = Counter(clean(m["text"], 20) for m in lay.marks_loose)
+            out.append("  Marks at no edge: " + ", ".join(f'"{s}"' + (f" ×{n}" if n > 1 else "") for s, n in many.items()))
+        if lay.unread:                               # Task 73: writing is never a finding; what cannot be read is said here, once
+            n = len(lay.unread)
+            out.append(f"  Writing in the layout that could not be read: {plural(n, 'place')}, " + ", ".join(point(u["at"]) for u in lay.unread[:4])
+                       + (f" and {n - 4} more" if n > 4 else ""))
     out.append(f"Machine: blade {inch(2 * m.blade_radius)} across and {dec(m.blade_kerf)} thick; its slot runs {both(m.reach_top(t))} past each end of a "
                f"cut on the top face and {both(m.reach_through())} where it is through the stone; waterjet {dec(m.jet_kerf)} wide")
     if res["overridden"]:
         out.append("  Not the usual machine numbers: " + ", ".join(f"{k} = {getattr(m, k)}" for k in res["overridden"]))
     out += ["", f"RESULT: {summary_line(F)}", ""]
+    if res["job"].what["lines"]:                     # Task 73: what the pieces are to each other
+        out += ["WHAT THIS IS"] + [f"  {ln}." for ln in res["job"].what["lines"]] + [""]
 
     # ---- the pieces and cut-outs, and the step that frees each
     pieces, cutouts = st.pieces, st.cutouts
@@ -120,6 +132,11 @@ def text(res) -> str:
     for s in st.steps:
         out.append(_step_line(s, *wide))
 
+    # ---- what the operator does at a pause (Task 73)
+    tell = operator_lines(res["job"])
+    if tell:
+        out += ["", "FOR THE OPERATOR"] + [f"  {ln}" for ln in tell]
+
     # ---- the findings by level, then the INFO lines
     out += ["", "FINDINGS"]
     shown = [f for f in F if f.level != "INFO"]
@@ -137,6 +154,15 @@ def text(res) -> str:
     out += ["", "INFO"]
     out += [f"  [{f.rule}] {f.title}" for f in info] or ["  none"]
     return "\n".join(out) + "\n"
+
+
+def operator_lines(job) -> list:
+    """Task 73: what the sheet and the report say to the operator, with no level: what to do at each pause of the program, and
+    the CNC programmer's notes that are meant for him ("Move Slab 6\" --->")."""
+    out = [p["text"] for p in job.pauses]
+    for t in dict.fromkeys(n["text"] for n in (job.lay.said if job.lay is not None else []) if n["operator"]):
+        out.append(f'{poss(cap(PROGRAMMER))} note: "{clean(t, 120)}"')
+    return out
 
 
 def _size_text(r) -> str:
@@ -167,12 +193,16 @@ def _ring_line(r, width) -> str:
 
 
 def _marks_text(r) -> str:
-    """Task 65: '  · marked "Miter" on all 4 edges': the edges of an outline the CNC programmer marked as mitered."""
-    ms = getattr(r.outline, "miters", None) or []
-    if not ms:
-        return ""
-    texts = " and ".join(f'"{t}"' for t in dict.fromkeys(m["text"] for m in ms))
-    return f"  · marked {texts} on {marked_sides(r.outline)}"
+    """'  · marked "Miter" on its top edge, "Seam" on its left edge, X on its left and right edges': what the CNC programmer
+    wrote at the straight edges of an outline (Task 65: "Miter"; Task 73: all of it)."""
+    o, said = r.outline, []
+    if o.miters:
+        said.append(" and ".join(f'"{t}"' for t in dict.fromkeys(m["text"] for m in o.miters)) + f" on {marked_sides(o)}")
+    for kind, word in (("seam", '"Seam"'), ("exposed", "X"), ("appliance", "#")):
+        sides = [m["side"] for m in o.marks if m["kind"] == kind and not m["corner"]]
+        if sides:
+            said.append(f"{word} on {sides_words(o, sides)}")
+    return "  · marked " + ", ".join(said) if said else ""
 
 
 def _later_text(r) -> str:
@@ -268,6 +298,12 @@ def _num(v):
     return int(f) if f == int(f) and abs(f) < 1e9 and isinstance(v, int) else round(f, 5)
 
 
+def _short(f) -> dict:
+    """A WARNING's place in a few words and its rank, for a message with many of one rule (checks.in_short)."""
+    got = in_short(f) if f.level == "WARNING" else None
+    return dict(short=got[0], rank=round(got[1], 5)) if got else {}
+
+
 def to_dict(res) -> dict:
     """The same report as data: what the service and the link to the templates read."""
     prog, lay, st, m = res["prog"], res["lay"], res["st"], res["machine"]
@@ -323,10 +359,15 @@ def to_dict(res) -> dict:
             d.update(run=s.pierce)
         steps.append(d)
     findings = [dict(id=f.id, rule=f.rule, topic=f.topic, level=f.level, piece=f.piece, step=f.step, title=f.title, lines=list(f.lines),
-                     numbers=_num(f.numbers), at=_pt(f.at), **({"advice": f.advice} if getattr(f, "advice", "") else {})) for f in F]
+                     numbers=_num(f.numbers), at=_pt(f.at), **({"advice": f.advice} if getattr(f, "advice", "") else {}), **_short(f)) for f in F]
     return dict(version=res["version"], program=program, layout=layout, machine=machine, pieces=pieces, cutouts=cutouts, others=others,
                 steps=steps, step_counts=step_counts(st), counts=counts(F), findings=findings, templates=templates, areas=job.areas, jobs=job.jobs,
-                record=job.record, drawing=drawing(res), report=text(res), known=job.known, not_checked=known.not_checked(job))
+                record=job.record, drawing=drawing(res), report=text(res), known=job.known, not_checked=known.not_checked(job),
+                pauses=[dict(after=p["after"], line=p["line"], said=p["said"], text=p["text"], pieces=list(p["pieces"]), into=_num(p["into"]),
+                             stone=[_path(g.exterior.coords, 2) for g in p["parts"]]) for p in job.pauses],
+                what=dict(lines=list(job.what["lines"]), line=job.what["line"]),
+                said=[dict(text=clean(n["text"], 120), operator=n["operator"], at=_pt(n["at"])) for n in (lay.said if lay is not None else [])],
+                unread=[dict(at=_pt(u["at"]), strokes=u["strokes"]) for u in (lay.unread if lay is not None else [])])
 
 
 def drawing(res) -> dict | None:

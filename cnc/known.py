@@ -87,6 +87,13 @@ def is_sink(c) -> bool:
     return not (hi >= COOKTOP[1] and (lo >= COOKTOP_DEEP or (lo >= COOKTOP[0] and full >= COOKTOP[2])))
 
 
+def is_cooktop(c) -> bool:
+    """A cut-out as deep and as wide as a cooktop's."""
+    lo, hi = sorted(c.outline.own)
+    full = _full(c)
+    return hi >= COOKTOP[1] and hi <= SINK_LONG and full >= SINK_FULL and (lo >= COOKTOP_DEEP or (lo >= COOKTOP[0] and full >= COOKTOP[2]))
+
+
 def _is_hole(c) -> bool:
     w, h = c.outline.own
     return HOLE[0] <= w <= HOLE[1] and abs(w - h) <= 0.05 and abs(_full(c) - math.pi / 4) <= 0.04

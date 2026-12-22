@@ -16,13 +16,14 @@ judged by guess: the check says "not judged", as INFO.
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 import shapely
 from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points, unary_union
 
-from cnc import areas, layout, limits, link, template
+from cnc import areas, joints, layout, limits, link, template
 from cnc.checks import Finding, _mid, name
 from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
@@ -132,10 +133,21 @@ def by_name(job) -> list:
 # ---------------------------------------------------------------------------------------------------------------------
 # T3: one area, several programs
 # ---------------------------------------------------------------------------------------------------------------------
+def _joint_rows(job) -> list | None:
+    """The mitered and seam edges of this program's pieces, for its record (Task 73); None when a fault kept them (the record then
+    says nothing of them, and the job's next program asks again)."""
+    try:
+        return joints.rows(job)
+    except Exception:                    # noqa: BLE001  (never fails the check)
+        if os.environ.get("CNC_DEBUG"):
+            raise
+        return None
+
+
 def standing(job) -> list:
     F = []
     st = job.st
-    job.record = areas.record(job.prog, st)
+    job.record = areas.record(job.prog, st, _joint_rows(job))
     if job.blade:                        # Task 53: the record keeps the blade the checks used, and where it was read
         job.record["blade"] = {k: job.blade.get(k) for k in ("name", "kerf", "radius", "source")}
     job.record["slab"] = getattr(job.lay, "slab_id", None)       # Task 54: what is still to cut is kept by slab
@@ -898,15 +910,22 @@ def own_size(r) -> tuple:
     return r.outline.own
 
 
+def drawn_purple(r) -> str:
+    """'mitered where the templater drew it purple', for a piece found in a template with a purple edge; else ''."""
+    m = r.match
+    if m is not None and not m.black and any(s.get("color") in PURPLE for s in m.piece.segs):
+        return f"mitered where {T} drew it purple"
+    return ""
+
+
 def miter_for(r, sides: list) -> str | None:
     """What a mitered piece is for, from what is known: the templater's template it is (its name says waterfall; he drew
     the edge purple), else its shape."""
     m = r.match
-    if m is not None and not m.black:
-        if "waterfall" in m.template.name.lower():
-            return "a waterfall"
-        if any(s.get("color") in PURPLE for s in m.piece.segs):
-            return f"mitered where {T} drew it purple"
+    if m is not None and not m.black and "waterfall" in m.template.name.lower():
+        return "a waterfall"
+    if drawn_purple(r):
+        return drawn_purple(r)
     own = own_size(r)
     w, h = sorted(own, reverse=True)
     along_long = [sd for sd in sides if (sd in ("left", "right")) == (own[1] >= own[0])]
@@ -984,7 +1003,8 @@ def a12(job) -> list:
         rows = [(_miter_side(r, s), s) for s in cuts]
         angles = sorted({round(float(s.angle or 0.0), 1) for _, s in rows})
         parts = [f"{r.label}'s {side} edge, {inch(s.length)}, step {s.n}" for side, s in rows]
-        what = miter_for(r, [side for side, _ in rows])
+        role = joints.role(job, r)                   # Task 73: what it joins says more than its shape; the template's word stays beside it
+        what = ", ".join(w for w in (role, drawn_purple(r)) if w) if role else miter_for(r, [side for side, _ in rows])
         title = (f"Miters: {'; '.join(parts)} ({', '.join(f'{a:g}' for a in angles)}°)."
                  + (f" {r.label} ({size(*r.outline.own)}) is {what}." if what else ""))      # its own size, as every line of the report
         F.append(Finding("A12", "INFO", title, [f"Step {s.n}: the blade tilted {float(s.angle or 0):g}°, along {r.label}'s {side} edge." for side, s in rows],
@@ -994,11 +1014,16 @@ def a12(job) -> list:
 
 
 def marked_sides(o) -> str:
-    """'all 4 edges', 'its top edge', 'its left, top and right edges': the edges of an outline the CNC programmer marked."""
-    sides = [m["side"] for m in o.miters]
+    """'all 4 edges', 'its top edge', 'its left, top and right edges': the edges of an outline the CNC programmer marked "Miter"."""
+    return sides_words(o, [m["side"] for m in o.miters])
+
+
+def sides_words(o, sides) -> str:
+    """The marked edges of an outline in words; two or more on one side of it are counted ('its left and 2 top edges')."""
     if set(sides) == {"left", "right", "top", "bottom"} and len(sides) == 4 and o.poly.area >= 0.98 * o.own[0] * o.own[1]:
         return "all 4 edges"                         # a rectangle, marked all round
-    return f"its {listing(sides)} edge{'s' if len(sides) > 1 else ''}"
+    said = [sd if sides.count(sd) == 1 else f"{sides.count(sd)} {sd}" for sd in dict.fromkeys(sides)]
+    return f"its {listing(said)} edge{'s' if len(sides) > 1 else ''}"
 
 
 def _marked_cut(job, line) -> tuple:
@@ -1028,8 +1053,8 @@ def miter_marks(job) -> list:
     edge if I open alfacam. I want agent to read such kind of thinga and pull that info"): the edges the CNC programmer
     marked "Miter" or "XMiter" in the layout (cnc/layout.py: `Outline.miters`). One INFO line for the program, in every
     message, naming them per outline, cut here or not. And for a piece this program cuts: a marked edge that plain cuts
-    make (MITER_MARK_CUT of it or more) with no tilted cut along it (the blade or the waterjet at an angle) is a CHECK,
-    "edge marked Miter, cut straight?", one per piece."""
+    make (MITER_MARK_CUT of it or more) with no tilted cut along it (the blade or the waterjet at an angle) is a WARNING, one per
+    piece (Task 73; a CHECK before, which never reached WhatsApp)."""
     st, F = job.st, []
     tops = [r for r in st.pieces + st.no_cuts + st.layout_only if getattr(r.outline, "miters", None)]
     if not tops:
@@ -1061,14 +1086,32 @@ def miter_marks(job) -> list:
         steps = sorted({k for _, ks in square for k in ks})
         text = " and ".join(f'"{t}"' for t in dict.fromkeys(m["text"] for m, _ in square))
         several = len(sides) > 1
-        F.append(Finding("A12", "CHECK", f"{r.label}'s {listing(sides)} edge{'s are' if several else ' is'} marked {text} in the layout, and "
-                         + (f"step{'s' if len(steps) > 1 else ''} {listing(steps)} cut{'' if len(steps) > 1 else 's'} " if steps else "the program cuts ")
-                         + f"{'them' if several else 'it'} straight: edge marked Miter, cut straight?",
+        lengths = [inch(LineString(m["line"]).length) for m, _ in square]
+        joins = _joins_tilted(job, r, [m for m, _ in square])
+        F.append(Finding("A12", "WARNING", f"{r.label}'s {listing(sides)} edge{'s' if several else ''}, {listing(lengths)}, {'are' if several else 'is'} marked "
+                         f"{text}, but " + (f"step{'s' if len(steps) > 1 else ''} {listing(steps)} cut{'' if len(steps) > 1 else 's'} " if steps else "the program cuts ")
+                         + f"{'them' if several else 'it'} straight, at 90°." + joins,
                          [f"{cap(m['side'])} edge, {inch(LineString(m['line']).length)}: no cut with the blade or the waterjet tilted runs along it"
                           + (f"; step {listing(ks)} cuts it with the tool upright." if ks else ".") for m, ks in square],
                          piece=r.label, step=(steps[0] if steps else None),
-                         numbers=dict(kind="marked", sides=sides, steps=steps), at=_mid(square[0][0]["line"][0], square[0][0]["line"][-1])))
+                         numbers=dict(kind="marked", sides=sides, steps=steps, lengths=[round(LineString(m["line"]).length, 3) for m, _ in square]),
+                         at=_mid(square[0][0]["line"][0], square[0][0]["line"][-1])))
     return F
+
+
+def _joins_tilted(job, r, marks) -> str:
+    """Task 73: ' The edge it joins is mitered (Kitchen_4, step 5).': what a marked edge that is cut straight goes to, when that is
+    known and cut at an angle, here or in another program of the job; '' when it is not."""
+    from cnc.layout import edge_key
+    keys = {edge_key(m["line"]) for m in marks}
+    for e in joints.join(job):
+        if e.r is not r or edge_key(e.line) not in keys:
+            continue
+        if e.mate is not None and e.mate.steps:
+            return f" The edge it joins is mitered ({e.mate.r.label}, step {e.mate.steps[0]})."
+        if e.other is not None and e.other.get("steps"):
+            return f" The edge it joins is mitered ({e.other['short']}, step {e.other['steps'][0]})."
+    return ""
 
 
 WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A10", a10), ("A6", a6), ("A9", a9), ("A12", a12))

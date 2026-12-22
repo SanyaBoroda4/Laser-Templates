@@ -5,25 +5,32 @@ in. Must very good resolution of the photo. ... Report must be very short but wi
 and then short report in text followed by pics." The way there only sends: nothing reads or answers WhatsApp messages.
 
 What goes there (`KINDS`): a program's message with a CRITICAL or a WARNING (a new one, one saved again, one that came
-late), and "clean now" (its text only). Never a clean program's message, a summary or the courier's own messages.
+late), and "clean now" (its text only). Never a clean program's message (but for a re-post marked as a test: then with its
+sheet, Task 73), a summary or the courier's own messages.
 
-    🔴 *Jane Roe Kitchen* (Pat): 1 CRITICAL, 2 WARNINGS      whose job: the salesperson of a sure Moraware job (Task 71)
-    Moraware: <the job's link>                     "Moraware: job not sure" (no link) when the match is not sure
+    🔴 *Jane Roe Kitchen* (Pat): 1 CRITICAL, 7 WARNINGS      whose job: the salesperson of a sure Moraware job (Task 71)
+    Saved again at 3:35 pm: cuts added for a …     a program that was saved again: what changed (Task 73, cnc/changes.py)
+    Moraware: <the job's link>                     "(by the house number)" after it when nothing else names the job (Task
+                                                   73); "Moraware: job not sure" (no link) when the match is not sure
     Program: 1234567 Jane Roe Kitchen_2
-    1. 🔴 *Blade slot*: Step 14's slot runs 3 1/2" into the 18 1/2" × 61 1/8" outline…
-    2. 🟠 *Strip left*: Piece E's right edge is not cut on its line: a 1/16" strip of stone stays on it for 2 5/8".
+    *What this is*: A | B: mitered seam, 48" …     the pieces to each other, when the check can say it (Task 73)
+    ✅ Fixed: Blade slot (was step 6)              saved again: what is gone, and "(new)" or "(still there)" on each line
+    1. 🔴 *Blade slot* (new): Step 14's slot runs 3 1/2" into the 18 1/2" × 61 1/8" outline…
+    2. 🟠 *Pieces too close* (still there): 6 places, the worst A | B, 3/8" apart      more than three WARNINGs of one rule
+    *For the operator*: Pause after step 5 …       what comes off the table at the program's pause (Task 73)
     Checked with the templater's template           what the check had (Task 71), for another manager's job: "No template
                                                    from the templater: checked from the program and Moraware's forms"
     Not checked: sink fit (no cabinet size)        what it could not check, and why; no line when nothing was left out
     *Ask the CNC programmer:* “…”                  the orchestrator's question, when it has one
 
-Then the sheet (caption: the job and the counts), then the close-up of each CRITICAL and WARNING, CRITICAL first, ten
-at most (caption: "1/3 🔴 *Blade slot*: …"). No report file. The text is in WhatsApp's own formatting (*bold*, no
-HTML), 700 characters at most and the two lines of Task 71 on top of them, with "[TEST] " in front while the record is
-in test, as in Telegram.
+Then the sheet (caption: the job and the counts), then the close-ups of the lines in the text, and of no others (Task 73),
+CRITICAL first, six at most (caption: "1/3 🔴 *Blade slot*: …"). No report file. The text is in WhatsApp's own formatting
+(*bold*, no HTML), 700 characters at most and the lines of Tasks 71 and 73 on top of them, with "[TEST] " in front while
+the record is in test, as in Telegram.
 
-`spec` gathers the parts when the message is put in the outbox, `text` writes them within the limit (the orchestrator's
-question may be added then), and `payload` is the body for the automation's webhook when the message is sent. The
+`spec` gathers the parts when the message is put in the outbox, `message` writes the text within the limit (the
+orchestrator's question may be added then) and picks its pictures, and `payload` is the body for the automation's webhook
+when the message is sent. The
 pictures go at full size: the sheet as drawn, the close-ups drawn at twice the density for WhatsApp (cnc/closeups.py,
 `HD`), never over 4,096 px on the long side. `CNC_WHATSAPP_FORMAT=jpeg` sends them as JPEG (quality 95, no chroma
 subsampling); `CNC_WHATSAPP_SHEET_FILE=yes` also sends the sheet as a file, right after it. The automation holds the
@@ -39,7 +46,9 @@ import re
 KINDS = ("problems", "again", "same", "clean now")
 MAX = 700                        # characters of the text (Task 68: "very short and direct")
 LINES = 6                        # CRITICAL and WARNING lines in it
-CLOSEUPS = 10                    # close-ups after the sheet
+CLOSEUPS = 6                     # close-ups after the sheet: of the lines in the text alone (Task 73; ten of any finding before)
+WHAT, PAUSE = 230, 260           # characters of "What this is" and of the pause, which have room of their own (Task 73)
+GONE = 4                         # topics named on the line of what is fixed
 SIDE = 4096                      # px on a picture's long side at most: WhatsApp's largest
 CAPTION = 200                    # characters of a close-up's sentence in its caption
 JOBS = 2                         # Moraware jobs named in one message
@@ -134,11 +143,11 @@ def first_name(text) -> str:
 
 def managers(data: dict, crm: dict | None = None) -> str:
     """Whose job it is (Task 71): the first name of the salesperson of each sure Moraware job, for the first line; ""
-    with no sure job, or when Moraware names nobody."""
+    with no sure job (one found by the house number alone is none, Task 73), or when Moraware names nobody."""
     found = [j.get("crm") or {} for j in data.get("jobs") or []]
     if not any(c.get("status") == "match" for c in found):
         found = [crm] if isinstance(crm, dict) else []
-    names = [first_name(c.get("salesperson")) for c in found if c.get("status") == "match" and c.get("strength") != "weak"]
+    names = [first_name(c.get("salesperson")) for c in found if c.get("status") == "match" and c.get("strength") not in ("weak", "number")]
     return ", ".join(list(dict.fromkeys(n for n in names if n))[:JOBS])
 
 
@@ -174,7 +183,8 @@ def jobs(data: dict, name: str, crm: dict | None = None) -> tuple:
     template check matched it (Task 67) and the job block of the check carries it (`jobs[].crm`): its name and its link
     when the match is sure; "job not sure", with no link, when it is not; "no job found" when there is none. Two jobs at
     most; with no sure one, the job is the program's own name. crm (Task 70): the service's own lookup of a program whose
-    job block has no match (`inbox.program_crm`): a sure job, its name and link; anything else, "job not sure"."""
+    job block has no match (`inbox.program_crm`): a sure job, its name and link; the one job with the program's house number
+    (`strength` "number", Task 73), its link and how it was found, under the program's own name; anything else, "job not sure"."""
     seen, sure, lines = set(), [], []
     found = [j.get("crm") or {} for j in data.get("jobs") or []]
     if not any(c.get("status") == "match" for c in found) and isinstance(crm, dict):
@@ -186,12 +196,15 @@ def jobs(data: dict, name: str, crm: dict | None = None) -> tuple:
         if key in seen:
             continue
         seen.add(key)
+        url = str(c.get("url") or "")
+        link = url if re.fullmatch(r"https://\S+", url) else safe(str(c.get("name") or "").replace("_", " "))
         if c.get("strength") == "weak":
             line = "Moraware: job not sure"
+        elif c.get("strength") == "number":
+            line = f"Moraware: {link} (by the house number)"
         else:
             sure.append(c)
-            url = str(c.get("url") or "")
-            line = f"Moraware: {url}" if re.fullmatch(r"https://\S+", url) else f"Moraware: {safe(str(c.get('name') or '').replace('_', ' '))}"
+            line = f"Moraware: {link}"
         if line not in lines:
             lines.append(line)
     if not lines:
@@ -201,35 +214,91 @@ def jobs(data: dict, name: str, crm: dict | None = None) -> tuple:
     return job, lines[:JOBS]
 
 
+def gone(fixed: list, word: str = "Fixed") -> str | None:
+    """What a program that was saved again no longer has (Task 73), on one line: 'Fixed: Blade slot (was step 6); Open line (12
+    places)'. None when nothing is gone."""
+    by = {}
+    for r in sorted(fixed or [], key=lambda r: 0 if r.get("level") == "CRITICAL" else 1):
+        by.setdefault(str(r.get("topic") or r.get("rule") or ""), []).append(r)
+    if not by:
+        return None
+    says = [t + (f" ({len(rs)} places)" if len(rs) > 1 else f" (was step {rs[0]['step']})" if rs[0].get("step") else "") for t, rs in by.items()]
+    return f"{word}: " + "; ".join(says[:GONE]) + (f"; {len(says) - GONE} more" if len(says) > GONE else "")
+
+
+def _since(r: dict, rows: list, new: list) -> str:
+    """The word on a line of a program that was saved again: "new", "still there", or for a line of several places how many of them are
+    new."""
+    fresh = {id(x) for x in new}
+    mine = [x for x in rows if (x.get("rule"), x.get("topic"), x.get("level")) == (r.get("rule"), r.get("topic"), r.get("level"))] if r.get("places") else [r]
+    n = sum(1 for x in mine if id(x) in fresh)
+    return "new" if n == len(mine) else "still there" if n == 0 else f"{n} new"
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # the message
 # ---------------------------------------------------------------------------------------------------------------------
+def _numbered(shots: list) -> list:
+    """The close-ups of a message as the outbox keeps them: "1/3 " before each caption."""
+    return [dict({k: v for k, v in m.items() if k != "words"}, caption=f"{n}/{len(shots)} {m['words']}") for n, m in enumerate(shots, 1)]
+
+
+def _close_ups(media: list, lines: int) -> list:
+    """The close-ups of the first `lines` lines of the text, CLOSEUPS at most, in the text's order: with more, the first picture of each
+    line before the second of any."""
+    shots = [m for m in media if m.get("role") == "close-up" and m["line"] < lines]
+    nth, order = {}, []
+    for m in shots:
+        nth[m["line"]] = nth.get(m["line"], 0) + 1
+        order.append((nth[m["line"]], m["line"]))
+    keep = sorted(range(len(shots)), key=lambda k: order[k])[:CLOSEUPS]
+    return [shots[k] for k in sorted(keep, key=lambda k: (shots[k]["line"], order[k][0]))]
+
+
 def spec(name: str, data: dict, post: tuple, late: str | None, files: list, crm: dict | None = None, other: dict | None = None,
-         again: str | None = None) -> dict | None:
+         again: str | None = None, saved: str | None = None, fixed_as: str = "Fixed", test: bool = False) -> dict | None:
     """The parts of the WhatsApp message about one program, when the outbox gets it: None when WhatsApp gets none.
     post: what_to_post's answer (its first item the kind, its second the CRITICAL and WARNING rows of now); late: the
     words of when a program that came late was saved ("" when nothing says); files: the message's files (the sheet,
     kind "picture"; the close-ups, kind "photo", with their finding's `id` and, when drawn, `hd`); crm: the service's own
     Moraware lookup of the program (Task 70), when its job block names no job; other (Task 71): what a program that is
-    not the shop's job was checked with (`had`); again: in place of "saved again", for a program looked at once more."""
+    not the shop's job was checked with (`had`); again: in place of "saved again", for a program looked at once more; saved, fixed_as
+    (Task 73): the second line of one that was saved again (inbox.saved_line), and the word before what is gone; test: a re-post marked
+    as a test, where a clean program's message goes too."""
+    from service.inbox import bare_title, gathered, pause_line, what_line
     kind = post[0]
-    if kind not in KINDS:
+    if kind not in KINDS and not (kind == "clean" and test):
         return None
     rows = sorted((r for r in post[1] if r.get("level") in EMOJI), key=lambda r: 0 if r["level"] == "CRITICAL" else 1)
     job, links = jobs(data, name, crm)
     whose = managers(data, crm)
     whose = f" ({safe(whose)})" if whose else ""
-    said = counts(rows)
+    said = counts(rows) or "no CRITICAL or WARNING"
+    tail = []
     if kind == "clean now":
         first = f"{CLEAN} *{safe(job)}*{whose}: clean now"
         tail = ["No CRITICAL or WARNING left in the cuts."]
     else:
-        first = f"{EMOJI['CRITICAL' if rows and rows[0]['level'] == 'CRITICAL' else 'WARNING']} *{safe(job)}*{whose}: {said}"
-        first += (f" · {again}" if again and kind == "again" else {"again": " · saved again", "same": " · saved again, nothing changed"}.get(kind, ""))
+        first = f"{EMOJI[rows[0]['level']] if rows else CLEAN} *{safe(job)}*{whose}: {said}"
+        if again and kind == "again":
+            first += f" · {again}"
+        elif saved:                                  # its second line says that it was saved again
+            first += " · the same problems as before" if kind == "same" else ""
+        else:
+            first += {"again": " · saved again", "same": " · saved again, nothing changed"}.get(kind, "")
         if late is not None:
             first += " · came late" + (f" (saved {safe(late)})" if late else "")
-        tail = []
-    shown = rows[:LINES]
+    lines = gathered(rows)                           # more than three WARNINGs of one rule are one line (Task 73)
+    shown = lines[:LINES]
+    told = {}                                        # the word on each line of a program that was saved again
+    if kind == "again" and len(post) > 4 and (post[2] or post[4]):
+        told = {id(r): _since(r, rows, post[4]) for r in shown}
+    above = [safe(saved)] if saved else []
+    what, pause = what_line(data), pause_line(data)
+    below = [f"*What this is*: {safe(brief(what, WHAT))}"] if what else []
+    lost = gone(post[2], fixed_as) if kind == "again" and len(post) > 2 else None
+    below += [f"{CLEAN} {safe(lost)}"] if lost else []
+    operator = [f"*For the operator*: {safe(brief(pause, PAUSE))}"] if pause else []
     media = []
     sheet = next((f for f in files if f.get("kind") == "picture"), None) if kind != "clean now" else None
     fmt = picture_format()
@@ -239,18 +308,26 @@ def spec(name: str, data: dict, post: tuple, late: str | None, files: list, crm:
         if sheet_file():
             media.append(dict(role="sheet file", sha256=sheet["sha256"], name=sheet.get("name") or "sheet.png", caption="", format="png",
                               **{"as": "document"}))
-    by_id = {r.get("id"): r for r in rows if r.get("id")}
-    shots = [f for f in files if f.get("kind") == "photo" and f.get("id") in by_id][:CLOSEUPS] if kind != "clean now" else []
-    for k, f in enumerate(shots, 1):
-        r = by_id[f["id"]]
+    by_id = {r.get("id"): (k, r) for k, r in enumerate(shown) if r.get("id")}
+    for f in files if kind != "clean now" else []:
+        if f.get("kind") != "photo" or f.get("id") not in by_id:
+            continue
+        k, r = by_id[f["id"]]
         part = f" ({f['part']} of {f['of']})" if f.get("part") and f.get("of") else ""
-        media.append(dict(role="close-up", sha256=f.get("hd") or f["sha256"], name=f.get("name") or f"close-up {k}.png",
-                          caption=f"{k}/{len(shots)} {EMOJI[r['level']]} *{safe(r.get('topic') or r.get('rule'))}*{part}: "
-                                  f"{safe(brief(r.get('title'), CAPTION))}",
+        media.append(dict(role="close-up", sha256=f.get("hd") or f["sha256"], name=f.get("name") or f"close-up {k + 1}.png", line=k,
+                          words=f"{EMOJI[r['level']]} *{safe(r.get('topic') or r.get('rule'))}*{part}: {safe(brief(bare_title(r), CAPTION))}",
                           format=fmt, **{"as": "image"}))
-    return dict(head=[first] + links + [f"Program: {safe(name)}"], rows=[(r["level"], r.get("topic") or r.get("rule") or "", r.get("title") or "")
-                                                                       for r in shown],
-                more=len(rows) - len(shown), tail=tail, notes=[safe(x) for x in (had(data, other), missing(data)) if x], media=media)
+    return dict(head=[first] + above + links + [f"Program: {safe(name)}"] + below,
+                rows=[(r["level"], r.get("topic") or r.get("rule") or "", bare_title(r), told.get(id(r)) or "") for r in shown],
+                more=len(lines) - len(shown), tail=tail, notes=operator + [safe(x) for x in (had(data, other), missing(data)) if x],
+                own=sum(len(x) + 1 for x in above + below), media=media)
+
+
+def message(sp: dict, ask: tuple | None = None, test: bool = False) -> tuple:
+    """(the text, its pictures): the sheet, then the close-ups of the lines the text has room for (Task 73). `ask`: as in `text`."""
+    out, lines = _written(sp, ask, test)
+    media = [m for m in sp.get("media") or [] if m.get("role") != "close-up"]
+    return out, media + [{k: v for k, v in m.items() if k != "line"} for m in _numbered(_close_ups(sp.get("media") or [], lines))]
 
 
 def text(sp: dict, ask: tuple | None = None, test: bool = False) -> str:
@@ -258,13 +335,20 @@ def text(sp: dict, ask: tuple | None = None, test: bool = False) -> str:
     orchestrator's, when it has one ("Ask the CNC programmer:", "…"). What gives way, in this order: each finding's
     sentence (whole while it fits, down to 80 characters), the question's length, the last lines down to three ("+N more
     on the picture": a line too short to say anything helps no one), the question, then shorter lines still. The two lines
-    of Task 71 (`notes`) have their own room, so that they take nothing from the findings."""
+    of Task 71 (`notes`) and those of Task 73 (`own`: what changed, what the pieces are to each other, what is fixed; the
+    pause) have their own room, so that they take nothing from the findings."""
+    return _written(sp, ask, test)[0]
+
+
+def _written(sp: dict, ask: tuple | None, test: bool) -> tuple:
+    """(the text, how many lines of findings it shows)."""
     head = [("[TEST] " if test else "") + sp["head"][0]] + list(sp["head"][1:])
     rows, notes = list(sp.get("rows") or []), list(sp.get("notes") or [])
-    room = MAX + sum(len(x) + 1 for x in notes)
+    room = MAX + int(sp.get("own") or 0) + sum(len(x) + 1 for x in notes)
 
     def build(limit, n, q):
-        lines = [f"{k}. {EMOJI.get(lv, '•')} *{safe(topic)}*: {safe(brief(title, limit))}" for k, (lv, topic, title) in enumerate(rows[:n], 1)]
+        lines = [f"{k}. {EMOJI.get(lv, '•')} *{safe(topic)}*{f' ({told[0]})' if told and told[0] else ''}: {safe(brief(title, limit))}"
+                 for k, (lv, topic, title, *told) in enumerate(rows[:n], 1)]
         more = int(sp.get("more") or 0) + len(rows) - n
         if more:
             lines.append(f"+{more} more on the picture")
@@ -281,11 +365,11 @@ def text(sp: dict, ask: tuple | None = None, test: bool = False) -> str:
     for lim, k, q in tries:
         out = build(lim, k, q)
         if len(out) <= room:
-            return out
+            return out, k
     out = build(50, min(n, 1), None)                 # names of a length no job has: whole lines, then a cut
     while len(out) > room and "\n" in out:
         out = out.rsplit("\n", 1)[0]
-    return out if len(out) <= room else out[:room - 1] + "…"
+    return (out if len(out) <= room else out[:room - 1] + "…"), min(n, 1)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from fractions import Fraction
 
 # who draws the templates and who programs the saw. Reports name them; set the names in the deployment, not in the code
@@ -106,6 +107,39 @@ def listing(items) -> str:
     if len(items) <= 1:
         return "".join(items)
     return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def steps_words(ns, most: int = 0) -> str:
+    """'step 6', 'steps 3 and 4', 'steps 2 to 5' (three or more in a row), 'steps 45 to 50 and 75'. most: no more than so many
+    of them ('steps 3, 4, 7 and 12 more')."""
+    ns = sorted(set(ns))
+    if len(ns) == 1:
+        return f"step {ns[0]}"
+    runs = []
+    for n in ns:
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    said = []                                        # (the words, how many steps they stand for)
+    for a, b in runs:
+        said += [(f"{a} to {b}", b - a + 1)] if b - a >= 2 else [(str(n), 1) for n in range(a, b + 1)]
+    if most and len(said) > most:
+        return "steps " + ", ".join(x for x, _ in said[:most]) + f" and {sum(k for _, k in said[most:])} more"
+    return f"steps {listing([x for x, _ in said])}"
+
+
+def sent_words(sent) -> str:
+    """'Dec 21, 3:35 pm' from '2026-12-21 15:35:23' (Task 73: the sheet's header says it as the messages do); '' when there is no
+    time."""
+    m = re.match(r"\d{4}-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d))?", str(sent or ""))
+    if not m or not 1 <= int(m.group(1)) <= 12:
+        return ""
+    day = f"{('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')[int(m.group(1)) - 1]} {int(m.group(2))}"
+    if m.group(3) is None:
+        return day
+    h = int(m.group(3))
+    return f"{day}, {(h - 1) % 12 + 1}:{m.group(4)} {'am' if h < 12 else 'pm'}"
 
 
 def clean(text, limit: int = 80) -> str:

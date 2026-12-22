@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C550-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1%2C690-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -18,14 +18,14 @@
 
 | Number | Where it comes from |
 |---|---|
-| **115** templates measured | every drawing in the templater's emails of the last three months, each stored with its facts |
-| **93** saw programs checked | every complete program from the saw's PC: 25 live as the shop's own jobs, all 93 in an offline study |
+| **130** templates measured | every drawing in the templater's emails of the last three months, each stored with its facts |
+| **302** saw programs checked | every complete program from the saw's PC but one test piece: 150 live as the shop's own jobs, all 302 in an offline study |
 | **17 s** from a saved program to the chat | measured when the courier's install was rehearsed: files saved, checked, message in the shop's chat |
 | **26¢** and **40 s** of AI per template email | medians of 12 test emails; two Claude calls, on average 47,000 tokens in and 3,200 out |
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **1,550** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,690** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -99,7 +99,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 - **Code measures, Claude judges, code checks Claude.** Every number comes from geometry in code (`checker/`, `cnc/`), and the same file always gives the same report. Claude reads what code cannot: the templater's note, the photos, the job's story. A gate in code checks every AI answer before it is used: it refuses finding IDs that do not exist and numbers no measurement gave, never lets a critical finding be lowered, and caps the lengths (`service/review.py`, `service/orchestrator.py`).
 - **Three agents, one job record, events.** No agent calls another. The template agent writes each drawing's facts, the CNC agent writes each program and its result, the inbox turns each finding into an event, and the orchestrator reads the whole story through read-only tools (`service/store.py`, `service/inbox.py`, `service/orchestrator.py`).
-- **Replay before a rule ships.** Every rule change is run against 48 real templates and 10 real saw programs, kept in a private repo with their accepted reports, and 20 mistakes planted in real programs must still be caught. A changed report must be explained before the baseline moves.
+- **Replay before a rule ships.** Every rule change is run against 59 real templates and 10 real saw programs, kept in a private repo with their accepted reports, and 20 mistakes planted in real programs must still be caught. A changed report must be explained before the baseline moves.
 - **A store you can run twice.** Files are kept under their SHA-256. A record is written only if nobody changed it since it was read, every handler gives the same result when run twice, and the service signs in with its managed identity: no key and no connection string anywhere.
 - **A courier that cannot hurt the saw's PC.** Windows PowerShell 5.1 under Task Scheduler, with no window on the screen. It only reads the folder, opening files with full sharing, and only sends to one HTTPS address. A heartbeat and an n8n watchdog notice when it stops. A ledger on the PC and the content-addressed store make every upload safe to repeat, and older files come on request at 30 a minute (`courier/`).
 - **Bounded AI.** The orchestrator gets 60 s and 10 cents per event and the review 120 s. A failed or slow AI call never stops the code-only result from going out.
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,550 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,690 tests; the courier's need Windows
 python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
@@ -229,7 +229,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,550 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,690 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

@@ -512,7 +512,8 @@ def test_a_broken_ledger_is_put_aside_and_a_new_one_started(courier, service):
     assert service.uploads[0]["initial"] is True          # a new ledger: as on the first day
     aside = list((c.root / "data").glob("ledger.json.broken-*"))
     assert len(aside) == 1 and aside[0].read_text(encoding="utf-8").endswith('"Demo')
-    assert c.ledger()["files"]["demo.mpf"]["sha256"] == sha(b"a program")
+    # (the service has the file a moment before the courier has its receipt, and writes it into the ledger)
+    assert wait_for(lambda: c.ledger()["files"]["demo.mpf"]["sha256"] == sha(b"a program"), 10)
     assert "the ledger could not be read: it was put aside and a new one started" in c.log()
 
 
