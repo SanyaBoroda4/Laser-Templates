@@ -187,13 +187,43 @@ def test_the_switch_holds_through_a_restart_and_begins_anew_after_it_was_off(eve
     every.tick(minutes=1)
     every.sweep()
     assert every.store.get(inbox.SCOPE_STATE)["since"] == first
-    monkeypatch.delenv("CNC_SCOPE_WHATSAPP")                             # off for an hour, then on again
-    every.tick(minutes=60)
-    every.sweep()
+    monkeypatch.delenv("CNC_SCOPE_WHATSAPP")                             # off for an hour, its sweeps all the while, then on again
+    for _ in range(4):
+        every.tick(minutes=15)
+        every.sweep()
     monkeypatch.setenv("CNC_SCOPE_WHATSAPP", "all")
     every.sweep()
     rec = every.store.get(inbox.SCOPE_STATE)
-    assert rec["since"] == every.store.now() > first and rec["switches"] == [first, rec["since"]]
+    assert rec["since"] == every.store.now() > first and rec["switches"] == [first, rec["since"]] and "off" not in rec
+
+
+def test_a_quiet_evening_and_night_are_no_switch(every, monkeypatch):
+    """Dec 22: the last heartbeat at 4:14 pm, the schedule's watches until 5:30 pm, nothing until the morning. A program that comes
+    with the first heartbeat after that is posted as any other."""
+    every.sweep()
+    first = every.store.get(inbox.SCOPE_STATE)["since"]
+    for _ in range(3):                                                   # the evening's watches, half an hour apart
+        every.tick(minutes=30)
+        every.sweep()
+    every.tick(minutes=14 * 60)                                          # the night
+    theirs(every, b"saved while the courier was away", [placed(EDGE_1)])
+    rec = every.store.get(inbox.SCOPE_STATE)
+    assert rec["since"] == first and rec["switches"] == [first] and len(every.gw.calls) == 1
+
+
+def test_switched_off_late_in_the_day_and_on_the_next_morning(every, monkeypatch):
+    """Seen off only once (a sweep, then nothing all night): too short to tell, so the switch goes on as it was."""
+    every.sweep()
+    first = every.store.get(inbox.SCOPE_STATE)["since"]
+    monkeypatch.delenv("CNC_SCOPE_WHATSAPP")
+    every.tick(minutes=5)
+    every.sweep()
+    assert every.store.get(inbox.SCOPE_STATE)["off"] == dict(first=every.store.now(), last=every.store.now())
+    monkeypatch.setenv("CNC_SCOPE_WHATSAPP", "all")
+    every.tick(minutes=15 * 60)
+    every.sweep()
+    rec = every.store.get(inbox.SCOPE_STATE)
+    assert rec["since"] == first and "off" not in rec
 
 
 def test_a_program_the_old_copy_skipped_after_the_switch_is_not_lost(every, monkeypatch):

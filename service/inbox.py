@@ -131,7 +131,7 @@ WHATSAPP_WAITS = (0, 300, 900, 1800, 7200)          # seconds after a try ENDED 
 WHATSAPP_PER_MINUTE = 20        # posts into the group from the shop's own phone: a message waits to keep under it
 WHATSAPP_PER_HOUR = 20          # reports in it (Task 71: with every manager's programs): the rest wait, in their order
 SCOPE_STATE = "state/whatsapp-scope.json"   # since when WhatsApp gets every program: {"since", "seen"}
-SCOPE_GONE_S = 900               # not seen for this long: it was switched off, and a new switch begins now (a restart takes two minutes)
+SCOPE_GONE_S = 900               # seen off for longer than this: it was switched off, and a new switch begins (a restart takes two minutes)
 HOUR_STATE = "state/whatsapp-hour.json"     # {"sent": [when each report of the last hour began to go]}
 SILENT_MIN = 20                  # the courier was heard today and then not for this long
 MORNING_MIN = 60                 # ... or not at all by this long after the working day began
@@ -321,19 +321,35 @@ def others_on() -> bool:
 def note_scope(store) -> str | None:
     """Since when WhatsApp gets every manager's programs, as the job record keeps it: the moment a worker with the setting
     first looked. A program that arrived before is never posted there (Task 71: "nothing from the backlog"). None while
-    the setting is off. Switched off for more than SCOPE_GONE_S, it begins anew; a worker without the setting (the old
-    copy, for the two minutes after a change) leaves the record as it is."""
-    if not others_on():
-        return None
+    the setting is off.
+
+    Switched off: a worker without the setting notes when it saw that, first and last (`off`). Seen off over more than
+    SCOPE_GONE_S, the next worker with the setting begins anew. A shorter stretch is the old copy, which runs on for two
+    minutes after a change, and leaves the switch as it was. A quiet evening or night, with no sweep at all, is no switch
+    (Dec 22: the gap alone was taken for one, three times one evening, and a program that came in the same sweep as the
+    first heartbeat after such a gap would not have been posted)."""
     now = store.now()
     rec = store.get(SCOPE_STATE) or {}
-    if rec.get("since") and _age(store, rec.get("seen")) < SCOPE_GONE_S / 3:
+    if not others_on():
+        off = rec.get("off") or {}
+        if rec.get("since") and (not off or _age(store, off.get("last")) >= SCOPE_GONE_S / 3):
+
+            def seen_off(old):
+                if not old or not old.get("since"):
+                    return None
+                old["off"] = dict(first=(old.get("off") or {}).get("first") or now, last=now)
+                return old
+            store.update(SCOPE_STATE, seen_off)
+        return None
+    if rec.get("since") and not rec.get("off") and _age(store, rec.get("seen")) < SCOPE_GONE_S / 3:
         return rec["since"]
     out = {}
 
     def change(old):
         rec = old or dict(schema=SCHEMA, since=None, seen=None, switches=[])
-        new = not rec.get("since") or _age(store, rec.get("seen")) > SCOPE_GONE_S
+        off = rec.pop("off", None) or {}
+        stretch = (_t(off.get("last")) - _t(off.get("first"))).total_seconds() if _t(off.get("first")) and _t(off.get("last")) else 0.0
+        new = not rec.get("since") or stretch > SCOPE_GONE_S
         if new:
             rec["since"] = now
             rec["switches"] = ([*(rec.get("switches") or []), now])[-20:]
