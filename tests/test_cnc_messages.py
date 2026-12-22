@@ -16,7 +16,7 @@ for _p in (ROOT, HERE, os.path.join(ROOT, "checker")):
         sys.path.insert(0, _p)
 
 import cnc_synthetic as syn  # noqa: E402
-from cnc import cnc_check, report  # noqa: E402
+from cnc import cnc_check, limits, report  # noqa: E402
 from service import inbox, whatsapp  # noqa: E402
 from test_inbox import EDGE_1, EDGE_2, F, OPEN_C, REAL_EXAMINE, SINK_W, saved, sha, world  # noqa: E402,F401
 from test_whatsapp import Gateway, placed, wa  # noqa: E402,F401
@@ -95,6 +95,7 @@ def test_six_close_ups_at_most_and_only_of_the_lines_in_the_text(wa):
 @pytest.fixture
 def real(wa, tmp_path, monkeypatch):  # noqa: F811
     """WhatsApp's world with the real check's answer to each made-up save: `save(bytes, pieces…)` checks them, uploads and sweeps."""
+    monkeypatch.setattr(limits, "LEFTOVER_STAYS", 2.0)        # a small slot into a left-over stays the WARNING these jobs are told of (Task 74: a note)
     n, answers = iter(range(99)), {}
     plain = wa.examine
 
@@ -328,6 +329,17 @@ def test_a_program_checked_before_this_is_read_for_its_joints_once(wa, tmp_path,
     (got,) = inbox.job_joints(wa.store, "", keys[LEG_NAME], LEG_NAME, "2026-03-02 15:35:00.000")
     assert got["program"] == TOP_NAME and got["pieces"] == [] and got["joints"] and [a[-1] for a in asked] == ["--joints"]
     assert inbox.job_joints(wa.store, "", keys[LEG_NAME], LEG_NAME, "2026-03-02 15:35:00.000") == [got] and len(asked) == 1     # kept
+    # one that was kept before the joints said for which stone they are (Task 74) is read again, and once
+    assert all(j["thickness"] == 1.25 for j in got["joints"])
+
+    def older(rec):
+        for e in rec["programs"].values():
+            for j in e["joints"]:
+                del j["thickness"]
+        return rec
+    wa.store.update("index/joints-saw-pc.json", older)
+    for _ in range(2):
+        assert inbox.job_joints(wa.store, "", keys[LEG_NAME], LEG_NAME, "2026-03-02 15:35:00.000") == [got] and len(asked) == 2
     # another job's program, and one sent months apart, are none of this job
     assert inbox.job_joints(wa.store, "", "saw-pc/other-0000000000", "7000009 Job Q 40 Kitchen_2", "2026-03-02 15:35:00.000") == []
     assert inbox.job_joints(wa.store, "", keys[LEG_NAME], LEG_NAME, "2026-07-02 15:35:00.000") == []

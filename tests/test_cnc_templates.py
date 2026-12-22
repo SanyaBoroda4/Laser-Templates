@@ -344,13 +344,14 @@ def test_no_template_of_this_shape(tmp_path):
     assert match(res) is None and flagged(res, *OURS) == []
     assert [x.title for x in found(res, "T1")] == ["No outline of the layout is in the stored templates (1 template): no template of this shape is stored."]
     assert [x.title for x in found(res, "A1")] == ["Cut-out A1 is not judged against a cabinet or a wall: no template of its piece's shape is stored."]
-    assert [x.title for x in found(res, "A9")] == ["Corners not judged for piece A: no template of this shape is stored."]
+    assert [x.title for x in found(res, "A9")] == ["Corners by the CNC programmer's marks, X an exposed edge: A no corner between two exposed edges."]
     assert "  A   no template of this shape is stored" in report.text(res)
     # with no templates given at all the check says that, once
     res = check(tmp_path, [laid(VANITY)], None)
     assert [x.title for x in found(res, "T1")] == ["No stored templates were given to this check: the pieces were not looked up in the "
-                                                    "templater's drawings. A1 and A9 did not run, and a tall splash is known only by its label."]
-    assert found(res, "A1") == [] and found(res, "A9") == [] and report.to_dict(res)["templates"] is None
+                                                    "templater's drawings. A1 did not run, the corners are read from the CNC programmer's marks, "
+                                                    "and a tall splash is known only by its label."]
+    assert found(res, "A1") == [] and flagged(res, "A9") == [] and report.to_dict(res)["templates"] is None
 
 
 def test_of_several_templates_the_sibling_then_the_newest(tmp_path):

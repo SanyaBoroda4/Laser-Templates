@@ -57,6 +57,7 @@ class Piece:
     cut: bool = True             # False: drawn in the layout, not cut by this program
     label: str | None = None     # a text inside it, such as "For Layout Only"
     part: str | None = None      # a part number text inside it
+    x: bool = True               # the CAM's "X" by its lower left corner, an exposed edge (Task 74: False where a test sets its own)
 
 
 @dataclass
@@ -487,7 +488,7 @@ def layout_lines(job, ops=None, edit=None):
             out += _text("TEXTSLAYER", 40, p.label, c.x, c.y)
         if p.part:
             out += _text("TEXTSLAYER", 40, p.part, p.pts[0][0] + 4.0, p.pts[0][1] + 1.5)
-        if p.cut:
+        if p.cut and p.x:
             out += _text("TEXTSLAYER", 40, "X", p.pts[0][0] + 1.5, p.pts[0][1] + 1.5, 1.38)
     for text, x, y in job.notes:
         out += _text("TEXT", 2, text, x, y, 6.0)
@@ -697,6 +698,14 @@ def big_slab(name="made-up vanity on a big slab"):
     """The vanity low on a 140" x 80" slab: a left-over of far more than 36" x 23" above it. The ends of the splash
     strip are cut by the waterjet, so no blade slot runs into the left-over."""
     return vanity(at=(12.0, 6.0), slab=scan(140, 80), jet_ends=True, name=name)
+
+
+def low_left_over(x=70.0, name="made-up tops under a low left-over"):
+    """Task 74: two 27" deep tops side by side, the first one's right end at `x`, on a slab 57 1/2" high. The left-over above them is only 24"
+    high and is saved (every blade cut stops before it), so a slot that runs 2 1/4" into it leaves no 23" there: what stays is the part
+    beside the slot, half of the left-over with x = 70, nine tenths with x = 122."""
+    return Job(name=name, slab=scan(140, 57.5), pieces=[Piece(rect(6, 6, x - 6, 27)), Piece(rect(x + 1, 6, 134 - x - 1, 27))],
+               keep_clear=[rect(0.0, 33.25, 140.0, 24.25)])
 
 
 def niches(gap=0.135, holes=4, name="made-up niches"):

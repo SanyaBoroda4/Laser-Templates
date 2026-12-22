@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CNC check v0.20: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.21: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
                             [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
@@ -34,7 +34,7 @@ It reads the program (.mpf), the layout (.dxf), those two, and of the CAM's own 
 blade and the texts (cnc/asd.py). All of them are untrusted input and are only ever read as data. Every finding is a
 measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.20"         # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.21"         # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json

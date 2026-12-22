@@ -223,9 +223,9 @@ def _unit(a, b):
     return ((b[0] - a[0]) / d, (b[1] - a[1]) / d) if d > 1e-12 else (1.0, 0.0)
 
 
-def _say(ctx, anchor, text, color, near=(), target=None, fs=TEXT_PT, weight="bold", box=False, ec=None, always=False, optional=False):
+def _say(ctx, anchor, text, color, near=(), target=None, fs=TEXT_PT, weight="bold", box=False, ec=None, always=False, optional=False, ok=None):
     """A text where it covers no line and no other text, near what it is about (markup.put). What it is about is taken
-    within the window, so its leader never runs past the picture's edge."""
+    within the window, so its leader never runs past the picture's edge. ok: a test its box has to pass."""
     if ctx.win is not None:
         inner = ctx.win.buffer(-2.0 / ctx.lay.ppu)
         if not inner.contains(Point(anchor)):
@@ -234,7 +234,7 @@ def _say(ctx, anchor, text, color, near=(), target=None, fs=TEXT_PT, weight="bol
         if target is not None:
             target = target.intersection(inner)
             target = None if target.is_empty else target
-    kw = dict(near=list(near), weight=weight, box=box, ec=ec, lead_color=color, target=target, always_lead=always)
+    kw = dict(near=list(near), weight=weight, box=box, ec=ec, lead_color=color, target=target, always_lead=always, ok=ok)
     if not optional and "\n" not in text and len(text) > 12 and " " in text:
         got = mk.put(ctx.ax, ctx.lay, anchor, text, color, fs, optional=True, **kw)
         if got is not None:
@@ -955,9 +955,9 @@ def _strip_shot(sc, f, part=None):
 
 
 def _a9(sc, f):
-    """The corner, with the radius asked for."""
+    """The corner, with the radius asked for; of a program's square corners in one finding (Task 74) those of the piece with the most."""
     at = _pt(f.get("at"))
-    c = sc.piece(f.get("piece")) if (f.get("numbers") or {}).get("square") is not None else None
+    c = sc.piece(str(f.get("piece") or "").split(",")[0].strip()) if (f.get("numbers") or {}).get("square") is not None else None
     marks = [_pt(m["at"]) for m in sc.drawing.get("corners") or [] if not m.get("ok") and m.get("text") == "square"
              and c is not None and c.poly.buffer(0.3).contains(Point(m["at"]))]
     focus = (c.poly.buffer(2.0) if c is not None else Point(at).buffer(4.0))
@@ -985,6 +985,40 @@ def _a9(sc, f):
         _say(ctx, at, t, mk.SEV["WARNING"], near=_round(ctx, at, t, d=22.0 / ctx.lay.ppu), always=True)
         ctx.said.append(t)
     return SimpleNamespace(focus=focus, lines=lines, texts=texts)
+
+
+def _a12(sc, f):
+    """Task 74: a mitered edge whose partner is cut for another thickness of stone: the whole edge with its tilted cut, what this program
+    is set for on the piece itself, the partner and what that is set for on the other side of the edge. Any other line of the rule:
+    its place."""
+    n = f.get("numbers") or {}
+    if n.get("kind") != "thickness" or len(n.get("line") or []) != 2:
+        return _other(sc, f)
+    line = LineString([_pt(q) for q in n["line"]])
+    who = str(f.get("piece") or "").split(",")[0].strip()
+    p = sc.piece(who)
+
+    def lines(ctx):
+        _line(ctx.ax, line, ctx.win, color=mk.SEV["WARNING"], lw=4.0, alpha=0.6, zorder=4.2)
+
+    def texts(ctx):
+        a, b = line.coords[0], line.coords[-1]
+        u = _unit(a, b)
+        into = (-u[1], u[0])
+        m = line.interpolate(0.5, normalized=True)
+        if p is not None and not p.poly.contains(Point(m.x + into[0] * 0.1, m.y + into[1] * 0.1)):
+            into = (-into[0], -into[1])
+        for name, v, inner in ((who, n["mine"], True), (str(n.get("to") or ""), n["theirs"], False)):
+            way, gap = (into if inner else (-into[0], -into[1])), ctx.lay.gap_for(TEXT_PT) + 3.0 / ctx.lay.ppu
+            ok = None if p is None else (lambda box, inner=inner: p.poly.contains(box) if inner else not p.poly.intersects(box))
+            for t, last in ((f"{name}:\ncut for {inch(v)} stone", False), (f"{name}:\ncut for\n{inch(v)} stone", True)):
+                w, h = ctx.lay.measure(t, TEXT_PT)
+                near = [mk.off((a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k), way, w, h, gap + d * 8.0 / ctx.lay.ppu)
+                        for d in range(24) for k in (0.5, 0.35, 0.65, 0.2, 0.8)]
+                if _say(ctx, (m.x, m.y), t, mk.SEV["WARNING"], near=near, target=line, always=True, ok=ok, optional=not last) is not None:
+                    break
+            ctx.said.append(" ".join(t.split()))
+    return SimpleNamespace(focus=line.buffer(5.0), lines=lines, texts=texts)
 
 
 def _t(sc, f):
@@ -1065,7 +1099,7 @@ def _other(sc, f):
 
 
 SHOTS = {"C1": _c1, "A8": _a8, "A3": _a3, "A4": _a4, "A1": _a1, "C2": _jet, "C3": _jet, "S2": _jet, "A2": _jet, "S6": _s6, "A9": _a9,
-         "T2": _t, "T3": _t, "A10": _a10, "M1": _a1}
+         "T2": _t, "T3": _t, "A10": _a10, "M1": _a1, "A12": _a12}
 
 
 # ---------------------------------------------------------------------------------------------------------------------

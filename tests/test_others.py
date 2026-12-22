@@ -31,8 +31,7 @@ from test_whatsapp import CRM_URL, WA_URL, Gateway, placed, wa  # noqa: E402,F40
 REAL_EXAMINE_OTHER = inbox.examine_other
 SURE = dict(status="match", strength="sure", job_id=9, name="Jane Roe_Kitchen", url=CRM_URL, template="2026-02-27", salesperson="Robin Marlow",
             forms=[dict(room="Kitchen", backsplash="Tile", faucet="Single", sink_type="Customer's Sink", sink_installed="Undermount")])
-HAD = "No template from the templater: checked from the CNC programmer's program and Moraware's forms"
-LEFT = "Not checked: sink fit (no cabinet size); sizes and exposed corners (no template)"
+HAD = "No template: sizes and sink fit not checked"                       # Task 74: one line, with what is true for that program
 
 
 @pytest.fixture
@@ -50,7 +49,7 @@ def every(wa, monkeypatch):  # noqa: F811
         if mpf["sha256"] in wa.others_crash:
             raise inbox.CheckFailed("the checker stopped (exit 1): made up")
         data = answer(name, wa.findings.get(mpf["sha256"], []))
-        data["not_checked"] = [dict(what="sink fit", why="no cabinet size"), dict(what="sizes and exposed corners", why="no template")]
+        data["not_checked"] = [dict(what="sink fit", why="no cabinet size"), dict(what="sizes", why="no template")]
         return dict(wa.learned, known=others.known(wa.learned["crm"]), data=data, picture=PNG, templates=0, drawn_by=list(wa.drawn_by),
                     seconds=dict(total=0.0))
     monkeypatch.setattr(inbox, "examine_other", examine_other)
@@ -98,7 +97,7 @@ def test_another_managers_program_goes_to_whatsapp_alone(every):
         "Program: 7654321 Jane Roe Kitchen_2",
         "1. 🔴 *Slab edge*: " + EDGE_1["title"],
         "2. 🟠 *Sink*: " + SINK_W["title"],
-        HAD, LEFT]
+        HAD]
     assert [m["caption"].split(" *")[0] for m in call["media"]] == ["Jane Roe Kitchen (Robin): 1 CRITICAL, 1 WARNING", "1/2 🔴", "2/2 🟠"]
     msg = every.store.get(f"outbox/{call['id']}.json")
     assert msg["channels"] == ["whatsapp"] and msg["delivered"] is None and every.store.get("state/outbox.json")["waiting"] == []
@@ -123,7 +122,7 @@ def test_with_no_sure_job_it_says_so_and_names_no_manager(every):
     theirs(every, b"v1", [placed(SINK_W)])
     assert every.gw.calls[0]["text"].splitlines() == [
         "🟠 *Jane Roe Kitchen*: 1 WARNING", "Moraware: job not sure", "Program: 7654321 Jane Roe Kitchen_2",
-        "1. 🟠 *Sink*: " + SINK_W["title"], "No template from the templater: checked from the CNC programmer's program", LEFT]
+        "1. 🟠 *Sink*: " + SINK_W["title"], HAD]
 
 
 def test_the_shops_own_jobs_go_to_both_chats_as_ever(every):
@@ -146,7 +145,7 @@ def test_what_is_posted_is_what_the_shops_jobs_get(every):
     assert [c["text"].splitlines()[0] for c in every.gw.calls] == [
         "🟠 *Jane Roe Kitchen* (Robin): 1 WARNING", "🟠 *Jane Roe Kitchen* (Robin): 1 WARNING · saved again, nothing changed",
         "🔴 *Jane Roe Kitchen* (Robin): 1 CRITICAL, 1 WARNING · saved again", "✅ *Jane Roe Kitchen* (Robin): clean now"]
-    assert every.gw.calls[-1]["media"] == [] and every.gw.calls[-1]["text"].splitlines()[-3:] == ["No CRITICAL or WARNING left in the cuts.", HAD, LEFT]
+    assert every.gw.calls[-1]["media"] == [] and every.gw.calls[-1]["text"].splitlines()[-2:] == ["No CRITICAL or WARNING left in the cuts.", HAD]
     assert every.sent == []
 
 
@@ -433,10 +432,19 @@ def test_the_line_of_what_it_had_and_of_what_it_could_not_check(monkeypatch):
     assert whatsapp.had(dict(pieces=[piece("a - kitchen"), piece(None)])) == "Checked with Lou's template"
     assert whatsapp.had(dict(pieces=[piece("a - kitchen"), piece("a - bath")], not_checked=[])) == "Checked with Lou's templates; every check ran"
     assert whatsapp.had(dict(pieces=[piece(None)])) == "No template of Lou's fits: checked from Pat's program"
-    assert whatsapp.had({}, dict(drawn_by=[], forms=False)) == "No template from Lou: checked from Pat's program"
-    assert whatsapp.had({}, dict(drawn_by=[], forms=True)) == "No template from Lou: checked from Pat's program and Moraware's forms"
-    assert whatsapp.had({}, dict(drawn_by=["Robin", "Moraware"], forms=True)) == \
-        "No template from Lou: checked from Robin's template, a drawing from Moraware, Pat's program and Moraware's forms"
+    # Task 74: another manager's job: one line, with only what is true for that program
+    sink, sizes, bare = dict(what="sink fit", why="no cabinet size"), dict(what="sizes", why="no template"), dict(what="corners", why="no X marks")
+    alone, drawn = dict(drawn_by=[], forms=True), dict(drawn_by=["Robin", "Moraware"], forms=True)
+    assert whatsapp.had(dict(not_checked=[sink, sizes]), alone) == "No template: sizes and sink fit not checked"
+    assert whatsapp.had(dict(not_checked=[sizes]), alone) == "No template: sizes not checked"
+    assert whatsapp.had(dict(not_checked=[sink, sizes, bare]), alone) == "No template: sizes, corners and sink fit not checked"
+    assert whatsapp.had(dict(not_checked=[sink]), dict(drawn_by=["Robin"])) == "Checked with Robin's template; sink fit not checked"
+    assert whatsapp.had(dict(not_checked=[sink, dict(sizes, what="sizes of B")]), drawn) == \
+        "Checked with Robin's template and a drawing from Moraware; sizes of B and sink fit not checked"
+    assert whatsapp.had(dict(not_checked=[]), dict(drawn_by=[""])) == "Checked with another manager's template"
+    assert whatsapp.had({}, alone) == "No template: checked from Pat's program"            # a result from before the check said it
+    assert whatsapp.had(dict(not_checked=[dict(what="the pieces and the slab", why="no layout came with the program")]), alone) == \
+        "No layout: the pieces and the slab not checked"
     assert whatsapp.missing({}) is None and whatsapp.missing(dict(not_checked=[])) is None
     assert whatsapp.missing(dict(not_checked=[dict(what="sink fit", why="no cabinet size")])) == "Not checked: sink fit (no cabinet size)"
     assert whatsapp.managers({}, dict(status="match", strength="sure", salesperson="Robin Marlow")) == "Robin"
@@ -448,8 +456,9 @@ def test_the_line_of_what_it_had_and_of_what_it_could_not_check(monkeypatch):
 def test_the_two_lines_take_no_room_from_the_findings():
     rows = [("CRITICAL", "Left-over", f"Step {k}: cuts down along F, 4 7/8\" through the 135 1/2\" × 27 1/2\" left-over: 47 1/2\" × 33\" is left.") for k in range(6)]
     sp = dict(head=["🔴 *Jane Roe Kitchen*: 6 CRITICAL", "Moraware: " + CRM_URL, "Program: 7654321 Jane Roe Kitchen_2"], rows=rows, more=0, tail=[])
-    bare, full = whatsapp.text(sp), whatsapp.text(dict(sp, notes=[HAD, LEFT]))
-    assert full == bare + "\n" + HAD + "\n" + LEFT and len(bare) <= whatsapp.MAX
+    left = "Not checked: sink fit (no cabinet size)"
+    bare, full = whatsapp.text(sp), whatsapp.text(dict(sp, notes=[HAD, left]))
+    assert full == bare + "\n" + HAD + "\n" + left and len(bare) <= whatsapp.MAX
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -631,8 +640,7 @@ def test_the_whole_way_with_another_managers_drawing_and_the_real_checker(every,
     assert data["pieces"][0]["template"]["template"] == "roe - kitchen" and data["templater"] == "Sam" and ver["other"]["sources"]["drawn_by"] == ["Sam"]
     lines = every.gw.calls[0]["text"].splitlines()
     assert lines[0].startswith("🟠 *Jane Roe Kitchen* (Robin): ") and any("*Sink*: Cut-out A1" in ln and "5 1/2\" from the back wall" in ln for ln in lines)
-    assert "No template from the templater: checked from Sam's template, the CNC programmer's program and Moraware's forms" in lines
-    assert "Not checked: sink fit (no cabinet size)" in lines            # his drawing gives the sizes and the corners, and no sink cabinet
+    assert "Checked with Sam's template; sink fit not checked" in lines  # his drawing gives the sizes and the corners, and no sink cabinet
     # the same drawing in the templater's own email is his: the mark wins, and another manager's name never comes back
     every.store.store_templates([dict(name="roe - kitchen.dxf", data=drawing.read_bytes(), result=None)], None, by="t")
     assert store_theirs(every, drawing, "roe - kitchen.dxf").status_code == 200

@@ -113,7 +113,8 @@ def compare(last: list, now: list, old: dict, new: dict) -> tuple:
     old, new: the check's data of the two saves. One is still there when the new save has one of the same rule at the same place
     (moved as far as its piece moved), about the same left-over, on the same piece, or, where it names no piece, at the end of the same
     cut that begins or stops elsewhere on its line now; its level, its step and its numbers may be others by now. One of the whole
-    program (no piece, no place): by its sentence, else by its rule."""
+    program (no piece, no place): by its sentence, else by its rule. The square corners of a program are one finding (A9, Task 74):
+    with a corner less or a piece more it is the same one."""
     names, moved = letters(old, new)
     cuts = [{s.get("n"): s for s in d.get("steps") or [] if isinstance(s, dict)} for d in (old, new)]
     whole = [{f.get("id"): f for f in d.get("findings") or [] if isinstance(f, dict) and f.get("id")} for d in (old, new)]
@@ -156,12 +157,15 @@ def compare(last: list, now: list, old: dict, new: dict) -> tuple:
         far, d = _ends_moved(cuts[0].get(a.get("step")), cuts[1].get(b.get("step"))), _near(a.get("at"), b.get("at"))
         return d if far is not None and d is not None and d <= far + limits.SAVED_NEAR else None
 
+    def by_kind(a, b):
+        return 0.0 if all(r.get("rule") == "A9" and (r.get("numbers") or {}).get("kind") == "marks" for r in (a, b)) else None
+
     def by_words(a, b):
         if a.get("piece") or b.get("piece") or (a.get("at") and b.get("at")):
             return None
         return 0.0 if a.get("title") == b.get("title") else 1.0
     mate = {}
-    for test in (by_leftover, by_place, by_piece, by_cut, by_words):
+    for test in (by_kind, by_leftover, by_place, by_piece, by_cut, by_words):
         rows = [(d, i, j) for i, a in enumerate(A) if i not in mate.values() for j, b in enumerate(B) if j not in mate and a.get("rule") == b.get("rule")
                 for d in [test(a, b)] if d is not None]
         for _, i, j in sorted(rows):

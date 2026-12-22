@@ -16,7 +16,7 @@ for _p in (ROOT, HERE, os.path.join(ROOT, "checker")):
         sys.path.insert(0, _p)
 
 import cnc_synthetic as syn  # noqa: E402
-from cnc import changes, cnc_check, report  # noqa: E402
+from cnc import changes, cnc_check, limits, report  # noqa: E402
 from test_cnc import blade, lengthen, shift  # noqa: E402
 
 FIRST, SECOND = "2026-03-02 15:29:00.000", "2026-03-02 15:35:00.000"
@@ -29,8 +29,10 @@ def piece(box, sink=None):
 
 
 @pytest.fixture
-def save(tmp_path):
-    """Checks one save of the made-up program and returns the check's data, as the service keeps it."""
+def save(tmp_path, monkeypatch):
+    """Checks one save of the made-up program and returns the check's data, as the service keeps it. Any slot into its left-over is a WARNING
+    here, so that a left-over is one of the rows that are compared (since Task 74 one that stays nearly whole is a NOTE, no row)."""
+    monkeypatch.setattr(limits, "LEFTOVER_STAYS", 2.0)
     n = iter(range(99))
 
     def go(*pieces, sent=SECOND, cuts=None, **kw):

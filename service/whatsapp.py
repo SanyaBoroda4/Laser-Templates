@@ -18,9 +18,10 @@ sheet, Task 73), a summary or the courier's own messages.
     1. 🔴 *Blade slot* (new): Step 14's slot runs 3 1/2" into the 18 1/2" × 61 1/8" outline…
     2. 🟠 *Pieces too close* (still there): 6 places, the worst A | B, 3/8" apart      more than three WARNINGs of one rule
     *For the operator*: Pause after step 5 …       what comes off the table at the program's pause (Task 73)
-    Checked with the templater's template           what the check had (Task 71), for another manager's job: "No template
-                                                   from the templater: checked from the program and Moraware's forms"
-    Not checked: sink fit (no cabinet size)        what it could not check, and why; no line when nothing was left out
+    Checked with the templater's template          what the check had (Task 71)
+    Not checked: sink fit (no cabinet size)        what it could not check, and why; no line when nothing was left out. For
+                                                   another manager's job the two are one line (Task 74): "No template:
+                                                   sizes and sink fit not checked"
     *Ask the CNC programmer:* “…”                  the orchestrator's question, when it has one
 
 Then the sheet (caption: the job and the counts), then the close-ups of the lines in the text, and of no others (Task 73),
@@ -157,7 +158,9 @@ def _and(items: list) -> str:
 
 def had(data: dict, other: dict | None = None) -> str:
     """The line that says what the check had (Task 71). other: for a program that is not the shop's job, dict(drawn_by:
-    whose drawings its pieces were found in, "" for one not known; forms: Moraware's forms were used)."""
+    whose drawings its pieces were found in, "" for one not known): then the line also says what could not be checked, and only what is
+    true for that program (Task 74): "No template: sizes and sink fit not checked"; "Checked with Robin's template; sink fit not
+    checked"."""
     templater, programmer = people()
     linked = {t.get("template") for p in (data.get("pieces") or []) + (data.get("others") or []) for t in [p.get("template")] if isinstance(t, dict)}
     if other is None:
@@ -165,10 +168,14 @@ def had(data: dict, other: dict | None = None) -> str:
             return f"No template of {templater}'s fits: checked from {programmer}'s program"
         return f"Checked with {templater}'s template" + ("s" if len(linked) > 1 else "") + ("; every check ran" if data.get("not_checked") == [] else "")
     src = [("a drawing from Moraware" if d == "Moraware" else f"{d}'s template" if d else "another manager's template") for d in other.get("drawn_by") or []]
-    src.append(f"{programmer}'s program")
-    if other.get("forms"):
-        src.append("Moraware's forms")
-    return f"No template from {templater}: checked from {_and(src)}"
+    left = [str(x["what"]) for x in data.get("not_checked") or [] if isinstance(x, dict) and x.get("what")]
+    left.sort(key=lambda w: next((k for k, x in enumerate(("sizes", "corners")) if w.startswith(x)), 2))
+    if any(w.startswith("the pieces") for w in left):
+        return f"No layout: {_and(left)} not checked"
+    first = f"Checked with {_and(src)}" if src else "No template"
+    if left:
+        return f"{first}{';' if src else ':'} {_and(left)} not checked"
+    return first if src else f"{first}: checked from {programmer}'s program"
 
 
 def missing(data: dict) -> str | None:
@@ -319,7 +326,7 @@ def spec(name: str, data: dict, post: tuple, late: str | None, files: list, crm:
                           format=fmt, **{"as": "image"}))
     return dict(head=[first] + above + links + [f"Program: {safe(name)}"] + below,
                 rows=[(r["level"], r.get("topic") or r.get("rule") or "", bare_title(r), told.get(id(r)) or "") for r in shown],
-                more=len(lines) - len(shown), tail=tail, notes=operator + [safe(x) for x in (had(data, other), missing(data)) if x],
+                more=len(lines) - len(shown), tail=tail, notes=operator + [safe(x) for x in (had(data, other), missing(data) if other is None else None) if x],
                 own=sum(len(x) + 1 for x in above + below), media=media)
 
 

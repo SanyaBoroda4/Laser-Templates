@@ -8,7 +8,7 @@ is about.
   C1-C6   the program against the layout
   S1-S7   the order of the cuts
   A2-A8   the shop's own list (A5 is C1)
-  T1-T3, A1, A6, A9   the checks that need the templater's drawing: cnc/template_checks.py
+  T1-T3, A1, A6, A9   the checks that need the templater's drawing: cnc/template_checks.py (A9 without one: cnc/corners.py)
 
 docs/CNC-RULEBOOK.md has each rule in words, with the shop's reasons and figures.
 """
@@ -42,7 +42,8 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
 KIND_TOPICS = {("S6", "strip"): "Strip left",       # Task 64: a rule's finding of its own kind (numbers["kind"]), its own words
                ("S6", "long"): "Apron end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks",        # Task 65
                ("S6", "seam"): "Seam",                                                                             # Task 70
-               ("A2", "way out"): "Waterjet end"}                                                                  # Task 73
+               ("A2", "way out"): "Waterjet end",                                                                   # Task 73
+               ("A12", "thickness"): "Stone thickness"}                                                            # Task 74
 
 
 @dataclass
@@ -61,6 +62,9 @@ class Finding:
     @property
     def topic(self) -> str:
         return KIND_TOPICS.get((self.rule, (self.numbers or {}).get("kind"))) or TOPICS.get(self.rule, self.rule)
+
+
+FREE = "from another slab"        # Task 74: the class of an outline not cut here whose piece comes from another slab (`later`)
 
 
 @dataclass
@@ -93,9 +97,13 @@ class Job:
             self._cache[key] = g.buffer(-shrink) if shrink else g
         return self._cache[key]
 
-    def kept(self):
-        """Shapes that are in the layout and not cut by this program: stone kept for later."""
+    def not_cut(self):
+        """Shapes that are in the layout and not cut by this program."""
         return self.st.no_cuts + self.st.layout_only
+
+    def kept(self):
+        """The stone of these that must stay whole: not one whose piece comes from another slab (Task 74), its place is free."""
+        return [r for r in self.not_cut() if (getattr(r, "later", None) or {}).get("cls") != FREE]
 
     @property
     def unknown_note(self) -> str:
@@ -418,6 +426,12 @@ def _note_in(job, r) -> str | None:
     return None
 
 
+def from_slab(r) -> str | None:
+    """Task 74 (the shop, 2026-12-22: "Yes, that stone is free"): the CNC programmer's note in an outline that says its piece is cut
+    from another slab ("This splash from the blue slab", over two lines too), or None."""
+    return next((clean(s, 60) for s in getattr(r.outline, "said", None) or [] if re.search(limits.OTHER_SLAB, s, re.I)), None)
+
+
 MARK_WORDS = tuple(limits.MITER_MARKS) + ("seam",)      # his edge marks: never an outline's name
 
 
@@ -451,9 +465,9 @@ def marked_words(r) -> str:
 def later(job) -> None:
     """What each outline of this layout that this program does not cut is (`r.later`): 'cut before' (an earlier program
     on this slab cut it: `gone`); 'still to cut' (a note of the CNC programmer's says later; an earlier program left it
-    for later; the second part of the job while this program cuts the first; or nothing tells: the safe side); or 'taken
+    for later; the second part of the job while this program cuts the first; or nothing tells: the safe side); 'taken
     as cut before' (a counter, while this program cuts only the second part: "First counters always"; not proven, and
-    the record says so)."""
+    the record says so); or 'from another slab' (FREE, Task 74: a note of his says so; nothing here has to stay whole for it)."""
     from cnc import areas
     st = job.st
     left = areas.still_to_cut(areas.before(job.so_far, dict(program=job.prog.name, sent=job.prog.sent)))
@@ -464,6 +478,10 @@ def later(job) -> None:
         sz = size(*r.outline.own)
         if getattr(r, "gone", None):
             r.later = dict(cls="cut before", size=sz)
+            continue
+        words = from_slab(r)
+        if words:
+            r.later = dict(cls=FREE, how="note", note=words, size=sz, why=f"{PROGRAMMER} wrote \"{words}\" in it")
             continue
         r.marked = marked(r)                         # Task 65: "Layout Only" or "Later": a slot into it is a WARNING
         note = _note_in(job, r)
@@ -555,15 +573,18 @@ def a13(job) -> list:
         return F
     slab = getattr(job.lay, "slab_id", None)
     proven = {rec.get("program") for rec, _ in gone(job)} | {rec.get("program") for rec in recs if slab and rec.get("slab") == slab}
-    done, matched = {}, set()
+    done, matched, used = {}, set(), []
     for k, o in enumerate(left):
         r = next((r for r in st.pieces if _same_outline(r.poly, o)), None)
         if r is not None:
             done.setdefault((o["from"], o.get("sent")), []).append((o, r))
-        if r is not None or any(_same_outline(x.poly, o) for x in st.no_cuts + st.layout_only):
+        here = [x for x in job.not_cut() if _same_outline(x.poly, o)]
+        if r is not None or here:
             matched.add(k)
             proven.add(o["from"])
-    used, users = [], {}
+        if r is None and any((getattr(x, "later", None) or {}).get("cls") == FREE for x in here):
+            used.append(o)               # Task 74: its piece comes from another slab now: nothing of it is left for later here
+    users = {}
     kerf = job.machine.blade_kerf
     for k, o in enumerate(left):
         if k in matched or o["from"] not in proven:
@@ -1469,6 +1490,11 @@ def order(job) -> list:
             continue
         lt = getattr(r, "later", None) or {}         # Task 54: still to cut, or taken as cut before
         cls = lt.get("cls") or "still to cut"
+        if cls == FREE:                              # Task 74: this line is all that is said of it
+            F.append(Finding("S7", "INFO", f"The piece of the {size(*r.outline.own)} outline with no cuts in this program comes from another slab: "
+                             "its place here is free, and cuts may run into it.", [f"{cap(lt['why'])}."],
+                             numbers=dict(width=r.outline.own[0], height=r.outline.own[1], later=cls, how="note"), at=r.outline.at))
+            continue
         F.append(Finding("S7", "INFO", f"An outline of {size(*r.outline.own)} in the layout has no cuts in this program: {cls}, "
                          f"{lt.get('why') or 'nothing on record says it was cut'}.",
                          ["It has no \"For Layout Only\" label" + (", and no stored template has a black outline of its shape" if job.store is not None else "") + "."]
@@ -1989,13 +2015,15 @@ def _best_rect(free, xs, ys, need, res):
 def a4(job) -> list:
     """Save the left-over: a blade cut must not run into a piece of the slab that could be kept. Task 73 (the shop,
     2026-12-22: "it has so many noise and fake warnings"): one finding for a left-over, at its highest level: the step that
-    spoils most of it, the others named. A slot into a part of the slab that is off the table since a pause spoils nothing."""
+    spoils most of it, the others named. A slot into a part of the slab that is off the table since a pause spoils nothing. Task 74
+    (the shop, the same day: "No, only a note on the sheet"): slots that only run into it, with LEFTOVER_STAYS of it or more in one
+    piece after them, are a NOTE."""
     st, m, lay = job.st, job.machine, job.lay
     need, res = limits.LEFTOVER, limits.LEFTOVER_GRID
     words = f"{inch(need[0])} × {inch(need[1])}"
     if lay.slab is None:
         return [Finding("A4", "INFO", "The left-over cannot be measured: the layout has no slab outline.")]
-    taken = [r.poly.buffer(m.blade_kerf) for r in st.pieces] + [r.poly.buffer(limits.LEFTOVER_KEEP) for r in job.kept()]
+    taken = [r.poly.buffer(m.blade_kerf) for r in st.pieces] + [r.poly.buffer(limits.LEFTOVER_KEEP) for r in job.not_cut()]
     region = lay.slab.buffer(-limits.LEFTOVER_EDGE)
     if taken:
         region = region.difference(unary_union(taken))
@@ -2039,15 +2067,19 @@ def a4(job) -> list:
         what = f"cuts {inch(run)} through it" if through else f"runs {inch(run)} into it"
         lines = [f"The left-over: {dec(w)} × {dec(h)}, {place}. A left-over of {words} or more is worth saving: the blade should stop "
                  "before it and the waterjet finish the cut."]
+        stays = act[0] / pot[0] if act else 0.0
+        little = not through and stays >= limits.LEFTOVER_STAYS
         for t, r_, q, _ in sorted(hits, key=lambda t: t[2].n):
             lines.append(f"Step {q.n} ({_cut_words(job, q)}): {both(r_)} into it, "
                          + (f"more than the blade runs past the end of a cut ({both(q.reach_top)}): the cut itself crosses it, and a big piece "
                             "is spoiled (the shop, 2026-12-16)." if t else "the blade's slot past the end of the cut."))
-        F.append(Finding("A4", "CRITICAL" if through else "WARNING",
+        if little:
+            lines.append(f"No cut goes through it, and {math.floor(100 * stays + 1e-6)}% of it stays in one piece: a note, no warning (the shop, 2026-12-22).")
+        F.append(Finding("A4", "CRITICAL" if through else "NOTE" if little else "WARNING",
                          f"Left-over {saved}: step {s.n} {what}{_spoil_too(rest)}. {cap(left)} stays in one piece.", lines,
                          piece=", ".join(s.labels), step=s.n,
                          numbers=dict(width=w, height=h, x=x, y=y, into=run, left=(list(act[3:5]) if act else None),
-                                      left_at=(list(act[1:3]) if act else None), others=[t[2].n for t in rest],
+                                      left_at=(list(act[1:3]) if act else None), stays=round(stays, 4), others=[t[2].n for t in rest],
                                       **({"overrun": s.reach_top} if through else {})),
                          at=at))
     if not F and keeps:

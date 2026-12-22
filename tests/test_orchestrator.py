@@ -82,7 +82,7 @@ def test_a_finding_is_routed_to_the_programmer_with_why_and_the_drafted_question
     saved(agent, b"v1", [EDGE_1, SINK_W])
     (msg,) = agent.sent
     lines = msg["text"].splitlines()
-    assert lines[-4:-1] == ["<b>Whose:</b> Pat (the program) · before cutting", "<b>Why:</b> " + WHY_PAT,
+    assert lines[-4:-1] == ["<b>Whose:</b> Pat (the program) · before cutting", "<b>Why:</b> " + WHY_PAT.replace("5/64", "1/16"),     # never a 64th
                             "<b>Ask Pat:</b> “" + ASK_PAT + "”"]
     assert lines[0] == "<b>CNC check (beta)</b> · Demo kitchen"
     assert lines[-1] == orchestrator.AI_CLOSING and "no AI" not in msg["text"]     # the closing line stays true
@@ -159,6 +159,8 @@ def test_unclear_says_so_and_asks_the_shop(agent):
      "rejected: it cites a finding this program does not have"),
     (dict(whose="programmer", why="", question="Move it?", urgency="before cutting", findings=[]), "rejected: why or the question is empty"),
     (dict(whose="programmer", why="x" * 301, question="Move it?", urgency="note", findings=[]), "rejected: why or the question is too long"),
+    (dict(whose="programmer", why="F1 is the program's.", question="Chris, can you move piece A in?", urgency="before cutting", findings=["F1"]),
+     "rejected: the question speaks to somebody else (Chris)"),
 ])
 def test_an_answer_the_gate_rejects_leaves_the_message_as_today(agent, raw, why):
     agent.use(Script([("answer", raw)]))
@@ -301,3 +303,70 @@ def test_a_strips_shapes_stay_out_of_what_the_model_reads():
     lean = orchestrator._lean_numbers(numbers)
     assert lean == dict(kind="strip", left=2.46, strips=[dict(width=0.055, along="E", step=28, gap=0.135)])
     assert numbers["strips"][0]["edge"] and orchestrator._lean_numbers(dict(gap=0.2)) == dict(gap=0.2) and orchestrator._lean_numbers(None) is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the words of an answer (Task 74): fractions, and a question that speaks to nobody but the person it is for
+# ---------------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("said, shown", [
+    ("only 0.0222 to 0.0768 of stone is left", 'only under 1/32" to 1/16" of stone is left'),
+    ("the sink measures 5.6612 at its closest point", 'the sink measures 5 11/16" at its closest point'),
+    ('leaves a 0.055" strip', 'leaves a 1/16" strip'),
+    ('the pierce is 1/4" (0.2354) from A', 'the pierce is 1/4" from A'),
+    ("one blade-width (0.135\") apart", "one blade-width (1/8\") apart"),
+    ('one common cut with the pieces 0.135" apart', "one common cut with the pieces one blade's width apart"),
+    ('A and B are 33/64" apart, 1 3/64 at the other end', 'A and B are 1/2" apart, 1 1/16" at the other end'),
+    # what stays: places on the slab, angles, other units, fractions, and names with a dot in them
+    ('2 7/8" near (80.94, 26.05) is not cut', '2 7/8" near (80.94, 26.05) is not cut'),
+    ("a miter of 45.5° and one of 45.5 degrees", "a miter of 45.5° and one of 45.5 degrees"),
+    ('19 1/16" × 4", 0.5 mm and 12.5%', '19 1/16" × 4", 0.5 mm and 12.5%'),
+    ("step 14 of slab 9000001. Then step 2.", "step 14 of slab 9000001. Then step 2."),
+])
+def test_an_answers_lengths_come_out_as_fractions(said, shown):
+    assert orchestrator.fractions(said) == shown
+
+
+@pytest.mark.parametrize("whose, question, to", [
+    ("programmer", "Sam, step 15's slot runs into the outline. Can you move that cut?", "Sam"),          # the shop owner (the real case)
+    ("programmer", "Hi Chris, can you move A?", "Chris"),
+    ("programmer", "Robin, can you move A?", "Robin"),                                                    # a name the settings do not know
+    ("programmer", "Can you move A in, Sam?", "Sam"),
+    ("templater", "Pat: is the wall finished?", "Pat"),
+    ("templater", "Programmer, is the wall finished?", "Programmer"),
+    ("programmer", "Pat, can you move A?", None),
+    ("programmer", "Hello Pat, can you move A?", None),
+    ("programmer", "Can you move A in, as Chris drew it?", None),                                          # a name inside it is no address
+    ("programmer", "Also, can you move A?", None),
+    ("programmer", "On Kitchen_2, can you move A?", None),
+    ("programmer", "Kitchen_2: can you move A?", None),
+    ("programmer", "Kitchen_2, step 4: can you move that cut?", None),
+    ("programmer", "Miter: can you cut B's top edge tilted?", None),
+    ("programmer", "A, B and C are too close. Can you space them out?", None),
+    ("programmer", "Can you space out A, B and C?", None),
+    ("unclear", "Sam, is that stone kept?", None),                                                        # it is for the shop itself
+    ("unclear", "Pat, is that stone kept?", "Pat"),
+])
+def test_a_question_speaks_only_to_the_person_it_is_for(monkeypatch, whose, question, to):
+    for k, v in dict(TEMPLATER_NAME="Chris", CNC_PROGRAMMER_NAME="Pat", OPERATOR_NAME="Lee", SHOP_NAME="Sam").items():
+        monkeypatch.setenv(k, v)
+    assert orchestrator.misaddressed(question, whose) == to
+
+
+def test_for_another_managers_job_the_templater_is_the_one_who_drew_it(monkeypatch):
+    monkeypatch.setenv("TEMPLATER_NAME", "Chris")
+    event = dict(other=dict(drawn_by=["Robin"]))
+    assert orchestrator.misaddressed("Robin, is the wall finished?", "templater", event) is None
+    assert orchestrator.misaddressed("Chris, is the wall finished?", "templater", event) == "Chris"
+
+
+def test_the_prompt_says_both_rules_and_the_message_shows_the_fractions(agent):
+    script = agent.use(Script([("answer", dict(whose="programmer", why='F1: piece A is 5/64" from the slab\'s edge.', urgency="before cutting", findings=["F1"],
+                                               question="Can you move piece A 0.5\" in from the slab's edge?"))]))
+    near = dict(EDGE_1, lines=['The blade needs 1/2" (0.5) of stone.'])
+    saved(agent, b"v1", [near])
+    text = agent.sent[0]["text"]
+    assert '“Can you move piece A 1/2" in from the slab\'s edge?”' in text and '<b>Why:</b> F1: piece A is 1/16" from the slab\'s edge.' in text
+    system = script.calls[0]["system"]
+    assert "speaks to that person and to nobody else" in system and 'fractions of an inch down to 1/32"' in system
+    (e,) = [e for e in events_of(agent) if e["event"] == "program"]
+    assert e["verdict"] == "accepted" and "0.5" in e["answer"]["question"]        # the record keeps the answer as it came

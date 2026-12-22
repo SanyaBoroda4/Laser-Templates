@@ -56,6 +56,9 @@ LEFTOVER_KEEP = 0.05        # in round a shape that is in the layout and not cut
 LEFTOVER_CUT = 0.03         # in round a cut
 LEFTOVER_INSIDE = 0.5       # in: a blade slot counts when it runs this far into the rectangle
 LEFTOVER_HIT = 0.05         # sq in of the slot inside it
+LEFTOVER_STAYS = 0.8        # Task 74: no cut goes through the left-over, and one piece of this share of its area or more (and of LEFTOVER
+                            # or more) stays: a NOTE, no WARNING (the shop, 2026-12-22, asked whether a blade that only runs its normal 3 to 4
+                            # inches into a left-over, with 80% or more of it in one piece, is still a warning: "No, only a note on the sheet")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # A7: no open lines (the shop, 2026-12-12 21:14: "sometime [the templater] leave sone lines disconnected - and [the CNC
@@ -153,6 +156,17 @@ CUTOUT_SAME = 1 / 16        # in: a cut-out is cut as drawn when the program's i
 # from what radius a corner is no longer square is R6's figure too (1/32").
 # ---------------------------------------------------------------------------------------------------------------------
 CORNER_NEAR = 0.2           # in: a corner of the layout this near a corner of the template is that corner
+# Task 74, a piece with no drawing behind it: its corners by the CNC programmer's marks (cnc/corners.py). The shop, 2026-12-22, 14:08:
+# "square corners stay square if 2 red lines are connecting, or 2 yellow line, But if 2 green lines a connecting radius must be programmed
+# either by [the templater] or by [the CNC programmer]!" The first three are R6's own figures, which the template's facts hand to A9
+# where a drawing stands behind the piece; what is not looked at is R6's too
+CORNER_TURN = 20.0          # degrees: where an edge turns by less there is no corner
+CORNER_ARC = 12.0           # in: an arc with a larger radius is an edge, no corner
+CORNER_SQUARE = 1 / 32      # in: a corner with a smaller radius is square
+CORNER_STRIP = 6.5          # in: a piece no wider than this is a splash
+CORNER_SPLASH = r"bcks?(?![a-z])|splash|full[\s_-]*height|(?<![a-z])fh(?![a-z])"     # ... and one of a program named so ("BCKs_6"), or
+                            # with such a note in it
+CORNER_FIREPLACE = r"(?<![a-z])fpl?(?![a-z])|fire\s?place|hearth|surround|mantel|firebox"     # the same: a fireplace piece
 
 # ---------------------------------------------------------------------------------------------------------------------
 # the checks of the program against the layout, and the order of the cuts (tolerances of the model, from the prototype
@@ -249,6 +263,9 @@ MITER_MIN = 3.0             # ... along this much of it or more (a tilted blade'
 # piece to be cut later as we don't know exact measurments of that piece"): a slot into it is a WARNING. "Later" is the
 # planning side's reading of that answer (LATER_WORDS, above); every other outline still to cut stays CRITICAL
 LAYOUT_ONLY_WORDS = ("layout only",)    # in a note of his, in any case: "Layout Only", "For Layout Only"
+# a piece that is cut from another slab (Task 74; the shop, 2026-12-22, on an outline this program does not cut with such a note in
+# it, asked whether cuts may run into it without a warning: "Yes, that stone is free"): "from ... slab", over two lines too
+OTHER_SLAB = r"(?<![a-z])from(?![a-z])(?!\s+(this|same|the\s+same)(?![a-z])).*(?<![a-z])slabs?(?![a-z])"      # "from this slab" is none
 NOTE_CUT = 0.25             # an outline with such a note in a hole of it or in its notch (not in its own stone) is there for the
                             # layout only when the program cuts along less than this share of its outline
 # his edge marks (the shop: "all 4 edges are cut under 45 degree and it is clearly stated as text "MIter" on each edge ... I
@@ -259,6 +276,9 @@ MITER_MARK_REACH = 1.0      # in: a mark names the edge its letters are written 
 MITER_MARK_NEAR = 1.0       # in: with no edge that way, the nearest edge within this of where it is written
 MITER_MARK_CUT = 0.5        # a marked edge is cut straight when plain cuts run along this share of it or more, and tilted
                             # cuts (the blade or the waterjet at an angle) along less than this share
+# two mitered edges that join, cut for two thicknesses of stone (Task 74; the shop, 2026-12-22, asked whether that is a warning: "Yes, a
+# warning"): the line of a tilted cut on the top face moves by the difference x tan 45.5 degrees, so the joint does not close
+MITER_THICK = 1 / 16        # in: two thicknesses further apart than this (1 1/4" and 1.181" are 0.069" apart)
 # an apron's end left long (the shop, on four mitered aprons whose ends the program does not cut: "I knwow we cut it that
 # way and everything was ok"): a NOTE, not a WARNING
 APRON_WIDE = 3.0            # in: a strip no wider than this, with a mitered long edge, is an apron
@@ -289,7 +309,7 @@ WORD_SAME = 0.05            # in: a text of the .asd and one of the layout are t
 WORD_NEAR = 0.6             # in: a word read from strokes and a text of the .asd are one when their middles are this near
 MARK_NEAR = 1.75            # in: a mark names the nearest edge within this of its middle (measured: 0.2" to 1.1", the furthest 1.57")
 MARK_EDGE_MIN = 1.0         # in: a straight edge shorter than this has no mark on the sheet
-MARK_TURNED = 10.0          # degrees off the slab's axes: an X written so stands at a rounded corner, not at an edge
+MARK_TURNED = 10.0          # degrees off its edge, and off square to it: an X written so stands at a rounded corner, not at an edge
 NOTE_LINE_ALONG = 0.1       # in: two texts are two lines of one note when they start this near under each other ...
 NOTE_LINE_DOWN = 9.5        # ... and no more than this many letter heights apart (measured: 1.5 to 9)
 OPERATOR_WORDS = r"\b(move|use|keep|check|blocks?|remove|pause)\b"      # a note with one of these, or an arrow, is for the operator

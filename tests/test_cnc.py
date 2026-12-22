@@ -824,7 +824,7 @@ def test_the_same_files_give_the_same_report_and_no_folder_in_it(tmp_path):
     assert json.dumps(report.to_dict(one), sort_keys=True) == json.dumps(report.to_dict(two), sort_keys=True)
     assert str(tmp_path) not in text and tmp_path.name not in text and os.path.basename(lay_path) in text
     for part in ("PIECES AND CUT-OUTS (1 piece, 1 cut-out)", "STEPS (18: 10 blade, 0 miter, 0 pierce, 8 waterjet)", "FINDINGS",
-                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 7 INFO",
+                 "nothing at CRITICAL, WARNING, CHECK or NOTE", "INFO", "RESULT: 0 CRITICAL, 0 WARNING, 0 CHECK, 0 NOTE, 8 INFO",
                  "TEMPLATES", "none given to this check: the pieces were not looked up in the templater's drawings",
                  "cut free at step 18", "sent 2026-01-05 09:30:00", 'Thickness: 1 1/4" (1.25)'):
         assert part in text, part
@@ -873,7 +873,7 @@ def test_the_command_prints_the_report_or_the_data(tmp_path):
     assert done.stdout == report.text(cnc_check.check(prog_path, lay_path))
     done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 7}   # one says: no templates given; one the blade (P9)
+    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 9}   # one says: no templates given; one the blade (P9)
     done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "missing.mpf")], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 1 and "No such program: missing.mpf" in done.stderr and str(tmp_path) not in done.stderr
 
@@ -1228,11 +1228,11 @@ def test_a3_two_passes_are_named_with_how_far_apart_they_run(tmp_path):
     assert "each edge cut by its own pass (steps " in w.title and "so little stone is left between the two slots" in w.title
 
 
-def test_a4_only_the_overrun_is_a_warning_and_a_left_over_that_keeps_its_size_is_nothing(tmp_path):
+def test_a4_only_the_overrun_is_no_critical_and_a_left_over_that_keeps_its_size_is_nothing(tmp_path):
     job = syn.big_slab()
     ops = syn.plan(job)
-    lengthen(blade(ops, edge=1), 3.0)                # the slot's overrun runs in, not the cut
-    (w,) = found(run(tmp_path, job, ops), "A4", "WARNING")
+    lengthen(blade(ops, edge=1), 3.0)                # the slot's overrun runs in, not the cut: 95% stays (Task 74: a NOTE)
+    (w,) = found(run(tmp_path, job, ops), "A4", "NOTE")
     assert w.numbers["into"] < 4.32
     assert w.title == 'Left-over 139 1/2" × 46 1/2": step 2 runs 1 5/8" into it. 139 1/2" × 44 1/2" stays in one piece.'
     ops = syn.plan(job)
@@ -1241,6 +1241,44 @@ def test_a4_only_the_overrun_is_a_warning_and_a_left_over_that_keeps_its_size_is
     assert not flagged(res)
     (i,) = found(res, "A4", "INFO")
     assert i.title.endswith("and the cuts leave one of that size.")
+
+
+@pytest.mark.parametrize("x, level, stays, left", [
+    (122.0, "NOTE", 0.873, '121 3/4" × 24"'),         # nearly all of it stays in one piece
+    (70.0, "WARNING", 0.5, '69 3/4" × 24"'),          # the same slot in the middle: half of it stays
+])
+def test_a4_a_small_slot_into_a_left_over_is_a_note_while_most_of_it_stays_in_one_piece(tmp_path, x, level, stays, left):
+    """Task 74 (the shop, 2026-12-22, asked whether the blade's normal 3 to 4 inches into a left-over, with 80% or more of it in one piece,
+    is still a warning: "No, only a note on the sheet")."""
+    from cnc import checks
+    job = syn.low_left_over(x)
+    ops = syn.plan(job)
+    clean = run(tmp_path, job, ops)
+    assert [f.level for f in found(clean, "A4")] == ["INFO"] and not flagged(clean)
+    lengthen(blade(ops, edge=1), 3.0)
+    res = run(tmp_path, job, ops)
+    (f,) = found(res, "A4")
+    assert (f.level, f.step) == (level, 2) and f.numbers["stays"] == pytest.approx(stays, abs=0.01)
+    assert f.title == f'Left-over 139 1/2" × 24": step 2 runs 2 1/4" into it. {left} stays in one piece.'
+    said = [ln for ln in f.lines if "a note, no warning" in ln]
+    assert said == ([f"No cut goes through it, and {int(100 * f.numbers['stays'])}% of it stays in one piece: a note, no warning (the shop, 2026-12-22)."]
+                    if level == "NOTE" else [])
+    (row,) = [r for r in report.to_dict(res)["findings"] if r["rule"] == "A4"]        # what a message is made from: a NOTE is no line of it
+    assert ("short" in row) == (level == "WARNING") and bool(checks.in_short(f))
+    from service import inbox
+    assert (level in inbox.LEVELS) == (level == "WARNING")
+
+
+def test_a4_nothing_worth_saving_after_a_slot_stays_a_warning(tmp_path):
+    """A left-over 40" long and 24" high: after the normal end of a blade cut in it neither side of it is 36" long. Its twin: the same
+    cuts, stopped before it."""
+    job = syn.Job(name="made-up small left-over", slab=syn.rect(52.0, 0.0, 40.6, 57.5), pieces=[syn.Piece(syn.rect(54.0, 6.0, 18.0, 27.0))])
+    (f,) = found(run(tmp_path, job), "A4")
+    assert (f.level, f.numbers["stays"], f.numbers["left"]) == ("WARNING", 0.0, None) and f.numbers["into"] < 4.32
+    assert f.title == ('Left-over 40" × 24": step 2 runs 3 5/8" into it (step 4 runs 3 5/8" into it too). Nothing of 36" × 23" or more stays '
+                       "in one piece.")
+    job.keep_clear = [syn.rect(52.0, 33.25, 40.6, 24.25)]
+    assert [f.level for f in found(run(tmp_path, job), "A4")] == ["INFO"]
 
 
 def test_a4_each_left_over_is_one_finding_at_its_highest_level_that_names_every_step(tmp_path):
@@ -1271,12 +1309,12 @@ def test_a_warning_carries_its_place_and_measure_in_a_few_words(tmp_path):
     assert (row["short"], row["rank"]) == ('A | B, 1/2" apart', pytest.approx(0.5))
     res = run(tmp_path, syn.strips(gap=0.20))                                    # a CRITICAL keeps its own line: it carries none
     assert "short" not in next(r for r in report.to_dict(res)["findings"] if r["rule"] == "A3")
-    job = syn.big_slab()
+    job = syn.low_left_over()
     ops = syn.plan(job)
     lengthen(blade(ops, edge=1), 3.0)
     (f,) = found(run(tmp_path, job, ops), "A4", "WARNING")
     short, rank = checks.in_short(f)
-    assert short == 'step 2, 1 5/8" into 139 1/2" × 46 1/2"' and rank == pytest.approx(-1.598, abs=0.001)      # further in is worse
+    assert short == 'step 2, 2 1/4" into 139 1/2" × 24"' and rank == pytest.approx(-f.numbers["into"], abs=0.001)      # further in is worse
 
 
 def without_pierce(ops, cutout):

@@ -29,7 +29,7 @@ import re
 
 from shapely.geometry import LineString, Point
 
-from cnc import limits
+from cnc import corners, limits
 from cnc.checks import Finding, name
 from cnc.words import against, inch, listing
 
@@ -252,8 +252,11 @@ def not_checked(job) -> list:
         out.append(dict(what="sink fit", why="no cabinet size", of=[c.label for c in sinks]))
     if bare:
         some = len(bare) < len(st.pieces)
-        out.append(dict(what="sizes and exposed corners" + (f" of {listing(r.label for r in bare)}" if some else ""), why="no template",
-                        of=[r.label for r in bare]))
+        out.append(dict(what="sizes" + (f" of {listing(r.label for r in bare)}" if some else ""), why="no template", of=[r.label for r in bare]))
+    dull = corners.unmarked(job)                     # Task 74: without a drawing the CNC programmer's X marks say which corners are exposed
+    if dull:
+        some = len(dull) < len(st.pieces)
+        out.append(dict(what="corners" + (f" of {listing(r.label for r in dull)}" if some else ""), why="no X marks", of=[r.label for r in dull]))
     return out
 
 

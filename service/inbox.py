@@ -27,7 +27,8 @@ in its folder (POST /cnc/heartbeat). This module is everything behind those two 
     state/whatsapp-hour.json             when the last reports went to WhatsApp: 20 an hour at most
     state/moraware-files.json            the files of jobs in Moraware that were read (service/others.py)
     index/cut-<pc>.json                  the outlines every checked program of a PC cut (Task 49)
-    index/joints-<pc>.json               the mitered and seam edges of its programs (Task 73): who joins whom in a job
+    index/joints-<pc>.json               the mitered and seam edges of its programs (Task 73): who joins whom in a job, and for which
+                                         stone each is programmed (Task 74)
     state/recent.json                    the last programs checked, for /cnc/status
     state/sweep.json                     which worker is sweeping
     state/late-request.json              the shop's one-off of Task 43: post the quiet CRITICALs saved since a day
@@ -1457,7 +1458,8 @@ def job_joints(store, part: str, own: str, name: str, sent=None) -> list:
             if mpf is None or not areas.same_job(me, dict(program=other, sent=mpf.get("mtime") or mpf.get("at"))):
                 continue
             e = kept.get(pk)
-            if not e or e.get("version") != v:
+            old = any(isinstance(x, dict) and "thickness" not in x for x in (e or {}).get("joints") or [])      # kept before Task 74
+            if not e or e.get("version") != v or old:
                 if len(new) >= JOINTS_MOST or time.monotonic() - t0 > JOINTS_BUDGET_S:
                     continue
                 try:
@@ -1965,6 +1967,9 @@ def headline(data: dict, rows: list) -> str:
         kept.append(f"{plural(len(later), 'shape')} kept for later")
     if taken:
         kept.append(f"{plural(len(taken), 'shape')} taken as cut before")
+    free = [o for o in data.get("others") or [] if (o.get("later") or {}).get("cls") == "from another slab"]
+    if free:                                         # Task 74
+        kept.append(f"{plural(len(free), 'shape')} from another slab")
     if gone:
         kept.append(f"{plural(len(gone), 'shape')} already cut")
     if data.get("layout") is None:
@@ -2001,6 +2006,11 @@ def slab_lines(data: dict) -> list:
     if taken:
         out.append(f"<b>Taken as cut before on this slab:</b> {len(taken)} shape{'' if len(taken) == 1 else 's'} ({_e(sizes(taken))}): "
                    "this program cuts only the second part of the job.")
+    free = [o for o in others if (o.get("later") or {}).get("cls") == "from another slab"]
+    if free:                                         # Task 74: with the CNC programmer's words
+        said = list(dict.fromkeys(str(o["later"].get("note") or "") for o in free))
+        out.append(f"<b>From another slab:</b> {len(free)} shape{'' if len(free) == 1 else 's'} ({_e(sizes(free))}), "
+                   + ", ".join(f'"{_e(s)}"' for s in said) + f": {'its' if len(free) == 1 else 'their'} place on this slab is free.")
     by_prog = {}
     for o in others:
         g = o.get("gone") or {}

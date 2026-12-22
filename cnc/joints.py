@@ -198,6 +198,13 @@ def edges(job) -> list:
     return out
 
 
+def thickness_of(job, e) -> float | None:
+    """The thickness of the stone an edge is cut for (Task 74): its tilted blade cut's own value, else the program's; None: the program
+    does not say."""
+    own = [s.op.thickness for s in job.st.steps if s.n in e.steps and s.kind == "miter" and s.op.thickness is not None]
+    return own[0] if own else job.prog.thickness
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # who joins whom
 # ---------------------------------------------------------------------------------------------------------------------
@@ -399,17 +406,17 @@ def role(job, r) -> str | None:
 
 def rows(job) -> list:
     """The mitered and seam edges of the pieces cut here, for the program's record (areas.record): what the job's other programs
-    are told of them. [dict(label, size, side, length, across, kind, seam, angle, steps, word, mate (its partner's letter here),
-    faces (they lie across one slot), island, legs (the letters of the legs its piece has here))]."""
+    are told of them. [dict(label, size, side, length, across, kind, seam, angle, steps, word, thickness (the stone it is cut for),
+    mate (its partner's letter here), faces (they lie across one slot), island, legs (the letters of the legs its piece has here))]."""
     b = build(job)
     out = []
     for e in join(job):
         if not e.r.label:
             continue
-        t = b["tops"].get(e.r.label) or {}
+        t, thick = b["tops"].get(e.r.label) or {}, thickness_of(job, e)
         out.append(dict(label=e.r.label, size=size(*e.r.outline.own), side=e.side, length=round(e.length, 3), across=round(across(e.r, e.line), 3),
                         kind=_kind(e), seam=e.seam, angle=e.angle, steps=list(e.steps), word=e.word, mate=e.mate.r.label if e.mate is not None else None,
-                        faces=e.faces,
+                        faces=e.faces, thickness=round(thick, 4) if thick is not None else None,
                         island=bool(t.get("island")), legs=list(t.get("legs") or [])))
     return out
 

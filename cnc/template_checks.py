@@ -10,8 +10,8 @@
   A9  a radius on every exposed corner
 
 What the templater drew comes from the template's facts, written by the template checker (cnc/template.py). Which
-corners need a radius is its rule R6, read from those facts: it is not decided here. A piece with no template is never
-judged by guess: the check says "not judged", as INFO.
+corners need a radius is its rule R6, read from those facts: it is not decided here. Where no drawing stands behind a piece
+its corners are read from the CNC programmer's marks (Task 74: cnc/corners.py); nothing else of it is judged by guess.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import shapely
 from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points, unary_union
 
-from cnc import areas, joints, layout, limits, link, template
+from cnc import areas, corners, joints, layout, limits, link, template
 from cnc.checks import Finding, _mid, name
 from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
@@ -68,7 +68,7 @@ def linked(job) -> list:
     st, store = job.st, job.store
     if store is None:
         return [Finding("T1", "INFO", f"No stored templates were given to this check: the pieces were not looked up in {poss(T)} "
-                        "drawings. A1 and A9 did not run, and a tall splash is known only by its label.")]
+                        f"drawings. A1 did not run, the corners are read from {poss(P)} marks, and a tall splash is known only by its label.")]
     for src, why in store.problems:
         F.append(Finding("T1", "NOTE", f"A stored template could not be read and was left out: {clean(src, 60)}.", [cap(clean(why, 160)) + "."]))
     tops = [r for r in st.rings if r.kind != "cut-out"]
@@ -835,33 +835,24 @@ def _a9_way(r, m, way):
     return F, marks
 
 
-def _as_drawn(r, rows: list) -> list:
-    """Task 71, a drawing of another templater's: the corners he drew square himself, in one line per piece, not one each. (His
-    drawings have a radius where he wants one, 10 of 29 corners in the ones at hand; a top of his can have eight square
-    ones.) A radius he drew that is gone in the program stays a line of its own."""
+def _as_drawn(rows: list) -> tuple:
+    """Task 71, a drawing of another templater's: the corners he drew square himself are not one line each (his drawings have a radius
+    where he wants one, 10 of 29 corners in the ones at hand; a top of his can have eight square ones): (the other rows, these corners).
+    Since Task 74 they go into the program's one line (corners.finding). A radius he drew that is gone in the program stays a line of
+    its own."""
     own = [f for f in rows if f.rule == "A9" and f.level == "WARNING" and (f.numbers or {}).get("drawn", 1.0) < (f.numbers or {}).get("least", 0.0)]
-    if not own:
-        return rows
-    n = len(own)
-    one = Finding("A9", "WARNING", f"Piece {r.label}: {plural(n, 'corner that needs a radius is', 'corners that need a radius are')} square, as {T} drew "
-                  f"{'it' if n == 1 else 'them'}.",
-                  [f"At {point(f.at)}: an {f.numbers.get('stone')} corner." for f in own], piece=r.label,
-                  numbers=dict(square=n, least=own[0].numbers["least"]), at=own[0].at)
-    k = rows.index(own[0])
-    rest = [f for f in rows if f not in own]
-    return rest[:k] + [one] + rest[k:]
+    return [f for f in rows if f not in own], [dict(at=tuple(f.at), inside=f.numbers.get("stone") == "inside") for f in own]
 
 
 def a9(job) -> list:
-    F, unjudged, never = [], [], {}
-    st = job.st
-    if job.store is None:
-        return F
-    for r in st.pieces:
+    """A radius on every exposed corner: by the drawing behind the piece, the templater's (a line for each square corner) or another
+    manager's; with none, by the CNC programmer's marks (Task 74, cnc/corners.py). The square corners where the templater's drawing does
+    not stand behind the piece are one finding for the whole program."""
+    F, never, square = [], {}, []
+    for r in job.st.pieces:
         m = r.match
         if m is None:
-            unjudged.append(r)
-            continue
+            continue                     # by the marks, below
         if m.black:
             continue                     # a tall splash: A6 speaks of it
         if m.piece.never_asked:
@@ -871,18 +862,19 @@ def a9(job) -> list:
         if got is None:
             F.append(Finding("A9", "INFO", f"The corners of piece {r.label} are not judged: {_more_ways(m)}.", piece=r.label, at=r.outline.at))
             continue
-        F += got[0] if job.known is None else _as_drawn(r, got[0])
+        rows, own = (got[0], []) if job.known is None else _as_drawn(got[0])
+        F += rows
+        if own:
+            square.append((r, own, m.template.name))
         job.corner_marks += got[1]
     for why, rs in never.items():        # one line for the pieces whose corners are never asked for a radius, and why
         F.append(Finding("A9", "INFO", f"Piece{'' if len(rs) == 1 else 's'} {listing(r.label for r in rs)}: corners not checked: {why}.",
                          [f"Piece {r.label} is {r.match.piece.name} of \"{r.match.template.name}\"." for r in rs],
                          piece=", ".join(r.label for r in rs), numbers=dict(pieces=len(rs))))
-    if unjudged:
-        one = len(unjudged) == 1
-        F.append(Finding("A9", "INFO", f"Corners not judged for piece{'' if one else 's'} {listing(r.label for r in unjudged)}: no template of "
-                         f"{'this shape' if one else 'these shapes'} is stored.",
-                         piece=", ".join(r.label for r in unjudged), numbers=dict(pieces=len(unjudged))))
-    return F
+    marked, said = corners.by_marks(job)
+    job.corner_marks += [dict(at=c["at"], text="square", ok=False) for _, cs in marked for c in cs]
+    one = corners.finding(square + [(r, cs, None) for r, cs in marked])
+    return ([one] if one else []) + F + said
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -983,7 +975,8 @@ def _miters_way(r, m, way, job):
 def a12(job) -> list:
     """One INFO line per piece with a mitered edge (a cut with the blade tilted): which edge, how long, which step, at
     what angle, and what the piece is for. The chat shows it in every message (service/inbox.py). For a piece found in
-    a template: a 45° cut where the templater drew no purple edge is CRITICAL, a purple edge cut square a WARNING."""
+    a template: a 45° cut where the templater drew no purple edge is CRITICAL, a purple edge cut square a WARNING. Then his marks
+    (`miter_marks`) and the joints whose two sides are programmed for different stone (`thicknesses`, Task 74)."""
     F = []
     st = job.st
     if job.store is not None:
@@ -1010,7 +1003,7 @@ def a12(job) -> list:
         F.append(Finding("A12", "INFO", title, [f"Step {s.n}: the blade tilted {float(s.angle or 0):g}°, along {r.label}'s {side} edge." for side, s in rows],
                          piece=r.label, numbers=dict(miters=[dict(side=side, step=s.n, length=round(s.length, 4), angle=s.angle) for side, s in rows],
                                                      purpose=what)))
-    return F + miter_marks(job)
+    return F + miter_marks(job) + thicknesses(job)
 
 
 def marked_sides(o) -> str:
@@ -1112,6 +1105,49 @@ def _joins_tilted(job, r, marks) -> str:
         if e.other is not None and e.other.get("steps"):
             return f" The edge it joins is mitered ({e.other['short']}, step {e.other['steps'][0]})."
     return ""
+
+
+def thicknesses(job) -> list:
+    """Task 74 (the shop, 2026-12-22: "Yes, a warning"): two mitered edges that join (joints.join), here or in another program of the job
+    (its newest save, which the caller gives), cut for stone of two thicknesses more than MITER_THICK apart: a WARNING, one per other
+    program. A real case: an island's top set to 1 3/8", its waterfall leg to 1 1/4"."""
+    F, away = [], {}
+    for e in joints.join(job):
+        mine = joints.thickness_of(job, e) if e.miter and e.r.label else None
+        if mine is None:
+            continue
+        if e.mate is not None:
+            theirs, f = joints.thickness_of(job, e.mate), e.mate
+            if theirs is not None and mine - theirs > limits.MITER_THICK:            # each pair once: from its thicker side
+                F.append(_two_thick(job, [e], mine, theirs, f"{f.r.label}'s {f.side} edge{_step_of(f.steps)}",
+                                    f"The first is cut for {inch(mine)} stone, the second for {inch(theirs)}.", f.r.label, []))
+        elif e.other is not None and isinstance(e.other.get("thickness"), (int, float)) and abs(mine - e.other["thickness"]) > limits.MITER_THICK:
+            away.setdefault((e.other["program"], mine, e.other["thickness"]), []).append(e)
+    for (program, mine, theirs), es in away.items():
+        short = es[0].other["short"]
+        to = f"{listing(dict.fromkeys(e.other['label'] for e in es))} of {short}"
+        F.append(_two_thick(job, es, mine, theirs, to, f"This program is set for {inch(mine)} stone, {short} for {inch(theirs)}.", to, [program]))
+    return F
+
+
+def _step_of(steps) -> str:
+    return f" (step {steps[0]})" if steps else ""
+
+
+def _two_thick(job, es, mine, theirs, joins, sets, to, programs) -> Finding:
+    """One WARNING for mitered edges of this program (es) whose partners are cut for another thickness."""
+    e, d = es[0], abs(mine - theirs)
+    angle = e.angle or job.machine.miter_angle
+    off = d * math.tan(math.radians(angle))
+    who = listing(f"{x.r.label}'s {x.side} edge{_step_of(x.steps)}" for x in es)
+    steps = sorted({n for x in es for n in x.steps})
+    return Finding("A12", "WARNING", f"{who} {'joins' if len(es) == 1 else 'join'} {joins}. {sets} A 45° cut lands about {inch(off)} off when the "
+                   f"thickness is {inch(d)} off.",
+                   [f"The line of a cut tilted {angle:g}° moves on the top face by the difference of the thicknesses × tan {angle:g}°: {dec(d)} × "
+                    f"{math.tan(math.radians(angle)):.3f} = {dec(off)}\"."] + [f"The other program: \"{clean(p, 80)}\", its newest save." for p in programs],
+                   piece=", ".join(dict.fromkeys(x.r.label for x in es)), step=(steps[0] if steps else None),
+                   numbers=dict(kind="thickness", mine=mine, theirs=theirs, off=round(off, 4), steps=steps, to=to, line=[list(e.line[0]), list(e.line[-1])]),
+                   at=e.mid)
 
 
 WITH_TEMPLATES = (("T1", linked), ("T4", by_name), ("T3", standing), ("A1", a1), ("A10", a10), ("A6", a6), ("A9", a9), ("A12", a12))

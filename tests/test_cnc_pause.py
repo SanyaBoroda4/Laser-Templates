@@ -94,10 +94,10 @@ def test_a_left_over_taken_off_at_a_pause_is_not_spoiled_by_later_slots(tmp_path
     job, first, rest = strip_first()
     (tmp_path / "b").mkdir()
     planted = run(tmp_path, job, [first] + rest)
-    (w,) = flagged(planted)
-    assert (w.rule, w.level, w.step) == ("A4", "WARNING", 3) and "(step 4 runs 3 5/8\" into it too)" in w.title
+    (w,) = found(planted, "A4")                       # most of it stays in one piece: a NOTE since Task 74
+    assert (w.level, w.step) == ("NOTE", 3) and "(step 4 runs 3 5/8\" into it too)" in w.title and flagged(planted) == []
     res = run(tmp_path / "b", job, [first, syn.pause()] + rest)
-    assert flagged(res) == []
+    assert flagged(res) == [] and [f.level for f in found(res, "A4")] == ["INFO"]
     assert pauses(res)[0]["text"] == ('Pause after step 1 ("Remove leftover"): take the top part of the slab (120 1/8" × 43 15/16") off the table. '
                                       'Steps 3 and 4 run 4 3/16" into its place.')
 

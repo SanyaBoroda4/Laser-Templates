@@ -16,7 +16,8 @@
     inside the outline, the sink cabinet with the distances from the sink to its panels and to the wall, the radius
     (or "square") at every corner that needs one, "FLIPPED" across a flipped piece, and under its letter the template
     piece it is
-    on the right: what the pieces are, those findings in words, what the operator does, and the key
+    on the right: what the pieces are, those findings in words (and, in grey, a left-over that a slot runs into and that stays
+    nearly whole: a NOTE, Task 74), what the operator does, and the key
 
 The same canvas and the same care as the template sheets (26 x 15 in at 150 dpi): never cropped, the frame takes
 every line drawn; no text on a line or on another text. The layout of the texts is the template sheets' own
@@ -55,7 +56,7 @@ from shapely.ops import unary_union
 import markup as mk                                  # the template sheets: Layout, put, f_marker, text_clashes, cut_count
 
 from cnc import joints, layout, limits, link
-from cnc.checks import _day
+from cnc.checks import FREE, _day
 from cnc.report import operator_lines, step_counts
 from cnc.template import seg_points
 from cnc.template_checks import tall_what
@@ -95,6 +96,8 @@ SHORT_RUN = 4.0                                  # in: the label of a cut shorte
 ROUNDS = 6                                       # tries at one arrangement, the numbers that found no place first in the next
 SEAM = "#00838f"                                 # an edge he marked "Seam"
 MARKS_C, OFF_C, NOTE_C = "#8f8f8f", "#8a8a8a", "#7a5c00"             # his X and #; what is off the table at a pause; his notes
+ASIDE_C = "#8a8a8a"                                # the label of a NOTE under the findings (Task 74)
+NBSP = chr(160)                                     # a space no line ends at
 EDGE_WORD_FS, XMARK_FS, NOTE_FS, OFF_FS = (12, 10.5, 9, 8), 10, (11, 9.5), (11, 10, 9)
 NOTE_NEAR = 5.0                                  # in on the slab: a note stands no further from where he wrote it, else on the right
 
@@ -936,7 +939,7 @@ def draw(res):
         words = (getattr(r, "marked", None) or {}).get("words")        # Task 65: the CNC programmer's own words for it
         what = (clean(words or "For Layout Only", 24) if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
                 f"cut {_day(gone['sent'])}".strip() if gone else "later" if cls == "still to cut" else
-                "taken as cut" if cls == "taken as cut before" else "no cuts")
+                "taken as cut" if cls == "taken as cut before" else cls if cls == FREE else "no cuts")
         _label(ax, lay, r.poly, r.outline.at, f"{what}  ·  {size(w, h)}", KEPT, (12, 10), weight="normal", tall=h > 1.4 * w)
     for f in leftovers:
         n = f.numbers
@@ -997,10 +1000,16 @@ def draw(res):
     uncut = any(k not in getattr(r, "quiet", ()) for r in st.pieces + st.cutouts for k in range(len(r.uncut)))
     _panel(side, res, marked, bool(st.no_cuts or st.layout_only), uncut, bool(leftovers),
            sc["miter"] > 0, told=bool(told), boxes=any(link.placed(r.match).boxes for r in told), dims=bool(dims),
-           corners=bool(res["job"].corner_marks), listed=listed, left_steps=lay.left_steps, left_cutouts=lay.left_cutouts,
+           corners={bool(c["ok"]) for c in res["job"].corner_marks}, listed=listed, left_steps=lay.left_steps, left_cutouts=lay.left_cutouts,
            left_corners=lay.left_corners, mitered=[e for e in joined if e.miter], seamed=any(not e.miter and e.r.label for e in joined),
            xmarks=xmarks, notes=left_notes)
     return fig, ax, lay
+
+
+def _fill_text(text: str, wide: int) -> str:
+    """The text on lines of `wide` letters; a length and a letter with its count stay on one line: '3 15/16"', 'A (4)'."""
+    keep = re.sub(r'(?<=\d) (?=\d+/\d+")|(?<=\b[A-Z]) (?=\(\d+\))', NBSP, text)
+    return textwrap.fill(keep, wide).replace(NBSP, " ")
 
 
 def _few(items, most=10) -> str:
@@ -1009,7 +1018,7 @@ def _few(items, most=10) -> str:
     return listing(items) if len(items) <= most else f"{', '.join(str(x) for x in items[:most - 2])} and {len(items) - most + 2} more"
 
 
-def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=False, dims=False, corners=False, listed=(),
+def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=False, dims=False, corners=(), listed=(),
            left_steps=(), left_cutouts=(), left_corners=(), mitered=(), seamed=False, xmarks=(), notes=()):
     """What the pieces are, the findings in words, what the operator does (Task 73), then the key of what is on the sheet, then
     the notes of the layout with no room on the drawing (and the template pieces that had no room under their letters)."""
@@ -1040,12 +1049,18 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
     key += [(LEFTOVER, "dashed green: a left-over that can be saved")] if leftover else []
     key += [(mk.EDGE["green"], f"inside a piece: {TEMPLATER}'s edges (green polished, red wall, yellow appliance)")] if told else []
     key += [(mk.SINK, f"dashed blue: {TEMPLATER}'s sink cabinet" + ("; the sink's distances to it and the wall" if dims else ""))] if boxes else []
-    key += [(OK_C, 'R ...: a corner that needs a radius has it ("square": it has none)')] if corners else []
-    key += [(OK_C, f"the radius at {plural(len(left_corners), 'more corner')}: no room by it, see the report")] if left_corners else []
+    if corners:                                      # Task 74: from his marks only the square ones are on the sheet
+        key += [(OK_C, 'R ...: a corner that needs a radius has it ("square": it has none)') if True in corners else
+                (SEV["WARNING"], '"square": an exposed corner with no radius')]
+    bare = sum(t == "square" for t in left_corners)
+    key += [(SEV["WARNING"], f'{plural(bare, "more corner is", "more corners are")} "square": no room by it, see the report')] if bare else []
+    key += [(OK_C, f"the radius at {plural(len(left_corners) - bare, 'more corner')}: no room by it, see the report")] if len(left_corners) > bare else []
     rest = [clean(s, 84) for s in listed[:6]] + ([f"… and {len(listed) - 6} more pieces"] if len(listed) > 6 else []) + \
            [f'"{clean(s, 60)}"' for s in dict.fromkeys(notes)]
     rest = rest[:9 if listed else 4]
     what, tell = res["job"].what["lines"], operator_lines(res["job"])
+    aside = [f for f in F if f.rule == "A4" and f.level == "NOTE"]
+    told_ = marked + aside
     jet = next((f.title for f in F if f.rule == "A2" and f.level == "INFO" and (f.numbers or {}).get("kind") == "way out"), None)
     if lay_ is None:
         jet = "No layout with this program's name: only the program and the order of its cuts were checked."
@@ -1056,9 +1071,11 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
 
         def tall(rows, wide):
             """The rows wrapped, and how high they stand together."""
-            body = [textwrap.fill(t, wide) for t in rows]
+            body = [_fill_text(t, wide) for t in rows]
             return body, sum((b.count("\n") + 1) * line + gap for b in body)
         rows, high = tall([f.title for f in marked], wrap)
+        notes_, h_notes = tall([f"Note: {f.title}" for f in aside], wrap)          # Task 74: grey, under the findings
+        rows, high = rows + notes_, high + h_notes + (line + gap if aside and not marked else 0.0)
         said, h_said = tall(what, wrap + 5)
         tells, h_tell = tall(tell, wrap + 5)
         jets, h_jet = tall([jet] if jet else [], wrap + 5)
@@ -1084,14 +1101,15 @@ def _panel(side, res, marked, kept, uncut, leftover, miter, told=False, boxes=Fa
             para(b + ".")
         y -= 0.012
     title("Findings")
-    for k, (f, body) in enumerate(zip(marked, rows)):
-        if y - (body.count("\n") + 1) * line - gap < h_jet + room + foot + (line if k < len(marked) - 1 else 0.0) - 1e-9:
-            para(f"… and {len(marked) - k} more in the full report", "#555")
-            break
-        side.text(0, y, f.id, fontsize=fs, weight="bold", color="white", va="top", bbox=dict(boxstyle="round,pad=0.25", fc=SEV[f.level], ec="none"))
-        para(body, x=0.1)
     if not marked:
         para("Nothing critical, no warning.")
+    for k, (f, body) in enumerate(zip(told_, rows)):
+        if y - (body.count("\n") + 1) * line - gap < h_jet + room + foot + (line if k < len(told_) - 1 else 0.0) - 1e-9:
+            para(f"… and {len(told_) - k} more in the full report", "#555")
+            break
+        note = f.level not in SEV
+        side.text(0, y, f.id, fontsize=fs, weight="bold", color="white", va="top", bbox=dict(boxstyle="round,pad=0.25", fc=SEV.get(f.level, ASIDE_C), ec="none"))
+        para(body, "#555" if note else TEXT, x=0.1)
     for b in jets:
         para(b, "#555")
     y -= 0.012

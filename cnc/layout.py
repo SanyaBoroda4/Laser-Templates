@@ -164,6 +164,7 @@ class Outline:
     id: int = 0
     layer: str | None = None     # a cut-out read on a template layer (TEMPLATE_EDGE_LAYERS), its layer; else None
     notes: list = field(default_factory=list)           # Task 65: the CNC programmer's words that label it, as written
+    said: list = field(default_factory=list)            # Task 74: the same as whole notes, two lines of one joined
     miters: list = field(default_factory=list)          # Task 65: its edges he marked "Miter": dict(text, at, line, side)
     marks: list = field(default_factory=list)           # Task 73: every mark of his at its edge: dict(kind ("exposed", "appliance",
                                                         # "seam", "miter"), text, at, line, side, key, corner (at a rounded corner))
@@ -1078,6 +1079,9 @@ def _words(lay, top, cuts) -> None:
             o.notes.append(s)
         if any(w in s.lower() for w in limits.LAYOUT_ONLY_WORDS) and (how == "stone" or _hardly_cut(o, cuts)):
             o.kind = "layout only"
+    for n in lay.said:                               # Task 74: a note of two lines labels the outline any of its lines is in
+        for o in {id(o): o for p in n["parts"] for o in [_owner(top, p)[1]] if o is not None}.values():
+            o.said.append(n["text"])
 
 
 def _side(o, q) -> list:
@@ -1207,11 +1211,23 @@ def edge_key(line) -> tuple:
     return tuple(sorted([(round(line[0][0], 3), round(line[0][1], 3)), (round(line[-1][0], 3), round(line[-1][1], 3))]))
 
 
+def edge_of(o, seg) -> tuple:
+    """The whole edge of an outline that one of its lines or arcs is a part of, as a mark's `key` names it."""
+    return edge_key(_side(o, seg.mid))
+
+
+def _turned(rot: float, line) -> bool:
+    """Whether a mark is written at an angle to its edge, neither along it nor across it: it stands at a rounded corner. Task 74: to the
+    edge, not to the slab: on a top laid at 45 degrees (a real one: five edges) every mark is turned with its edge."""
+    a = math.degrees(math.atan2(line[-1][1] - line[0][1], line[-1][0] - line[0][0]))
+    return limits.MARK_TURNED < (rot - a) % 90 < 90 - limits.MARK_TURNED
+
+
 def _edge_marks(lay, top) -> None:
     """Task 73 (the shop, 2026-12-22: "I want agent to reflect same text as in asd file - in particular where is the seam line and
     where is the miter"): each of his marks at the edge it names (`Outline.marks`, of a piece or of a cut-out: one entry per edge and
-    kind). A mark at a rounded corner (written at an angle, or nearest an arc or a very short edge) says `corner`; one tied to no edge
-    is kept in `lay.marks_loose`. A "Miter" is tied as `Outline.miters` has it."""
+    kind). A mark at a rounded corner (written at an angle to the edge, `turned`; or nearest an arc or a very short edge) says `corner`;
+    one tied to no edge is kept in `lay.marks_loose`. A "Miter" is tied as `Outline.miters` has it."""
     rings = top + [c for o in top for c in o.cutouts]
     for t in lay.texts:
         s = str(t.get("text") or "").strip()
@@ -1221,23 +1237,27 @@ def _edge_marks(lay, top) -> None:
             continue
         if kind == "miter":
             continue                                 # below, from `miters`: the same edge for the checks and the sheet
+        if kind == "seam" and len(s) == 1:
+            s = "Seam"                               # Task 74: an "S" is one, and is shown as one
         got = _mark_edge(rings, p)
         if got is None:
             lay.marks_loose.append(dict(kind=kind, text=s, at=p))
             continue
         o, line, straight = got
         rot = t.get("rot")
-        corner = not straight or (rot is not None and limits.MARK_TURNED < rot % 90 < 90 - limits.MARK_TURNED)
+        turned = straight and rot is not None and _turned(rot, line)
+        corner = not straight or turned
         key = edge_key(line)
         old = next((m for m in o.marks if m["key"] == key and m["kind"] == kind), None)
         if old is None:
-            o.marks.append(dict(kind=kind, text=s, at=p, line=line, side=side_of(o.poly, line), key=key, corner=corner))
-        elif old["corner"] and not corner:
-            old.update(at=p, corner=False)
+            o.marks.append(dict(kind=kind, text=s, at=p, line=line, side=side_of(o.poly, line), key=key, corner=corner, turned=turned))
+        elif (old["corner"] and not corner) or (old["turned"] and not turned):
+            old.update(at=p, corner=corner, turned=turned)
     for o in rings:
         for m in o.miters:
             straight = len(m["line"]) == 2 and math.dist(m["line"][0], m["line"][1]) >= limits.MARK_EDGE_MIN
-            o.marks.append(dict(kind="miter", text=m["text"], at=m["at"], line=m["line"], side=m["side"], key=edge_key(m["line"]), corner=not straight))
+            o.marks.append(dict(kind="miter", text=m["text"], at=m["at"], line=m["line"], side=m["side"], key=edge_key(m["line"]), corner=not straight,
+                                turned=False))
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1280,14 +1300,17 @@ def _tangent(seg, fwd: bool, at_end: bool) -> tuple:
 def corners(outline, min_turn: float = 20.0, max_radius: float = 12.0) -> list | None:
     """The corners of an outline as drawn: a corner is an arc that turns the edge (a radius), or a spot where the edge
     changes direction at a point (square, radius 0). `min_turn` (degrees) and `max_radius` are the template checker's
-    own figures for what a corner is, handed in with the template. Each corner: dict(vertex, at, radius, turn):
-    vertex is where its two edges meet, or would meet without the radius. None when the outline's lines do not chain."""
+    own figures for what a corner is, handed in with the template. Each corner: dict(vertex, at, radius, turn, between, inside):
+    vertex is where its two edges meet, or would meet without the radius; between: those two, the line or arc before it and the one
+    after it (Task 74); inside: the outline turns inward there. None when the outline's lines do not chain."""
     ch = loop(outline.edges)
     if ch is None:
         return None
     out, n = [], len(ch)
     if n == 1:
         return out
+    way = [p for s, fwd in ch for p in ((s.p0, s.mid) if fwd else (s.p1, s.mid))]
+    ccw = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(way, way[1:] + way[:1])) > 0
     for i, (s, fwd) in enumerate(ch):
         nxt, nfwd = ch[(i + 1) % n]
         end = s.p1 if fwd else s.p0
@@ -1301,9 +1324,9 @@ def corners(outline, min_turn: float = 20.0, max_radius: float = 12.0) -> list |
             else:
                 t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / den
                 vertex = (p[0] + u[0] * t, p[1] + u[1] * t)
-            out.append(dict(vertex=vertex, at=s.mid, radius=s.r, turn=sweep))
+            out.append(dict(vertex=vertex, at=s.mid, radius=s.r, turn=sweep, between=(ch[i - 1][0], nxt), inside=fwd != ccw))
         u, v = _tangent(s, fwd, True), _tangent(nxt, nfwd, False)
-        turn = abs(math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])))
-        if turn >= min_turn:
-            out.append(dict(vertex=end, at=end, radius=0.0, turn=turn))
+        turn = math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
+        if abs(turn) >= min_turn:
+            out.append(dict(vertex=end, at=end, radius=0.0, turn=abs(turn), between=(s, nxt), inside=(turn > 0) != ccw))
     return out

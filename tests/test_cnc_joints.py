@@ -166,3 +166,83 @@ def test_a_record_of_joints_alone_says_nothing_of_what_was_cut(check):
     assert areas.joints_only(only) and not areas.joints_only(rec)
     assert areas.in_order([only]) == [] and [h["program"] for h in areas.in_order([only, rec])] == [LEG]
     assert what(check(island(left=True), so_far=[only]))[-1].endswith("its leg is A of Kitchen_2")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# two thicknesses in one joint (Task 74, Part 3; the shop, 2026-12-22: "Yes, a warning")
+# ---------------------------------------------------------------------------------------------------------------------
+def thick(job, t):
+    job.thickness = t
+    return job
+
+
+def two(res):
+    return [f for f in found(res, "A12", "WARNING") if f.numbers.get("kind") == "thickness"]
+
+
+def test_two_mitered_edges_that_join_and_are_cut_for_two_thicknesses_are_a_warning(check):
+    top, leg = check(thick(island(left=True), 1.375)), check(legs())             # the leg is in another program, set to 1 1/4"
+    assert two(top) == [] and two(leg) == []                                     # each alone
+    res = check(thick(island(left=True), 1.375), so_far=[kept(leg)])
+    (w,) = two(res)
+    assert (w.rule, w.level, w.piece, w.step, w.topic) == ("A12", "WARNING", "A", 4, "Stone thickness")
+    assert w.title == ('A\'s left edge (step 4) joins A of Kitchen_2. This program is set for 1 3/8" stone, Kitchen_2 for 1 1/4". '
+                       'A 45° cut lands about 1/8" off when the thickness is 1/8" off.')
+    assert w.lines == ['The line of a cut tilted 45.5° moves on the top face by the difference of the thicknesses × tan 45.5°: 0.125 × 1.018 = 0.1272".',
+                       f'The other program: "{LEG}", its newest save.'] and w.numbers["off"] == pytest.approx(0.1272, abs=1e-4)
+    (w,) = flagged(check(legs(), so_far=[kept(top)]))                            # and when the leg is the one that is checked
+    assert w.title.startswith('A\'s top edge (step 3) joins A of Kitchen_4. This program is set for 1 1/4" stone, Kitchen_4 for 1 3/8".')
+    same = check(thick(legs(), 1.375))                                           # its clean twin: saved again for the same stone
+    assert two(check(thick(island(left=True), 1.375), so_far=[kept(same)])) == [] and flagged(same) == []
+
+
+@pytest.mark.parametrize("here, there, warns", [(1.25, 1.3125, 0), (1.25, 1.181, 1), (1.181, 0.787, 1), (1.25, 1.25, 0)])
+def test_up_to_a_sixteenth_apart_is_no_warning(check, here, there, warns):
+    leg = kept(check(thick(legs(), there)))
+    assert len(two(check(thick(island(left=True), here), so_far=[leg]))) == warns
+
+
+def test_the_other_edge_counts_too_when_it_is_only_marked_miter(check):
+    """The real case: the leg's edge was marked "Miter" and cut straight, and its program was set to another stone."""
+    leg = kept(check(legs(straight=True)))
+    assert len(two(check(thick(island(left=True), 1.375), so_far=[leg]))) == 1
+
+
+def test_a_record_from_before_says_no_thickness_and_a_program_without_one_is_not_compared(check):
+    leg = kept(check(legs()))
+    for x in leg["joints"]:
+        del x["thickness"]
+    assert two(check(thick(island(left=True), 1.375), so_far=[leg])) == []
+    bare = check(legs(), edit_program=lambda lines: [x for x in lines if "SJ1_THICKNESS" not in x])
+    assert bare["prog"].thickness is None
+
+
+def test_in_one_program_the_pair_is_told_once(check):
+    """The CAM writes the thickness into every tilted cut: two that differ (never seen in a real program) are one line for the joint."""
+    def edit(lines):
+        k = next(i for i, x in enumerate(lines) if x.startswith("SJ11_MITERCUT_BLADE"))
+        return lines[:k] + [lines[k].replace(",45,1.25,", ",45,1.5,")] + lines[k + 1:]
+    res = check(island(), edit_program=edit)
+    assert sorted(s.op.thickness for s in res["st"].steps if s.kind == "miter") == [1.25, 1.5]
+    (w,) = two(res)
+    assert w.title.endswith('The first is cut for 1 1/2" stone, the second for 1 1/4". A 45° cut lands about 1/4" off when the thickness is 1/4" off.')
+    assert " edge (step " in w.title and " joins " in w.title and two(check(island())) == []
+
+
+def test_the_close_up_shows_the_edge_and_both_thicknesses(check, tmp_path):
+    import json
+
+    import matplotlib.pyplot as plt
+    from cnc import closeups
+    leg = kept(check(legs()))
+    data = json.loads(json.dumps(report.to_dict(check(thick(island(left=True), 1.375), so_far=[leg]))))
+    (f,) = [x for x in data["findings"] if x["rule"] == "A12" and x["level"] == "WARNING"]
+    fig, ax, lay, said = closeups.closeup(data, f)
+    try:
+        assert closeups.faults(fig, ax, lay) == []
+        words = " ".join(" ".join(t.get_text().split()) for t in ax.texts)
+        assert 'A: cut for 1 3/8" stone' in words and 'A of Kitchen_2: cut for 1 1/4" stone' in words
+        (mine,), (theirs,) = ([t.get_position()[0] for t in ax.texts if s in t.get_text()] for s in ('1 3/8"', '1 1/4"'))
+        assert theirs < 10 < mine                                                # the edge is A's left end: the leg's words outside it
+    finally:
+        plt.close(fig)

@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 
 from cnc import known, layout, limits
-from cnc.checks import LEVELS, gone_when, in_short
+from cnc.checks import FREE, LEVELS, gone_when, in_short
 from cnc.template_checks import fit_text, marked_sides, sides_words, tall_what, turn_text
 from cnc.words import PROGRAMMER, TEMPLATER, both, cap, clean, dec, inch, listing, plural, point, poss, size, turned
 
@@ -210,6 +210,8 @@ def _later_text(r) -> str:
     lt = getattr(r, "later", None) or {}
     if lt.get("cls") == "taken as cut before":
         return ": taken as cut before (not proven)"
+    if lt.get("cls") == FREE:                        # Task 74
+        return f": its piece comes from another slab (\"{lt.get('note')}\"), its place here is free"
     if lt.get("cls") != "still to cut":
         return ""
     return ": still to cut" + {"note": f", marked \"{lt.get('note')}\"", "second part": ", the second part of the job",

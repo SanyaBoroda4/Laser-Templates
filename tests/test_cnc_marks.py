@@ -580,3 +580,110 @@ def test_the_sheets_and_close_ups_of_these_jobs_have_no_fault(tmp_path, key):
                     assert closeups.faults(fig, ax, lay) == [], (key, f["rule"], f["title"])
                 finally:
                     plt.close(fig)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# a piece that is cut from another slab (Task 74, Part 4; the shop, 2026-12-22: "Yes, that stone is free")
+# ---------------------------------------------------------------------------------------------------------------------
+def folder(path):
+    path.mkdir()
+    return path
+
+
+def beside(*words, x=95.0, y=14.0, down=2.0):
+    """The vanity, a 40" x 20" outline beside it that is not cut, with the CNC programmer's words in it, one line under the other, and its
+    front cut run 6" on: the blade's slot runs into that outline."""
+    job = syn.vanity(slab=syn.scan(126, 40))
+    job.pieces.append(syn.Piece(syn.rect(82, 4, 40, 20), cut=False))
+    job.texts = [("TEXTSLAYER", 40, w, x, y - down * k, 1.0, 0.0) for k, w in enumerate(words)]
+    ops = syn.plan(job)
+    lengthen(blade(ops, edge=0), 6.0)
+    return job, ops
+
+
+def test_cuts_may_run_into_the_place_of_a_piece_that_comes_from_another_slab(tmp_path):
+    res = run(folder(tmp_path / "a"), *beside("This BCK from", "the blue slab"))
+    assert not [f for f in found(res, "C1") if f.level != "INFO"] and not found(res, "C2") and not found(res, "A3")
+    (kept,) = res["job"].not_cut()
+    assert kept.later["cls"] == "from another slab" and kept.later["note"] == "This BCK from the blue slab" and res["job"].kept() == []
+    (s7,) = found(res, "S7")
+    assert (s7.level, s7.title) == ("INFO", 'The piece of the 40" × 20" outline with no cuts in this program comes from another slab: its place here is '
+                                            'free, and cuts may run into it.')
+    assert s7.lines == ['The CNC programmer wrote "This BCK from the blue slab" in it.']
+    assert ('not cut by this program: an outline of 40" × 20", no label: its piece comes from another slab ("This BCK from the blue slab"), its '
+            'place here is free') in report.text(res)
+    # nothing of it is left for later on this slab
+    assert res["job"].record["later"] == [] and res["job"].record["assumed"] == []
+    # its clean twin: the same outline without the note is still to cut, and the slot into it spoils it
+    (c,) = [f for f in found(run(folder(tmp_path / "b"), *beside()), "C1") if f.level != "INFO"]
+    assert c.level == "CRITICAL" and "still to cut" in c.title
+
+
+@pytest.mark.parametrize("words, free", [
+    (("Splash from the other slab",), True), (("BCK FROM SLAB 2",), True), (("this piece", "from remnant slab"), True),
+    (("BCK from this slab",), False), (("from the same slab",), False), (("Move slab 6 in",), False), (("BCK from the kitchen",), False),
+    (("From: the blue one",), False), (("Later",), False)])
+def test_which_words_say_so(tmp_path, words, free):
+    res = run(tmp_path, *beside(*words))
+    assert (not [f for f in found(res, "C1") if f.level != "INFO"]) == free
+    assert (res["job"].kept() == []) == free
+
+
+def test_two_notes_that_are_not_one_say_nothing(tmp_path):
+    """"BCK from the kitchen" and, far below it, a note about the slab: no one note says the piece comes from another slab."""
+    assert len(run(tmp_path, *beside("BCK from", "Slab 2", y=22.0, down=16.0))["job"].kept()) == 1
+
+
+def test_a_note_in_a_piece_that_is_cut_here_changes_nothing(tmp_path):
+    job, ops = beside()
+    job.texts = [("TEXTSLAYER", 40, "This top from the blue slab", 20.0, 12.0, 1.0, 0.0)]
+    res = run(tmp_path, job, ops)
+    assert [f.level for f in found(res, "C1") if f.level != "INFO"] == ["CRITICAL"] and len(res["job"].kept()) == 1
+
+
+def test_the_place_of_such_a_piece_is_no_left_over_and_a_pierce_in_it_is_a_pierce_in_the_waste(tmp_path):
+    from cnc import checks
+    for k, words in enumerate(((), ("This BCK from", "the blue slab"))):
+        job = syn.Job(name="made-up", slab=syn.scan(120, 60), texts=[("TEXTSLAYER", 40, w, 60.0, 30.0 - 2.0 * i, 1.0, 0.0) for i, w in enumerate(words)],
+                      pieces=[syn.Piece(syn.rect(4, 4, 30, 40)), syn.Piece(syn.rect(50, 4, 60, 40), cut=False)])
+        res = run(folder(tmp_path / str(k)), job)
+        (a4,) = found(res, "A4")
+        assert (a4.level, a4.title) == ("INFO", 'Nothing of 36" × 23" or more is left on this slab.')       # not even with its place free
+        assert checks.from_slab(res["job"].not_cut()[0]) == ("This BCK from the blue slab" if words else None)
+    job, ops = beside("This BCK from", "the blue slab")
+    ops.insert(1, dict(kind="pierce", at=(100.0, 20.0)))                          # on that outline: a C2 without the note
+    assert not found(run(folder(tmp_path / "c"), job, ops), "C2")
+    job, ops = beside()
+    ops.insert(1, dict(kind="pierce", at=(100.0, 20.0)))
+    assert [f.level for f in found(run(folder(tmp_path / "d"), job, ops), "C2")] == ["WARNING"]
+
+
+def test_stone_an_earlier_program_left_for_later_is_closed_when_its_piece_comes_from_another_slab(tmp_path):
+    """The first program leaves the outline for later; the next save of the job's other program says where the piece comes from: a
+    third program that cuts over its place is not asked whether the plan was changed."""
+    from cnc import areas
+    job, ops = beside()
+    first = json.loads(json.dumps(run(folder(tmp_path / "1"), job, ops)["job"].record))
+    first.update(program="made-up first", sent="2026-01-05 08:00:00.000")
+    assert len(areas.still_to_cut([first])) == 1
+    job, ops = beside("This BCK from", "the blue slab")
+    prog, lay = syn.write(str(folder(tmp_path / "2")), job, ops)                  # sent at 9:30
+    res = cnc_check.check(prog, lay, so_far=[first])
+    rec = json.loads(json.dumps(res["job"].record))
+    assert len(rec["used"]) == 1 and areas.still_to_cut([first, rec]) == []
+
+
+def test_the_sheet_and_the_messages_name_it_and_keep_his_words(tmp_path):
+    from service import inbox
+    res = run(tmp_path, *beside("This BCK from", "the blue slab"))
+    fig, ax, lay = picture.draw(res)
+    try:
+        sheet_texts_ok(res, ax, lay)
+        said = " | ".join(" ".join(t.get_text().split()) for t in list(ax.texts) + [t for a in fig.axes for t in a.texts] + list(fig.texts))
+        assert 'from another slab · 40" × 20"' in said and '"This BCK from the blue slab"' in said
+    finally:
+        plt.close(fig)
+    data = data_of(res)
+    assert "; 1 shape from another slab." in inbox.headline(data, [])
+    assert ['<b>From another slab:</b> 1 shape (40" × 20"), "This BCK from the blue slab": its place on this slab is free.'] == [
+        ln.replace("&quot;", '"') for ln in inbox.slab_lines(data)]

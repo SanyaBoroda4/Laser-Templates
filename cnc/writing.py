@@ -60,8 +60,9 @@ WORDS = {
               ((3.808, 0.63), (3.808, 0.0), 0.0), ((3.679, 0.0), (3.936, 0.0), 0.0)),
 }
 
-# what a mark is, by its whole text in any case
-KINDS = {"x": "exposed", "#": "appliance", "seam": "seam", **{w: "miter" for w in limits.MITER_MARKS}}
+# what a mark is, by its whole text in any case. "S" is a seam in short (Task 74, the planning side's reading: he wrote it on the two ends
+# of splash strips that meet, and at the end of long polished edges): it is shown as "Seam"
+KINDS = {"x": "exposed", "#": "appliance", "seam": "seam", "s": "seam", **{w: "miter" for w in limits.MITER_MARKS}}
 QUIET_LAYERS = {"SABERJET_TABLE", "LEGEND", "DIMENSIONS"}             # the table's zones, the legend, dimension labels
 # words in the files that are not his: the machine's legend on the table (the .asd keeps no layer), and the header the template
 # program writes below the slab ("Project ID ...", "Thickness  30")
@@ -243,7 +244,7 @@ def place(t) -> tuple | None:
 
 def notes(texts) -> list:
     """His notes, as he reads them: two lines of one note joined ("Move Slab" and '2" ----->'). [dict(text, at, box, rot,
-    operator)], those for the operator first, the others in the file's order."""
+    operator, parts: where each of its lines is written)], those for the operator first, the others in the file's order."""
     rows = []
     prev = None                                          # the text before this one in the file, when it is a line of a note
     for t in texts:
@@ -263,12 +264,13 @@ def notes(texts) -> list:
                 b = row["box"]
                 row["box"] = (min(b[0], box[0]), min(b[1], box[1]), max(b[2], box[2]), max(b[3], box[3]))
                 row["at"] = _mid(row["box"])
+                row["parts"].append((t["x"], t["y"]))
                 prev = (t, row)
                 continue
         if not is_note(t):
             prev = None
             continue
-        row = dict(text=s, at=at, box=box, rot=t.get("rot"))
+        row = dict(text=s, at=at, box=box, rot=t.get("rot"), parts=[(t["x"], t["y"]) if t.get("x") is not None and t.get("y") is not None else at])
         rows.append(row)
         prev = (t, row)
     for r in rows:

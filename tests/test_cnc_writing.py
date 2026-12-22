@@ -178,3 +178,22 @@ def test_the_sheet_writes_his_marks_along_their_edges(tmp_path):
         assert "X: an exposed edge" in key and "#: next to an appliance" in key
     finally:
         plt.close(fig)
+
+
+def test_an_s_at_an_edge_is_a_seam_and_is_shown_as_one(tmp_path):
+    """Task 74: he wrote "S" on the two ends of splash strips that meet, and typed by hand it was one of his notes."""
+    import matplotlib.pyplot as plt
+    from cnc import picture
+    ends = [syn.rect(4, 4, 62.5, 4), syn.rect(4, 14, 62.5, 4)]
+    hand = [("S", (4.3, 5.5, 4.9, 6.5))]                                          # typed by hand on the first strip's left end: a text of the .asd
+    job = syn.Job(name="made-up strips", slab=syn.scan(90, 30), pieces=[syn.Piece(p, x=False) for p in ends], texts=syn.edge_marks(ends[1], (1,), "S"))
+    res = checked(tmp_path, job, texts=hand)
+    marks = [(r.label, m["kind"], m["text"], m["side"]) for r in res["st"].pieces for m in r.outline.marks]
+    assert marks == [("A", "seam", "Seam", "left"), ("B", "seam", "Seam", "right")] and res["lay"].said == []
+    assert '· marked "Seam" on its left edge' in report.text(res) and res["job"].what["lines"] == ['A | B: seam, 4"']
+    fig, ax, lay = picture.draw(res)
+    try:
+        shown = [t.get_text() for t in ax.texts]
+        assert shown.count("Seam") == 2 and "S" not in shown
+    finally:
+        plt.close(fig)

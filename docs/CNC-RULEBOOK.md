@@ -12,7 +12,7 @@ The people: **the templater** measures the job and draws the template; **the CNC
 - **Levels,** as in the template check: CRITICAL, WARNING, CHECK, NOTE, INFO. A CHECK is a question; a NOTE is worth knowing; INFO is what was measured where nothing is wrong.
 - **A program with no layout** is still checked: the program itself and the order of its cuts. A NOTE says that the checks which need the pieces did not run. A layout with no program is listed and not checked.
 - **It never guesses.** A line of the program it does not know is kept as a NOTE with its line number, nothing in it is acted on, and reading goes on.
-- **Not checked at this stage:** edge colours and polish marks (the shop, 2026-12-12: polishing is done by hand after the pieces come off the table). The CNC programmer's X and # marks are read and shown since Task 73, and bring no finding.
+- **Not checked at this stage:** edge colours and polish marks (the shop, 2026-12-12: polishing is done by hand after the pieces come off the table). The CNC programmer's X and # marks are read and shown since Task 73. Since Task 74 they say one thing more, where no drawing stands behind a piece: which of its corners need a radius (A9).
 
 ## The two files
 
@@ -53,10 +53,10 @@ A minimal DXF that strict readers refuse, so the check has its own tolerant read
     | X | an exposed, polished edge | 333 of 342 marks lie on his green edges |
     | # | an edge next to an appliance | 44 of 46 lie on yellow edges |
     | none | a wall | only 7 of 558 red edges have a mark |
-    | Seam | the edge meets another piece | |
+    | Seam, or S alone | the edge meets another piece | S (Task 74): on the two ends of splash strips that meet |
     | Miter, XMiter | the edge is cut at 45° | |
 
-  - X and # are shown, small and grey, one per straight edge and none at a rounded corner. They bring no finding.
+  - X and # are shown, small and grey, one per straight edge and none at a rounded corner. They bring no finding of their own; where no drawing stands behind a piece, two edges with an X need a radius where they meet (A9, Task 74).
   - **All his other words are notes,** and are shown where he wrote them. Those for the operator (with an arrow, or one of the words move, use, keep, check, block, remove, pause: "Move Slab 6" --->", "Keep cutoff for miters") come first, under "For the operator". Not notes: a part's own name, the slab's ID, numbers alone, the table's own letters and numbers, the title block of a template program.
 - **How the CAM draws a miter is no outline either** (Task 73). Layer MITER (27 of 303 programs) has one line along the edge where the blade comes out below, at thickness × tan 45.5° (1.272" for 1 1/4" stone), and nine lines of hatching. Layer WATERJETMITERLAYER (7 programs) has three lines as short across an edge the waterjet miters. Both make their edge a mitered one. Layers BLADE_MITER and WATERJET_MITER are the table's limits for tilted cuts, no edges.
 - **A frame drawn round the pieces is not a piece** (Task 65). One layout had a 177" × 51 1/2" outline on the piece layers, on a 137" slab, with ten pieces inside it. Read as a piece, it made every piece its cut-out and every sink cut-out a piece: 41 false C1 CRITICALs (every blade cut read as a slot into a piece), 22 false C3, a C5 and 41 C6. A top outline that holds other outlines, along which the program cuts nothing (under 2% of its outline) and that does not fit on the slab (2% of it or more lies outside the slab's own, scanned outline) is a frame: what it holds are the pieces, a NOTE says so, and the report's Layout lines name it.
@@ -125,6 +125,7 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 | | ... and the CNC programmer marked that shape "Layout Only" ("For Layout Only") or "Later" ("BCK Later"), in any case (Task 65; the shop, 2026-12-17: "the left piece ... is not cut right now but will be programmed later. Agent should show it as warning but not critical and advise that there will be cuts which may affect piece to be cut later as we don't know exact measurments of that piece"): "Step 10's slot runs 3 13/16" into the 'Layout Only' outline (FPL Surround, 54" × 52 1/2"). It is not cut in this program and its real size is not known yet: when it is programmed, keep it clear of this slot, or move it." "Later" is the planning side's reading of that answer. Any other shape still to cut stays CRITICAL (the shop, same day, on an unmarked one: "if the blade cut goes a little bit on blue piece then it must be critical warning") | WARNING |
 | | ... into stone an earlier program on this slab cut (Task 49), or taken as cut before (Task 54) | INFO: in the report and the record, never in a message |
 | | The slot runs into stone an earlier program already cut from this slab (Task 49) | INFO |
+| | The slot runs into an outline whose piece comes from another slab (Task 74, A13 below) | nothing: that stone is free |
 | | The least room straight ahead of a slot's end, and beside a slot | INFO |
 | C2 | A waterjet start or a pierce on a piece | CRITICAL |
 | | The same on a shape not cut by this program | WARNING |
@@ -252,6 +253,7 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
 - The left-over is the slab, 1/4" in from its edge, minus the pieces and minus every other shape in the layout (the ones no cut touches and the ones marked "For Layout Only"). The check finds the largest free rectangle of at least 36" × 23", either way round, parallel to the table, on a 1/4" grid.
 - A blade cut whose slot on the top face runs into that rectangle further than the blade runs past the end of a cut (4.32" in 1 1/4" stone): the cut itself crosses the left-over → CRITICAL (Task 51; the shop, 2026-12-16: "a big piece is really spoiled with that cut"): "Step 4 cuts down from the slab's top edge to B, 31 1/4" through the 54" × 32 1/4" left-over: 46 1/2" × 34 1/4" is left in one piece."
 - Only the blade's overrun runs into it → WARNING, with the step and both sizes: what could be saved, and what is left with the programmed cuts.
+- **Nearly all of it stays → a NOTE** (Task 74, 2026-12-22; the shop, asked whether a slot of the blade's normal 3 to 4 inches is still a warning when 80% or more of the left-over stays in one piece: "No, only a note on the sheet"). No cut goes through it, and the biggest piece that stays has 80% or more of its area and is still 36" × 23" or more. The note is on the sheet, in grey, and in the report: no line in a message, no close-up. In 303 programs 78 of the 83 WARNINGs are such notes. What stays a WARNING: less than 80% is left (60% and 79% in two of them), or nothing worth saving (three).
 - **One finding per left-over** (Task 73, 2026-12-22; the shop: "it has so many noise and fake warnings"): at its highest level, for the step that spoils most of it, the others named: "Left-over 139 1/2" × 46 1/2": step 2 cuts 28 5/8" through it (step 4 runs 1 5/8" into it too)." The report has each step's own words. In 303 programs that makes 95 findings of 228.
 - The cuts still leave a left-over of the same size → no finding (an INFO says so).
 - Otherwise INFO: the size of the left-over, or "nothing of 36\" × 23\" or more".
@@ -276,14 +278,18 @@ The shop listed nine mistakes to catch (2026-12-12). Six of them need only these
   - **Two edges are one joint** when both are mitered, or both are seams, and their lengths agree within 1/4": first in this program, then in the other programs of the same job. With two possible partners none is named. A program is of the same job when its name has the same words and it was sent within 45 days. A joint with a piece of another program is named from 12" on, and never with a second copy of the same piece.
   - **What a piece is:** as above, and one more: a piece 30" to 44" across the joint, joined to a top by a miter, is a waterfall leg. A top with a leg and X on both long sides is an island with a waterfall.
   - **"What this is":** five short lines at most, at the head of the sheet's findings, in the report, and one of them in the message: "Island with a waterfall, 1 1/4" stone. A: the top, 89 7/8" × 48", sink cut-out. B: the waterfall leg at A's right end, 36 1/2" × 48". A | B: mitered seam, 48" (steps 4 and 3)."
+- **Two thicknesses in one joint** (Task 74, 2026-12-22; the shop, asked whether two mitered pieces that meet and are programmed for different stone need a warning: "Yes, a warning"). Two mitered edges that are one joint, in this program or with another program of the job, and the two are set for thicknesses more than 1/16" apart → WARNING, in the program that is checked, against the newest save of the other one: "A's left edge (step 4) joins B of Kitchen_2. This program is set for 1 3/8" stone, Kitchen_2 for 1 1/4". A 45° cut lands about 1/8" off when the thickness is 1/8" off."
+  - Why: the line of a tilted cut on the top face moves by the difference × tan 45.5°.
+  - The thickness is the tilted cut's own, else the program's. A program that gives none is not compared.
 - **Sizes:** what a mitered piece is for is judged on its own size, its box turned with it when it lies a little off the slab's axes (`own_size`, up to `TURNED_MAX`, 5°), and since Task 56 the words give that size too, as every line of the report does.
 
 **A13. The job's memory: what was cut, and what is still to cut** (Task 54, 2026-12-16; the shop: "I need agent to keep some kind of memory of what is cutted for the job what will be cutted"; "wherever the job is done in 2 parts (first counters and then backsplashes) then we cut it in 2 steps. First counters always, Then backsplashes. ... Another scenario is when we do waterfalls"; "Regarding pieces that are not cut they were just a part of layout so no any notes at all should be given").
 
-- **Each outline this program does not cut is one of three** (`checks.later`, `r.later`):
+- **Each outline this program does not cut is one of four** (`checks.later`, `r.later`):
   - **cut before:** an earlier program on this slab cut it (A11's `gone`);
   - **still to cut:** a note of the CNC programmer's inside it says later ("BCK Later"); or an earlier program left it for later; or it is the second part of the job while this program cuts the first. The second part is a splash (a strip up to 8" deep, a tall splash, a piece of the templater's splash template) or a waterfall (its template's name, or a piece this program miters as a waterfall or panel); the first part is a counter (a top of his template, or 18" deep or more). Anything else is still to cut too: the safe side;
-  - **taken as cut before:** a counter while this program cuts only the second part ("First counters always"). It is not proven, and the record says so.
+  - **taken as cut before:** a counter while this program cuts only the second part ("First counters always"). It is not proven, and the record says so;
+  - **from another slab** (Task 74, 2026-12-22): the CNC programmer wrote inside it that the piece comes from another one ("This BCK from" with "the blue slab" under it). The shop, asked whether cuts may run into its place: "Yes, that stone is free". So no C1, no C2, no A3 for that outline, and no A4 for the stone in it. The sheet keeps its dashed outline, "from another slab" with its size, and his words; the message says "its place on this slab is free". "From this slab" and "from the same slab" free nothing. A piece an earlier program left for later and that now comes from another slab is no longer waited for.
 - **What the message says:** nothing about an outline with no cuts. A blade slot into stone still to cut is a C1 CRITICAL; into stone cut before or taken as cut before, an INFO the record keeps. The left-over (A4) leaves out every outline with no cuts, as before.
 - **The record** keeps, by slab, what this program left still to cut (`later`: each outline's box, area, size, why, and the program that first left it), what it took as cut before (`assumed`) and its slab ID (`slab`); the inbox keeps them in the PC's cut index.
 - **A later program** that cuts stone left for later (the same outline at the same place, as A11 matches): one INFO line per program that left it, which the chat shows with a tick: "✓ Cuts the 4 pieces left for later on Dec 3 ("…"): 56" × 16", 12" × 40" twice, 32" × 4"." One that lays a piece over such stone and does not cut that outline: WARNING, "Piece A lies over the 56" × 16" piece left for later on Dec 3 ("…"). Was the plan changed?", only for a program shown to be on this slab (one of its outlines is in this layout, or the same slab ID). A piece the operator takes off the table mid-program is not known to the check (the shop: rare).
@@ -403,6 +409,21 @@ Three of the shop's checks need to know what the templater drew: where the cabin
   - square in the layout → WARNING, saying which: the templater drew a radius and it is gone, or the templater drew it square and none was added.
   - the corner is not there in the layout (the outline differs at that place) → CHECK.
 - Only the presence of a radius is checked, as in R6. No smallest size.
+- **Where no drawing stands behind a piece, the CNC programmer's marks say which corners those are** (Task 74, 2026-12-22; the shop: "if the corner is squared and lines are green (exposed) then radiuses are must - it cant be squared - the question is cnc checker smart enough to understand where is the wall and where are exposed sides if there are no initial dxf files with right colors"). X is the templater's green, # his yellow, no mark his red. The rule: "square corners stay square if 2 red lines are connecting, or 2 yellow line, But if 2 green lines a connecting radius must be programmed".
+
+  | The two edges | A square corner (no arc of 1/32" or more) |
+  |---|---|
+  | X and X, an outside corner or an inside one | WARNING |
+  | no mark and no mark; # and # | nothing |
+  | X and no mark; X and # | nothing (R6: a wall or an appliance) |
+  | Seam or Miter with anything | nothing |
+
+  - **How well the marks say it,** measured with the rule's own code on the 46 programs that have both the marks and the templater's drawing: of his 118 corners between two green edges they find 110, and of the 118 corners they call exposed 110 are green and green in his drawing. In 303 programs: 236 square corners between two exposed edges, in 79 of them.
+  - **Not looked at,** as in R6: a splash (a strip up to 6 1/2" wide, or a program whose name or a piece whose note says backsplash, BCK, splash or full height), a fireplace piece (fireplace, FP, hearth, surround, mantel, firebox), a waterfall leg.
+  - An edge with both an X and a # counts as one next to an appliance. A mark written at an angle to its edge belongs to the rounded corner beside it.
+  - **One finding per program,** the piece with the most first: "8 exposed corners are square and need a radius: A (4), C (3), B (1)." What is square in another manager's drawing goes into the same line. On the sheet each corner has the small "square" label, and the finding has one close-up.
+  - A top with no X at all: one INFO line, "no X marks: corners not checked".
+  - A radius made by hand after the saw does not count: it must be programmed, by the templater or by the CNC programmer.
 - **R6 has one source.** A test runs on every made-up drawing, and the replay on every stored template: the corners the facts name as needing a radius and drawn square are exactly the corners R6 warns about.
 
 ### A program with no template of the templater's
@@ -417,7 +438,7 @@ Task 71, 2026-12-21; the shop: "agent does not have initial template files and m
 | M1 | **The stone behind a sink.** No drawing says on which side of a top the wall is, so the deeper side of an undermount sink's cut-out is taken as the back. When even that side has less than A1 asks for (a kitchen: 4 1/2" for the faucet and 1 1/4" for a stone splash or 3/8" for tile, by the form's Backsplash, a stone splash when it says nothing; a vanity: 5"), no way round has enough. Not for a cooktop's cut-out (19" deep or more; 18" with square corners), a drop-in, or a piece whose wall a drawing gives (A1) | WARNING; else INFO |
 | M2 | **Three faucet holes in a row** (1" to 2" across, evenly spaced, within 6" of a sink) against the form's Faucet info: another spread than it gives (8" or 4", by more than 1/2"), or a row of three where it says a single one | WARNING; the same spread: INFO |
 
-- **What could not be checked is said, with why:** "sink fit (no cabinet size)", "sizes and exposed corners (no template)", "the pieces and the slab (no layout came with the program)". The data has it for every program (`not_checked`); the report's text only for one checked this way.
+- **What could not be checked is said, with why:** "sink fit (no cabinet size)", "sizes (no template)", "corners (no X marks)", "the pieces and the slab (no layout came with the program)". The data has it for every program (`not_checked`); the report's text only for one checked this way. In WhatsApp it is one short line (Task 74): "No template: sizes and sink fit not checked".
 - On 300 programs M1 speaks on 11 of 182 sinks and M2 on none.
 
 ### One area, several programs
@@ -584,7 +605,7 @@ Copies of three of the real programs with one thing changed. The made-up jobs of
 | A blade cut deleted | S6 WARNING: 20 1/2" not cut through |
 | A blade cut moved behind the waterjet | nothing: a switch back to the blade is normal fabrication (Task 65; S1 says it in an INFO line) |
 | An outlet run started 0.04" from its edge | A2 WARNING |
-| A blade cut made 30" longer, into a left-over | A4 WARNING: 97 1/2" × 52 3/4" left of 139 3/4" × 52 3/4" |
+| A blade cut made 30" longer, into a left-over | A4 CRITICAL (Task 51: the cut itself goes through it): 97 1/2" × 52 3/4" left of 139 3/4" × 52 3/4" |
 | A top 0.17" from the slab's edge | A8 CRITICAL |
 | A top 0.42" from the slab's edge | A8 WARNING |
 | Thickness 0.75 in the program of a 1 1/4" job | not caught: see "What these files cannot show" |
@@ -599,6 +620,10 @@ Copies of three of the real programs with one thing changed. The made-up jobs of
 | A waterjet run that goes off on the piece's edge, or on the piece's side of it | A2 WARNING, A2 CRITICAL |
 | An edge marked "Miter" cut with the blade upright | A12 WARNING |
 | The word "Miter" as yellow strokes on a piece layer | nothing: read as the word (Task 73) |
+| A top with no template, X on two edges that meet, the corner square | A9 WARNING (nothing with its radius, or with one of the marks away) |
+| Two mitered pieces that join, one programmed for 1 1/2" stone, the other for 1 1/4" | A12 WARNING |
+| A slot into an outline with "from the blue slab" in it | nothing: its place is free (C1 without the words) |
+| A slot of 4" into a left-over of which 80% or more stays | A4 NOTE |
 
 The made-up jobs carry the rest: the templater forgot a radius and the CNC programmer added it (ok) or did not (WARNING); a tall splash cut with a counter (WARNING), not cut (INFO), cut alone (INFO); a piece cut in two programs (WARNING); a program sent again, and the same layout under another name (no warning).
 

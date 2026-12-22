@@ -95,9 +95,9 @@ def test_three_faucet_holes_against_the_form(tmp_path, holes, said, level, words
         assert got[0]["topic"] == "Faucet holes" and len(got[0]["piece"].split(", ")) == 3 and got[0]["at"]
 
 
-def test_another_templaters_square_corners_are_one_line_per_piece(tmp_path):
+def test_another_templaters_square_corners_are_one_line(tmp_path):
     """Task 71: he draws a radius where he wants one; a top with four corners he left square is one line, with all of them on
-    its picture. For the templater's own drawing it stays a line per corner."""
+    its picture (since Task 74 one line for the program). For the templater's own drawing it stays a line per corner."""
     import synthetic
     import template_check as tc
     G = synthetic.G
@@ -110,7 +110,8 @@ def test_another_templaters_square_corners_are_one_line_per_piece(tmp_path):
     d = run(tmp_path, j, templates=[facts], job=True)
     (f,) = of(d, "A9", "WARNING")
     n = f["numbers"]["square"]
-    assert n >= 5 and f["title"] == f"Piece A: {n} corners that need a radius are square, as the templater drew them." and len(f["lines"]) == n
+    assert n >= 5 and f["title"] == f"{n} exposed corners are square and need a radius: A." and f["piece"] == "A" and f["numbers"]["each"] == {"A": n}
+    assert len(f["lines"]) == 1 and f["lines"][0].count("(") == n + 1 and f["lines"][0].endswith('square in the templater\'s drawing "roe - island" too.')
     out = closeups.pictures(d, str(tmp_path / "pics"), dict(name="x", kind="problems", show=[f["id"]]))
     assert [p["id"] for p in out["photos"]] == [f["id"]] and out["failed"] == []
     prog, lay = syn.write(str(tmp_path), j)
@@ -142,10 +143,12 @@ def test_of_two_halves_of_one_island_the_one_with_the_sink_is_it(tmp_path):
 
 def test_what_could_not_be_checked_and_why(tmp_path):
     d = run(tmp_path, job(), job=True)
-    assert [(x["what"], x["why"]) for x in d["not_checked"]] == [("sink fit", "no cabinet size"), ("sizes and exposed corners", "no template")]
+    assert [(x["what"], x["why"]) for x in d["not_checked"]] == [("sink fit", "no cabinet size"), ("sizes", "no template")]        # it has an X
     assert d["not_checked"][0]["of"] == ["A1"] and d["not_checked"][1]["of"] == ["A"]
     plain = run(tmp_path, syn.Job(name="plain", slab=syn.scan(120, 60), pieces=[syn.Piece(syn.rect(10, 10, 80, 25), part="Part1")]))
-    assert [x["what"] for x in plain["not_checked"]] == ["sizes and exposed corners"]
+    assert [x["what"] for x in plain["not_checked"]] == ["sizes"]
+    bare = run(tmp_path, syn.Job(name="bare", slab=syn.scan(120, 60), pieces=[syn.Piece(syn.rect(4, 4, 80, 25), x=False), syn.Piece(syn.rect(4, 40, 80, 4), x=False)]))
+    assert [(x["what"], x["why"]) for x in bare["not_checked"]] == [("sizes", "no template"), ("corners of A", "no X marks")]       # B is a splash
     prog, _ = syn.write(str(tmp_path), job())
     alone = report.to_dict(cnc_check.check(prog, None, known=dict(NOTHING)))
     assert alone["not_checked"] == [dict(what="the pieces and the slab", why="no layout came with the program")]
@@ -160,7 +163,7 @@ def test_the_shops_own_programs_are_checked_and_reported_as_before(tmp_path):
     with_known = run(tmp_path, job(deep=24.0, holes=HOLES_4), job=True, wall=dict(kitchen=dict(behind="tile", said="Tile")), sink="Customer's Sink")
     block = with_known["report"].split("WHAT IS KNOWN OF THE JOB\n")[1].split("\n\n")[0].splitlines()
     assert block == ['  Moraware\'s forms: Backsplash "Tile" (kitchen); Sink "Customer\'s Sink"',
-                     "  Not checked: sink fit (no cabinet size); sizes and exposed corners (no template)"]
+                     "  Not checked: sink fit (no cabinet size); sizes (no template)"]
 
 
 def test_the_command_line_takes_what_is_known_as_data(tmp_path):
