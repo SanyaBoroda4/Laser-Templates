@@ -152,12 +152,37 @@ def test_the_words_for_a_phone():
     assert whatsapp.brief(strip, 80) == "Piece D's left edge is not cut on its line: a 1/16\" strip of stone stays on it…"   # the width kept
     cut = "Step 25 cuts down along F, 4 7/8\" through the 135 1/2\" × 27 1/2\" left-over: 47 1/2\" × 33\" is left in one piece."
     assert whatsapp.brief(cut, 60) == "Step 25 cuts down along F, 4 7/8\"…"                          # never a measurement cut in two
+    left = "30 1/4\" × 44 1/2\": step 12 cuts 20 1/4\" through it (steps 10 and 14 run 3 1/8\" into it too). 30 1/4\" × 36 1/2\" stays in one piece."
+    assert whatsapp.brief(left, 110) == "30 1/4\" × 44 1/2\": step 12 cuts 20 1/4\" through it. 30 1/4\" × 36 1/2\" stays in one piece."
+    assert whatsapp.brief(left, 80) == "30 1/4\" × 44 1/2\": step 12 cuts 20 1/4\" through it."              # the next sentence begins with a number
     assert all(len(whatsapp.brief(long + gap, n)) <= n for n in range(20, 300, 7))
     # nothing of a name can turn into WhatsApp's formatting; a layer's name keeps its underscore
     assert whatsapp.safe("_Jane*Roe_ ~kitchen~ `x` GREEN_EASED\nnext") == "Jane∗Roe  ∼kitchen∼ 'x' GREEN_EASED next"
     assert whatsapp.program_job("1234567 Jane Roe Kitchen_2") == "Jane Roe Kitchen" and whatsapp.program_job("Jane Roe") == "Jane Roe"
     assert whatsapp.program_job("1234567 Jane Roe 12 Oak St_4_Unit C and Vanities") == "Jane Roe 12 Oak St Unit C and Vanities"
     assert whatsapp.counts([dict(level="WARNING")]) == "1 WARNING" and whatsapp.counts([dict(level="CRITICAL")] * 2) == "2 CRITICAL"
+
+
+def test_the_room_that_is_left_goes_to_a_sentence_that_was_cut():
+    """Dec 22: in the first message of the new check both CRITICAL sentences were cut short beside a long question, with room to spare."""
+    near = ("Step 7 trims only 1/8\" to 3/16\" off A's left edge, for 30 1/4\", right beside step 1's open slot: the blade has stone on one side "
+            "only and can slide off.")
+    left = "30 1/4\" × 44 1/2\": step 12 cuts 20 1/4\" through it (steps 10 and 14 run 3 1/8\" into it too). 30 1/4\" × 36 1/2\" stays in one piece."
+    slot = "Step 3's slot runs 4\" into the 'BCK Later' outline (90\" × 20\"). It is not cut in this program: when it is programmed, keep it clear of it."
+    sp = dict(head=["🔴 *Demo kitchen*: 2 CRITICAL, 1 WARNING", "Moraware: no job found", "Program: Demo kitchen"], more=0, tail=[],
+              rows=[("CRITICAL", "Pieces too close", near), ("CRITICAL", "Left-over", left), ("WARNING", "Blade slot", slot)])
+    plain = [" ".join(ln.split(": ", 1)[1].split()) for ln in whatsapp.text(sp).splitlines()[3:]]
+    assert plain == [near, left, slot]                                           # all of it when there is room
+
+    def said(question):
+        out = whatsapp.text(sp, ("Ask:", question))
+        assert len(out) <= whatsapp.MAX and out.endswith(f"“{question}”")
+        return [ln.split(": ", 1)[1] for ln in out.splitlines()[3:6]]
+    short = ["Step 7 trims only 1/8\" to 3/16\" off A's left edge, for 30 1/4\"…", "30 1/4\" × 44 1/2\": step 12 cuts 20 1/4\" through it.",
+             "Step 3's slot runs 4\" into the 'BCK Later' outline (90\" × 20\")."]
+    assert said("w" * 340) == short                                              # a long question, and little room
+    assert said("w" * 310) == [short[0][:-1] + ", right beside step 1's open slot…", *short[1:]]
+    assert said("w" * 200)[0] == near and said("w" * 200)[2] == short[2]         # what is whole gets no second sentence for the room that is left
 
 
 def test_moraware_sure_not_sure_or_no_job():

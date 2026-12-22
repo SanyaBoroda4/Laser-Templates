@@ -226,6 +226,24 @@ def test_switched_off_late_in_the_day_and_on_the_next_morning(every, monkeypatch
     assert rec["since"] == first and "off" not in rec
 
 
+def test_reading_the_status_on_a_pc_without_the_setting_writes_nothing(every, monkeypatch):
+    """Dec 22: the status was read twice on a PC, straight from the live record, 20 minutes apart. Each time it noted that the switch was
+    off, and at its next start the service began the switch anew."""
+    every.sweep()
+    first, wrote, plain = every.store.get(inbox.SCOPE_STATE)["since"], [], every.store.b.write
+    monkeypatch.setattr(every.store.b, "write", lambda path, *a, **k: (wrote.append(path), plain(path, *a, **k))[1])
+    monkeypatch.delenv("CNC_SCOPE_WHATSAPP")                             # the PC
+    for _ in range(2):
+        every.tick(minutes=20)
+        assert inbox.status(every.store)["settings"]["whatsapp_every_program_since"] is None
+    monkeypatch.setenv("CNC_SCOPE_WHATSAPP", "all")                      # the service
+    every.tick(minutes=20)
+    assert inbox.status(every.store)["settings"]["whatsapp_every_program_since"] == first and wrote == []
+    every.sweep()
+    rec = every.store.get(inbox.SCOPE_STATE)
+    assert rec["since"] == first and rec["switches"] == [first] and "off" not in rec and inbox.SCOPE_STATE in wrote
+
+
 def test_a_program_the_old_copy_skipped_after_the_switch_is_not_lost(every, monkeypatch):
     every.sweep()                                                        # the switch is known
     monkeypatch.delenv("CNC_SCOPE_WHATSAPP")

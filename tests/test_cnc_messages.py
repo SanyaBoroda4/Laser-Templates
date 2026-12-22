@@ -146,6 +146,37 @@ def test_saved_again_with_the_same_cuts_and_then_repaired(real, monkeypatch):
     assert [r.split(":")[0] for r in rows_of(real.gw.calls[2]["text"])] == ["1. 🟠 *Left-over* (still there)"]
 
 
+def test_a_problem_that_grew_is_still_there_and_not_the_same_as_before(real, monkeypatch):
+    """Dec 22, the first message about a save with the new check: a slot that ran deeper was "Fixed" and "new"."""
+    from test_cnc_changes import reach
+    monkeypatch.delenv("CNC_POST")
+
+    def slot(end):
+        r = reach(end=end)
+        return dict(cuts=r["cuts"], job=syn.Job(name=NAME, slab=syn.scan(150, 80), notes=r["notes"], pieces=[
+            syn.Piece(syn.rect(52, 8, 46, 26)), syn.Piece(syn.rect(102, 4, 40, 20), cut=False), syn.Piece(syn.rect(8, 4, 40, 20), cut=False)]))
+    real.save(b"v1", sent="15:29", **slot(1.0))
+    real.save(b"v2", sent="15:35", **slot(5.0))
+    text, tg = real.gw.calls[1]["text"], real.sent[1]["text"].splitlines()
+    assert text.splitlines()[:2] == ["🟠 *Demo kitchen*: 2 WARNINGS", "Saved again at 3:35 pm: step 1 cuts differently"]
+    assert [r.split(' into')[0] for r in rows_of(text)] == ["1. 🟠 *Blade slot* (still there): Step 1's slot runs 4 11/16\"",
+                                                            "2. 🟠 *Left-over* (still there): 149 1/2\" × 45 1/2\": step 2 runs 3 5/8\""]
+    assert "Fixed" not in text and [ln for ln in tg if ln.startswith("<b>") and ln.endswith(":</b>")] == ["<b>Still there:</b>"]
+    real.save(b"v3", sent="15:41", **slot(5.0))                                  # and once more, with nothing changed
+    assert real.gw.calls[2]["text"].splitlines()[0] == "🟠 *Demo kitchen*: 2 WARNINGS · the same problems as before"
+
+
+@pytest.mark.parametrize("was, now, one", [
+    ("Step 9 cuts C's bottom edge with 1/8\" of stone beside it.", "Step 5 cuts B's bottom edge with 1/8\" of stone beside it.", True),
+    ("C | D, 1/2\" apart, cut in steps 3, 4 and 7.", "A1 | B, 1/2\" apart, cut in steps 10 and 11.", True),
+    ("Step 2's slot runs 4\" into it.", "Step 2's slot runs 8\" into it.", False),
+    ("Step 12, 24 1/4\" long, stops in stone.", "Step 12, 36 1/4\" long, stops in stone.", False),
+])
+def test_two_sentences_are_one_problem_but_for_the_steps_and_the_letters(was, now, one):
+    a, b = (inbox._says(inbox._row(F("WARNING", t))) for t in (was, now))
+    assert (a == b) is one and inbox._says(inbox._row(F("CRITICAL", was))) != a
+
+
 def test_clean_now_says_what_changed_too(real):
     real.save(b"v1", TOP, sent="15:29", findings=[dict(placed(EDGE_1), id="F1")], counts=dict(CRITICAL=1, WARNING=0, CHECK=0, NOTE=0, INFO=0))
     real.save(b"v2", (8, 8, 72, 26), sent="15:50", findings=[], counts=dict(CRITICAL=0, WARNING=0, CHECK=0, NOTE=0, INFO=0))

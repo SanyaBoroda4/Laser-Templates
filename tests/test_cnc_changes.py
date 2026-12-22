@@ -116,6 +116,41 @@ def test_in_stone_of_another_thickness_a_cut_that_only_stops_elsewhere_on_its_li
     assert changes.words(old, new) == words
 
 
+def reach(end=0.0, begin=0.0):
+    """Two outlines kept for later, one on each side of a piece, and the cut of the piece's bottom edge run on toward them."""
+    def cuts(ops):
+        op = blade(ops, edge=0)
+        op["a"], op["b"] = (op["a"][0] - begin, op["a"][1]), (op["b"][0] + end, op["b"][1])
+        return ops
+    return dict(cuts=cuts, notes=[("BCK Later", 115.0, 12.0), ("BCK Later", 20.0, 12.0)])
+
+
+def test_a_slot_that_got_deeper_is_the_same_problem_and_one_at_the_cuts_other_end_is_another(save):
+    """Dec 22: a cut was begun 4 1/2" further on, and its slot, 4 5/16" in an outline kept for later before, ran 8 13/16" into it: that was
+    told as one problem fixed and another new. Neither slot has a piece, and its place had moved with the cut."""
+    three = piece((52, 8, 46, 26)), syn.Piece(syn.rect(102, 4, 40, 20), cut=False), syn.Piece(syn.rect(8, 4, 40, 20), cut=False)
+    old, deeper, other = save(*three, sent=FIRST, **reach(end=1.0)), save(*three, **reach(end=5.0)), save(*three, **reach(begin=2.0))
+    slots = [next(f for f in rows(d) if f["rule"] == "C1") for d in (old, deeper, other)]
+    assert [f["title"].split(" into")[0] for f in slots] == ["Step 1's slot runs 23/32\"", "Step 1's slot runs 4 11/16\"", "Step 1's slot runs 1 11/16\""]
+    assert all(f["piece"] == "" and f["level"] == "WARNING" for f in slots)
+    assert compared(old, deeper) == [[], [("C1", "", 1), ("A4", "A", 2)], []] == compared(deeper, old)
+    assert compared(old, other) == [[("C1", "", 1)], [("A4", "A", 2)], [("C1", "", 1)]]
+
+
+@pytest.mark.parametrize("now, far", [
+    (dict(start=[4.5, 8.0]), 4.5), (dict(end=[60.0, 8.0], start=[1.0, 8.0]), 10.0),                               # its ends elsewhere on its line
+    (dict(start=[0.0, 8.125], end=[50.0, 8.125]), None), (dict(end=[50.0, 9.0]), None),                         # another line
+    (dict(angle=45.0), None), (dict(kind="jet"), None), (dict(start=[50.0, 8.0], end=[0.0, 8.0]), None),        # another way to cut it
+    (dict(start=[60.0, 8.0], end=[110.0, 8.0]), None), (dict(end=[90.0, 8.0]), None),                           # the next cut in the row; far longer
+])
+def test_what_is_one_cut_in_both_saves(now, far):
+    was = dict(n=1, kind="blade", angle=0.0, start=[0.0, 8.0], end=[50.0, 8.0])
+    now = dict(was, **now)
+    was, now = (dict(s, path=[s["start"], s["end"]]) for s in (was, now))
+    assert changes._ends_moved(was, now) == (None if far is None else pytest.approx(far))
+    assert changes._ends_moved(None, now) is None is changes._ends_moved(was, dict(now, path=None))
+
+
 def test_a_pause_taken_out_is_said_first_also_when_the_older_result_did_not_know_a_pause(save):
     paused = save(piece(TOP), piece(LOW), sent=FIRST, cuts=lambda ops: ops[:4] + [syn.pause()] + ops[4:])
     new = save(piece(TOP), piece(LOW), thickness=1.375)

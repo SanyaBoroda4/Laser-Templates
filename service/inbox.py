@@ -381,6 +381,13 @@ def note_scope(store) -> str | None:
     return out["since"]
 
 
+def scope_since(store) -> str | None:
+    """What `note_scope` last wrote down, with nothing written: for the status, which is also read on a PC without the service's settings.
+    (Dec 22: read there twice, 20 minutes apart, the status itself noted "off" twice, and the service began the switch anew at its next
+    start. No program was missed.)"""
+    return (store.get(SCOPE_STATE) or {}).get("since") if others_on() else None
+
+
 def _people() -> tuple:
     """How the deployment names the templater and the shop (the CNC checker's own words: cnc/words.py)."""
     return os.environ.get("TEMPLATER_NAME", "the templater"), os.environ.get("SHOP_NAME", "the shop")
@@ -1761,6 +1768,13 @@ def _same(a: list, b: list) -> bool:
     return sorted(map(key, a)) == sorted(map(key, b))
 
 
+def _says(r: dict) -> tuple:
+    """A finding without the numbers of its steps and the letters of its pieces, which every save deals out anew: what is left is the problem
+    and how big it is."""
+    words = re.sub(r"\b[Ss]teps? \d+(?:(?:, | and | to )\d+(?![\d/\"]|\s\d+/\d))*", "step", str(r.get("title") or ""))
+    return str(r.get("level")), str(r.get("rule")), re.sub(r"\b[A-Z]{1,2}\d{0,2}\b", "#", words)
+
+
 def compare(last: list, now: list, saves: tuple | None = None) -> tuple:
     """A program saved again: (fixed, still there, new). saves: the check's data of the two saves; then a finding is the same by its
     rule and its place or its piece, and a piece by where it lies and its size, never by its letter (Task 73, cnc/changes.py: between two
@@ -1791,7 +1805,7 @@ def compare(last: list, now: list, saves: tuple | None = None) -> tuple:
 def what_to_post(posted: dict | None, rows: list, quiet: bool, late: bool = False, saves: tuple | None = None) -> tuple | None:
     """What a checked program of the shop's gets (Task 43, 2026-12-15: every one gets a message, CNC_POST): its CRITICALs
     and WARNINGs; "clean" when it has none; saved again, what is fixed, still there and new ("same" when nothing
-    changed); "clean now" when they are gone. `quiet`: a file of the first day or an older one the shop asked for, which
+    changed, also not how big a problem is); "clean now" when they are gone. `quiet`: a file of the first day or an older one the shop asked for, which
     the summary counts: nothing of its own, unless `late` (it has a CRITICAL and was saved in the last LATE_DAYS days, so
     it may not be cut yet: a CRITICAL is never quiet). saves: the check's data of the last message's save and of this one (`compare`)."""
     problems = [r for r in rows if r["level"] in ("CRITICAL", "WARNING")]
@@ -1803,8 +1817,7 @@ def what_to_post(posted: dict | None, rows: list, quiet: bool, late: bool = Fals
     if not problems:
         return "clean now", []
     fixed, still, new = compare(last, problems, saves)
-    levels = lambda rs: sorted(str(r.get("level")) for r in rs)      # noqa: E731
-    if _same(problems, last) or (saves and not fixed and not new and levels(last) == levels(problems)):
+    if _same(problems, last) or (saves and not fixed and not new and sorted(map(_says, last)) == sorted(map(_says, problems))):
         return ("same", problems, [], problems, []) if post_all() else None
     return "again", problems, fixed, still, new
 
@@ -2631,11 +2644,12 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
     return "skipped" if skipped else "checked"
 
 
-def waiting_others(store, part: str) -> list:
+def waiting_others(store, part: str, look: bool = False) -> list:
     """WhatsApp's queue of every manager's programs (Task 71), in the order they were saved: [(key, entry)] of the list of
     skipped programs: those that arrived after WhatsApp was switched to every program, and those the shop asked to see
-    there (a re-post), whose check for WhatsApp has not been made. Never one of the first day, or of older files asked for."""
-    since = note_scope(store)
+    there (a re-post), whose check for WhatsApp has not been made. Never one of the first day, or of older files asked for.
+    look: only look, and write nothing (`scope_since`)."""
+    since = scope_since(store) if look else note_scope(store)
     listed = ((store.get(f"{part}state/skipped.json") or {}).get("programs") or {}) if on("whatsapp") else {}
     out = [(pk, e) for pk, e in listed.items() if isinstance(e, dict) and not e.get("wa")
            and (e.get("repost") or (since and not e.get("quiet") and _t(e.get("arrived")) is not None and str(e["arrived"]) >= since))]
@@ -3362,7 +3376,7 @@ def status(store) -> dict:
     """The courier's state (with its open or last request for older files: asked, arrived, waiting, dropped, given
     up), the last 20 programs with whose job each is and its counts by level, how many were skipped today, what is
     waiting for its check, and the messages not delivered: for the shop, and for finding faults. The test part of the
-    store is under "test"."""
+    store is under "test". It writes nothing: it is read on the shop's PC too, straight from the live record."""
     url, why = notify_address()
     wa_url, wa_why = whatsapp_address()
     chats, chats_problem = channels()
@@ -3371,7 +3385,7 @@ def status(store) -> dict:
     out = dict(settings=dict(courier_key=courier_key_problem() or "set", notify="set" if url else why, post="all" if post_all() else "problems",
                              scope=scope(), hours=hours["text"], time_zone=hours["zone"], problem=hours["problem"] or chats_problem,
                              channels=chats, whatsapp="set" if wa_url else wa_why, scope_whatsapp=scope("whatsapp"),
-                             whatsapp_every_program_since=(store.get(SCOPE_STATE) or {}).get("since") if others_on() else None,
+                             whatsapp_every_program_since=scope_since(store),
                              whatsapp_reports_last_hour=sum(1 for t in (store.get(HOUR_STATE) or {}).get("sent") or [] if _age(store, t) < 3600.0),
                              whatsapp_pictures=whatsapp.picture_format() + (" and the sheet as a file" if whatsapp.sheet_file() else "")),
                sweep={k: v for k, v in (store.get("state/sweep.json") or {}).items() if k in ("by", "at", "beat", "wanted")}, now=store.now())
@@ -3407,7 +3421,7 @@ def status(store) -> dict:
         block = dict(couriers=couriers,
                      programs=[dict(p, whose=whose(p)) for p in ((store.get(f"{part}state/recent.json") or {}).get("programs") or [])[:20]],
                      skipped_today=sum(1 for e in skipped if here(e.get("at")) == today), waiting=waiting, outbox=outbox,
-                     whatsapp_waiting=len(waiting_others(store, part)))
+                     whatsapp_waiting=len(waiting_others(store, part, look=True)))
         if part:
             out["test"] = block
         else:

@@ -326,7 +326,8 @@ PAUSE_SAY = 10.0            # sq in: waste smaller than this is not named in the
 # ---------------------------------------------------------------------------------------------------------------------
 SAVED_SIZE = 0.0625         # in: a piece has the same size when its width and its height differ by no more than this
 SAVED_PLACE = 0.25          # in: ... and lies where it lay when no side of its box moved further than this
-SAVED_SHARED = 0.5          # a piece of another size is the same piece when this share of the two boxes is one
+SAVED_SHARED = 0.5          # a piece of another size is the same piece when this share of the two boxes is one; a cut that begins or stops
+                            # elsewhere on its line the same cut when its ends moved no further than this share of its length
 SAVED_NEAR = 1.0            # in: a finding is the same when one of its rule stands this near (measured from its piece)
 SAVED_STEP = 0.02           # in: a cut is the same when it runs where it ran, within this ...
 SAVED_LEAD = 0.5            # ... but where the waterjet starts and goes off in the waste may move this far

@@ -96,7 +96,7 @@ def brief(text, limit: int) -> str:
     def bare(t):
         t = re.sub(r"\s*\([^()]*\)", "", t)
         return re.sub(r"\s+([,;:.])", r"\1", t).strip()
-    first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", s, maxsplit=1)[0]
+    first = re.split(r"(?<=[.!?])\s+(?=[A-Z\d])", s, maxsplit=1)[0]      # (the next one may begin with a measurement)
     for t in (bare(s), first, bare(first)):
         if len(t) <= limit:
             return t
@@ -291,7 +291,7 @@ def spec(name: str, data: dict, post: tuple, late: str | None, files: list, crm:
     lines = gathered(rows)                           # more than three WARNINGs of one rule are one line (Task 73)
     shown = lines[:LINES]
     told = {}                                        # the word on each line of a program that was saved again
-    if kind == "again" and len(post) > 4 and (post[2] or post[4]):
+    if kind == "again" and len(post) > 4 and (post[2] or post[4] or saved):
         told = {id(r): _since(r, rows, post[4]) for r in shown}
     above = [safe(saved)] if saved else []
     what, pause = what_line(data), pause_line(data)
@@ -334,7 +334,8 @@ def text(sp: dict, ask: tuple | None = None, test: bool = False) -> str:
     """The message's text within MAX characters. ask: (the words before the question, the question), the
     orchestrator's, when it has one ("Ask the CNC programmer:", "…"). What gives way, in this order: each finding's
     sentence (whole while it fits, down to 80 characters), the question's length, the last lines down to three ("+N more
-    on the picture": a line too short to say anything helps no one), the question, then shorter lines still. The two lines
+    on the picture": a line too short to say anything helps no one), the question, then shorter lines still. What room is left
+    then goes to the sentences that were cut, the first line's first. The two lines
     of Task 71 (`notes`) and those of Task 73 (`own`: what changed, what the pieces are to each other, what is fixed; the
     pause) have their own room, so that they take nothing from the findings."""
     return _written(sp, ask, test)[0]
@@ -346,8 +347,8 @@ def _written(sp: dict, ask: tuple | None, test: bool) -> tuple:
     rows, notes = list(sp.get("rows") or []), list(sp.get("notes") or [])
     room = MAX + int(sp.get("own") or 0) + sum(len(x) + 1 for x in notes)
 
-    def build(limit, n, q):
-        lines = [f"{k}. {EMOJI.get(lv, '•')} *{safe(topic)}*{f' ({told[0]})' if told and told[0] else ''}: {safe(brief(title, limit))}"
+    def build(limits, n, q):
+        lines = [f"{k}. {EMOJI.get(lv, '•')} *{safe(topic)}*{f' ({told[0]})' if told and told[0] else ''}: {safe(brief(title, limits[k - 1]))}"
                  for k, (lv, topic, title, *told) in enumerate(rows[:n], 1)]
         more = int(sp.get("more") or 0) + len(rows) - n
         if more:
@@ -356,17 +357,25 @@ def _written(sp: dict, ask: tuple | None, test: bool) -> tuple:
         return "\n".join(head + lines + list(sp.get("tail") or []) + notes + extra)
     n = len(rows)
     whole, short = (ask[1], brief(ask[1], 140)) if ask else (None, None)
-    fewer = range(n - 1, 2, -1)
-    tries = [(lim, n, whole) for lim in (MAX, 160, 130, 110, 95, 80)]           # whole sentences when they fit
+    fewer, wide = range(n - 1, 2, -1), (MAX, 160, 130, 110, 95, 80)
+    tries = [(lim, n, whole) for lim in wide]                                   # whole sentences when they fit
     tries += [(lim, k, short) for k in [n, *fewer] for lim in (95, 80)] if ask else [(lim, k, None) for k in fewer for lim in (95, 80)]
     if ask:
         tries += [(lim, k, None) for k in [n, *fewer] for lim in (95, 80)]
     tries += [(lim, n, None) for lim in (70, 60, 50)] + [(50, k, None) for k in range(n - 1, 0, -1)]
     for lim, k, q in tries:
-        out = build(lim, k, q)
-        if len(out) <= room:
-            return out, k
-    out = build(50, min(n, 1), None)                 # names of a length no job has: whole lines, then a cut
+        limits = [lim] * k
+        out = build(limits, k, q)
+        if len(out) > room:
+            continue
+        for i in range(k):                           # the room that is left, for the sentences that were cut, the first line's first
+            for more in (x for x in wide if x > lim and brief(rows[i][2], lim).endswith("…")):
+                longer = build([*limits[:i], more, *limits[i + 1:]], k, q)
+                if len(longer) <= room:
+                    limits[i], out = more, longer
+                    break
+        return out, k
+    out = build([50], min(n, 1), None)               # names of a length no job has: whole lines, then a cut
     while len(out) > room and "\n" in out:
         out = out.rsplit("\n", 1)[0]
     return (out if len(out) <= room else out[:room - 1] + "…"), min(n, 1)

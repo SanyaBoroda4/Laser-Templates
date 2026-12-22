@@ -6,7 +6,7 @@ at 3:35. The new piece took the letter B, what had been B became C, and the seco
 and as "New". So:
 
     same_pieces   a piece is the same by where it lies and by its own size, never by its letter
-    compare       a finding is the same by its rule and its place, or by its rule and its piece, never by its step's number
+    compare       a finding is the same by its rule and its place, its piece or its cut, never by its step's number
     words         what changed, in one line: 'cuts added for a 48" × 36 1/2" piece (steps 12 to 15, 17)'
 """
 from __future__ import annotations
@@ -111,9 +111,11 @@ def _leftover(f) -> tuple | None:
 def compare(last: list, now: list, old: dict, new: dict) -> tuple:
     """The findings of a program that was saved again: (fixed, still there, new), as rows of `last` (its last message's) and of `now`.
     old, new: the check's data of the two saves. One is still there when the new save has one of the same rule at the same place
-    (moved as far as its piece moved), about the same left-over, or on the same piece; its level, its step and its numbers may be
-    others by now. One of the whole program (no piece, no place): by its sentence, else by its rule."""
+    (moved as far as its piece moved), about the same left-over, on the same piece, or, where it names no piece, at the end of the same
+    cut that begins or stops elsewhere on its line now; its level, its step and its numbers may be others by now. One of the whole
+    program (no piece, no place): by its sentence, else by its rule."""
     names, moved = letters(old, new)
+    cuts = [{s.get("n"): s for s in d.get("steps") or [] if isinstance(s, dict)} for d in (old, new)]
     whole = [{f.get("id"): f for f in d.get("findings") or [] if isinstance(f, dict) and f.get("id")} for d in (old, new)]
 
     def full(r, k):
@@ -146,12 +148,20 @@ def compare(last: list, now: list, old: dict, new: dict) -> tuple:
             return None
         return _near(a.get("at"), b.get("at")) or 0.0
 
+    def by_cut(a, b):
+        """Dec 22: a cut was begun 4 1/2" further on, so its slot ran 8 13/16" into an outline kept for later, it had been 4 5/16"; that
+        was told as one problem fixed and another new."""
+        if a.get("piece") or b.get("piece") or (a.get("numbers") or {}).get("marked") != (b.get("numbers") or {}).get("marked"):
+            return None
+        far, d = _ends_moved(cuts[0].get(a.get("step")), cuts[1].get(b.get("step"))), _near(a.get("at"), b.get("at"))
+        return d if far is not None and d is not None and d <= far + limits.SAVED_NEAR else None
+
     def by_words(a, b):
         if a.get("piece") or b.get("piece") or (a.get("at") and b.get("at")):
             return None
         return 0.0 if a.get("title") == b.get("title") else 1.0
     mate = {}
-    for test in (by_leftover, by_place, by_piece, by_words):
+    for test in (by_leftover, by_place, by_piece, by_cut, by_words):
         rows = [(d, i, j) for i, a in enumerate(A) if i not in mate.values() for j, b in enumerate(B) if j not in mate and a.get("rule") == b.get("rule")
                 for d in [test(a, b)] if d is not None]
         for _, i, j in sorted(rows):
@@ -180,6 +190,19 @@ def _same_step(o, s, slack=0.0) -> bool:
         return _along(a, b, slack) and _along(b, a, slack)
     a, b = a[1:-1], b[1:-1]
     return len(a) == len(b) and all((_near(p, q) or 0.0) <= limits.SAVED_STEP for p, q in zip(a, b))
+
+
+def _ends_moved(o, s) -> float | None:
+    """One cut in both saves, on one line and in one direction, that begins or stops elsewhere: how far its ends moved. None: two cuts, or
+    a result that does not tell."""
+    if not o or not s or o.get("kind") != s.get("kind") or abs(float(o.get("angle") or 0) - float(s.get("angle") or 0)) >= 0.05:
+        return None
+    a, b = (list(x.get("path") or []) for x in (o, s))
+    ends = [_near(o.get(e), s.get(e)) for e in ("start", "end")]
+    if None in ends or min(len(a), len(b)) < 2:
+        return None
+    far, short = max(ends), min(sum(math.dist(p, q) for p, q in zip(w, w[1:])) for w in (a, b))
+    return far if far <= limits.SAVED_SHARED * short and _along(a, b, far) and _along(b, a, far) else None
 
 
 def _along(points, way, slack) -> bool:

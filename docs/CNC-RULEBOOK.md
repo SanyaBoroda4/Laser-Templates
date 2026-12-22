@@ -489,6 +489,7 @@ Task 58, 2026-12-16; the shop: "WHat the hell is this. Absolutely no info."
 - **A program that was saved again** (Task 73). *Job Y* was saved twice within six minutes, the second time with the cuts of one more piece. That piece took the letter of another, and the same two problems were listed as "Fixed" and as "New".
   - A piece is known by its place and its size, never by its letter or its steps; a finding by its rule and its place or its piece.
   - The second line says what changed: "Saved again at 3:35 pm: cuts added for a 48" × 36 1/2" piece (steps 12 to 15, 17)". Then what is fixed, and "(new)" or "(still there)" on each line. When the check itself has a newer version since, "No longer found" stands for "Fixed".
+  - A problem that grew is still there. A cut of *Job Y* was begun 4 1/2" further on, and its slot ran 8 13/16" into an outline kept for later, 4 5/16" before: that is "(still there)" with the new depth, not one problem fixed and another new.
   - A pause that was put in or taken out comes first in that line. In stone of another thickness, a cut that only stops a little earlier or later on its own line is the same cut (the slot past its end has another length there): *Job Y*'s other program, saved again the next morning for 1 3/8" stone in place of 1 1/4", differed in 14 of its 18 cuts, and three of them were really cut differently.
   - The sheet's header says "sent Dec 21, 3:35 pm · 2nd save".
   - No message waits for a next save: 6 of 212 programs were saved twice.
