@@ -1,0 +1,460 @@
+"""Task 75 (2026-12-23): the email goes to the templater himself, with the team in copy; its list and its pictures say the
+same; and a sink lip that is not written is asked on top of it.
+
+The shop: "Now I want template checker to actually reply to [the templater's] messages via email with all people in copy",
+"Agent must always question [the templater] what are sink lips in case in dxf sink is programmed and sink lip is not stated
+in the email". Made-up drawings only; the names and the addresses are made up too."""
+import base64
+import email
+import email.policy
+import json
+import os
+import re
+import subprocess
+import sys
+
+import pytest
+from fastapi.testclient import TestClient
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "checker"))
+sys.path.insert(0, HERE)
+
+import markup  # noqa: E402
+import synthetic  # noqa: E402
+import template_check as tc  # noqa: E402
+from service import app as svc  # noqa: E402
+from service import email_note, email_preview, moraware, review  # noqa: E402
+from test_checker import wall_case  # noqa: E402
+from test_email_note import LIVE, TEST, drawing, entry, finding, parsed  # noqa: E402
+from test_review import FakeClient, answer, use  # noqa: E402
+from test_service import KEY, as_json_files, post_json  # noqa: E402
+
+TEAM = ["ann@example.com", "bob@example.com"]
+SIDES = r"[A-Z]+\d+"
+SURE = dict(status="match", strength="sure", job_id=1, name="Jane Doe", url="https://crm.example/sys/job/1", list="Leads", template="2026-12-23",
+            template_read=True, email_day="2026-12-23", matched_by=["name"], note=None, said=None,
+            forms=[dict(room="Kitchen", backsplash="Tile", sink_type="Customer's Sink (Jobsite)", sink_installed="Undermount")])
+
+
+@pytest.fixture(autouse=True)
+def no_ai(monkeypatch):
+    for name in ("ANTHROPIC_API_KEY", "TEMPLATER_NAME", "MORAWARE_BRIDGE_URL", "JOB_STORE", "REVIEW_MODEL", "REVIEW_TIMEOUT", "REVIEW_EFFORT"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv("CHECKER_API_KEY", KEY)
+    return TestClient(svc.app)
+
+
+def expand(refs):
+    """'A1–A3, B1' -> {'A1', 'A2', 'A3', 'B1'}"""
+    out = set()
+    for a, b in re.findall(rf"({SIDES})(?:–({SIDES}))?", refs):
+        letter = a.rstrip("0123456789")
+        out |= {f"{letter}{n}" for n in range(int(a[len(letter):]), int((b or a)[len(letter):]) + 1)}
+    return out
+
+
+def listed(text):
+    """Every label the email's list names."""
+    out = set()
+    for ln in text.split("\nDRAWINGS\n")[0].splitlines():
+        if ln[:2] in ("! ", "? ", "✕ "):
+            for refs in re.findall(rf"\(({SIDES}(?:(?:–|, ){SIDES})*)\)", ln):
+                out |= expand(refs)
+    return out
+
+
+def captioned(text):
+    """Every label the captions of the email's group pictures name."""
+    parts = [p for ln in text.splitlines() if ln.startswith("[") and "close-up" not in ln for p in ln[1:-1].split(" · ")[1:]]
+    return set().union(*(expand(p) for p in parts if re.fullmatch(rf"{SIDES}(?:(?:–|, ){SIDES})*", p)))
+
+
+# ---------------------------------------------------------------------------- the copies, the sender's name, the header
+def message(block, note=None, answers=None):
+    note = note or email_note.build("Jane Doe", [drawing([])])
+    return parsed(email_note.raw(note, {}, dict(email_note.settings(block), answers=answers)))
+
+
+def test_a_live_email_goes_to_the_templater_with_the_team_in_copy():
+    msg = message(dict(LIVE, cc=TEAM, from_name="Sam Hill"), answers="18f0a1b2c3")
+    assert msg["To"] == "pat@example.com" and msg["Cc"] == "ann@example.com, bob@example.com" and msg["Bcc"] is None
+    assert msg["From"] == "Sam Hill <shop@example.com>"
+    assert msg["In-Reply-To"] == msg["References"] == "<abc-123@mail.example.com>"
+    assert msg["X-Template-Check"] == "18f0a1b2c3" and msg["Subject"] == "Re: Jane Doe"
+    assert "Live, this goes to" not in msg.get_body(("plain",)).get_content()
+
+
+def test_a_test_email_has_no_copy_and_says_who_would_get_it_live(tmp_path, client):
+    body = post_json(client, dict(subject="Jane Doe", message_id="18f0a1b2c3", files=as_json_files(synthetic.vanity(str(tmp_path))),
+                                  email=dict(TEST, cc=TEAM, from_name="Sam Hill"))).json()["email"]
+    msg = parsed(body["raw"])
+    assert body["error"] is None and body["mode"] == "test"
+    assert msg["To"] == "owner@example.com" and msg["Cc"] is None and msg["X-Template-Check"] == "18f0a1b2c3"
+    assert msg["Subject"].startswith("[TEST] ") and msg["In-Reply-To"] is None
+    last = "Live, this goes to: pat@example.com; copy: ann@example.com, bob@example.com"
+    assert body["text"].rstrip().splitlines()[-2:] == ["AI (test): review off", last]
+    assert re.sub(r"<[^>]+>", " ", body["html"]).split("AI (test): review off")[1].split() == last.split()     # the very bottom
+    assert body["text"].startswith("AI template check")                       # the automation knows our emails by it, too
+
+
+def test_the_old_automation_goes_on_as_before(tmp_path, client):
+    """The workflow of before Task 75 sends no `cc`: its test emails stay as they are."""
+    body = post_json(client, dict(subject="Jane Doe", files=as_json_files(synthetic.vanity(str(tmp_path))), email=TEST)).json()["email"]
+    msg = parsed(body["raw"])
+    assert body["error"] is None and "Live, this goes to" not in body["text"]
+    assert msg["From"] == "shop@example.com" and msg["Cc"] is None and msg["X-Template-Check"] is None
+
+
+def test_nobody_in_copy_is_said_too():
+    assert email_note.settings(dict(TEST, cc=[]))["would"] == "Live, this goes to: pat@example.com; copy: nobody"
+
+
+def test_an_address_is_in_copy_once():
+    assert email_note.settings(dict(LIVE, cc=["ann@example.com", " Ann@Example.com ", "bob@example.com"]))["cc"] == TEAM
+
+
+@pytest.mark.parametrize("cc", ["ann@example.com", ["ann"], [None], ["ann@example.com\r\nBcc: x@example.com"], ["a@example.com, b@example.com"],
+                                [f"p{k}@example.com" for k in range(21)]])
+@pytest.mark.parametrize("block", [TEST, LIVE])
+def test_unusable_copies_are_refused(block, cc):
+    with pytest.raises(email_note.EmailSettings):
+        email_note.settings(dict(block, cc=cc))
+
+
+def test_twenty_copies_are_fine():
+    assert len(email_note.settings(dict(LIVE, cc=[f"p{k}@example.com" for k in range(20)]))["cc"]) == 20
+
+
+@pytest.mark.parametrize("name,shown", [
+    ("Sam Hill", "Sam Hill <shop@example.com>"), ("Sam  Hill-Roe Jr.", '"Sam Hill-Roe Jr." <shop@example.com>'),
+    ("Sam Hill (shop)", '"Sam Hill (shop)" <shop@example.com>'), ("", "shop@example.com"), (None, "shop@example.com"), (5, "shop@example.com"),
+    ('Sam "x" Hill', "shop@example.com"), ("Sam <boss@example.com>", "shop@example.com"), ("Sam\r\nBcc: x@example.com", "shop@example.com"),
+    ("Sam, Hill", "shop@example.com"), ("S" * 61, "shop@example.com"), ("sam@example.com", "shop@example.com")])
+def test_only_a_plain_name_goes_in_from(name, shown):
+    block = dict(LIVE, from_name=name)
+    assert email_note.settings(block)["sender"] == shown
+    msg = message(block)
+    assert msg["From"].addresses[0].addr_spec == "shop@example.com" and msg["Bcc"] is None
+
+
+@pytest.mark.parametrize("answers", [None, "", "a b", "x\r\nBcc: x@example.com", "é", "x" * 201])
+def test_only_a_plain_message_id_goes_in_the_header(answers):
+    msg = message(LIVE, answers=answers)
+    assert msg["X-Template-Check"] is None and msg["Bcc"] is None
+
+
+# ---------------------------------------------------------------------------- Moraware's line in a live email
+def test_the_live_line_is_short_and_only_for_a_sure_match():
+    assert moraware.short_line(SURE) == "Moraware: Jane Doe, backsplash Tile, sink Customer's Sink (Jobsite)"
+    assert "sink Customer's Sink (Jobsite) Undermount" in moraware.line(SURE)                          # the long one has it all
+    bare = dict(SURE, forms=[dict(room="Kitchen", backsplash="", sink_type=None, sink_installed=None)])
+    assert moraware.short_line(bare) == "Moraware: Jane Doe"                           # nothing that is "not given"
+    assert moraware.short_line(dict(SURE, forms=[])) == "Moraware: Jane Doe"
+    for other in (None, dict(status="not reached"), dict(status="none", why="no match", candidates=[]),
+                  dict(SURE, strength="number"), dict(SURE, strength="weak", template="2026-12-01")):
+        assert moraware.short_line(other) is None
+
+
+@pytest.mark.parametrize("crm,live", [(SURE, "Moraware: Jane Doe, backsplash Tile, sink Customer's Sink (Jobsite)"),
+                                      (dict(status="none", why="no match", candidates=[]), None), (dict(status="not reached"), None),
+                                      (dict(SURE, strength="weak", template="2026-12-01"), None)])
+def test_a_live_email_has_the_short_line_and_a_test_email_the_whole_one(crm, live):
+    files = [dict(drawing([]), name="jane doe - kitchen_Exploded View.dxf")]
+    say = {m: svc.templater_email("Jane Doe", files, None, {}, b, crm)["text"] for m, b in (("live", LIVE), ("test", TEST))}
+    assert [ln for ln in say["test"].splitlines() if ln.startswith("Moraware")][0].startswith(moraware.line(crm))
+    assert [ln.split(" https://")[0] for ln in say["live"].splitlines() if "Moraware" in ln] == ([live] if live else [])
+    assert ("https://crm.example/sys/job/1" in say["live"]) is bool(live)
+
+
+# ---------------------------------------------------------------------------- the sink lip on top
+def lip(n, label=None, at=(0, 0)):
+    x = finding(n, "CHECK", "Sink", "Pat, please advise the sink lip: customer's sink", label=False, many="Pat, please advise the sink lips: {n} customer's sinks")
+    return dict(x, label=label, at=list(at) if at else None, email=dict(x["email"], asks="lip"))
+
+
+def room(area, *findings):
+    return dict(drawing(list(findings)), name=f"jane doe - {area}_Exploded View.dxf", job=dict(name=f"jane doe - {area}", area=area, type="vanity"))
+
+
+def test_the_lip_is_asked_in_one_blue_row_on_top():
+    note = email_note.build("Jane Doe", [room("kitchen", lip(3, "A3"))], templater="Pat", crm=("Moraware: Jane Doe", None))
+    lines = note["text"].splitlines()
+    k = lines.index("? Pat, please advise the sink lip (A3)")
+    assert lines[k - 2:k] == ["Moraware: Jane Doe", ""]
+    assert lines[k + 1] == "  Customer's sink: the cut-out is in the DXF, the lip is not in your email."
+    assert lines[k + 1:].index("KITCHEN") > 0 and "? Sink (A3): Pat, please advise the sink lip: customer's sink" in lines       # its own row stays
+    assert note["counts"] == dict(drawings=1, look=0, questions=1) and "1 question for Pat" in note["text"]                          # counted once
+    page = note["html"]
+    top = page.index("Pat, please advise the sink lip (A3)")
+    assert page.index("Moraware: Jane Doe") < top < page.index("Sink</span>")
+    assert email_note.MARK["ask"][2] in page[page.index("Moraware: Jane Doe"):top]                  # the blue row
+
+
+def test_the_lips_of_several_drawings_are_one_row():
+    files = [room("bath 2", lip(1, "A1")), room("bath 3", lip(2, "B1")), room("kitchen"), room("powder", lip(1, "D1"), lip(2, "D2"))]
+    note = email_note.build("Jane Doe", files, templater="Pat")
+    assert "? Pat, please advise the sink lips: Bath 2 (A1), Bath 3 (B1), Powder (D1, D2)" in note["text"].splitlines()
+    assert "Customer's sinks: the cut-outs are in the DXF, the lips are not in your email." in note["text"]
+    one = email_note.build("Jane Doe", files[1:3], templater="Pat")["text"]                       # one lip, two drawings: which
+    assert "? Pat, please advise the sink lip: Bath 3 (B1)" in one.splitlines()
+
+
+def test_the_lip_row_without_a_name_or_a_place():
+    assert "? Please advise the sink lip (A1)" in email_note.build("Jane Doe", [room("bath", lip(1, "A1"))])["text"].splitlines()
+    assert "? Please advise the sink lip" in email_note.build("Jane Doe", [room("bath", lip(1, None, at=None))])["text"].splitlines()
+
+
+def test_no_lip_row_when_nothing_asks_for_it(tmp_path):
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=None)
+    asked = email_note.build("Jane Doe", [entry(path)], templater="Pat")["text"]
+    assert re.search("please advise the sink lip", asked) and asked.count("advise the sink lip") == 2     # on top, and its own row
+    assert "advise the sink lip" not in email_note.build("Jane Doe", [entry(path, "Sink lip 1 inch")], templater="Pat")["text"]
+
+
+def test_the_automation_can_see_that_the_lip_was_asked():
+    """The workflow looks for these words in our email's text: they must hold for one lip and for several."""
+    for files in ([room("bath 2", lip(1, "A1"))], [room("bath 2", lip(1, "A1")), room("bath 3", lip(1, "B1"))]):
+        assert re.search(r"please advise the sink lip", email_note.build("Jane Doe", files, templater="Pat")["text"], re.I)
+
+
+def test_the_review_never_lowers_the_question_on_the_lip(tmp_path):
+    f = dict(entry(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=None)))
+    (x,) = [x for x in f["findings"] if (x.get("email") or {}).get("asks") == "lip"]
+    assert x["severity"] == "CHECK" and "please advise the sink lip" in x["title"].lower()
+    for level in ("NOTE", "INFO"):
+        raw = dict(summary="s", findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity=level, note="A photo shows the sink.")],
+                   questions_for_templater=[], job_reading=None)
+        out = review.check(raw, [f], [])
+        assert out["findings"] == [] and out["rejected"][0]["reason"].startswith("the sink lip is always asked: never lowered")
+    for words in (review.SYSTEM, review.REVIEWER_SYSTEM):
+        assert "Never lower the question on a sink's lip" in words
+
+
+# ---------------------------------------------------------------------------- the list and the pictures say the same
+def marks(monkeypatch, res, folder, **kw):
+    """The markers on the email's pictures, {label: F number}, and the pictures. (A picture drawn and then thrown away, a
+    group that was too crowded, has the same markers.)"""
+    seen, real = {}, markup.f_marker
+
+    def spy(ax, lay, i, f, *a, **k):
+        assert seen.setdefault(k["txt"], i) == i                              # one label, one finding, on every picture
+        return real(ax, lay, i, f, *a, **k)
+    with monkeypatch.context() as mp:
+        mp.setattr(markup, "f_marker", spy)
+        pics = markup.email_pictures(res, str(folder), **kw)
+    return seen, pics
+
+
+def told(f, labels, pics, levels=None):
+    """The email of one drawing with these labels, at these levels."""
+    svc.give_labels([f], {0: {f"F{i}": lab for i, lab in labels.items()}})
+    rev = dict(ok=True, questions=[], findings=[dict(ref=f"D1-F{i}", verdict="lower", new_severity=lv, note="so") for i, lv in (levels or {}).items()])
+    return email_note.build("Jane Doe", [f], rev, pictures={1: pics})["text"]
+
+
+def wall_kitchen(folder):
+    os.makedirs(folder, exist_ok=True)
+    return next(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".dxf")) if wall_case(folder, 5.5) else None
+
+
+@pytest.mark.parametrize("make", [synthetic.three_levels, synthetic.crowded_l, synthetic.two_groups, synthetic.standing_bar, synthetic.gappy_kitchen,
+                                  synthetic.black_corner, synthetic.no_area, synthetic.green_box], ids=lambda f: f.__name__)
+def test_every_label_in_the_list_is_on_a_picture_and_the_other_way(tmp_path, monkeypatch, make):
+    path = make(str(tmp_path))
+    res = tc.run(path)
+    first, pics = marks(monkeypatch, res, tmp_path / "e")
+    by_number = {i: f for i, f in markup.numbered(res)}
+    assert first and listed(told(entry(path), res["labels"], pics)) == set(first) == captioned(told(entry(path), res["labels"], pics))
+    assert all(res["labels"][i] == lab for lab, i in first.items())
+    # one finding lowered to a note: its mark is gone from the list and the pictures, and every other label stays
+    split = res["split"]
+    for i in list(first.values())[:2]:
+        if by_number[i].severity == "CRITICAL":
+            continue
+        again, pics2 = marks(monkeypatch, res, tmp_path / f"l{i}", levels={i: "NOTE"}, split=split)
+        text = told(entry(path), res["labels"], pics2, {i: "NOTE"})
+        assert again == {lab: n for lab, n in first.items() if n != i} and listed(text) == set(again) == captioned(text)
+
+
+def test_a_finding_with_no_place_has_no_label_in_the_list(tmp_path, monkeypatch):
+    """Task 75: "Job type not known" was A8 in the list and nowhere else."""
+    path = synthetic.no_area(str(tmp_path), depth=22.0)
+    res = tc.run(path)
+    first, pics = marks(monkeypatch, res, tmp_path / "e")
+    (i,) = [i for i, f in markup.numbered(res) if f.title.startswith("job type not known")]
+    assert res["labels"][i] not in first                                               # the chat's post still has it
+    text = told(entry(path), res["labels"], pics)
+    (row,) = [ln for ln in text.splitlines() if "ob type not known" in ln]
+    assert res["labels"][i] not in row and res["labels"][i] not in listed(text)
+
+
+def test_a_warning_lowered_to_a_question_keeps_its_mark_in_the_questions_colour(tmp_path, monkeypatch):
+    res = tc.run(synthetic.three_levels(str(tmp_path)))
+    first, _ = marks(monkeypatch, res, tmp_path / "e")
+    seen, real = {}, markup.f_marker
+    monkeypatch.setattr(markup, "f_marker", lambda ax, lay, i, f, *a, **k: seen.setdefault(k["txt"], f.severity) and real(ax, lay, i, f, *a, **k))
+    markup.email_pictures(res, str(tmp_path / "f"), levels={first["A2"]: "CHECK"}, split=[])
+    assert seen == {"A1": "CRITICAL", "A2": "CHECK", "A3": "CHECK"}
+    assert [f.severity for f in res["findings"] if f.rule == "R6" and f.at and f.severity != "INFO"] == ["WARNING"]     # the result is not touched
+    assert markup.focus_items(res, {first["A2"]: "CHECK"}) == markup.focus_items(res)[:1]                         # and no close-up
+
+
+def test_a_lowered_finding_leaves_no_ring_no_exclamation_mark_and_no_yellow_number(tmp_path, monkeypatch):
+    rings, texts, real_ring, real_label = [], [], markup.Circle, markup.label
+    monkeypatch.setattr(markup, "Circle", lambda xy, r, **k: rings.append((xy, k.get("ec"))) or real_ring(xy, r, **k))
+    monkeypatch.setattr(markup, "label", lambda ax, lay, x, y, text, color, fs, **k: texts.append((text, k.get("fc"))) or
+                        real_label(ax, lay, x, y, text, color, fs, **k))
+    square = tc.run(synthetic.square_corners(str(tmp_path)))
+    (corner,) = [i for i, f in markup.numbered(square) if f.rule == "R6" and f.severity == "WARNING"]
+    for levels, n in ((None, 1), ({corner: "CHECK"}, 1), ({corner: "NOTE"}, 0)):
+        rings.clear()
+        markup.email_pictures(square, str(tmp_path / "s"), levels=levels, split=None if levels is None else [])
+        assert len({xy for xy, ec in rings if ec == markup.SEV["CRITICAL"]}) == n, levels
+    short = tc.run(synthetic.vanity(str(tmp_path), front=0.75))
+    (over,) = [i for i, f in markup.numbered(short) if f.rule == "R1" and f.severity in ("WARNING", "CRITICAL")]
+    for levels, box in ((None, markup.OFF_BOX), ({over: "NOTE"}, "white")):
+        texts.clear()
+        markup.email_pictures(short, str(tmp_path / "v"), levels=levels, split=None if levels is None else [])
+        assert {fc or "white" for t, fc in texts if t == '3/4"'} >= {box} and ({fc for t, fc in texts} & {markup.OFF_BOX} != set()) is (levels is None)
+
+
+# ---------------------------------------------------------------------------- the same, through the service
+def ask(client, *paths, block=LIVE, text=None, subject="Jane Doe"):
+    return post_json(client, dict(subject=subject, email_text=text, message_id="m1", files=as_json_files(*paths), email=block)).json()
+
+
+def lowering(monkeypatch, *verdicts):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-anthropic-key-not-real")
+    monkeypatch.setenv("REVIEW_MODE", "single")
+    return use(monkeypatch, FakeClient(answer(summary="Fine.", findings=[dict(id=i, verdict="lower", new_severity=lv, note="A cabinet stands there.")
+                                                                             for i, lv in verdicts])))
+
+
+def watch(monkeypatch):
+    """Every run of the picture program: its options and the drawings it was given."""
+    runs, real = [], svc._markup
+    monkeypatch.setattr(svc, "_markup", lambda dxfs, email, out, options, crms, limit: runs.append((out.name, options)) or
+                        real(dxfs, email, out, options, crms, limit))
+    return runs
+
+
+def images(body):
+    return [p.get_content() for p in parsed(body["email"]["raw"]).walk() if p.get_content_maintype() == "image"]
+
+
+def test_the_pictures_follow_the_review_and_the_chat_stays(tmp_path, client, monkeypatch):
+    path = synthetic.three_levels(str(tmp_path))
+    plain = ask(client, path)
+    assert listed(plain["email"]["text"]) == {"A1", "A2", "A3"} == captioned(plain["email"]["text"])
+    ids = {x["label"]: x["id"] for x in plain["files"][0]["findings"] if x.get("label")}
+    runs = watch(monkeypatch)
+    lowering(monkeypatch, (f"D1-{ids['A2']}", "NOTE"))
+    body = ask(client, path)
+    text = body["email"]["text"]
+    assert [r[0] for r in runs] == ["pictures", "pictures-final"] and "--email-only" in runs[1][1]
+    assert listed(text) == {"A1", "A3"} == captioned(text) and "close-up of A2" not in text and "close-up of A1" in text
+    assert len(images(body)) == 2 and len(images(plain)) == 3 and images(body)[0] != images(plain)[0]
+    assert [p["png_base64"] for p in body["pictures"]] == [p["png_base64"] for p in plain["pictures"]]                # the chat's pictures
+    assert {x["label"]: x["id"] for x in body["files"][0]["findings"] if x.get("label")} == ids                              # and labels
+
+
+def test_only_the_drawings_the_review_changed_are_drawn_again(tmp_path, client, monkeypatch):
+    paths = [synthetic.kitchen_run(str(tmp_path)), synthetic.square_corners(str(tmp_path))]
+    plain = ask(client, *paths)
+    (x,) = [x for x in plain["files"][1]["findings"] if x["rule"] == "R6" and x["severity"] == "WARNING"]
+    lowering(monkeypatch, (f"D2-{x['id']}", "NOTE"))
+    body = ask(client, *paths)
+    was, now = images(plain), images(body)
+    assert now[0] == was[0] and len(now) == len(was) - 1 and now[1] != was[1]             # the first drawing's picture is the same one
+    assert listed(body["email"]["text"]) == captioned(body["email"]["text"]) == listed(plain["email"]["text"]) - {x["label"]}
+
+
+@pytest.mark.parametrize("how", ["no time", "it fails", "it breaks"])
+def test_when_they_cannot_be_drawn_again_the_first_pictures_go(tmp_path, client, monkeypatch, how):
+    path = synthetic.square_corners(str(tmp_path))
+    plain = ask(client, path)
+    (x,) = [x for x in plain["files"][0]["findings"] if x["rule"] == "R6" and x["severity"] == "WARNING"]
+    lowering(monkeypatch, (f"D1-{x['id']}", "NOTE"))
+    real = svc._markup
+
+    def broken(dxfs, email, out, *a):
+        if out.name != "pictures-final":
+            return real(dxfs, email, out, *a)
+        if how == "it breaks":
+            raise OSError("no room")
+        return None
+    monkeypatch.setattr(svc, "_markup", broken)
+    if how == "no time":
+        monkeypatch.setattr(svc, "FINAL_MIN_S", 10_000)
+    body = ask(client, path)
+    assert body["email"]["error"] is None and images(body) == images(plain)[:1]                # without the close-up of the lowered one
+    assert "close-up" not in body["email"]["text"]
+
+
+def test_moraware_changes_the_marks_as_it_changes_the_list(tmp_path, client, monkeypatch):
+    """Task 75: the pictures were drawn without Moraware's answer, so their numbers were not the list's. 5 1/2" to the wall:
+    a warning with a stone splash assumed, none with Moraware's tile."""
+    path = wall_kitchen(str(tmp_path / "w"))
+    plain = ask(client, path, text="")
+    monkeypatch.setattr(svc, "moraware_lookup", lambda items, fields: SURE)
+    body = ask(client, path, text="")
+    for b in (plain, body):
+        assert listed(b["email"]["text"]) == captioned(b["email"]["text"]) == {
+            x["label"] for x in b["files"][0]["findings"] if x["severity"] in ("CRITICAL", "WARNING", "CHECK") and x["at"]}
+    warned = [sum(1 for x in b["files"][0]["findings"] if "(R3w)" in x["title"]) for b in (plain, body)]
+    assert warned == [1, 0] and len(listed(body["email"]["text"])) == len(listed(plain["email"]["text"])) - 1
+    assert len(images(plain)) == len(images(body)) + 1                                       # its close-up too
+
+
+def test_a_red_cross_and_a_lowered_finding_together(tmp_path, client, monkeypatch):
+    """Task 46's second drawing (a cut-out not to be cut) is drawn at the final levels as well; the chat's sheet keeps its marks."""
+    path = synthetic.square_corners(str(tmp_path))
+    (x,) = [x for x in ask(client, path)["files"][0]["findings"] if x["rule"] == "R6" and x["severity"] == "WARNING"]
+    lowering(monkeypatch, (f"D1-{x['id']}", "NOTE"))
+    monkeypatch.setattr(svc.cutouts, "crosses", lambda files: {os.path.basename(path): ["p1c1"]})
+    runs = watch(monkeypatch)
+    body = ask(client, path)
+    assert [r[0] for r in runs] == ["pictures", "pictures-crossed"] and {"--cross", "--final"} <= set(runs[1][1])
+    assert "--email-only" not in runs[1][1] and listed(body["email"]["text"]) == captioned(body["email"]["text"])
+    assert x["label"] not in listed(body["email"]["text"]) and [p["kind"] for p in body["pictures"]] == ["markup", "detail"]
+
+
+def test_the_first_pictures_leave_their_layout_for_the_second(tmp_path):
+    path = synthetic.two_groups(str(tmp_path))
+    run = [sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py")]
+    first = json.loads(subprocess.run(run + [str(tmp_path / "a"), "--email-pictures", path], capture_output=True, check=True).stdout)
+    layout = json.loads((tmp_path / "a" / "layout.json").read_text(encoding="utf-8"))
+    assert layout == {path: dict(first=0, split=[])}
+    (tmp_path / "final.json").write_text(json.dumps(dict(levels={}, layout=layout)), encoding="utf-8")
+    same = json.loads(subprocess.run(run + [str(tmp_path / "b"), "--email-only", "--final", str(tmp_path / "final.json"), path],
+                                     capture_output=True, check=True).stdout)
+    assert first["email"] and same["email"] == [] and same["markups"] == []                    # nothing lowered: nothing drawn
+
+
+def test_the_raw_message_is_what_the_gmail_api_takes():
+    """base64url with no line breaks, the copies inside."""
+    raw = email_note.raw(email_note.build("Jane Doe", [drawing([])]), {}, email_note.settings(dict(LIVE, cc=TEAM)))
+    assert re.fullmatch(r"[A-Za-z0-9_=-]+", raw) and email.message_from_bytes(base64.urlsafe_b64decode(raw), policy=email.policy.default)["Cc"]
+
+
+# ---------------------------------------------------------------------------- the preview
+def test_the_preview_shows_the_live_answer(tmp_path, capsys):
+    """python -m service.email_preview --live --crm --lower: the page as the templater would get it, with made-up addresses."""
+    (tmp_path / "crm.json").write_text(json.dumps(SURE), encoding="utf-8")
+    path, out = synthetic.three_levels(str(tmp_path)), tmp_path / "out" / "live.html"
+    assert email_preview.main([path, "--subject", "Jane Doe", "--live", "--crm", str(tmp_path / "crm.json"), "--lower", "A2=NOTE", "--out", str(out)]) == 0
+    text = (out.parent / "live.txt").read_text(encoding="utf-8")
+    assert "Moraware: Jane Doe, backsplash Tile, sink Customer's Sink (Jobsite) https://crm.example/sys/job/1" in text.splitlines()
+    assert listed(text) == {"A1", "A3"} == captioned(text) and "AI (test)" not in text
+    msg = email.message_from_bytes((out.parent / "live.eml").read_bytes(), policy=email.policy.default)
+    assert msg["Subject"] == "Re: Jane Doe" and msg["To"].endswith(".invalid") and msg["In-Reply-To"].endswith(".invalid>")
+    assert "2 picture(s)" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="no finding Z9: there are A1"):
+        email_preview.main([path, "--lower", "Z9=NOTE", "--out", str(out)])

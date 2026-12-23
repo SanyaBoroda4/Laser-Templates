@@ -993,6 +993,134 @@ def test_a_named_sink_in_an_empty_box_on_a_kitchen_and_far_away(tmp_path):
     assert far == [("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site")]
 
 
+# ---------------------------------------------------------------------------- R3: the lip in words, room by room (Task 75)
+TWO_ROOMS = "Sink lips 7/8 inch in the vanities\n1 1/4 in kitchen\n\n1/8 in overhang on both sinks"
+
+
+@pytest.mark.parametrize("note, area, kind, sizes", [
+    ("Sink lips 3/4 inch\n\n2nd floor, 12 steps up.", "kitchen", "kitchen", [0.75]),                   # the plural; no steps, no floor
+    ("7/8 in lip on sinks", "guest", "vanity", [0.875]), ("2-3 people\n\n7/8 inch sink lip", "kitchen", "kitchen", [0.875]),
+    ("Sink lip 1 3/8", "kitchen", "kitchen", [1.375]), ("sink lip 1.5 in", "kitchen", "kitchen", [1.5]), ("Lip 1", "kitchen", "kitchen", [1.0]),
+    ("Sink lip 1¼", "kitchen", "kitchen", [1.25]), ("Sink lip 1-1/4 inch", "kitchen", "kitchen", [1.25]), ("The lip is one inch", "kitchen", "kitchen", [1.0]),
+    ("Please ask about the sink lip", "kitchen", "kitchen", []), ("Sink lip ?", "kitchen", "kitchen", []), ("2 sinks, lip not known", "kitchen", "kitchen", []),
+    ("Need the lip for 2 sinks", "kitchen", "kitchen", []), ("Sink lip 2nd floor", "kitchen", "kitchen", []), ("The lip comes 12/22", "kitchen", "kitchen", []),
+    ("No sink lip size yet", "kitchen", "kitchen", []), ("5/8 in\n\n> And the sink lip?", "kitchen", "kitchen", []),
+    ("The sink has no lip", "kitchen", "kitchen", [0.0]), ('No back lip on this one. Lips on the ends are 1 1/8"', "master", "vanity", [1.125]),
+    ("Vanity sink lip 1 3/8 inch + 1/8 inch reveal", "master", "vanity", [1.375]), ("Sink 7/8 in lip 1/8 in overhang", "kitchen", "kitchen", [0.875]),
+    ("Sink lip 5/8\n\nOverhang 3/8", "kitchen", "kitchen", [0.625]), ("Sink lip 1 in, 3 cm stone", "kitchen", "kitchen", [1.0]),
+    (TWO_ROOMS, "master", "vanity", [0.875]), (TWO_ROOMS, "kitchen", "kitchen", [1.25]), (TWO_ROOMS, "wet bar", "bar", []),
+    ("Sink lip 3/4 inch kitchen\n1 3/8 in vanity", "bath 1", "vanity", [1.375]), ("Kitchen sink lip 1 inch\n2 brackets for vanity", "bath 1", "vanity", []),
+    ("Kitchen sink lip 1 inch\n2 inch step in vanity", "bath 1", "vanity", []), ("Sink lips:\nKitchen 1\nVanity 3/4", "bath 1", "vanity", [0.75]),
+    ("1 in lip on kitchen and 3/4 on bar", "wet bar", "bar", [0.75]), ("Kitchen and bar sink lips 1 inch", "bar", "bar", [1.0]),
+    ("Kitchen sink lip 1 in", "kitchen coffee bar", "bar", []), ("Guest bath sink lip 1 in", "master bath", "vanity", []),
+    ('Bath 4 sink 1 3/8 " lip', "guest 4", "vanity", [1.375]), ('Bath 4 sink 1 3/8 " lip', "bath 3", "vanity", []),
+    ("Bath 2 and 3 sink lips 1 inch", "guest 3", "vanity", [1.0]), ("Sink lips 1 inch\nKitchen sink lip 1 1/4", "kitchen", "kitchen", [1.25]),
+    ("Sink lips 1 inch\nKitchen sink lip 1 1/4", "master", "vanity", [1.0]), ("Outdoor sink lip 1 in", "kitchen", "kitchen", []),
+    ("Sink lip 7/8 in on island", "island", "kitchen", [0.875]), ("Sink lip 7/8 in on island", "kitchen perimeter", "kitchen", []),
+    ("Clip the sink with 1 in screws", "kitchen", "kitchen", []), ("", "kitchen", "kitchen", []), (None, "kitchen", "kitchen", []),
+])
+def test_the_lip_is_read_in_words_room_by_room(note, area, kind, sizes):
+    """The shop, 2026-12-23: the lip is a size with the word lip or lips, and each drawing takes the lip of its own room."""
+    assert tc.written_lip(tc.lip_statements(note), [], dict(area=area, type=kind))["sizes"] == sizes
+
+
+def test_a_drawing_with_an_island_and_a_run_takes_the_island_lip_for_the_island_only():
+    said, job = tc.lip_statements("Sink lip 7/8 in on island"), dict(area="kitchen", type="kitchen")
+    assert [tc.written_lip(said, [], job, island=i)["sizes"] for i in (True, False, None)] == [[0.875], [], [0.875]]
+    assert tc.written_lip(tc.lip_statements("Kitchen sink lip 1 in"), [], job, island=False)["sizes"] == [1.0]
+
+
+def test_the_word_lip_without_a_size_and_another_rooms_lip_are_no_answer(tmp_path):
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=None)                                  # a kitchen
+    for email, line in (("They will send the sink lip", 'The email speaks of a lip and gives no size: "They will send the sink lip"'),
+                        ("Vanity sink lip 1 in", 'The email gives the lip of other rooms only: "Vanity sink lip 1 in"'),
+                        ("3 people", "Email text says nothing about the sink lip.")):
+        (f,) = [f for f in tc.run(path, email)["findings"] if f.title.startswith("Please advise the sink lip")]
+        assert f.severity == "CHECK" and f.email["asks"] == "lip" and line in f.lines
+    res, fit, _ = sink_fit_of(path, "Sink lips 1 inch")
+    assert fit["how"] == "lip in the email" and r3(path, "Sink lips 1 inch")[0][0] == "INFO"
+
+
+def test_two_sizes_answer_the_question_and_the_fit_counts_with_none(tmp_path):
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=None)
+    res, fit, _ = sink_fit_of(path, "Sink lips 1 inch, sides 3/4 inch")
+    assert fit["sink"] is None and fit["said"] == '3/4" or 1" lip'
+    assert r3(path, "Sink lips 1 inch, sides 3/4 inch")[0][0] == "INFO"
+    assert {"row": "Sink", "value": '3/4" or 1" lip (from your email)'} in tc.to_dict(res)["checklist"]
+    res, fit, _ = sink_fit_of(path, "The sink has no lip")
+    assert fit["lip"] == 0.0 and round(fit["sink"], 3) == 26.25 and fit["said"] == "no lip"             # the cut-out and the usual 1/8"
+    assert r3(path, "The sink has no lip")[0][1].startswith("customer's sink: no lip, as written; ")
+
+
+def test_a_lip_typed_on_the_drawing_answers_and_the_word_alone_stays_a_note(tmp_path):
+    path = synthetic.named_sink(str(tmp_path), text="Sink lips 1 in")
+    assert r3(path, "")[0][0] == "INFO" and tc.run(path, "")["notes"] == []
+    path = synthetic.named_sink(str(tmp_path), text="Ask for the lip")
+    assert r3(path, "")[0][0] == "CHECK" and tc.run(path, "")["notes"] == ["Ask for the lip"]
+
+
+def test_a_black_line_behind_the_sink_is_never_its_lip(tmp_path):
+    """Until 0.42 a line 1" behind the sink edge was read as the lip. The templater never draws it (the shop, 2026-12-23)."""
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=None, sink_line=0.25, behind=1.25)
+    for email in (None, ""):
+        res, fit, _ = sink_fit_of(path, email)
+        (f,) = [f for f in res["findings"] if f.title.startswith("Please advise the sink lip")]
+        assert f.severity == "CHECK" and 'A black line 1" behind the sink edge is not read as the lip: the lip is never drawn, only written.' in f.lines
+        assert fit["sink"] is None and fit["how"] is None
+        assert [b["lip"] for p in tc.facts(res)["pieces"] for b in p["sink_boxes"]] == [None]            # nor for the CNC check
+
+
+def test_an_outline_round_the_cut_out_is_the_sinks_edge_and_no_answer_to_an_email(tmp_path):
+    """The other templater draws the sink's outer edge all round, and sends no email: nobody to ask. An email that says
+    nothing of the lip is asked, whatever is drawn; the outline stays the sink's edge for the fit and the CNC check."""
+    path = synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1)
+    assert r3(path)[0][0] == "INFO"
+    assert r3(path, "")[0] == ("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site")
+    for email in (None, "", "Sink lip 1 in"):
+        res, fit, _ = sink_fit_of(path, email)
+        assert (fit["how"], round(fit["sink"], 3)) == ("outline", 28.0)
+        assert [(b["lip"], b["lip_how"]) for p in tc.facts(res)["pieces"] for b in p["sink_boxes"]] == [(1.0, "outline")]
+
+
+@pytest.mark.parametrize("email, ours", [("EMG sinks in the vanities", "EMG sink, named in the email"),
+                                         ("Our small rectangle goes in guest", "EMG sink (small rect), named in the email"),
+                                         ("Large oval in guest", "EMG sink (large oval), named in the email"),
+                                         ("Our small rectangle goes in master", None), ("Not our sink", None), ("Customer's sink", None)])
+def test_a_vanitys_sink_the_email_names_as_the_shops_own(tmp_path, email, ours):
+    path = synthetic.named_sink(str(tmp_path), text=None, name="demo - guest")
+    (one,) = r3(path, email)
+    assert one == (("INFO", ours) if ours else ("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site"))
+    kitchen = synthetic.named_sink(str(tmp_path), text=None, name="demo - kitchen")                     # library sinks are for vanities only
+    assert r3(kitchen, email)[0][0] == "CHECK"
+
+
+def test_a_green_box_at_the_wall_is_the_sink_cabinet_in_the_wrong_color(tmp_path):
+    res = tc.run(synthetic.green_box(str(tmp_path)), "")
+    asked = [f for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK") and f.rule != "R4"]
+    assert [f.title for f in asked] == ['The green box 30" × 19 1/2" is 3/4" from the wall: is it the sink cabinet? Then it should be black.']
+    assert asked[0].severity == "CHECK" and asked[0].at == pytest.approx((23.0, 11.5)) and "asks" not in asked[0].email
+    (cab,) = tc.sink_cabinets(res["survey"])
+    assert cab["short"] == '30" wide × 19 1/2" deep (48" top, drawn green: is it the sink cabinet?)'
+    d = tc.to_dict(res)
+    assert not [r for r in d["checklist"] if r["row"].startswith("Sink")]                                # no green tick beside the question
+    (top,) = [p for p in tc.facts(res)["pieces"] if p["kind"] == "top"]
+    assert top["cutouts"] == [] and [b["color"] for b in top["sink_boxes"]] == ["green"]
+
+
+@pytest.mark.parametrize("kw", [dict(wall=2.0, size=(30.0, 16.0)), dict(corner=1.0), dict(size=(6.0, 5.0))])
+def test_a_green_box_off_the_wall_with_radius_corners_or_small_stays_a_cut_out(tmp_path, kw):
+    res = tc.run(synthetic.green_box(str(tmp_path), **kw), "")
+    assert not [f for f in res["findings"] if "green box" in f.title]
+    assert [f for f in res["findings"] if f.title.startswith("Please advise the sink lip")]
+
+
+def test_a_green_box_at_the_wall_with_a_cut_out_in_it_asks_both(tmp_path):
+    path = synthetic.green_box(str(tmp_path), sink=True)
+    assert [(s, t[:26]) for s, t in r3(path, "")] == [("CHECK", 'The green box 30" × 19 1/2'), ("CHECK", "Please advise the sink lip")]
+    assert [(s, t[:26]) for s, t in r3(path, "Sink lip 1 in")] == [("CHECK", 'The green box 30" × 19 1/2'), ("INFO", "customer's sink: lip size ")]
+    assert not [f for f in tc.run(path, "")["findings"] if f.severity in ("CRITICAL", "WARNING")]
+
+
 # ---------------------------------------------------------------------------- Task 21 (the shop, 2026-12-11)
 def dishwashers(res):
     return [d for r in res["rows"] for d in r.get("dws", [])]

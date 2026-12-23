@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.42, beta).
+Laser-Templates: countertop template checker (v0.43, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -26,9 +26,12 @@ Rules
       a 3/8" straight-cut gap or a 7/32" bump inside 6"; note from 1/8". Not checked on fireplace jobs.
       A back wall more than 10 deg off its front (a top that narrows on purpose) is measured against its own line only.
   R3  Whose sink: empty sink cabinet box = EMG sink; library cut-out = EMG sink (vanities), also a cut-out or box with
-      "large rect", "small rect", "large oval" or "small oval" typed in or beside it; a cut-out templated on site =
-      customer's sink -> lip size needed, else the templater is asked by name (CHECK). Box width reported every time,
-      and how far the stone overhangs the sink whenever the drawing shows it.
+      "large rect", "small rect", "large oval" or "small oval" typed in or beside it, or a vanity's sink the email names as
+      the shop's own; a cut-out templated on site = customer's sink -> the lip must be written, a size with the word lip or
+      lips in the email (room by room) or on the drawing, else the templater is asked by name (CHECK). Never read from a
+      drawn line (2026-12-23). Box width reported every time, and how far the stone overhangs the sink whenever the drawing
+      shows it. A green box of straight lines under 2" from the wall behind it is the sink cabinet, drawn in the wrong
+      color: one question (CHECK), and nothing judged on it as a cut-out.
       R3f (draft) sink fit: the sink's outer size against the space between the side panels of its cabinet box.
       Wider: critical. Past a panel line as drawn: warning, with how far to move the cut-out. Under 3/4" free on a side:
       warning, with the room for the anchors; under 1/2" also the installers' line. Size not known and the cut-out
@@ -81,7 +84,7 @@ Colour legend (shop standard)
   blue or black closed box = sink cabinet box
   black  line inside a green edge = cabinet line; outside a red edge = wall as measured
   black  cross = centre of the sink cabinet (on the front edge)
-  black  line round a sink cut-out, further out than the sink edge line = the sink's outer edge (the lip)
+  black  outline all round a sink cut-out, further out than the sink edge line = the sink's outer edge, for the sink fit
 """
 from __future__ import annotations
 
@@ -99,7 +102,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.42"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.43"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -226,7 +229,10 @@ FLUSH_TOL = 0.15           # in, a splash end this close to a top end is "flush"
 SINK_ANCHORS = 0.75        # in, less free than this beside the sink, as shown (1/32"): a warning, the room for the anchors (2026-12-07)
 SINK_TIGHT = 0.5           # in, less than this between the sink's outer edge and a side panel: the sink goes in first (R3f, draft)
 SINK_CUTOUT_NEAR = 1.5     # in, sink's outer size not known and the cut-out this close to a panel: ask for the size (R3f, draft)
-LIP_MIN, LIP_MAX = 0.375, 3.0   # in, a line this far past the sink edge line is the lip (the sink's outer edge), not the overhang
+LIP_MIN, LIP_MAX = 0.375, 3.0   # in, a black outline all round a cut-out, this far past the sink edge line: the sink's outer edge
+LIP_SAID = (0.25, 3.0)     # in, R3: a number beside the word lip that is smaller or bigger than this is not a lip's size
+GREEN_BOX_WALL = 2.0       # in, R3 (2026-12-23): a green box nearer than this to the wall behind it is no sink cut-out but the sink
+                           # cabinet, drawn in the wrong color (every real cut-out is 4 7/8" from the wall or more)
 
 
 # ----------------------------------------------------------------------------
@@ -638,13 +644,15 @@ EMAIL_ROWS = ("Size", "Seams", "Front overhang", "Exposed end", "Seating", "Isla
               "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges", "Drawing")
 
 
-def mail(row, note, edge=None, many=None, label=True):
+def mail(row, note, edge=None, many=None, label=True, asks=None):
     """A finding's short form for the email, written where the finding is made: the checklist row, a note of at most about
     70 characters (**x** for what stands out), the edge it is about, `many`: the note when the same finding is on several
     tops ({tops}) or several times ({n}), and label=False when the note needs no piece name. Findings at CRITICAL, WARNING
-    and CHECK get a row by their level; a NOTE or INFO with a form is an overhang off its standard, a yellow row."""
+    and CHECK get a row by their level; a NOTE or INFO with a form is an overhang off its standard, a yellow row.
+    asks="lip": the question of a sink's lip (Task 75). It is always asked: the email repeats it on top, and the AI review
+    may not lower it."""
     assert row in EMAIL_ROWS
-    return dict(row=row, note=note, edge=edge, many=many, label=label)
+    return dict(row=row, note=note, edge=edge, many=many, label=label, **({"asks": asks} if asks else {}))
 
 
 def centre(piece):
@@ -1532,6 +1540,32 @@ def drop_in_sinks(pieces):
             blue = [c for c in p.sink_cabinets if c["color"] == "blue"]
             if any(c["poly"].buffer(0.5).contains(lp["poly"].representative_point()) for c in blue) and not sink_places(lp):
                 lp.update(kind="drop-in", how="sink box")
+
+
+def back_to_wall(p, lp):
+    """How far the back of a cut-out is from the wall (the red edge) behind it, measured as R3w does (setback_side); None
+    with no wall behind it."""
+    front = front_for(p, lp["poly"])
+    if front is None:
+        return None
+    n_in = (-front.normal[0], -front.normal[1])
+    got = setback_side(p, lp["poly"], straight_parts(lp["segs"]), n_in, (n_in[1], -n_in[0]), +1, [(sd, sd.line) for sd in p.sides],
+                       lambda sd: sd.color == "red")
+    return got["min"] if got and got["edge"].color == "red" else None
+
+
+def green_boxes(pieces):
+    """R3 (2026-12-23): a green box, straight lines only, less than GREEN_BOX_WALL from the wall behind it is not a sink
+    cut-out: it is the sink cabinet, which the templater drew in the wrong color. It is read as the cabinet (rule_sinks asks
+    him), so nothing judges it as a cut-out: no lip, no distance to the wall (R3w), no radius (R6)."""
+    for p in pieces:
+        for lp in [lp for lp in p.inner_loops if p.kind == "top" and lp["colors"] == ["green"] and all(s.kind == "LINE" for s in lp["segs"])]:
+            if max(loop_size(lp["poly"], lp["segs"], (1.0, 0.0))) <= OUTLET_MAX:       # too small for a cabinet
+                continue
+            wall = back_to_wall(p, lp)
+            if wall is not None and wall < GREEN_BOX_WALL:
+                p.inner_loops.remove(lp)
+                p.sink_cabinets.append(dict(color="green", poly=lp["poly"], cooktop=False, segs=lp["segs"], wall=wall))
 
 
 def gap_place(pieces, gap):
@@ -2817,11 +2851,23 @@ def rule_walls(pieces, walls, findings):
 # ----------------------------------------------------------------------------
 # R3 - whose sink is it, the lip, and the width of the sink cabinet
 # ----------------------------------------------------------------------------
-LIP_RE = re.compile(r"\blip\b", re.I)
+# The shop (2026-12-23): "Agent must always question [the templater] what are sink lips in case in dxf sink is programmed and
+# sink lip is not stated in the email or for the vanity our sink is programmed by [him] and there is a note in dxf". And: "Lip is
+# never drawn in dxf - he draws cut line for sink cut out." So a lip counts only in writing: a size with the word lip or lips.
+LIP_RE = re.compile(r"\blips?\b", re.I)
 # the shop (2026-12-10): "Sometime he inputs our vanity sinks so we dont need lips for that as well (it must be visible in
 # his template, he normally types large rect or small rect": a library sink named on the drawing, in either order
 TYPED_SINK = re.compile(r"\b(large|lrg|lg|small|sml|sm)\b[\s.,/-]*(rect\w*|oval)\b|\b(rect\w*|oval)\b[\s.,/-]*(large|lrg|lg|small|sml|sm)\b", re.I)
 TYPED_NEAR = 3.0           # in, the name stands inside the cut-out or the sink cabinet box, or this close to it
+
+
+def sink_name(text):
+    """The library sink a text names ('large rect', 'small oval' ...), or None."""
+    m = TYPED_SINK.search(text)
+    if not m:
+        return None
+    size, shape = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+    return f"{'large' if size.lower()[0] == 'l' else 'small'} {'oval' if shape.lower() == 'oval' else 'rect'}"
 
 
 def typed_sink(data, poly, near=TYPED_NEAR):
@@ -2829,32 +2875,168 @@ def typed_sink(data, poly, near=TYPED_NEAR):
     or None."""
     best = None
     for t in data["texts"]:
-        m = TYPED_SINK.search(t["plain"])
-        if not m:
+        name = sink_name(t["plain"])
+        if not name:
             continue
-        size, shape = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
         d = poly.distance(Point(t["p"]))
         if d <= near and (best is None or d < best[0]):
-            best = (d, f"{'large' if size.lower()[0] == 'l' else 'small'} {'oval' if shape.lower() == 'oval' else 'rect'}")
+            best = (d, name)
     return best[1] if best else None
 
 
 def ask_templater():
     """'<name>, please advise' in the deployment (TEMPLATER_NAME), 'Please advise' without a name."""
     return f"{TEMPLATER}, please advise" if TEMPLATER != "the templater" else "Please advise"
-NUM_RE = r"(\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)\s*(?:\"|''|in\b|inch(?:es)?\b)?"
 
 
-def find_lip(text):
-    """Any statement of a sink lip size in free text: 'lip 1"', '3/4 lip', 'sink lip is 1 inch' ..."""
-    hits = []
-    for line in (text or "").splitlines():
-        if line.lstrip().startswith(">"):            # quoted earlier message
+# ---- the lip in words, room by room (Task 75)
+LIP_SIZE = re.compile(r"(?<![\d./x])(?<!\d-)(\d+(?:\s+|-)\d+/\d+|\d+/\d+|\d*\.\d+|\d+)(st|nd|rd|ths?)?(?![\d/x]|-\d)"
+                      r"\s*(\"|''|[”“″]|inch(?:es)?\b|in\b\.?)?", re.I)
+# a size that is not the lip's, by the word after it ("+ 1/4 inch reveal", "1/16 in neg overhang", "3 cm stone") or before it ("Overhang 1/8")
+_OTHER = r"(?:neg\w*|pos\w*|over\s?hangs?|reveals?|gaps?|(?:back\s?)?splash\w*|radius|steps?|brackets?|holes?|faucets?|plywood|thick\w*)"
+NOT_A_LIP = re.compile(rf"^\s*(?:cm|mm)\b|^\s*(?:of\s+)?(?:an?\s+)?{_OTHER}\b(?!\s*(?:is|of|=|:)?\s*\d)", re.I)
+NOT_A_LIP_BEFORE = re.compile(rf"\b{_OTHER}\s*(?:is|are|of|=|:)?\s*$", re.I)
+# a whole number with no unit is a size only right at the word lip ("Sink lip kitchen 1"), and never a count ("lips 2 sinks", "lip 3 people")
+_LINK = r"(?:[\s:=~,(]|-|(?:room|sinks?|sizes?|is|are|of|on|in|for|at|the|about|all|both|sides?)\b)*"
+LIP_BEFORE = re.compile(rf"\blips?\b{_LINK}$", re.I)
+LIP_AFTER = re.compile(r"^\s*(?:$|[,.;:)(+&-]|(?:on|in|for|at|all|each|both|with|and|room|(?:sink\s+)?lips?)\b)", re.I)
+NO_LIP = re.compile(r"\bno\s+(?:\w+\s+)?lips?\b(?!\s+(?:sizes?|info\w*|measure\w*|dim\w*|details?|given|yet|known|stated))", re.I)     # an answer too
+BATHS = {"master": r"\b(?:master|primary)\b", "guest": r"\bguest\b", "powder": r"\bpowder\b", "hall": r"\bhall\b", "jack and jill": r"\bjack\b"}
+ROOMS = {"kitchen": r"\bkitchens?\b", "perimeter": r"\bperimeter\b", "island": r"\bislands?\b", "bar": r"\b(?:(?:wet|dry|coffee)[\s-]?)?bars?\b",
+         "laundry": r"\b(?:laundry|mud\s?room|utility)\b", "pantry": r"\b(?:pantry|scullery|butlers?)\b", "office": r"\boffice\b",
+         "basement": r"\b(?:basement|downstairs)\b", "upstairs": r"\bupstairs\b", "outdoor": r"\b(?:outdoors?|outside|patio|pool|porch)\b",
+         "garage": r"\b(?:garage|casita|apartment|cottage)\b", **BATHS}                  # the rooms a line can name, by their words
+EVERY_BATH = re.compile(r"\b(?:vanit(?:y|ies)|bath(?:room)?s?)\b", re.I)      # with no bathroom's name or number beside it: all of them
+BATH_NUMBER = re.compile(r"\b(?:bath(?:room)?s?|guests?|vanit(?:y|ies))\s?#?((?!1\s+\d+/\d)\d+\b(?!\s*(?:[\"'”“″/]|in\b|inch))"     # "Bath 3" in the
+                         r"(?:\s*(?:,|&|and|\+)\s*\d+\b(?!\s*(?:[\"'”“″/\d]|in\b|inch|lip)))*)", re.I)     # email is "guest 3" in the file's name
+LIP_HEADING = re.compile(r"\W*(?:sinks?\s+)?lips?(?:\s+sizes?)?\W*", re.I)               # "Sink lips:", the rooms in the lines under it
+# EMG's own sink at a vanity, named in the email: "EMG sinks in the vanities", "Our small rectangle goes in bath 4"
+OWN_SINK = re.compile(r"\b(?:emg|our)\b[^.\n]{0,25}\b(?:sinks?|rect\w*|ovals?)\b|\b(?:large|small|lg|sm)\s+(?:rect\w*|ovals?)\b", re.I)
+NOT_OURS = re.compile(r"\b(?:not?|isn'?t|aren'?t|won'?t|don'?t|doesn'?t|didn'?t|instead\s+of|rather\s+than|(?:customer|client|owner)'?s|their|his|her)\b", re.I)
+VULGAR = {"¼": "1/4", "½": "1/2", "¾": "3/4", "⅛": "1/8", "⅜": "3/8", "⅝": "5/8", "⅞": "7/8"}
+
+
+def said_plainly(text):
+    """The text with its sizes as they are read: '1¼' and '1 and 1/4' as '1 1/4', 'one inch' as '1 inch'."""
+    for sign, words in VULGAR.items():
+        text = text.replace(sign, f" {words}")
+    text = re.sub(r"(\d)[ \t]*(?:and|&)[ \t]*(\d+/\d+)", r"\1 \2", text, flags=re.I)
+    return re.sub(r"\b(?:one|an?)[ \t]+(?=inch\b)", "1 ", text, flags=re.I)
+
+
+def rooms_named(text, area=False):
+    """The rooms a line of the email names: its words, and a numbered bathroom by its number alone ('no 3'); 'vanity' for
+    every bathroom, when the line names none of them. area: the text is a file's area name, where the word counts too
+    ('guest 3' is the guest bath, and number 3)."""
+    text = text or ""
+    numbers = {f"no {n}" for group in BATH_NUMBER.findall(text) for n in re.findall(r"\d+", group)}
+    rest = text if area else BATH_NUMBER.sub(" ", text)
+    named = {name for name, rx in ROOMS.items() if re.search(rx, rest, re.I)} | numbers
+    return named | {"vanity"} if EVERY_BATH.search(rest) and not named & ({*BATHS} | numbers) else named
+
+
+def rooms_out(text):
+    """The text with every room it names as the one word 'room' ('rooms' for "2 vanities": a count, not a size)."""
+    text = BATH_NUMBER.sub("room", text)
+    for rx in (*ROOMS.values(), EVERY_BATH.pattern):
+        text = re.sub(rx, lambda m: "rooms" if m.group().lower().endswith(("s", "S")) else "room", text, flags=re.I)
+    return text
+
+
+def lip_sizes(text):
+    """The lip sizes in a line, in inches: never a room's number, a reveal, an overhang or a number of people."""
+    text, out = rooms_out(text), []
+    for m in LIP_SIZE.finditer(text):
+        before, after, words = text[:m.start()], text[m.end():], m.group(1).replace("-", " ")
+        if words.isdigit() and (m.group(2) or not m.group(3) and not (LIP_AFTER.match(after) and (
+                LIP_BEFORE.search(before) or re.match(r"\s*(?:sink\s+)?lips?\b", after, re.I)))):
             continue
-        for m in LIP_RE.finditer(line):
-            around = line[max(0, m.start() - 25): m.end() + 25]
-            hits.append((line.strip(), [n for n in re.findall(NUM_RE, around) if n.strip()]))
-    return hits
+        if "/" in words and int(words.rsplit("/", 1)[1]) not in (2, 4, 8, 16, 32):         # a date, not a size
+            continue
+        v = num_value(words)
+        if v is not None and LIP_SAID[0] <= v <= LIP_SAID[1] and not NOT_A_LIP.match(after) and not NOT_A_LIP_BEFORE.search(before):
+            out.append(round(v, 4))
+    return out
+
+
+def lip_parts(line):
+    """A line in the parts that each say one thing: by sentence, and at a comma or "and" when every part with a size of its
+    own names a room or has the word lip ('Sink lips 1 inch kitchen, 3/4 vanity')."""
+    out = []
+    for text in re.split(r"(?<=[\w)\"”])[.;]\s+", line):
+        cut = [x for x in re.split(r",|&|\band\b", text) if x.strip()]
+        sized = [x for x in cut if lip_sizes(x)]
+        out += cut if len(sized) > 1 and all(rooms_named(x) or LIP_RE.search(x) for x in sized) else [text]
+    return out
+
+
+def goes_on(text):
+    """Whether a part with no word lip only gives a room its size ('3/4 in on kitchen'): nothing else is said in it."""
+    rest = re.sub(r"\b(?:rooms?|sinks?|is|are|on|in|for|at|the|all|both|other)\b|[\W_]", " ", LIP_SIZE.sub(" ", rooms_out(text)), flags=re.I)
+    return bool(rooms_named(text)) and not rest.strip()
+
+
+def lip_statements(text):
+    """Every statement of a lip in the templater's words: [dict(sizes, rooms, quote)]. A line with the word lip or lips and
+    a size, or one that says there is none (sizes [0.0]: "The sink has no lip"); and what goes on under it, or in the same
+    line, with another room ('Sink lips 7/8 inch in the vanities' / '1 1/4 in kitchen'). The word with no size states nothing,
+    but as a heading ("Sink lips:"). Quoted lines (>) are an earlier message."""
+    out, before = [], None                                               # before: "said" or "heading", the line above
+    for line in said_plainly(text or "").splitlines():
+        if line.lstrip().startswith(">") or not line.strip():
+            before = None
+            continue
+        went_on = "heading" if LIP_HEADING.fullmatch(line) else None
+        for part in lip_parts(line):
+            sizes, lip = lip_sizes(part), LIP_RE.search(part)
+            if not lip and before and goes_on(part):
+                sizes = sizes or (lip_sizes("lip " + part) if before == "heading" else [])     # "Kitchen 1" under "Sink lips:"
+            elif not lip or not (sizes or NO_LIP.search(part)):
+                continue
+            if sizes or lip:
+                out.append(dict(sizes=sizes or [0.0], rooms=rooms_named(part), quote=part.strip()))
+                before = went_on = before if before == "heading" and not lip else "said"
+        before = went_on
+    return out
+
+
+def speaks_of(rooms, job, island=None):
+    """Whether words that name these rooms speak of a sink in this drawing. No room named: of every sink of the email.
+    island: the sink's top is an island, in a drawing that has both (True or False), or None: not told apart."""
+    here, kind = rooms_named(job.get("area"), area=True), job.get("type")
+    if not rooms:
+        return True
+    if kind == "kitchen" and "kitchen" not in rooms and rooms & {"island", "perimeter"}:
+        if island is None and len({"island", "perimeter"} & here) == 1:                  # the file is one of the two
+            island = "island" in here
+        return ("island" in rooms and island is not False) or ("perimeter" in rooms and island is not True)
+    if kind == "bar":
+        here.discard("kitchen")                                                          # "kitchen coffee bar" is the bar
+    return bool(rooms & here) or {"kitchen": "kitchen", "bar": "bar", "vanity": "vanity"}.get(kind) in rooms
+
+
+def written_lip(said, typed, job, island=None):
+    """The lip the templater wrote for a sink of this drawing: dict(sizes (in; [0.0]: he says there is none), email, dxf (his
+    words, as found in each), other (his words about the lips of other rooms)). said: the statements of the email
+    (lip_statements), where one that names the room counts before one for all sinks; typed: those typed on the drawing,
+    which speak of its own sinks."""
+    mine = [s for s in said if speaks_of(s["rooms"], job, island)]
+    mine = [s for s in mine if s["rooms"]] or mine
+    sizes = {v for s in mine + typed for v in s["sizes"] if v} or ({0.0} if mine or typed else set())
+    return dict(sizes=sorted(sizes), email=[s["quote"] for s in mine], dxf=[s["quote"] for s in typed],
+                other=[s["quote"] for s in said if s not in mine and s["rooms"]])
+
+
+def own_sink_said(email_text, job):
+    """(the library sink's name or None, his words) when the email says that this VANITY's sink is one of EMG's own, else
+    None. Never for a kitchen or a bar: the library sinks are for vanities only."""
+    if job["type"] != "vanity":
+        return None
+    for line in (email_text or "").splitlines():
+        m = OWN_SINK.search(line)
+        if m and not line.lstrip().startswith(">") and not NOT_OURS.search(line[:m.start()]) and speaks_of(rooms_named(line), job):
+            return sink_name(line), line.strip()
+    return None
 
 
 def box_size(piece, cab):
@@ -2947,7 +3129,7 @@ def sink_survey(data, pieces):
                           for h in p.holes if g.distance(Point(h.center)) < 8]
             # the stone's overhang over the sink = cut line to the sink edge: the black line that runs ALONGSIDE the cut line,
             # just outside it. A line that merely crosses or touches the cut line (a centre line) is not the sink edge.
-            r["over_sink"] = r["over_sides"] = r["over_corners"] = r["lip_drawn"] = None
+            r["over_sink"] = r["over_sides"] = r["over_corners"] = r["line_behind"] = None
             spans = []
             r["outside"] = []                                          # (line, nearest, farthest from the cut line): for R3f
             for s in outside:
@@ -2962,16 +3144,23 @@ def sink_survey(data, pieces):
                 r["over_sink"] = round(base * 64) / 64
                 r["over_sides"] = (base, max(t[1] for t in sides_))
                 r["over_corners"] = (min(t[0] for t in corners_), max(t[1] for t in corners_)) if corners_ else None
-                # the lip = the next line out, unless that line belongs to a hole (its edge or its centre)
+                # the next line out, unless it belongs to a hole (its edge or its centre): until 2026-12-23 it was read as the
+                # lip. The templater never draws the lip, so it only gets a line in the report
                 if r["sink"]["source"] == "drawn":
                     for d in r["rings"]:
                         behind = d - r["over_sink"]
                         hole_line = any(abs(d - h["edge"]) < 1 / 32 or abs(d - h["centre"]) < 1 / 32 for h in r["holes"])
-                        if 0.375 <= behind <= 3.0 and not hole_line:
-                            r["lip_drawn"] = behind
+                        if LIP_MIN <= behind <= LIP_MAX and not hole_line:
+                            r["line_behind"] = behind
                             break
         rows += mine
     return rows
+
+
+def own_words(sk):
+    """'EMG sink (small rect)': one of the shop's own sinks, by its name on the drawing or in the email ('EMG sink' when the
+    email gives no name)."""
+    return "EMG sink" + (f" ({sk['name'].lower()})" if sk["name"] else "")
 
 
 def sink_cabinets(survey):
@@ -2986,8 +3175,9 @@ def sink_cabinets(survey):
         depth = (bx["depth_a"] + bx["depth_b"]) / 2
         width = inch((wf + wb) / 2) if inch(wf) == inch(wb) else f"{inch(min(wf, wb))}–{inch(max(wf, wb))}"      # low to high
         sk = r["sink"]
-        kind = ((f"EMG sink ({r['typed']})" if r.get("typed") else "EMG sink") + ", cut-out added by the shop" if sk is None
-                else f"EMG sink ({sk['name']})" if sk.get("typed") else "EMG library sink" if sk["source"] == "library"
+        kind = ("drawn green: is it the sink cabinet?" if sk is None and cab.get("color") == "green"
+                else (f"EMG sink ({r['typed']})" if r.get("typed") else "EMG sink") + ", cut-out added by the shop" if sk is None
+                else own_words(sk) if sk.get("typed") or sk.get("said") else "EMG library sink" if sk["source"] == "library"
                 else f"drop-in sink, cut-out {size_text(*r['size'])}" if sk["source"] == "drop-in" else "customer's sink")
         short = f"{width} wide × {inch(depth)} deep ({r['piece'].label}, {kind})"
         fit = r.get("fit")
@@ -3029,27 +3219,26 @@ def num_value(txt):
         return None
 
 
-def stated_lip(email_text, dxf_texts):
-    """The lip size stated in the email or in DXF text, when exactly one size is given there: (inches, where) or None."""
-    found = {}
-    for where, hits in (("the email", find_lip(email_text) if email_text else []),
-                        ("the DXF text", [(t, re.findall(NUM_RE, t)) for t in dxf_texts if LIP_RE.search(t)])):
-        for _, nums in hits:
-            for n in nums:
-                v = num_value(n)
-                if v is not None and 0.25 <= v <= LIP_MAX:
-                    found.setdefault(round(v, 4), where)
-    if len(found) != 1:
+def stated_lip(written):
+    """The lip the fit counts with: (inches, where it is written) when exactly one size is written for the sink, else None."""
+    if len(written["sizes"]) != 1:
         return None
-    (v, where), = found.items()
-    return v, where
+    return written["sizes"][0], "the email" if written["email"] else "the DXF text"
+
+
+def lip_words(written):
+    """'1" lip', '3/4" or 1" lip', 'no lip': what the templater wrote, for the picture and the email's row; None: nothing."""
+    if not written or not written["sizes"]:
+        return None
+    return "no lip" if written["sizes"] == [0.0] else " or ".join(inch(v) for v in written["sizes"]) + " lip"
 
 
 def sink_fit(r, lip=None):
     """R3f: does the sink fit between the side panels of its cabinet box? Measured across the box; left and right as
     seen by someone standing at the front edge. The sink's outer size comes from the first of: a black outline drawn
-    round the cut-out, the lip line behind the sink (the rim taken as the same all round), the lip stated in the email
-    or DXF text. With none of these the outer size is not known, and only the cut-out is measured."""
+    round the cut-out (the other templater draws one), the lip written in the email or DXF text (the rim taken as the
+    same all round). With none of these the outer size is not known, and only the cut-out is measured. A line behind the
+    sink edge is not read as its rim (2026-12-23)."""
     bx, sk = r.get("box"), r.get("sink")
     if not bx or not sk:
         return None
@@ -3101,12 +3290,10 @@ def sink_fit(r, lip=None):
                        beside=[(q[0], q[1]) for q in left + right])
             break
     else:
-        # 2. the templater's lip line behind the sink, or 3. the lip stated in the email or DXF text: the cut-out plus that much
+        # 2. the lip stated in the email or DXF text: the cut-out plus that much
         if fit["how"] == "drop-in":
             pass
-        elif r.get("lip_drawn") is not None:
-            fit.update(how="lip line", offset=base + r["lip_drawn"], lip=r["lip_drawn"])
-        elif lip is not None and not sk.get("typed"):     # a stated lip is for a customer's sink, not for EMG's
+        elif lip is not None and not sk.get("typed") and not sk.get("said"):     # a stated lip is for a customer's sink, not for EMG's
             # a customer's sink with no sink line: the templater cut the cut-out with the usual 1/8" reveal in it (the shop, 2026-12-09, Q19)
             rev = REVEAL if r.get("over_sink") is None and sk["source"] == "drawn" else 0.0
             fit.update(how=f"lip in {lip[1]}", offset=base + rev + lip[0], lip=lip[0], reveal=rev)
@@ -3162,15 +3349,15 @@ def spare_text(spare):
 
 def lip_of(r) -> dict:
     """What the CNC check needs of the templater's sink in a cabinet (Task 52, the room for the sink's anchors): the lip,
-    when he gave one (a lip line behind the sink edge, a lip stated in the email or a note, or an outline drawn round the
-    cut-out), with how it is known; the stone's overhang over the sink, when he drew the sink edge line; lip_known: these
-    facts carry the two (older facts do not)."""
+    when it is known (stated in the email or in a note, or an outline drawn round the cut-out, as the other templater
+    does), with how; the stone's overhang over the sink, when he drew the sink edge line; lip_known: these facts carry the
+    two (older facts do not). A line behind the sink edge is no lip (Task 75; older facts may still say "lip line")."""
     fit = (r or {}).get("fit") or {}
     how = fit.get("how")
     lip = None
     if how == "outline" and fit.get("ring") is not None:
         lip = fit["ring"] - ((r or {}).get("over_sink") or 0.0)
-    elif how == "lip line" or (isinstance(how, str) and how.startswith("lip in")):
+    elif isinstance(how, str) and how.startswith("lip in"):
         lip = fit.get("lip")
     over = (r or {}).get("over_sink")
     return dict(lip=(round(lip, 4) if isinstance(lip, (int, float)) else None), lip_how=(how if lip is not None else None),
@@ -3188,10 +3375,6 @@ def fit_source(fit):
     c = inch(fit["cut"], 32)
     if fit["how"] == "outline":
         return "from the black outline drawn round the cut-out"
-    if fit["how"] == "lip line":
-        over = f"{inch(fit['over'], 32)} overhang over the sink + " if fit["over"] else ""
-        return (f"the cut-out {c} plus {inch(fit['offset'], 32)} a side ({over}the {inch(fit['lip'], 32)} lip read from the "
-                "drawing; the rim taken as the same all round)")
     if fit.get("reveal"):
         return (f"the cut-out {c} + {reveal_text(fit)} (no sink line drawn: the usual {inch(REVEAL)} reveal counted; "
                 f"the lip stated in {fit['how'][7:]})")
@@ -3224,7 +3407,8 @@ def rule_sink_fit(rows, findings):
             lines = [f"Cut-out {inch(f['cut'], 32)} side to side ({f['cut']:.3f}); as drawn {inch(max(f['cut_left'], 0), 32)} "
                      f"({f['cut_left']:.3f}) to the left panel and {inch(max(f['cut_right'], 0), 32)} ({f['cut_right']:.3f}) to the right "
                      "panel, left and right as seen from the front of the cabinet.",
-                     "No outline round the cut-out, no lip line and no single lip size in the email or DXF text: the sink's outer size "
+                     "No outline round the cut-out, " + ("no lip line and " if r.get("line_behind") is None else "")
+                     + "no single lip size in the email or DXF text: the sink's outer size "
                      f"is not known. A sink's rim usually reaches about 1\" past the cut-out, so it may not fit between the panels. "
                      f"Ask {TEMPLATER} for the sink's outer size."]
             findings.append(Finding("R3", "CHECK", p.label, f"sink's outer size not known, and the cut-out {where}", lines, at=f["at"],
@@ -4080,7 +4264,7 @@ def drawing_notes(data):
     def plain(t):
         return (t.get("plain") or t["text"]).strip()
     texts = [t for t in data["texts"] if plain(t)
-             and not LENGTH_LABEL_RE.match(plain(t)) and not PIECE_LABEL_RE.match(plain(t)) and not LIP_RE.search(plain(t))]
+             and not LENGTH_LABEL_RE.match(plain(t)) and not PIECE_LABEL_RE.match(plain(t)) and not lip_statements(plain(t))]
     group = list(range(len(texts)))
 
     def root(k):
@@ -4122,13 +4306,58 @@ def over_sink_line(r):
     return txt + ")."
 
 
+def rule_green_boxes(pieces, findings):
+    """R3 (Task 75): one question for a green box at the wall (green_boxes), in place of the lip's, the distance to the wall
+    and the corners'."""
+    for p in pieces:
+        for cab in (c for c in p.sink_cabinets if c["color"] == "green"):
+            size, c = size_text(*loop_size(cab["poly"], cab["segs"], right_for(p, cab["poly"]))), cab["poly"].centroid
+            ask = f"The green box {size} is {inch(cab['wall'])} from the wall: is it the sink cabinet? Then it should be black."
+            findings.append(Finding("R3", "CHECK", p.label, ask, [
+                f"Green (polished) box {size}, straight lines and square corners, {inch(cab['wall'])} ({cab['wall']:.3f}) from the wall behind "
+                f"it at the closest point. A sink cut-out is never this near the wall: under {inch(GREEN_BOX_WALL)} it is read as the sink "
+                "cabinet, drawn in the wrong color.",
+                "Not judged as a cut-out: no lip, no distance to the wall (R3w), no radius at its corners (R6)."], at=(c.x, c.y),
+                email=mail("Sink", f"the green box **{size}** is **{inch(cab['wall'])}** from the wall: is it the sink cabinet? Then it "
+                                   "should be black.")))
+
+
+def lip_lines(written, email_text):
+    """What the report says of the lip in words (R3): where it is stated, or that it is not, with the words that come near."""
+    quoted = "; ".join
+    lines = []
+    if written["email"]:
+        lines.append("Email states the lip: " + quoted(f'"{q}"' for q in written["email"]))
+    elif email_text is None:
+        lines.append("Email text not supplied, so the lip could not be looked for there.")
+    elif written["other"]:
+        lines.append("The email gives the lip of other rooms only: " + quoted(f'"{q}"' for q in written["other"]))
+    else:
+        near = [ln.strip() for ln in email_text.splitlines() if LIP_RE.search(ln) and not ln.lstrip().startswith(">")]
+        lines.append("The email speaks of a lip and gives no size: " + quoted(f'"{q}"' for q in near) if near
+                     else "Email text says nothing about the sink lip.")
+    if written["dxf"]:
+        lines.append("DXF text states the lip: " + quoted(written["dxf"]))
+    return lines
+
+
 def rule_sinks(data, pieces, findings, job, email_text=None):
     rows = sink_survey(data, pieces)
-    dxf_notes = [t["text"] for t in data["texts"] if t["layer"] != "Dimensions" or LIP_RE.search(t["text"])]
-    lip = stated_lip(email_text, [t for t in dxf_notes if LIP_RE.search(t)])
+    said = lip_statements(email_text)                                    # the lips in words, room by room (Task 75)
+    typed = [s for t in data["texts"] for s in lip_statements(t.get("plain") or t["text"])]
+    both = len({is_island(p) for p in pieces if p.kind == "top"}) == 2   # "sink lip 1 in on island" speaks of that top only
+    ours = own_sink_said(email_text, job)
+    for r in rows:
+        sk = r["sink"]
+        if ours and sk and sk["source"] == "drawn":                      # a vanity's sink the email names as one of the shop's own
+            sk.update(source="library", name=ours[0], said=ours[1])
+    rule_green_boxes(pieces, findings)
     for r in rows:
         p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
-        r["fit"] = sink_fit(r, lip)
+        r["written"] = written_lip(said, typed, job, is_island(p) if both else None)
+        r["fit"] = sink_fit(r, stated_lip(r["written"]))
+        if r["fit"]:
+            r["fit"]["said"] = lip_words(r["written"])
         shape = cab["poly"] if cab else (sk["poly"] if sk else None)
         at = (shape.centroid.x, shape.centroid.y) if shape is not None else centre(p)
         if bx:
@@ -4138,6 +4367,9 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
                    f"({bx['width_front']:.3f} / {bx['width_back']:.3f}), {inch((bx['depth_a'] + bx['depth_b']) / 2)} front to back.")
         else:
             box = "No sink cabinet box drawn."
+        if sk is None and cab.get("color") == "green":
+            r["verdict"] = "green box at the wall: is it the sink cabinet?"      # rule_green_boxes asks it
+            continue
         if sk is None:
             named = r.get("typed")
             who = f"EMG sink ({named})" if named else "EMG sink"
@@ -4164,6 +4396,9 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             if sk.get("typed"):
                 r["verdict"] = f"EMG sink ({sk['name']}), named on the drawing"
                 lines = [box, f'Cut line {size}, named on the drawing ("{sk["name"]}"): one of EMG\'s library sinks, no lip check.']
+            elif sk.get("said"):
+                r["verdict"] = f"{own_words(sk)}, named in the email"
+                lines = [box, f'Cut line {size}. The email says "{sk["said"]}": one of EMG\'s own sinks, no lip check.']
             else:
                 r["verdict"] = f"library cut-out '{sk['name']}': EMG sink"
                 lines = [box, f"Cut line {size}, placed from the EMG library: EMG sink, no lip check."]
@@ -4174,12 +4409,10 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
                 sev = "CHECK"
                 lines.append(f"Library cut-outs are for vanities only, and this job is a {job['type']}.")
             findings.append(Finding("R3", sev, p.label, f"EMG library sink ({sk['name']}), named on the drawing" if sk.get("typed")
-                                    else f"library cut-out '{sk['name']}'", lines, at=at,
+                                    else r["verdict"] if sk.get("said") else f"library cut-out '{sk['name']}'", lines, at=at,
                                     email=mail("Sink", f"vanity sink ({sk['name'].lower()}) on a {job['type']}?") if sev == "CHECK" else None))
             continue
         # cut-out templated on site -> customer's sink -> lip size must be given
-        in_email = find_lip(email_text) if email_text is not None else None
-        in_dxf = [t for t in dxf_notes if LIP_RE.search(t)]
         lines = [box, f"Cut line {size}, drawn on site inside the box: customer's sink."]
         outline = r["fit"] and r["fit"]["how"] == "outline"
         if over_sink_line(r):
@@ -4190,36 +4423,32 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
         else:
             lines.append(f"No sink edge line is drawn just outside the cut line: the reveal (the stone over the sink) is counted as "
                          f"the usual {inch(REVEAL)} a side, already in the cut-out as templated.")
-        if in_email:
-            lines.append("Email states the lip: " + "; ".join(f'"{l}"' for l, _ in in_email))
-        elif in_email is not None:
-            lines.append("Email text says nothing about the sink lip.")
-        else:
-            lines.append("Email text not supplied, so the lip could not be looked for there.")
-        if in_dxf:
-            lines.append("DXF text states the lip: " + "; ".join(in_dxf))
-        if r["lip_drawn"] is not None:
-            lines.append(f"Lip read from the drawing: {inch(r['lip_drawn'], 32)} (a line that far behind the sink edge; too far to be the stone's overhang).")
+        lines += lip_lines(r["written"], email_text)
+        if r["line_behind"] is not None:
+            lines.append(f"A black line {inch(r['line_behind'], 32)} behind the sink edge is not read as the lip: the lip is never drawn, only written.")
+        # an outline drawn all round (the other templater's way) is the sink's outer edge for the fit and the CNC check. It
+        # answers the lip only where there is no email, so nobody to ask: a drawn line never answers for the templater
+        drawn = bool(outline) and email_text is None
         if outline:
             lines.append(f"Sink outline drawn round the cut-out, {inch(r['fit']['ring'] - (r['over_sink'] or 0), 32)} past "
-                         + ("the sink edge" if r["over_sink"] is not None else "it") + ": read as the sink's outer edge (the lip).")
+                         + ("the sink edge" if r["over_sink"] is not None else "it") + ": read as the sink's outer edge"
+                         + (" (the lip)." if drawn else " for the fit; the lip itself is asked." if not r["written"]["sizes"] else "."))
         for h in r["holes"]:
             base = r["over_sink"] or 0
             lines.append(f"{h['color'].capitalize()} hole {inch(h['dia'], 32)} dia: centre {inch(h['centre'] - base, 32)} and near edge "
                          f"{inch(h['edge'] - base, 32)} behind the sink edge.")
-        found = bool(in_email or in_dxf or r["lip_drawn"] is not None or outline)
+        found = bool(r["written"]["sizes"]) or drawn
         over = (f"stone overhangs the sink by {inch(r['over_sink'], 32)}" if r["over_sink"] is not None
                 else "reveal not drawn" if outline else f"reveal not drawn: counted as the usual {inch(REVEAL)}")
-        r["verdict"] = "customer's sink, lip " + (f"{inch(r['lip_drawn'], 32)} (from the drawing)" if r["lip_drawn"] is not None
-                                                  else "drawn as an outline round the cut-out" if outline
-                                                  else ("stated" if found else "NOT stated")) + ", " + over
+        r["verdict"] = "customer's sink, lip " + ("drawn as an outline round the cut-out" if drawn and not r["written"]["sizes"]
+                                                  else "stated" if found else "NOT stated") + ", " + over
         # the shop (2026-12-10): the agent must name the templater and ask them to advise on the sink lips when the DXF has
         # the cut-outs already drawn, because then they are customers' sinks they templated: asked by name
         findings.append(Finding("R3", "INFO" if found else "CHECK", p.label,
-                                f"customer's sink: lip size found; {over}" if found
+                                f"customer's sink: {'no lip, as written' if r['written']['sizes'] == [0.0] else 'lip size found'}; {over}" if found
                                 else f"{ask_templater()} the sink lip: customer's sink, cut-out drawn on site", lines, at=at,
                                 email=None if found else mail("Sink", f"{ask_templater()} the sink lip: customer's sink", label=False,
-                                                              many=f"{ask_templater()} the sink lips: {{n}} customer's sinks")))
+                                                              many=f"{ask_templater()} the sink lips: {{n}} customer's sinks", asks="lip")))
     rule_sink_fit(rows, findings)
     return rows
 
@@ -5415,6 +5644,8 @@ def run(path, email_text=None, subject=None, crm=None):
         mark_tall(pieces)                 # R9: every piece but a plain strip is a full-height splash
     dims = read_dims(data, pieces)
     no_cab = job["type"] in NO_CABINET_JOBS
+    if not no_cab:
+        green_boxes(pieces)                                      # R3: a green box at the wall is the sink cabinet (Task 75)
     cooktops = [] if no_cab else cooktop_boxes(pieces)
     seams = describe_seams(data, pieces, cooktops, tall)
     cut = {id(p): pieces_at_seams(p, seams) for p in pieces}     # Task 71: the pieces the seams make of one
@@ -5823,10 +6054,12 @@ def sink_ok(r):
     if fit and fit["level"]:
         return None
     box = f" · box {inch((r['box']['width_front'] + r['box']['width_back']) / 2)}" if r.get("box") else ""
+    if sk is None and r["cabinet"].get("color") == "green":
+        return None                                      # a green box at the wall: the finding asks (Task 75)
     if sk is None:
         return (f"EMG sink ({r['typed']})" if r.get("typed") else "EMG sink") + box
     if sk["source"] == "library":
-        return f"EMG sink ({sk['name'].lower()})"
+        return own_words(sk)
     if sk["source"] == "drop-in":
         sb = r.get("setback")
         if sb is None:
@@ -5836,10 +6069,10 @@ def sink_ok(r):
                     f"{setback_short(sb['back'])} to the {sheet_side(sb['back']['edge'])} edge")
         return f"drop-in · {setback_short(sb['front'])} to the front · {setback_short(sb['back'])} to the wall"
     how = (fit or {}).get("how") or ""
-    lip = (f"{inch(fit['lip'])} lip" + (" (from your email)" if how == "lip in the email" else "") if fit and fit.get("lip")
-           else "sink outline drawn" if how == "outline" else None)
-    if lip is None and "NOT stated" in r.get("verdict", "NOT stated"):
+    if "NOT stated" in r.get("verdict", "NOT stated"):
         return None                                      # no lip: the finding asks for it
+    lip = lip_words(r.get("written")) if how != "outline" else None
+    lip = (lip + (" (from your email)" if r["written"]["email"] else "")) if lip else "sink outline drawn" if how == "outline" else None
     return (lip or "lip given") + (" · fits" if fit and fit["sink"] is not None else "")
 
 

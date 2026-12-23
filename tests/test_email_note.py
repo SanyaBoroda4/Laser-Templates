@@ -66,7 +66,8 @@ def test_rows_come_in_the_checklists_order_with_their_marks():
                 [("Front overhang", '1 1/2"'), ("Corners", "radius where needed"), ("Range opening", '30" at 3 points'), ("Splashes", '3 × 4"')])
     assert shown(email_note.drawing_rows(f, 1, {})) == [
         ("ok", "Front overhang", "", '1 1/2"'),                                      # the good values stay beside a problem
-        ("warn", "Front overhang", "F4", '40" top, front: **2"** · standard 1 1/2", fine for seating'),     # yellow: off the standard
+        ("warn", "Front overhang", "", '40" top, front: **2"** · standard 1 1/2", fine for seating'),     # yellow: off the standard;
+                                                                                       # no mark on a picture, so no label (Task 75)
         ("warn", "Exposed end", "F2", '40" top, right end: **2"** · max 1"'),
         ("ask", "Corners", "F3", '40" top: a corner at a wall drawn round: should it be sharp?'),       # no ✓ beside a problem
         ("ok", "Range opening", "", '30" at 3 points'),

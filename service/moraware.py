@@ -1230,6 +1230,17 @@ def line(result: dict | None, area: str | None = None) -> str | None:
     return ", ".join(bits)
 
 
+def short_line(result: dict | None, area: str | None = None) -> str | None:
+    """The line for a live email to the templater (Task 75): "Moraware: Jane Doe, backsplash Tile, sink Customer's Sink
+    (Jobsite)". Only for a sure match; no list, no template date, not how the sink goes in, and nothing that is not given.
+    None in every other case."""
+    if not result or result.get("status") != "match" or unsure(result):
+        return None
+    form = form_for(result, area) or {}
+    return ", ".join([f"Moraware: {result['name']}"] + [f"{name} {form[key]}" for name, key in (("backsplash", "backsplash"), ("sink", "sink_type"))
+                                                        if form.get(key)])
+
+
 def link(result: dict | None) -> str | None:
     return result.get("url") if result and result.get("status") == "match" else None
 

@@ -249,13 +249,14 @@ def open_outline(folder, gap=3.0, name="demo - vanity open"):
 
 
 def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=False, sink_line=None, corner=0.5,
-             name="demo - kitchen sink"):
+             name="demo - kitchen sink", behind=None):
     """A 72" x 25 1/2" kitchen run with a blue sink cabinet box `box` wide (between the side panels), 2 1/4" to 24" from
     the front, and a green cut-out `cut` wide x 16" deep with 1/2" radius corners, its centre `shift` to the right of
     the box's centre. lip: a closed black outline that far outside the cut-out (the sink's outer edge), or None.
     angle: the whole drawing turned this many degrees (a corner sink is set at 45). note: a two-line note on the drawing
     and a dimension label. sink_line: the sink edge drawn as black lines that far outside the cut-out's sides (the
-    stone's overhang over the sink), or None. corner: the cut-out's corner radius."""
+    stone's overhang over the sink), or None. corner: the cut-out's corner radius. behind: one black line that far behind
+    the cut-out, as wide as it, bowed a hair as a line measured on site is."""
     d, m = _doc()
     d.layers.add("Dimensions", color=1)
     c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
@@ -296,6 +297,9 @@ def sink_fit(folder, box=30.0, cut=27.0, lip=1.0, shift=0.0, angle=0.0, note=Fal
         o = [(cl - e, cb - e), (cr + e, cb - e), (cr + e, ct + e), (cl - e, ct + e)]
         for a, b in zip(o, o[1:] + o[:1]):
             line(a, b, K)
+    if behind is not None:
+        half = math.degrees(math.asin(cut / 2 / 3000.0))
+        arc((cx, ct + behind + 3000.0), 3000.0, 270 - half, 270 + half, K)
     if note:
         for txt, y in (("Put the sink in the cabinet", -4.0), ("Before countertops", -6.0)):
             m.add_text(txt, dxfattribs=dict(layer="External", color=7, height=1.0, rotation=angle, insert=P(20.0, y)))
@@ -793,6 +797,24 @@ def named_sink(folder, text="large rect", at=(24.0, 11.0), cut=True, name="demo 
     if text is not None:
         d.layers.add("Text", color=7)
         m.add_text(text, height=1.0, dxfattribs=dict(layer="Text", insert=at))
+    d.saveas(path)
+    return path
+
+
+def green_box(folder, wall=0.75, size=(30.0, 19.5), corner=0.0, sink=False, name="demo - vanity green box"):
+    """vanity's 48" x 22" top with a green box, `size` wide x deep, its back `wall` from the red edge behind it: the sink
+    cabinet, drawn in the wrong color. corner: a radius at its corners (a real cut-out has one); sink: a green cut-out,
+    1" radius corners, in the box."""
+    path = vanity(folder, name=name)
+    d = ezdxf.readfile(path)
+    m = d.modelspace()
+    x0, y1 = 8.0, 22.0 - wall
+    if corner:
+        _rounded(m, x0, y1 - size[1], x0 + size[0], y1, corner, G)
+    else:
+        _box(m, x0, y1 - size[1], x0 + size[0], y1, G)
+    if sink:
+        _rounded(m, 14.0, 4.0, 32.0, 16.0, 1.0, G)
     d.saveas(path)
     return path
 

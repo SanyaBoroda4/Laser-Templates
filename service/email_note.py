@@ -9,14 +9,19 @@ rows in the order of ROWS (checker/email_rows.py, which the email pictures' pane
 finding's own short form (Finding.email), grouped when the same thing is on several tops, with its F numbers. The marks:
 ✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question). Other notes and
 information get no row. Up to three of the review's questions for the templater follow the last drawing's rows. Then
-"Drawings": every picture, in drawing order, each under a small grey caption ('Kitchen 1/3 · 110 5/16" top · F2, F5'); the
+"Drawings": every picture, in drawing order, each under a small grey caption ('Kitchen 1/3 · 110 5/16" top · F2, F5'). When a
+sink's lip is asked, one blue row right under the summary says so for the whole email (Task 75, email_rows.lip_row). The
 shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo". Since Task 60 (2026-12-16) a
 close-up of each CRITICAL and WARNING follows its group's picture ('A · Kitchen 1/3 · close-up of A2'), ten at most, and a
-line says how many more there are; one whose finding the AI review lowered below a WARNING is left out.
+line says how many more there are; one whose finding the AI review lowered below a WARNING is left out. The list and the
+pictures say the same (Task 75): a label in the list is on a picture, and app.py draws the pictures again without a finding
+the review lowered.
 
 message() wraps it into the complete MIME message for the Gmail API (multipart/related: the text and the HTML as
 alternatives, and one inline picture per group of tops), because n8n's Gmail node cannot put a picture inside the body.
-The addresses come with the request; nothing here logs them.
+The addresses come with the request; nothing here logs them. Live it goes to the templater with the team in copy (`cc`), as a
+reply in his thread; in a test to one address, with no copy, and its last line says who would get it live. The header
+X-Template-Check, with the message id of the email it answers, tells the automation that an email is this check's own.
 """
 from __future__ import annotations
 
@@ -25,17 +30,22 @@ import html
 import io
 import os
 import re
+import unicodedata
 from email import policy
 from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import formataddr
 
-from checker.email_rows import BOTH, LEVEL_MARK, ROWS, drawing_rows, final_level, heading, refs_text  # noqa: F401 (shared)
+from checker.email_rows import BOTH, LEVEL_MARK, ROWS, drawing_rows, final_level, heading, lip_row, refs_text  # noqa: F401 (shared)
 
 MAX_QUESTIONS = 3
 RAW_MAX = 5 * 1024 * 1024                        # the whole message as the Gmail API takes it (base64url)
 ADDRESS = re.compile(r"[^\s@<>,;:\"()\\]+@[^\s@<>,;:\"()\\]+\.[^\s@<>,;:\"()\\]+")
 MESSAGE_ID = re.compile(r"<[^<>\s]+>")
+MAX_CC = 20                                      # addresses in copy, at most (Task 75)
+SENDER_NAME = re.compile(r"[^\W\d_](?:[^\W\d_]|[ .()-]){0,59}")            # letters, spaces, dots, hyphens and parentheses only
+OUR_HEADER, OUR_ID = "X-Template-Check", re.compile(r"[A-Za-z0-9_.@<>+=-]{1,200}")     # with the id of the email it answers
 AI_LINE = "This is an analysis by AI, not by a person. Reply if something looks off."   # the shop: say so from the first line
 FOOTER = ("F1, F2… are the labels on each drawing.",)                       # findings with no label (no pictures drawn)
 FOOTER_LABELS = ("A1, B2…: the letter is the picture below, the number the mark on it.",)   # Task 27
@@ -155,14 +165,17 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
     files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
     ({png, pieces, findings, turned}; a finding's close-up, Task 60, also focus, level and more: one whose finding the
     review lowered below a WARNING is left out); templater: the name for the questions ('for <name>'), or None; test_line: one
-    small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line); crm: (the
-    Moraware line, its link or None) under the summary (Task 38); top: rows of the whole email ({row, mark, refs, value}),
-    after the Moraware line and before the first drawing (Task 50: a box the templater left out of the drawing on
-    purpose, service/cutouts.py `top_rows`)."""
+    small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line; Task 75: a second
+    one, who would get it live: a list then); crm: (the Moraware line, its link or None) under the summary (Task 38); top:
+    rows of the whole email ({row, mark, refs, value}), after the Moraware line and before the first drawing (Task 50: a box
+    the templater left out of the drawing on purpose, service/cutouts.py `top_rows`). The sink lips asked come first of
+    them (Task 75, lip_row)."""
     title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
     ok = bool(review and review.get("ok"))
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
     templater = templater if templater and templater != "the templater" else None
+    lips = lip_row(files, notes, templater or "")
+    top = ([lips] if lips else []) + list(top or [])
     sections, cids, shots = [], [], []
     look = asks = more = 0
     for i, f in enumerate(files, 1):
@@ -200,9 +213,12 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         head += f'<tr><td colspan="3" style="font-size:13px;color:#57606a;padding-bottom:4px;">{shown}</td></tr>'
     body = [f"<tr><td>{_table(head, 560)}</td></tr>"]
     text = [f"AI template check — {title}", AI_LINE, text_sum] + ([said + (f" {url}" if url else "")] if said else []) + [""]
-    if top:                                          # the whole email's rows, before the first drawing (Task 50)
+    if top:                                          # the whole email's rows, before the first drawing (Tasks 50, 75)
         body.append(f"<tr><td>{_table(''.join(_row_html(r) for r in top), 560)}</td></tr>")
-        text += [f"{MARK[r['mark']][0]} {r['row']}: {_plain(r.get('value') or r.get('note') or '')}" for r in top] + [""]
+        for r in top:
+            sym = MARK[r["mark"]][0]
+            text += [f"{sym} {r['row']}: {_plain(r['value'])}"] if r.get("value") else [f"{sym} {r['row']}", f"  {_plain(r['note'])}"]
+        text.append("")
     for name, rows in sections:                      # the checklist: every drawing's rows, then the questions
         inner = _section_html(name)
         text.append(name.upper())
@@ -232,11 +248,12 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
     footer = FOOTER_LABELS if lettered else FOOTER
     foot = "<br>".join(html.escape(x) for x in footer)
     body.append(f'<tr><td style="padding-top:16px;font-size:12px;color:#6e7781;line-height:1.5;">{foot}</td></tr>')
-    if test_line:                                    # a test email only: what the AI's calls took
-        body.append(f'<tr><td style="padding-top:10px;font-size:11px;color:#8c959f;line-height:1.4;">{html.escape(test_line)}</td></tr>')
+    grey = [test_line] if isinstance(test_line, str) else [x for x in test_line or [] if x]
+    for line in grey:                                # a test email only: what the AI's calls took; who would get it live
+        body.append(f'<tr><td style="padding-top:10px;font-size:11px;color:#8c959f;line-height:1.4;">{html.escape(line)}</td></tr>')
     page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
             '</head><body style="margin:0;padding:16px 12px;background:#ffffff;">' + _table("".join(body), 1000) + "</body></html>")
-    text += list(footer) + ([test_line] if test_line else [])
+    text += list(footer) + grey
     return dict(subject=f"Re: {title}", title=title, html=page, text="\n".join(text) + "\n",
                 counts=dict(drawings=len(files), look=look, questions=asks), cids=cids)
 
@@ -248,20 +265,52 @@ class EmailSettings(ValueError):
     """The request's email settings cannot be used; the note is still returned, without `raw`."""
 
 
+def _cc(value) -> list[str]:
+    """The addresses in copy: a list, each checked like `to`, MAX_CC at most, none twice."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise EmailSettings("email.cc must be a list of addresses")
+    if len(value) > MAX_CC:
+        raise EmailSettings(f"email.cc has more than {MAX_CC} addresses")
+    out = []
+    for v in value:
+        v = v.strip() if isinstance(v, str) else ""
+        if not ADDRESS.fullmatch(v):
+            raise EmailSettings("email.cc has something that is not an email address")
+        if v.lower() not in (x.lower() for x in out):
+            out.append(v)
+    return out
+
+
+def sender(block: dict, address: str) -> str:
+    """The `From` header: '<name> <address>' when from_name is a plain name (letters, spaces, dots, hyphens and
+    parentheses only), else the bare address."""
+    name = " ".join(unicodedata.normalize("NFC", block["from_name"]).split()) if isinstance(block.get("from_name"), str) else ""
+    return formataddr((name, address)) if SENDER_NAME.fullmatch(name) else address
+
+
 def settings(block: dict) -> dict:
-    """The request's `email` block, checked: mode test (to test_to, '[TEST]' in the subject, no thread) or live (to the
-    templater, as a reply in their thread). Nothing from it goes into a header without passing these checks."""
+    """The request's `email` block, checked: mode test (to test_to, '[TEST]' in the subject, no thread, no copy) or live
+    (to the templater, the team in copy, as a reply in their thread). Nothing from it goes into a header without passing
+    these checks. A test's `would`: who it would go to live, for its last line, when the caller sends `cc` (Task 75)."""
     if not isinstance(block, dict):
         raise EmailSettings("'email' must be an object")
     mode = str(block.get("mode") or "").strip().lower()
     if mode not in ("test", "live"):
         raise EmailSettings("email.mode must be 'test' or 'live'")
-    sender = str(block.get("from") or "").strip()
+    address = str(block.get("from") or "").strip()
     to = str(block.get("test_to" if mode == "test" else "to") or "").strip()
-    for name, v in (("from", sender), ("test_to" if mode == "test" else "to", to)):
+    for name, v in (("from", address), ("test_to" if mode == "test" else "to", to)):
         if not ADDRESS.fullmatch(v):
             raise EmailSettings(f"email.{name} is not an email address")
-    out = dict(mode=mode, sender=sender, to=to, message_id=None, thread_id=None)
+    cc = _cc(block.get("cc"))
+    out = dict(mode=mode, sender=sender(block, address), to=to, cc=cc if mode == "live" else [], would=None, message_id=None, thread_id=None)
+    if mode == "test" and block.get("cc") is not None:
+        live = str(block.get("to") or "").strip()
+        if not ADDRESS.fullmatch(live):
+            raise EmailSettings("email.to is not an email address")
+        out["would"] = f"Live, this goes to: {live}; copy: {', '.join(cc) or 'nobody'}"
     if mode == "live":
         mid = str(block.get("message_id_header") or "").strip()
         if not MESSAGE_ID.fullmatch(mid):
@@ -283,7 +332,11 @@ def message(note: dict, pictures: dict[int, list[dict]], mail: dict, jpeg: bool 
     msg = MIMEMultipart("related", policy=policy.SMTP)
     msg["From"] = mail["sender"]
     msg["To"] = mail["to"]
+    if mail.get("cc"):
+        msg["Cc"] = ", ".join(mail["cc"])
     msg["Subject"] = ("[TEST] " if mail["mode"] == "test" else "") + note["subject"]
+    if OUR_ID.fullmatch(str(mail.get("answers") or "")):       # the email this answers: the automation knows our own by it
+        msg[OUR_HEADER] = str(mail["answers"])
     if mail["mode"] == "live":
         msg["In-Reply-To"] = mail["message_id"]
         msg["References"] = mail["message_id"]

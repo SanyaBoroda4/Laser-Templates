@@ -7,7 +7,8 @@ only: the service imports it as checker.email_rows, the markup process (which ru
 drawing_rows() takes one drawing as the service has it: the checker's JSON (findings with their id, severity, piece and
 `email` form; pieces; tall_splashes; checklist). A ✓ row comes from the checklist and shows the values; a problem row
 comes from a finding's own short form (Finding.email), grouped when the same thing is on several tops, with its F
-numbers, or its labels (A1 ..., Task 27) when the service has given the findings theirs. Levels are the final ones: the AI review may lower a finding (a note gets no row), never raise one.
+numbers, or its labels (A1 ..., Task 27) when the service has given the findings theirs: only those whose mark is on a
+picture (Task 75). Levels are the final ones: the AI review may lower a finding (a note gets no row), never raise one.
 """
 from __future__ import annotations
 
@@ -44,6 +45,13 @@ def final_level(x: dict, notes: dict, i: int) -> str:
     return note["new_severity"] if note.get("verdict") == "lower" and note.get("new_severity") else x["severity"]
 
 
+def on_a_picture(x: dict) -> bool:
+    """Whether the email's pictures have a mark for this finding (markup.draw_marks): a CRITICAL, a WARNING or a CHECK with a
+    place. A finding with no place ("job type not known") and an overhang off its standard (a yellow number on the edge)
+    have none, so the list names no label for them (Task 75: what the list says is on the pictures, and the other way)."""
+    return x["severity"] in LEVEL_MARK and x.get("at", True) is not None
+
+
 def say(x: dict, tops: int, upper: bool = True) -> str:
     """One finding's note, with its piece when the drawing has several tops: '41 7/16" top, right end: **2"** · max 1"';
     its first letter a capital (a row's note), or as written (upper=False: after the row's name on a close-up, Task 60)."""
@@ -59,7 +67,7 @@ _say = say
 
 def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
     """The rows of drawing i, in the order of ROWS: {row, mark, refs, value (a ✓ row) or note (a problem row)}; a problem
-    row also has ids, its F numbers."""
+    row also has ids, its F numbers. refs: the labels of those on a picture (on_a_picture)."""
     tops = sum(1 for p in f.get("pieces") or [] if p["kind"] == "top") + len(f.get("tall_splashes") or [])
     groups: dict = {}
     for x in f["findings"]:
@@ -82,7 +90,8 @@ def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
         elif how == "many":
             text = _say(xs[0], tops)
         ids = sorted(int(x["id"][1:]) for x in xs)
-        bad.append(dict(row=row, mark=mark, refs=refs_text([x.get("label") or x["id"] for x in xs]), note=text, first=ids[0], ids=ids))
+        refs = refs_text([x.get("label") or x["id"] for x in xs if on_a_picture(x)])
+        bad.append(dict(row=row, mark=mark, refs=refs, note=text, first=ids[0], ids=ids))
     has = {r["row"] for r in bad}
     both = BOTH + (TALL_BOTH if (f.get("job") or {}).get("type") == "splash" else ())
     out = []
@@ -93,6 +102,27 @@ def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
             out.append(dict(row=name, mark="ok", refs="", value=good["value"]))
         out += sorted((r for r in bad if r["row"] == row), key=lambda r: r["first"])
     return out
+
+
+def lip_row(files: list[dict], notes: dict, name: str) -> dict | None:
+    """The one blue row on top of the email when a sink's lip is asked (Task 75; the shop, 2026-12-23: "Agent must always
+    question [the templater] what are sink lips"): '<name>, please advise the sink lip (A3)', or with more drawings
+    '<name>, please advise the sink lips: Bath 2 (A1), Bath 3 (B1), Powder (C1)'. None when nothing asks for a lip. The
+    drawing's own row stays, and the summary counts only that one. name: the templater's, or "" (then "Please advise ...").
+    The automation reads "please advise the sink lip" in the email's text: it knows by it that the lip was asked."""
+    asked = []
+    for i, f in enumerate(files, 1):
+        xs = [x for x in f.get("findings") or [] if (x.get("email") or {}).get("asks") == "lip" and final_level(x, notes, i) in LEVEL_MARK]
+        if f.get("ok") and xs:
+            asked.append((heading(f), refs_text([x.get("label") or x["id"] for x in xs if on_a_picture(x)]), len(xs)))
+    if not asked:
+        return None
+    many = sum(n for *_, n in asked) > 1
+    where = ": " + ", ".join(head + (f" ({refs})" if refs else "") for head, refs, _ in asked) if len(files) > 1 \
+        else f" ({asked[0][1]})" if asked[0][1] else ""
+    note = "Customer's sinks: the cut-outs are in the DXF, the lips are not in your email." if many \
+        else "Customer's sink: the cut-out is in the DXF, the lip is not in your email."
+    return dict(row=f"{name + ', please' if name else 'Please'} advise the sink lip{'s' if many else ''}{where}", mark="ask", refs="", note=note)
 
 
 def heading(f: dict) -> str:

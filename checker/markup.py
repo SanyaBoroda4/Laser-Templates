@@ -2,7 +2,8 @@
 """Pictures of a template check: one markup sheet per drawing for the shop's chat, close-ups only for real problems,
 and pictures for the email to the templater, one per group of tops.
 
-    python checker/markup.py <out_dir> [--email email.txt] [--email-pictures] <dxf> [<dxf> ...]
+    python checker/markup.py <out_dir> [--email email.txt] [--crm crms.json] [--email-pictures] <dxf> [<dxf> ...]
+    ... <out_dir> --email-only --final final.json ...      the email's pictures again, after the AI review (Task 75)
 
 Markup sheet, one per drawing (markup-<n>.png, 26 x 15 in at 150 dpi = 3900 x 2250 px, white):
   - every piece in its finish colours, black linework thin, the templater's dimension labels in light grey, piece labels
@@ -913,7 +914,7 @@ def sink_used(fit):
     if fit["how"] == "outline":
         return "sink outline as drawn"
     rev = fit.get("reveal") or fit.get("over") or tc.REVEAL          # the usual 1/8" when no sink line is drawn
-    return f"{tc.inch(rev)} reveal · " + (f"{tc.inch(fit['lip'])} lip" if fit.get("lip") else "lip not given")
+    return f"{tc.inch(rev)} reveal · " + (fit.get("said") or "lip not given")
 
 
 def sink_note(ax, lay, c, txt, fs, n_in, optional=False):
@@ -1166,6 +1167,10 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
     seg_ok = seg_ok or (lambda s: True)
     loose_ok = loose_ok or (lambda o: True)
     pieces = res["pieces"] if pieces is None else pieces
+    calm = [(c["rule"], c["at"]) for c in res.get("calm") or []]     # Task 75: findings the AI review lowered to a note: on
+
+    def calmed(rule, at):                            # the email's pictures no red ring, no "!", no yellow number for them
+        return any(rule == r and math.dist(at, q) < 1e-6 for r, q in calm)
     k, phone = sty["k"], sty["phone"]
     outer = (lambda p: False) if sty.get("closeup") else keep      # a close-up of the sinks: what is inside them only
     crossed = crossed_cutouts(res, keep)             # Task 46: a drawn cut-out the templater said not to cut: a red cross
@@ -1231,8 +1236,9 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         for a, b in ((P(u0, yb), P(u1, yb)), (P(xb, n0), P(xb, n1))):
             dim_arrow(ax, lay, a, b, 16, SINK, 2.0)
         width = cab["short"].split(" wide")[0]
-        txt = (f"sink cabinet\n{width} wide\n× {tc.inch(cab['depth'])} deep" if phone
-               else f"sink cabinet\n{width} wide × {tc.inch(cab['depth'])} deep")
+        name = "sink cabinet?" if cab["_row"]["cabinet"]["color"] == "green" else "sink cabinet"     # a green box: asked (Task 75)
+        txt = (f"{name}\n{width} wide\n× {tc.inch(cab['depth'])} deep" if phone
+               else f"{name}\n{width} wide × {tc.inch(cab['depth'])} deep")
         c = poly.centroid
         cn, cu, fs = tc.dot((c.x, c.y), n), (u0 + u1) / 2, sty["sinkcab"]
         spots = [beside(lay, P(u1, cn), u, txt, fs, 10), beside(lay, P(u0, cn), neg(u), txt, fs, 10),
@@ -1300,7 +1306,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if not outer(p):
             continue
         m, n = sd.middle, inward(sd)
-        off_std = r.get("verdict") in OFF_VERDICTS
+        off_std = r.get("verdict") in OFF_VERDICTS and not calmed("R1", m)
         offs += off_std
         line, text_, fill = (OFF_LINE, OFF_TEXT, OFF_BOX) if off_std else (OH, OH, "white")
         if id(sd) in bigs:
@@ -1330,6 +1336,8 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         if r.get("verdict") in ("raised bar", "bar, no cabinet line") and (r["cab"] is None or r["cab_cover"] < 0.5):
             continue                                         # a raised bar needs no cabinet line (R1r), and a bar has no set rule (R1)
         if r["cab"] is None or r["cab_cover"] < 0.5:
+            if calmed("R1", m):
+                continue
             txt, fs = "no cabinet line", sty["nocab"]
             later(20, label, ax, lay, *beside(lay, m, n, txt, fs, 8), txt, SEV["CRITICAL"], fs, anchor=m,
                   near=[beside(lay, m, neg(n), txt, fs, 8)])
@@ -1364,7 +1372,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
             if g["piece"].tall:
                 later(40, keyed, "nowall", gap_label, ax, lay, g["side"], "no wall line", NOWALL, sty["gap"], flat=phone, optional=phone)
             continue
-        fine = g.get("fine")
+        fine = g.get("fine") or (g["gap"][1] if g["gap"][1] >= tc.NO_GAP and calmed("R4", g["side"].middle) else None)
         txt = f"{tc.inch(fine)} gap" if fine else "no gap !" if g["gap"][1] < tc.NO_GAP else f"{tc.inch(g['gap'][1])} !"
         if sty.get("short"):                         # an email picture: its key says what a grey number along a red edge is
             txt = txt.removesuffix(" gap")
@@ -1512,7 +1520,7 @@ def draw_marks(ax, lay, res, sty, marked=(), keep=None, seg_ok=None, loose_ok=No
         later(14, label, ax, lay, q[0] + v[0] * 70 * pt, q[1] + v[1] * 70 * pt, txt, col, sty["ret"], ec=col, anchor=q,
               always_lead=True, lead_start=16 * pt, lead_lw=1.5)
     for c in res["corners"]:
-        if c["verdict"] == "flag" and keep(c["piece"]):
+        if c["verdict"] == "flag" and keep(c["piece"]) and not calmed("R6", c["at"]):
             kinds.add("ring")
             ax.add_patch(Circle(c["at"], 22 * pt, fc="none", ec=SEV["CRITICAL"], lw=3.2 * k, zorder=8))
             lay.keepout.append(Point(c["at"]).buffer(22 * pt))
@@ -1875,10 +1883,10 @@ def turned(res, g, marked, deg):
               segs={id(memo[i]) for i in g["segs"] if i in memo}, texts={id(memo[i]) for i in g["texts"] if i in memo})
     g2["shape"] = unary_union([q.poly for q in g2["pieces"]] + [o["poly"] for o in g2["loose"]])
     g2["extent"] = group_extent(r2, g2)
-    return r2, g2, [(i, memo[id(f)]) for i, f in marked]
+    return r2, g2, [(i, _turned(f, deg, memo)) for i, f in marked]     # (one at its final level is not in the result itself)
 
 
-def email_pictures(res, out_dir, stem="email", first=0, focus=None):
+def email_pictures(res, out_dir, stem="email", first=0, focus=None, levels=None, split=None):
     """The drawing for the email to the templater (2026-12-10): one picture per group of tops (groups()), drawn for a
     phone rather than cut from the sheet. The drawing only (no title, findings or key), the group's own labels and F
     markers (the same numbers as the sheet and the report), every label at least EMAIL_MIN_PT (about 25 px when shown
@@ -1895,14 +1903,23 @@ def email_pictures(res, out_dir, stem="email", first=0, focus=None):
     number among that letter's findings, in the checklist's order; one on no picture takes the first picture's letter. A
     group split into one picture per top gives each its own letter. Sets res["labels"] ({F number: label}), which the
     sheet then uses. focus (Task 60): the F numbers whose finding gets a close-up of its own (pick_focus), each right
-    after its group's pictures (focus_picture(); its entry has `focus`, its F number, and `level`)."""
+    after its group's pictures (focus_picture(); its entry has `focus`, its F number, and `level`).
+    levels (Task 75): {F number: level}, the findings the AI review lowered, for the pictures drawn again after it: one
+    lowered to a note has no mark and no row in the panel, one lowered to a CHECK has a CHECK's colour. Every other label
+    stays: they are given before the review's levels count (a gap in the numbers is fine), and split (the groups the first
+    pictures were split in, res["split"]) keeps the letters."""
     os.makedirs(out_dir, exist_ok=True)
-    gs = groups(res)
+    whole, gs = res, groups(res)
     rows = checklist_rows(res)
     nf = dict(numbered(res))
     order = label_order(res, rows)
     home = {i: group_of(gs, nf[i]) if nf[i].at is not None else None for i in order}
     lost = [i for i in order if home[i] is None]     # on no picture: the letter of the drawing's first picture
+    if levels:
+        res = dict(res, calm=[dict(rule=nf[i].rule, at=nf[i].at) for i, lv in levels.items() if i in nf and lv not in SEV and nf[i].at is not None])
+        rows = checklist_rows(res, levels)
+        nf = {i: dataclasses.replace(f, severity=levels[i]) if levels.get(i, f.severity) != f.severity else f for i, f in nf.items()}
+    was_split = []
     mine = {j: [(i, f) for i, f in nf.items() if f.severity in SEV and f.at is not None and home.get(i) == j]
             for j in range(len(gs))}
     out, labels, k = [], {}, first
@@ -1910,10 +1927,12 @@ def email_pictures(res, out_dir, stem="email", first=0, focus=None):
     for j, g in enumerate(gs):
         ids = [i for i in order if home[i] == j or (j == 0 and i in lost)]
         labs = number_labels(ids, {i: letter(k) for i in ids})
-        pics = _group_pictures(res, g, mine[j], rows, out_dir, f"{stem}-{j + 1}", labs, letter(k))
+        again = split is not None and j in split                  # split before the review: the same letters now
+        pics = [] if again else _group_pictures(res, g, mine[j], rows, out_dir, f"{stem}-{j + 1}", labs, letter(k))
         top_count = sum(1 for p in g["pieces"] if p.kind == "top")
-        if pics[0]["crowd"]["forced"] and top_count > 1:          # still no room: one picture per top (Task 21: "split
-            parts = [h for h in groups(res, pairs=False)          # the group. Never crowd it."), a letter each
+        if again or split is None and pics[0]["crowd"]["forced"] and top_count > 1:    # still no room: one picture per top
+            was_split.append(j)                                   # (Task 21: "split the group. Never crowd it."), a letter each
+            parts = [h for h in groups(res, pairs=False)
                      if h["pieces"] and all(any(q is p for p in g["pieces"]) for q in h["pieces"])]
             part = {i: (group_of(parts, nf[i]) if nf[i].at is not None and home[i] == j else None) for i in ids}
             pics, labs = [], {}
@@ -1932,7 +1951,7 @@ def email_pictures(res, out_dir, stem="email", first=0, focus=None):
         out += pics
     if not gs:                                       # nothing grouped: every label on the drawing's one letter
         labels = number_labels(order, {i: letter(first) for i in order})
-    res["labels"] = labels
+    whole.update(labels=labels, split=was_split)
     k = 0
     for p in out:                                    # numbered in order; a close-up takes its group's number
         k += not p["closeup"]
@@ -2024,10 +2043,11 @@ def _ybounds(ax, art):
     return (float(xy[:, 1].min()), float(xy[:, 1].max())) if len(xy) else None
 
 
-def checklist_rows(res):
-    """The email's checklist rows for this drawing (email_rows.drawing_rows), before the AI review: the pictures are
-    drawn before it, so a finding the review lowers out of the checklist is still in a picture's panel."""
-    return email_rows.drawing_rows(tc.to_dict(res), 1, {})
+def checklist_rows(res, levels=None):
+    """The email's checklist rows for this drawing (email_rows.drawing_rows), before the AI review; with levels ({F
+    number: the review's level}), as the email shows them after it (Task 75)."""
+    notes = {f"D1-F{i}": dict(verdict="lower", new_severity=lv) for i, lv in (levels or {}).items()}
+    return email_rows.drawing_rows(tc.to_dict(res), 1, notes)
 
 
 def panel_notes(rows, marked, labels=None):
@@ -2261,18 +2281,19 @@ FOCUS_SPAN = (12.0, 50.0)            # in of drawing across the picture: at leas
 FOCUS_MARGIN = 6.0                   # in round the finding's own lines (a sink's wall behind it, at 5 3/4", is in sight)
 
 
-def focus_items(res):
+def focus_items(res, levels=None):
     """The findings that get a close-up in the email (Task 60): every CRITICAL and WARNING with a place, in report order:
-    [(F number, finding)]."""
-    return [(i, f) for i, f in numbered(res) if f.severity in FOCUS_LEVELS and f.at is not None]
+    [(F number, finding)]. levels: {F number: level}, those the AI review lowered (Task 75)."""
+    return [(i, f) for i, f in numbered(res) if (levels or {}).get(i, f.severity) in FOCUS_LEVELS and f.at is not None]
 
 
-def pick_focus(results):
+def pick_focus(results, levels=None):
     """Which findings of the whole email get a close-up: CRITICAL first, then in drawing and report order, FOCUS_MAX at
-    most. results: the checker's result of each drawing, None where it failed. Returns ({drawing index: {F numbers}},
-    how many more CRITICALs and WARNINGs have none)."""
+    most. results: the checker's result of each drawing, None where it failed; levels: per drawing index, the levels after
+    the AI review (Task 75). Returns ({drawing index: {F numbers}}, how many more CRITICALs and WARNINGs have none)."""
     rank = {lvl: n for n, lvl in enumerate(FOCUS_LEVELS)}
-    every = sorted((rank[f.severity], k, i) for k, res in enumerate(results) if res is not None for i, f in focus_items(res))
+    every = sorted((rank[f.severity], k, i) for k, res in enumerate(results) if res is not None
+                   for i, f in focus_items(res, (levels or {}).get(k)))
     out = {}
     for _, k, i in every[:FOCUS_MAX]:
         out.setdefault(k, set()).add(i)
@@ -2582,9 +2603,9 @@ def main(argv):
         return 2
     out_dir, rest = argv[0], argv[1:]
     subject = email = None
-    pictures = False
-    crosses = {}
-    while rest[:1] in (["--email"], ["--email-pictures"], ["--cross"]):
+    pictures = only = False
+    crosses, crms, final = {}, {}, {}
+    while rest[:1] in (["--email"], ["--email-pictures"], ["--cross"], ["--crm"], ["--final"], ["--email-only"]):
         if rest[0] == "--email":
             subject, email = tc.read_email(rest[1])      # the first line may be the subject (the service writes it)
             rest = rest[2:]
@@ -2592,8 +2613,16 @@ def main(argv):
             with open(rest[1], encoding="utf-8") as fh:
                 crosses = json.load(fh)
             rest = rest[2:]
-        else:
-            pictures, rest = True, rest[1:]
+        elif rest[0] == "--crm":                         # Task 75: {dxf: the checker's --crm file}: the same findings as the
+            with open(rest[1], encoding="utf-8") as fh:  # check's own, so the marks have the list's numbers
+                crms = json.load(fh)
+            rest = rest[2:]
+        elif rest[0] == "--final":                       # Task 75: after the AI review: {"levels": {dxf: {"F3": "NOTE"}},
+            with open(rest[1], encoding="utf-8") as fh:  # "layout": the first pictures' layout.json}
+                final = json.load(fh)
+            rest = rest[2:]
+        else:                                            # --email-only: the email's pictures again, only of the drawings
+            pictures, only, rest = True, only or rest[0] == "--email-only", rest[1:]     # the review changed; no sheet
     os.makedirs(out_dir, exist_ok=True)
     result, panels = dict(markups=[], detail=None, panels=0), []
     if pictures:
@@ -2602,14 +2631,21 @@ def main(argv):
     checked = []
     for dxf in rest:
         try:
-            res = tc.run(dxf, email, subject)
+            res = tc.run(dxf, email, subject, tc.read_crm(crms[dxf]) if crms.get(dxf) else None)
             res["do_not_cut"] = [str(x) for x in crosses.get(dxf) or []]
             checked.append((res, None))
         except Exception as exc:                     # one bad drawing does not stop the others
             checked.append((None, exc))
     # Task 60: which CRITICALs and WARNINGs of the whole email get a close-up of their own in it
-    focus, more = pick_focus([r for r, _ in checked]) if pictures else ({}, 0)
+    levels = {k: {int(i[1:]): lv for i, lv in ((final.get("levels") or {}).get(dxf) or {}).items()} for k, dxf in enumerate(rest)}
+    before, layout, kept = final.get("layout") or {}, {}, []
+    focus, more = pick_focus([r for r, _ in checked], levels) if pictures else ({}, 0)
+    if only:                                         # the others stay as they are: no level changed, the same close-ups
+        was, _ = pick_focus([r for r, _ in checked])
+        kept = [k for k, dxf in enumerate(rest) if checked[k][0] is None or dxf not in before or not levels[k] and focus.get(k) == was.get(k)]
     for k, (dxf, (res, exc)) in enumerate(zip(rest, checked)):
+        if k in kept:
+            continue
         png = os.path.join(out_dir, f"markup-{k}.png")
         if exc is not None:
             result["markups"].append(dict(dxf=dxf, png=None, labels={}, error=f"{type(exc).__name__}: {str(exc)[:200]}"))
@@ -2617,15 +2653,20 @@ def main(argv):
         drawn = False
         if pictures:                                 # first: the pictures give the letters, so the labels
             try:
-                pics = email_pictures(res, out_dir, f"email-{k}", first, focus=focus.get(k))
+                was = before.get(dxf) or {}          # Task 75: again after the review: the same letters
+                at = was.get("first", first)
+                pics = email_pictures(res, out_dir, f"email-{k}", at, focus=focus.get(k), levels=levels[k], split=was.get("split"))
                 result["email"] += [dict(dxf=dxf, error=None, **e) for e in pics]
-                first += len({e["letter"] for e in pics}) or 1
+                layout[dxf] = dict(first=at, split=res["split"])
+                first = at + (len({e["letter"] for e in pics}) or 1)
                 drawn = True
             except Exception as exc:
                 plt.close("all")
                 res.pop("labels", None)
                 result["email"].append(dict(dxf=dxf, png=None, pieces=[], findings=[], size=None,
                                             error=f"{type(exc).__name__}: {str(exc)[:200]}"))
+        if only:
+            continue
         if not drawn:                                # no email pictures: the labels as they would be
             first = assign_labels(res, first)
         labels = {f"F{i}": lab for i, lab in sorted(res["labels"].items())}
@@ -2642,6 +2683,8 @@ def main(argv):
         shown = [e for e in result["email"] if e.get("focus")]
         if shown and more:
             shown[-1]["more"] = more
+        with open(os.path.join(out_dir, "layout.json"), "w", encoding="utf-8") as fh:     # for the pictures after the review
+            json.dump(layout, fh)
     if panels:
         path = os.path.join(out_dir, "detail.png")
         try:

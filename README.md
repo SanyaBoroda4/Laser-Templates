@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **17** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **1,800** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **1,930** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -122,7 +122,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 1,800 tests; the courier's need Windows
+python -m pytest tests                                                  # 1,930 tests; the courier's need Windows
 python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
@@ -156,6 +156,7 @@ The answer holds the findings per drawing, the chat summary, the email to the te
 - **Moraware lookups** (live): each email's job found in the shop's CRM by its name, its address and the date of its template visit on the CRM's calendar, and its forms read (backsplash, sink, edge, material), read only, so that the sink rule knows whether a stone splash or tile goes behind the sink. A job with no template date near the email is named as "not sure" and nothing is taken from it. Next: a drawing sent again days after its template.
 - **WhatsApp** (live since December 2026): the CNC check's reports also in the shop's WhatsApp group, a short text with the job's CRM link, then the sheet and every close-up at twice the density; each chat with its own tries.
 - **Every manager's jobs** (live since December 2026, in WhatsApp): every program is checked, whoever's job it is. With no template, its job is found in the CRM by the program's file name, and the job's forms and files and other templaters' drawings stand in; each report says what it had and what it could not check. Next: those drawings straight from the managers' emails.
+- **The answer by email** (built, December 2026): the check answers the templater in his own thread, with the team in copy: the list, the pictures, and one row on top when a sink's lip is not written. The shop switches it on in n8n; until then every email is a test to the shop.
 - **Telegram replies as verdicts**: a reply to a finding (right, wrong, already fixed) becomes a lesson that the reviewer and the orchestrator read next time.
 
 ## The rules
@@ -171,7 +172,7 @@ The colours of a template: green is a polished edge, red an unfinished edge agai
 | R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard (a cabinet line that drops along part of an edge, at a dishwasher, is still the cabinet line; the step is reported): 1 1/2" on a kitchen's or a vanity's front, 3/4" to 1" on an exposed end; a bar has no set rule, so its overhangs are reported, not judged. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled (R1i). Any other overhang over 8" is shown as a dimension (R1b). |
 | R1r Raised bars | A top no more than 18" deep, polished on every long side, with nothing inside but its knee wall, is a raised bar on a half wall: no cabinet line needed and nothing judged. Confirmed by the knee wall drawn inside it, a knee wall outline drawn beside it, or a word (raised, bar top, knee wall …); with only the shape it is asked about. |
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle is measured against its own straight line only. Not checked on fireplace jobs. |
-| R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip size is given (if not, the templater is asked), the cabinet width, the overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
+| R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip is written for that room, in the email or on the drawing (if not, the templater is always asked: no drawn line answers it), the cabinet width, the overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
 | R3w Sink and wall | The back of an undermount sink against the finished wall: 5 3/4" with a stone splash or when it is not known, 4 7/8" with tile, 5" in a vanity, so the faucet and its handle have room. What goes on the wall comes from the drawing, the email, then the job's form in the shop's CRM. When a photo shows bare studs behind a sink, the templater is asked to confirm he allowed the usual 1/2" for the sheetrock; the wall stays where he drew it. |
 | R4 Installation gap | The cut line sits 1/16" or 1/8" inside the measured wall: both are fine, and the gap is written along the edge. Any other gap is a warning. |
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it (R5a); a black stretch in that place is asked about. |
@@ -227,9 +228,9 @@ service/whatsapp.py           the CNC message for WhatsApp: a short text, the sh
 service/store.py              the job record: a folder or Azure Blob Storage behind one interface
 service/sink_wall.py          the sink against the back wall, after the job reader has seen the walls
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
-service/email_note.py         the email to the templater
+service/email_note.py         the email to the templater: the list, its pictures, the message for the Gmail API
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        1,800 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        1,930 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

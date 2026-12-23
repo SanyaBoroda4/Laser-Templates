@@ -36,7 +36,7 @@ The scan knows names, not every number: invent house, slab and job numbers too. 
 python checker/template_check.py <dxf> [email.txt] [--json | --facts]
 python checker/markup.py <out_dir> [--email email.txt] <dxf> [<dxf> ...]
 python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--templates <facts...>]
-python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] --out email.html
+python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] [--live] --out email.html
 ```
 
 ## Rules that always hold
