@@ -1945,7 +1945,8 @@ def test_the_service_runs_an_open_one_off_when_it_starts(world):
 
 def test_programs_asked_to_be_posted_again_are_checked_again_and_posted_as_new_ones_once(world, monkeypatch):
     """Task 59 (`job_store.py repost` in the shop's own repo): the programs named are checked again by the service as
-    it is now and posted as new messages, not as "saved again"; once."""
+    it is now and posted as new messages, not as "saved again"; once. Task 77: as tests, and nothing of the program's own
+    record changes (test_test_messages.py)."""
     monkeypatch.delenv("CNC_POST")
     saved(world.known(), b"v1", [EDGE_1, SINK_W])
     saved(world, b"w1", [SINK_W], name="Demo vanity")
@@ -1958,10 +1959,13 @@ def test_programs_asked_to_be_posted_again_are_checked_again_and_posted_as_new_o
     world.sweep()
     assert len(world.calls) == 3 and len(world.sent) == 3                    # checked again, and posted
     again = world.sent[2]["text"].splitlines()
-    assert again[:2] == ["<b>CNC check (beta)</b> · Demo kitchen", "1 CRITICAL in the cuts. Cuts 2 pieces."] and "saved again" not in world.sent[2]["text"]
+    assert again[:2] == ["[TEST] <b>CNC check (beta)</b> · Demo kitchen", "1 CRITICAL in the cuts. Cuts 2 pieces."]
+    assert "saved again" not in world.sent[2]["text"]
     req = world.store.get(inbox.REPOST_REQUEST)
-    assert req["done"] and req["back"] == [pk] and inbox.late_pending(world.store) is False
-    assert world.program("Demo kitchen")["posted"]["message"] == world.sent[2]["id"]
+    assert req["done"] and inbox.late_pending(world.store) is False
+    assert req["posted"] == [dict(program=pk, name="Demo kitchen", version=world.program("Demo kitchen")["decided"], message=world.sent[2]["id"]),
+                             dict(program="saw-pc/no-such-program", problem="it is not in the job record")]
+    assert world.program("Demo kitchen")["posted"]["message"] == world.sent[0]["id"]      # what the next save is compared with
     world.sweep()
     assert len(world.sent) == 3 and len(world.calls) == 3                    # once
 

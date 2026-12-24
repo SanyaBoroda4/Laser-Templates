@@ -10,12 +10,19 @@ made up). --email: the templater's email as the service writes it; a first line 
 test. --crm: Moraware's answer, as the service's answer has it in `moraware` and the job record in `crm`. --lower: a
 finding, by its label, as if the AI review had lowered it to that level; the pictures of its drawing are then drawn again,
 as the service does. Customer names end up in these files: write them where they may be kept.
+
+The shop's test round (Task 77: a new version is shown to the shop owner before it answers the templater) makes its emails
+with `preview` too: the live answer, in an envelope of its own (block), under a line that says what to look at (first), and
+with small grey lines at the end (last).
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import html
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -49,8 +56,18 @@ def lowered(files: list[dict], levels: dict[str, str]) -> dict:
     return dict(ok=True, questions=[], findings=[dict(ref=refs.get(k, k), verdict="lower", new_severity=v) for k, v in levels.items()])
 
 
+def under(first: str, note: dict) -> dict:
+    """The note under a line of its own: what to look at in it. Everything else stays as the templater would get it."""
+    line = (f'<div style="max-width:1000px;margin:0 0 14px;padding:8px 12px;box-sizing:border-box;background:#fff8c5;border-left:4px solid #d4a72c;'
+            f'font-family:{email_note.FONT};font-size:14px;line-height:1.5;color:#1f2328;">{html.escape(first)}</div>')
+    start = re.search(r"<body[^>]*>", note["html"]).end()
+    return dict(note, html=note["html"][:start] + line + note["html"][start:], text=first + "\n\n" + note["text"])
+
+
 def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path, live: bool = False, crm: dict | None = None,
-            lower: dict[str, str] | None = None) -> dict:
+            lower: dict[str, str] | None = None, block: dict | None = None, first: str | None = None, last: list[str] | None = None) -> dict:
+    """The email of these drawings, written beside `out` as the module says. block: the `email` block of a request, for the
+    envelope of the .eml (made-up addresses without it); first: a line above it all; last: small grey lines at its end."""
     out.parent.mkdir(parents=True, exist_ok=True)
     stem = out.with_suffix("")
     with tempfile.TemporaryDirectory(prefix="tcheck-preview-") as tmp:
@@ -76,8 +93,9 @@ def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]
         pictures = {numbers[k]: v for k, v in phones.items()}
         said = (moraware.short_line(crm, app.name_parts(dxfs[0].name)[1] if len(dxfs) == 1 else None) if live else moraware.line(crm))
-        note = email_note.build(subject or read_subject(email), files, review, pictures, ai.settings()["templater"],
+        note = email_note.build(subject or read_subject(email), files, review, pictures, ai.settings()["templater"], test_line=last,
                                 crm=(said, moraware.link(crm)) if said else None)
+        note = under(first, note) if first else note
         page = note["html"]
         for i, k, cid in note["cids"]:                    # a page cannot show cid: pictures; a mail program can
             png = stem.parent / f"{stem.name}-d{i}-{k}.png"
@@ -85,8 +103,8 @@ def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path
             page = page.replace(f"cid:{cid}", png.name)
         out.write_text(page, encoding="utf-8", newline="\n")
         stem.with_suffix(".txt").write_text(note["text"], encoding="utf-8", newline="\n")
-        send = email_note.settings(dict(PREVIEW, mode="live" if live else "test"))
-        stem.with_suffix(".eml").write_bytes(email_note.message(note, pictures, send).as_bytes())
+        send = email_note.settings(block or dict(PREVIEW, mode="live" if live else "test"))
+        stem.with_suffix(".eml").write_bytes(base64.urlsafe_b64decode(email_note.raw(note, pictures, send)))
     return dict(counts=note["counts"], pictures=len(note["cids"]), eml=os.path.getsize(stem.with_suffix(".eml")), again=round(took, 1))
 
 

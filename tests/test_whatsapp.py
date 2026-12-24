@@ -1,8 +1,8 @@
 """Tests of WhatsApp, the second chat of the CNC check (Task 68): the short text in WhatsApp's own formatting, the sheet
 and the close-ups after it, each message delivered to each chat on its own (tries, "delivered", a try again from the
-first post that did not go), which messages go there, the pictures at twice the density, the settings that turn it on
-and off, and a re-post to WhatsApp alone. The job record is a folder, both automation webhooks are stand-ins, the names
-are made up. Nothing here touches n8n, WhatsApp or Telegram.
+first post that did not go), which messages go there, the pictures at twice the density, and the settings that turn it on
+and off. (That no test goes there: test_test_messages.py.) The job record is a folder, both automation webhooks are
+stand-ins, the names are made up. Nothing here touches n8n, WhatsApp or Telegram.
 """
 import base64
 import io
@@ -322,15 +322,27 @@ def test_the_question_of_the_orchestrator_is_its_one_ask_line(agent, monkeypatch
     assert len(out) <= whatsapp.MAX and out.splitlines()[-1].startswith("*Ask Pat:* “Can you move piece A") and len(out.splitlines()) == 10
 
 
-def test_a_test_upload_says_test_in_front_and_on_the_sheet(wa):
-    data = b"program"
-    wa.findings[sha(data)] = [placed(SINK_W)]
-    wa.upload("Demo kitchen.mpf", data, test=True)
-    wa.beat(test=True)
-    wa.sweep()
-    (call,) = wa.gw.calls
-    assert call["test"] is True and call["text"].startswith("[TEST] 🟠 *Demo kitchen*: 1 WARNING")
-    assert call["media"][0]["caption"] == "[TEST] Demo kitchen: 1 WARNING" and not call["media"][1]["caption"].startswith("[TEST]")
+def test_the_test_round_shows_the_very_message_with_test_in_front_and_on_the_sheet(wa):
+    """No test goes to this chat (Task 77). The test round on the shop's own PC makes the message the chat would get, for Telegram."""
+    data = answer("Demo kitchen", [placed(SINK_W)])
+    rows = [inbox._row(f) for f in data["findings"]]
+    files = [dict(kind="photo", id="F1", sha256=wa.store.put_file(SHOT)[0], name="Demo kitchen - F1.png", caption=""),
+             dict(kind="picture", sha256=wa.store.put_file(PNG)[0], name="Demo kitchen - CNC check.png", caption="")]
+
+    def shown(sp, test):
+        words, media = whatsapp.message(sp, None, test)
+        return whatsapp.payload(wa.store, "", dict(id="m1", kind="program", test=test, whatsapp=dict(text=words, media=media)))
+    sp = whatsapp.spec("Demo kitchen", data, ("problems", rows), None, files)
+    live, test = shown(sp, False), shown(sp, True)
+    assert test["text"] == "[TEST] " + live["text"] and live["text"].startswith("🟠 *Demo kitchen*: 1 WARNING")
+    assert [m["caption"] for m in test["media"]] == ["[TEST] Demo kitchen: 1 WARNING", live["media"][1]["caption"]]
+    assert live["media"][0]["caption"] == "Demo kitchen: 1 WARNING" and live["media"][1]["caption"].startswith("1/1 🟠 *Sink*: ")
+    # a clean program too, with its sheet; the chat itself gets nothing about one
+    clean = answer("Demo kitchen", [])
+    assert whatsapp.spec("Demo kitchen", clean, ("clean", []), None, files) is None
+    test = shown(whatsapp.spec("Demo kitchen", clean, ("clean", []), None, files, test=True), True)
+    assert test["text"].splitlines()[0] == "[TEST] ✅ *Demo kitchen*: no CRITICAL or WARNING"
+    assert [m["name"] for m in test["media"]] == ["Demo kitchen - CNC check.png"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -451,51 +463,6 @@ def test_whatsapp_turned_off_while_a_message_waits_for_it(wa, monkeypatch):
     monkeypatch.delenv("CNC_WHATSAPP_URL")                               # off: nothing waits for it any more
     wa.sweep()
     assert wa.store.get("state/outbox.json")["waiting"] == [] and len(wa.gw.calls) == 1
-
-
-def test_a_repost_can_go_to_whatsapp_alone_and_say_test(wa):
-    saved(wa.known(), b"v1", [placed(SINK_W)])
-    assert len(wa.sent) == 1 and len(wa.gw.calls) == 1
-    pk = f"saw-pc/{inbox.program_key('Demo kitchen')}"
-    wa.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk], channels=["whatsapp"], test=True))
-    wa.tick(minutes=1)
-    wa.sweep()
-    assert len(wa.sent) == 1 and len(wa.gw.calls) == 2 and wa.gw.calls[1]["text"].startswith("[TEST] 🟠 *Demo kitchen*: 1 WARNING")
-    msg = wa.store.get(f"outbox/{wa.gw.calls[1]['id']}.json")
-    assert msg["channels"] == ["whatsapp"] and msg["test"] is True and msg["text"].startswith("[TEST] <b>CNC check (beta)</b>")
-    ver = wa.program("Demo kitchen")["versions"][wa.program("Demo kitchen")["decided"]]
-    assert "repost_to" not in ver and "repost_test" not in ver           # for that one message only
-    saved(wa, b"v2", [placed(SINK_W), placed(EDGE_1)])                   # the next save: both chats, as usual
-    assert len(wa.sent) == 2 and len(wa.gw.calls) == 3 and not wa.gw.calls[2]["text"].startswith("[TEST]")
-
-
-def test_a_test_repost_posts_a_program_that_came_asked_for(wa, monkeypatch):
-    """A program that came with older files the shop asked for is checked quietly; re-posted as it was, it stays quiet;
-    re-posted as a test (Task 69's: to WhatsApp alone, "[TEST]" in front), it is posted."""
-    from test_inbox import Shelf, ask, decided, request_of
-    monkeypatch.delenv("CNC_SCOPE")
-    shelf = Shelf(wa.known()).old(1)
-    data = shelf.files["Old 00.mpf"][0]
-    wa.findings[sha(data)], wa.verdicts[sha(data)] = [placed(EDGE_1), placed(SINK_W)], "name"
-    shelf.beat()
-    ask(wa, last="2025-10-31")
-    wa.tick(minutes=1)
-    shelf.send(shelf.beat())
-    wa.tick(seconds=30)
-    shelf.beat()
-    assert request_of(wa)["closed"]
-    wa.sweep()
-    assert [m["kind"] for m in wa.sent] == ["summary"] and wa.gw.calls == [] and decided(wa, "Old 00")["message"] is None
-    pk = f"saw-pc/{inbox.program_key('Old 00')}"
-    wa.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk]))
-    wa.tick(minutes=1)
-    wa.sweep()
-    assert len(wa.sent) == 1 and wa.gw.calls == []                       # as it was: quiet
-    wa.store.update(inbox.REPOST_REQUEST, lambda old: dict(schema=1, id="r2", programs=[pk], channels=["whatsapp"], test=True))
-    wa.tick(minutes=1)
-    wa.sweep()
-    assert len(wa.sent) == 1 and [c["text"].splitlines()[0] for c in wa.gw.calls] == ["[TEST] 🔴 *Old 00*: 1 CRITICAL, 1 WARNING"]
-    assert [m["caption"].split(" *")[0] for m in wa.gw.calls[0]["media"]] == ["[TEST] Old 00: 1 CRITICAL, 1 WARNING", "1/2 🔴", "2/2 🟠"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------

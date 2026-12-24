@@ -5,8 +5,8 @@ in. Must very good resolution of the photo. ... Report must be very short but wi
 and then short report in text followed by pics." The way there only sends: nothing reads or answers WhatsApp messages.
 
 What goes there (`KINDS`): a program's message with a CRITICAL or a WARNING (a new one, one saved again, one that came
-late), and "clean now" (its text only). Never a clean program's message (but for a re-post marked as a test: then with its
-sheet, Task 73), a summary or the courier's own messages.
+late), and "clean now" (its text only). Never a clean program's message, a summary or the courier's own messages; and never
+a test (Task 77: the shop's people read that group, and tests go to Telegram alone: service/inbox.py, `_queue` and `_send`).
 
     🔴 *Jane Roe Kitchen* (Pat): 1 CRITICAL, 7 WARNINGS      whose job: the salesperson of a sure Moraware job (Task 71)
     Saved again at 3:35 pm: cuts added for a …     a program that was saved again: what changed (Task 73, cnc/changes.py)
@@ -26,8 +26,9 @@ sheet, Task 73), a summary or the courier's own messages.
 
 Then the sheet (caption: the job and the counts), then the close-ups of the lines in the text, and of no others (Task 73),
 CRITICAL first, six at most (caption: "1/3 🔴 *Blade slot*: …"). No report file. The text is in WhatsApp's own formatting
-(*bold*, no HTML), 700 characters at most and the lines of Tasks 71 and 73 on top of them, with "[TEST] " in front while
-the record is in test, as in Telegram.
+(*bold*, no HTML), 700 characters at most and the lines of Tasks 71 and 73 on top of them. `test` is for the test round on
+the shop's own PC, which shows this very message in Telegram before a new build goes live: "[TEST] " in front, and a clean
+program's with its sheet.
 
 `spec` gathers the parts when the message is put in the outbox, `message` writes the text within the limit (the
 orchestrator's question may be added then) and picks its pictures, and `payload` is the body for the automation's webhook
@@ -270,8 +271,8 @@ def spec(name: str, data: dict, post: tuple, late: str | None, files: list, crm:
     kind "picture"; the close-ups, kind "photo", with their finding's `id` and, when drawn, `hd`); crm: the service's own
     Moraware lookup of the program (Task 70), when its job block names no job; other (Task 71): what a program that is
     not the shop's job was checked with (`had`); again: in place of "saved again", for a program looked at once more; saved, fixed_as
-    (Task 73): the second line of one that was saved again (inbox.saved_line), and the word before what is gone; test: a re-post marked
-    as a test, where a clean program's message goes too."""
+    (Task 73): the second line of one that was saved again (inbox.saved_line), and the word before what is gone; test: for the test
+    round, which shows a clean program's message too."""
     from service.inbox import bare_title, gathered, pause_line, what_line
     kind = post[0]
     if kind not in KINDS and not (kind == "clean" and test):

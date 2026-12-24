@@ -12,6 +12,8 @@ import os
 import re
 import subprocess
 import sys
+from html import escape
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -474,3 +476,27 @@ def test_the_preview_shows_the_live_answer(tmp_path, capsys):
     assert "2 picture(s)" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="no finding Z9: there are A1"):
         email_preview.main([path, "--lower", "Z9=NOTE", "--out", str(out)])
+
+
+def test_the_test_rounds_email_is_the_live_one_in_an_envelope_of_its_own(tmp_path):
+    """Task 77: before a new version answers the templater, the shop owner gets what it would have sent: the same words and pictures, one
+    recipient, "[TEST]" in the subject, a line above it that says what to look at, and who would get it live at its end."""
+    path = synthetic.vanity(str(tmp_path))
+    live = email_preview.preview([Path(path)], None, "Jane Doe", tmp_path / "live.html", live=True)
+    block = {"mode": "test", "from": "shop@example.com", "from_name": "The Shop", "test_to": "owner@example.com", "to": "templater@example.com",
+             "cc": ["office@example.com"]}
+    first, last = 'Task 78: an exposed end up to 1 1/8" is fine now & <so> on', [email_note.settings(block)["would"], "Made without the AI's part."]
+    got = email_preview.preview([Path(path)], None, "Jane Doe", tmp_path / "test.html", live=True, block=block, first=first, last=last)
+    assert (got["counts"], got["pictures"]) == (live["counts"], live["pictures"])
+    msg = email.message_from_bytes((tmp_path / "test.eml").read_bytes(), policy=email.policy.default)
+    assert msg["Subject"] == "[TEST] Re: Jane Doe" and msg["To"] == "owner@example.com" and msg["From"] == "The Shop <shop@example.com>"
+    assert [msg[k] for k in ("Cc", "Bcc", "In-Reply-To", "References")] == [None] * 4
+    was = email.message_from_bytes((tmp_path / "live.eml").read_bytes(), policy=email.policy.default)
+    text, before = (m.get_body(("plain",)).get_content() for m in (msg, was))
+    assert text == first + "\n\n" + before.rstrip("\n") + "\n" + "\n".join(last) + "\n"
+    page, before = (m.get_body(("html",)).get_content() for m in (msg, was))
+    shown = re.sub(r"<[^>]*>", "", page)
+    assert shown.startswith(escape(first)) and shown.endswith("".join(escape(x) for x in last))
+    assert re.sub(r"<[^>]*>", "", before) == shown[len(escape(first)):-len("".join(escape(x) for x in last))]
+    assert [p.get_content() for p in msg.walk() if p.get_content_maintype() == "image"] == [
+        p.get_content() for p in was.walk() if p.get_content_maintype() == "image"]

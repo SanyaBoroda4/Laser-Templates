@@ -1,6 +1,6 @@
 """Tests of what a message says since Task 73 (the shop, 2026-12-22, after the first reports of a job in WhatsApp): one finding per cause and
 more than three WARNINGs of one rule on one line; close-ups for the lines in the text alone; what a program that was saved again changed;
-what the pieces are to each other and what the operator does at a pause; a clean program's sheet in a test; and how the job's other
+what the pieces are to each other and what the operator does at a pause; a clean program's sheet in the test round; and how the job's other
 programs reach the check. The check's answers here are the real check's, of made-up programs; both chats are stand-ins.
 """
 import json
@@ -207,13 +207,18 @@ def test_after_a_new_version_of_the_check_nothing_is_called_fixed(real):
 def test_a_repost_of_a_later_save_says_what_it_changed(real):
     real.save(b"v1", TOP, LOW, sent="15:29")
     real.save(b"v2", TOP, LEG, LOW, sent="15:35")
-    pk = f"saw-pc/{inbox.program_key(NAME)}"
-    real.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk], channels=["whatsapp"], test=True))
+    pk, line = f"saw-pc/{inbox.program_key(NAME)}", 'Saved again at 3:35 pm: cuts added for a 48" × 36 1/2" piece (steps 5 to 8)'
+    real.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk]))
+    real.tick(minutes=1)
+    real.sweep()
+    assert real.sent[-1]["text"].splitlines()[:2] == ["[TEST] <b>CNC check (beta)</b> · Demo kitchen", line]
+    assert "New:" not in real.sent[-1]["text"] and (len(real.sent), len(real.gw.calls)) == (3, 2)     # Telegram alone; a re-post compares nothing
+    # the one way on purpose: the real report, for the group
+    real.store.update(inbox.REPOST_REQUEST, lambda old: dict(schema=1, id="r2", programs=[pk], for_the_group=True))
     real.tick(minutes=1)
     real.sweep()
     lines = real.gw.calls[-1]["text"].splitlines()
-    assert lines[:2] == ["[TEST] 🔴 *Demo kitchen*: 1 CRITICAL, 1 WARNING", 'Saved again at 3:35 pm: cuts added for a 48" × 36 1/2" piece (steps 5 to 8)']
-    assert "(new)" not in "".join(lines) and len(real.sent) == 2                  # to WhatsApp alone, and a re-post compares nothing
+    assert lines[:2] == ["🔴 *Demo kitchen*: 1 CRITICAL, 1 WARNING", line] and "(new)" not in "".join(lines) and (len(real.sent), len(real.gw.calls)) == (3, 3)
 
 
 def test_a_result_that_cannot_be_compared_never_holds_a_message_back(real, monkeypatch):
@@ -254,23 +259,23 @@ def test_their_lines_take_no_room_from_the_findings():
     assert rows_of(whatsapp.text(more)) == rows_of(whatsapp.text(plain)) and all(x in whatsapp.text(more) for x in own)
 
 
-def test_a_clean_program_goes_to_whatsapp_only_in_a_test_and_then_with_its_sheet(real, monkeypatch):
+def test_a_clean_program_is_in_no_message_of_whatsapps_and_the_test_round_shows_it_with_its_sheet(real, monkeypatch):
     monkeypatch.delenv("CNC_POST")
     none = dict(findings=[], counts=dict(CRITICAL=0, WARNING=0, CHECK=0, NOTE=0, INFO=0))
     real.save(b"v1", sent="15:29", **island(), **none)
     assert len(real.sent) == 1 and real.gw.calls == []
     pk = f"saw-pc/{inbox.program_key(NAME)}"
-    real.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk], channels=["whatsapp"], test=True))
+    real.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk], for_the_group=True))
     real.tick(minutes=1)
     real.sweep()
-    (call,) = real.gw.calls
-    lines = call["text"].splitlines()
+    (row,) = real.store.get(inbox.REPOST_REQUEST)["posted"]
+    assert row["problem"].startswith("it is clean") and "message" not in row and real.gw.calls == [] and len(real.sent) == 1
+    # what the test round shows of it (Task 77): the group's message, a clean program's too, with its sheet; nothing is queued
+    got = inbox.look_again(real.store, "", pk, "round", group=True, test=True)
+    words, media = whatsapp.message(got["wa"], None, True)
+    lines = words.splitlines()
     assert lines[0] == "[TEST] ✅ *Demo kitchen*: no CRITICAL or WARNING" and any(ln.startswith("*What this is*: Island with a waterfall") for ln in lines)
-    assert [m["as"] for m in call["media"]] == ["image"] and len(real.sent) == 1                  # the sheet, and nothing in Telegram
-    real.store.update(inbox.REPOST_REQUEST, lambda old: dict(schema=1, id="r2", programs=[pk], channels=["whatsapp"], test=False))
-    real.tick(minutes=1)
-    real.sweep()
-    assert len(real.gw.calls) == 1                                               # not marked as a test: as ever, nothing
+    assert [m["role"] for m in media] == ["sheet"] and real.store.get(f"outbox/{got['message']}.json") is None
 
 
 # ---------------------------------------------------------------------------------------------------------------------

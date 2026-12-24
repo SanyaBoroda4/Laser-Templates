@@ -47,14 +47,14 @@ python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] [
 - Logs carry counts, sizes and timings: never a file name, a customer's name, contents or a key.
 
 **Template check**
-- `VERSION` goes up when a finding changes, and the docstring's line with it. `FACTS_VERSION` goes up when a field of the facts changes its meaning.
+- `VERSION` goes up with every change that people can see (a finding, its level, its words, a picture, the form of the email or the post), and the docstring's line with it: the shop looks at tests of a new number before it goes live. `FACTS_VERSION` goes up when a field of the facts changes its meaning.
 - Which corners need a radius is decided in one place, `corner_asks()`.
 - A new CRITICAL, WARNING or CHECK needs its `email=mail(...)` form (a test checks).
 - **On a picture** no two lines of the check's cross, no text lies on a line, a finding's pin stands on the very line it is about, and no piece has its size, but a splash 2" to 6" tall its height; the words don't have one either (`email_rows.named`). A new mark is a method of `marks.Plan` that gives the canvas its spots; it paints nothing itself. A new point field of the result goes into `TURN_POINTS`.
 - It is the "installation gap", never just "gap" or "wall gap" (R4), with one number everywhere (`gap_text`).
 
 **CNC check**
-- Code measures every finding, no AI. `CNC_VERSION` and the docstring's line go up together.
+- Code measures every finding, no AI. `CNC_VERSION` and the docstring's line go up together, with every change that people can see, as `VERSION` does.
 - Every figure the shop set is in `cnc/limits.py`, with its words and the date. Every number of the machine is in `cnc/machine.py`, with its source. Nowhere else.
 - A piece is named by its own size, `Outline.own`; never write `size(*r.outline.size)` for a piece. Lengths go through `cnc/words.py: inch`.
 - `cnc/template.py` reads stored facts: it opens no template's DXF and holds no rule of the template check. `cnc/closeups.py` draws from the check's data and never measures.
@@ -63,7 +63,7 @@ python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] [
 **Service**
 - It never parses a drawing or a program itself: the checkers run in processes of their own.
 - The job record: files stay for ever under their SHA-256; a record changes only through `Store.update`; every handler gives the same result when it runs twice, with the same message ids. Test uploads (`X-Courier-Test: 1`) stay in `test/` and change no real record.
-- Every chat message goes through `inbox.queue`, and each chat has its own tries. Telegram gets only the shop's own jobs. Nothing for WhatsApp may slow Telegram down.
+- Every chat message goes through `inbox.queue`, and each chat has its own tries. Telegram gets only the shop's own jobs, and every test. A test (a test upload, a re-post, "[TEST]") never goes to WhatsApp. Nothing for WhatsApp may slow Telegram down.
 - Moraware is read only, and only the fields in `FIELDS`: never a contact or a note. A job counts only when it is sure (the template date decides); else the text says "job not sure" and nothing is taken from it.
 - Code checks every AI answer: no finding raised, no CRITICAL lowered, no number of its own, no question on a never-ask topic.
 - `X-Api-Key` is `CHECKER_API_KEY`, `X-Courier-Key` is `COURIER_KEY`; neither opens the other's routes, and with a key not set its routes refuse everyone.

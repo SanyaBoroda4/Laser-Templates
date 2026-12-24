@@ -300,21 +300,21 @@ def test_when_a_template_makes_it_the_shops_each_chat_goes_on_from_its_own_last_
     assert len(every.sent) == 2 and every.gw.calls[-1]["text"].splitlines()[0] == "✅ *Demo bath*: clean now"
 
 
-def test_a_test_repost_shows_another_managers_program_before_the_switch(every, monkeypatch):
+def test_a_repost_shows_another_managers_program_in_telegram_alone_and_before_the_switch_too(every, monkeypatch):
     not_switched_yet(every, monkeypatch)
     theirs(every, b"v1", [placed(SINK_W)], name="Rolling hills")
     theirs(every, b"x1", [placed(SINK_W)], name="Another one")
     assert every.gw.calls == [] and every.sent == []
     pk = f"saw-pc/{inbox.program_key('Rolling hills')}"
-    every.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk], channels=["whatsapp"], test=True))
+    every.store.put_new(inbox.REPOST_REQUEST, dict(schema=1, id="r1", programs=[pk], channels=["whatsapp"], test=True))    # as an older tool asks
     every.tick(minutes=1)
     every.sweep()
-    assert every.others_calls == ["Rolling hills"] and every.sent == []  # that one, there alone, and nothing else
-    assert every.gw.calls[0]["text"].startswith("[TEST] 🟠 *Jane Roe Kitchen* (Robin): 1 WARNING")
+    assert every.others_calls == ["Rolling hills"] and every.gw.calls == []      # that one, checked as for WhatsApp, and in Telegram alone (Task 77)
+    assert [m["text"].splitlines()[0] for m in every.sent] == ["[TEST] <b>CNC check (beta)</b> · Rolling hills"]
     monkeypatch.setenv("CNC_SCOPE_WHATSAPP", "all")
     every.tick(minutes=1)
     every.sweep()
-    assert len(every.gw.calls) == 1                                      # the switch brings neither back
+    assert every.gw.calls == [] and len(every.sent) == 1                 # the switch brings neither back
 
 
 # ---------------------------------------------------------------------------------------------------------------------
