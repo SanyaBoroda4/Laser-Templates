@@ -33,7 +33,7 @@ import shapely
 import template_check as tc
 from canvas import (EDGE, GREY, HELPS, LOOSE, MUST, NOTE, OFF, OFF_LINE, OK, OK_LINE, OPEN, OTHER, POLISH, RNG, SET, SEV, SINK, SOFT, STONE, TEXT,
                     WANTED, Spot, neg, off, turn, unit, upright)
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
 # text sizes in points: an email picture; the sheet (26 in wide, read on a phone too) when it has room, and when it is crowded.
@@ -492,12 +492,18 @@ class Plan:
         w, h = self.cv.size(words, fs, "semibold", pill)
         return self.cv.lead_spots(at, w, h, self.cv.gap_for(fs), toward, start, form, base)
 
-    def leads_round(self, poly, forms, fs):
-        """The same for the wordings of a cut-out: the lines start at the middle of its sides, none runs through a cut-out."""
-        b, holes = poly.bounds, unary_union([poly, *self.every_hole()]).buffer(-0.5 * self.pt)
-        x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-        return [q for at, v in (((x, b[1]), (0, -1)), ((x, b[3]), (0, 1)), ((b[0], y), (-1, 0)), ((b[2], y), (1, 0))) for k, words in enumerate(forms)
-                for q in self.leads(at, words, fs, v, form=k) if not holes.intersects(LineString(q.wire))]
+    def leads_round(self, poly, forms, fs, start=0.0):
+        """The same for the wordings of a cut-out: the lines start at the middle of its sides, or nearer its corners where the middle is full of
+        arrows (a sink off the middle of its cabinet, Task 80); none runs through a cut-out. start: as for `leads`."""
+        (x0, y0, x1, y1), out = poly.bounds, []
+        holes = unary_union([poly, *self.every_hole()]).buffer(-0.5 * self.pt)
+        for share, base in ((0.5, 5.0), (0.25, 6.0), (0.75, 6.0)):
+            x, y = x0 + share * (x1 - x0), y0 + share * (y1 - y0)
+            up, over = (LineString(ln).intersection(poly).bounds for ln in (((x, y0), (x, y1)), ((x0, y), (x1, y))))     # on a round one's own line
+            for at, v in ((up[:2], (0, -1)), (up[2:], (0, 1)), (over[:2], (-1, 0)), (over[2:], (1, 0))):
+                out += [q for k, words in enumerate(forms) for q in self.leads(at, words, fs, v, start, form=k, base=base)
+                        if not holes.intersects(LineString(q.wire))]
+        return out
 
     def round_box(self, b, w, h, gap, away=2.0):
         """Spots round a shape's box: over it, under it, beside it."""
@@ -944,11 +950,12 @@ class Plan:
             if fit and fit["sink"] is not None and (fit["how"] != "drop-in" or fit["level"]):
                 self.sink_fit(fit, n, sty["small"], id(r["piece"]))
             if fit and r.get("sink") and r["sink"]["source"] == "drawn":     # a customer's sink: what was used (R3f)
-                forms, poly = [sink_used(fit), sink_used(fit).replace(" · ", "\n")], r["sink"]["poly"]
+                forms, poly, rim = [sink_used(fit), sink_used(fit).replace(" · ", "\n")], r["sink"]["poly"], self.rim_of(fit)
                 cv.text(forms, lambda _, w, h, gap, poly=poly: self.in_shape(poly, w, h, gap)
                         + [dearer(s, 1.5) for s in self.round_box(poly.bounds, w, h, gap)], sty["small"], SINK, order=37, worth=worth, in_cut=True,
                         home=id(r["piece"]), kind="reveal", tag=("inside", forms[0]),   # beside a small sink full of pins
-                        more=None if self.photo else lambda poly=poly, forms=forms: self.leads_round(poly, forms, sty["small"]))
+                        more=None if self.photo else lambda poly=poly, forms=forms, rim=rim: self.leads_round(poly, forms, sty["small"]) + (
+                            self.leads_round(rim, forms, sty["small"], 4 * self.pt) if rim is not None else []))
 
     def by_cabinet(self, poly, front, w, h, gap):
         """Spots for a sink cabinet's words: just under the top, before the cabinet; else on another side of it, or in the cabinet."""
@@ -964,6 +971,16 @@ class Plan:
                     out.append(Spot(x + (s * (b[2] - b[0]) if v[1] else 0), y + (s * (b[3] - b[1]) if v[0] else 0), cost=0.7 * j + 0.08 * step + abs(s)))
         return out + self.in_shape(poly, w, h, gap, cost=1.5, n=7)
 
+    @staticmethod
+    def rim_of(fit):
+        """The sink's outer edge as worked out from its lip, or None: one that is drawn, or a drop-in's cut-out, is on the drawing itself."""
+        if fit["sink"] is None or fit["how"] in ("outline", "drop-in"):
+            return None
+        fr = fit["_frame"]
+        rt, n_in = fr["rt"], fr["n_in"]
+        return Polygon([(rt[0] * s + n_in[0] * t, rt[1] * s + n_in[1] * t)
+                        for s, t in ((fr["s0"], fr["o0"]), (fr["s1"], fr["o0"]), (fr["s1"], fr["o1"]), (fr["s0"], fr["o1"]))])
+
     def sink_fit(self, fit, n, fs, home, space=False):
         """R3f at the sink, in the cabinet box's own frame: an arrow from each side panel to the sink's outer edge with the free space
         over it, or a red band where the sink runs past the panel line. space: also the space between the panels (a finding's zoomed photo).
@@ -974,7 +991,8 @@ class Plan:
         def P(s, t):
             return (rt[0] * s + n_in[0] * t, rt[1] * s + n_in[1] * t)
         s0, s1, o0, o1, tm, slanted = fr["s0"], fr["s1"], fr["o0"], fr["o1"], fr["tm"], min(abs(rt[0]), abs(rt[1])) > 0.17
-        rim, numbers = LineString([P(s0, o0), P(s1, o0), P(s1, o1), P(s0, o1), P(s0, o0)]) if fit["how"] not in ("outline", "drop-in") else None, []
+        rim, numbers = self.rim_of(fit), []
+        rim = LineString(rim.exterior.coords) if rim is not None else None
         ways = (("left", fr["sL"], s0, fit["left"], -1), ("right", fr["sR"], s1, fit["right"], 1))
         breaks = [LineString([P(a, tm), P(b, tm)]) for _, a, b, free, _ in ways if free >= -1 / 64]
         breaks += [LineString(v["arrow"]) for r in self.res.get("setbacks", []) for v in (r["front"], r["back"]) if not space]
@@ -1049,16 +1067,31 @@ class Plan:
                 v = r[name]
                 if v.get("overhang") or self.moot(r["at"]):
                     continue
-                q, h0 = v["arrow"]
-                words = tc.setback_short(v)
-                for t in (" (left)", " (right)"):    # '5 3/4" (left) to 5 13/16" (right)' -> 5 3/4"–5 13/16"
-                    words = words.replace(t, "")
-                words = words.replace(" to ", "–")
+                (q, h0), words = v["arrow"], self.setback_words(v)
                 d = unit((q[0] - h0[0], q[1] - h0[1]))
                 side, mid = (-d[1], d[0]), ((q[0] + h0[0]) / 2, (q[1] + h0[1]) / 2)
                 self.dimension(q, h0, f"set{n}{name}", 1.1, words, lambda _, w, h, gap, q=q, h0=h0, side=side, d=d: self.by_dim(q, h0, w, h, gap, side, d),
                                fs, SET, WANTED / 2, lambda mid=mid, side=side, words=words: self.leads(mid, words, fs, side, pill=True), pill=True,
                                order=33, home=id(r["piece"]), in_cut=True, kind="setback", tag=("inside", "setback"))
+
+    @staticmethod
+    def setback_words(v):
+        """'5 3/4" (left) to 5 13/16" (right)' -> 5 3/4"–5 13/16"."""
+        words = tc.setback_short(v)
+        for t in (" (left)", " (right)"):
+            words = words.replace(t, "")
+        return words.replace(" to ", "–")
+
+    def past_setbacks(self):
+        """Where a sink's distances to the front edge and to the wall stand when they stand past the ends of their arrows, one shape for all."""
+        out, fs, gap = [], self.sty["small"], self.cv.gap_for(self.sty["small"])
+        for v in (r[k] for r in self.res.get("setbacks", []) for k in ("front", "back")):
+            if not v.get("overhang"):
+                (q, h0), (w, h) = v["arrow"], self.cv.size(self.setback_words(v), fs)
+                d = unit((q[0] - h0[0], q[1] - h0[1]))
+                for x, y in (off(q, d, w, h, gap + 3 * self.pt), off(h0, neg(d), w, h, gap + 3 * self.pt)):
+                    out.append(box(x - w / 2, y - h / 2, x + w / 2, y + h / 2).buffer(gap))
+        return unary_union(out)
 
     def off_center(self):
         """R3c: the sinks that stand off the middle of their cabinet, but those the review took back."""
@@ -1066,8 +1099,9 @@ class Plan:
 
     def centers(self):
         """R3c (Task 80): the center line of such a sink lit up, the middle of its cabinet dashed beside it, and how far apart they are: beside
-        the dashed line, away from the other one; in a small sink with no room for it, outside the top with a thin line back."""
-        cv, orange = self.cv, SEV["WARNING"]
+        the dashed line, away from the other one; in a small sink with no room for it, outside the top with a thin line back, and there beside
+        the sink's own distances to the edges, not in their place."""
+        cv, orange, num, taken = self.cv, SEV["WARNING"], self.sty["num"], self.past_setbacks()
         for n, c in enumerate(self.off_center()):
             key, mid, (a, b) = f"center{n}", f"middle{n}", c["ends"]
             cv.line(c["pts"], orange, 2.0 * self.k, z=5, key=key)
@@ -1075,6 +1109,7 @@ class Plan:
             self.lines[key], back = LineString(c["pts"]), unit((b[0] - a[0], b[1] - a[1]))
             side = (back[1] * (-1 if c["off"] > 0 else 1), -back[0] * (-1 if c["off"] > 0 else 1))      # from the center to the middle, and on
             words = f"{tc.inch(abs(c['off']))} off center"
+            forms = [words, words.replace(" off", "\noff"), words.replace(" off ", "\noff\n")]
 
             def spots(said, w, h, gap, a=a, b=b, side=side, c=c):
                 out, tall = [], (0.0, 0.1, 1.0)[said.count("\n")]
@@ -1084,9 +1119,18 @@ class Plan:
                     out += [Spot(*off(q, side, w, h, gap + 3 * self.pt), cost=tall + abs(dt)),
                             Spot(*off(t, neg(side), w, h, gap + 3 * self.pt), cost=tall + 0.6 + abs(dt))]
                 return out
-            cv.text([words, words.replace(" off", "\noff"), words.replace(" off ", "\noff\n")], spots, self.sty["num"], OFF, pill=True, order=15,
-                    home=id(c["piece"]), in_cut=True, kind="center", line=orange, tag=("inside", "center"), more=lambda a=a, b=b, words=words, back=back: [
-                        s for q, v in ((a, neg(back)), (b, back)) for s in self.leads(q, words, self.sty["num"], v, 4 * self.pt, True)])
+
+            def outside(a=a, b=b, forms=forms, back=back, c=c):
+                own, out = min(c["pts"], key=lambda q: tc.dot(q, back)), []          # the front end of the sink's own center line
+                for k, said in enumerate(forms[:2]):
+                    w, h = cv.size(said, num, pill=True)
+                    for q, v in ((a, neg(back)), (own, neg(back)), (b, back)):
+                        for s in self.leads(q, said, num, v, 4 * self.pt, True, k):
+                            here = unary_union([box(s.x - w / 2, s.y - h / 2, s.x + w / 2, s.y + h / 2), LineString(s.wire)])
+                            out.append(dearer(s, 0.5 * k + 2.0 * here.intersects(taken)))
+                return out
+            cv.text(forms, spots, num, OFF, pill=True, order=15, home=id(c["piece"]), in_cut=True, kind="center", line=orange, tag=("inside", "center"),
+                    more=outside)
 
     # ---- on a zoomed photo (Task 79)
     def zoomed_overhang(self, r):

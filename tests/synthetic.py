@@ -1390,6 +1390,18 @@ def cut_off_center(folder, name="demo - vanity cut-out off center"):
     return sink_center(folder, off=1.0, cut=17.0, line=False, name=name)
 
 
+def two_sinks_off_center(folder, name="demo - vanity two sinks"):
+    """A 92" x 22 1/2" vanity between two walls, the walls drawn 1/16" outside it, with its three splashes: at each end a 32" sink cabinet, and its
+    17" x 12 1/2" sink 5/8" and 3/4" off the middle of it, both towards the middle of the vanity. Each sink is full of marks."""
+    boxes, off, g = [(1.0, 2.0, 32.0, 19.5), (59.0, 2.0, 32.0, 19.5)], (0.625, -0.75), 1 / 16
+    walls = [((92 + g, 0), (92 + g, 22.5 + g)), ((92 + g, 22.5 + g), (-g, 22.5 + g)), ((-g, 22.5 + g), (-g, 0))]
+    top = dict(pts=[(0, 0), (92, 0), (92, 22.5), (0, 22.5)], colors="grrr", boxes=boxes, lines=[((2, 1.5), (90, 1.5)), *walls],
+               sinks=[(x + w / 2 + o - 8.5, 4.0, 17.0, 12.5, 1.75) for (x, _, w, _), o in zip(boxes, off)])
+    splashes = [dict(pts=[(x, y), (x + w, y), (x + w, y + h), (x, y + h)], colors=c)
+                for x, y, w, h, c in ((0, 30.5, 92, 4, "rrgr"), (-12, 0, 4, 22.5, "grrg"), (100, 0, 4, 22.5, "ggrr"))]
+    return shaped(folder, [top, *splashes], name=name)
+
+
 def island_in_three(folder):
     """One email's three drawings: an island, and each of its two waterfalls in a drawing of its own (Task 80)."""
     legs = [waterfalls(folder, legs=(side,), top=False, name=f"demo - wf {side}") for side in ("left", "right")]

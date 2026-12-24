@@ -38,7 +38,8 @@ CROWDED = [synthetic.crowded_vanity, synthetic.crowded_l]
 EVERY = CROWDED + DRAWINGS + [synthetic.narrow_bar, synthetic.standing_bar, synthetic.full_height, synthetic.two_groups, synthetic.rounded_l,
                               synthetic.range_splash, synthetic.peninsula, synthetic.peninsula_sink, synthetic.kitchen_tall, synthetic.three_levels,
                               synthetic.post_notch, synthetic.library_sink, synthetic.long_top, synthetic.mitered_island, synthetic.waterfalls,
-                              synthetic.bench, synthetic.apron_missing, synthetic.line_off_center, synthetic.cut_off_center]
+                              synthetic.bench, synthetic.apron_missing, synthetic.line_off_center, synthetic.cut_off_center,
+                              synthetic.two_sinks_off_center]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -150,7 +151,8 @@ def test_a_value_inside_a_sink_is_on_the_photo_as_on_the_sheet_or_not_at_all(tmp
     e, pic = photo(res, tmp_path / "e")
     on_sheet, on_photo = ({it.forms[0] for it in p.tagged("inside")} for p in (painted.sheet(res, tmp_path), pic))
     assert on_photo <= on_sheet and on_photo == set(e["inner"])
-    assert len(on_sheet - on_photo) <= (make in (synthetic.sink_and_cooktop, synthetic.cut_off_center))      # what these lack: one lip in a full sink
+    lacks = {synthetic.sink_and_cooktop: 1, synthetic.cut_off_center: 1, synthetic.two_sinks_off_center: 3}       # the lip and more, in a full sink
+    assert len(on_sheet - on_photo) <= lacks.get(make, 0)
     arrows = {g for g in pic.gids if g.startswith("m:in")}
     assert all(it.spot().wire is None or it.spot().how in ("arrow", "tick", "lead") for it in pic.tagged("inside")), arrows
 
@@ -576,7 +578,7 @@ def test_a_pin_has_no_line_and_the_photos_texts_are_as_big_as_in_the_approved_ex
         assert len(sizes) <= 1 and sizes <= {30, 27, 23}, (make.__name__, sizes)
         seen |= {(make.__name__, max(sizes))} if sizes else set()
         assert round(next(px for words, px in p.px if words.startswith("A · "))) == 30             # its name on top
-    assert {name for name, px in seen if px < 30} == {"long_top", "cut_off_center"}               # a 15' top; three findings in one small sink
+    assert {name for name, px in seen if px < 30} == {"long_top", "cut_off_center", "two_sinks_off_center"}      # a 15' top; small sinks full of marks
 
 
 def boxes(*xs):

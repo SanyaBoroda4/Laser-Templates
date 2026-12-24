@@ -280,6 +280,20 @@ def test_the_photo_shows_how_far_the_sink_is_off_the_middle(tmp_path):
         assert math.dist((spot.x, spot.y), near) < pin.radius + 1e-6                              # the number stands on the line or touches it
 
 
+def test_two_full_sinks_keep_their_other_numbers(tmp_path):
+    """Two small sinks off the middle, full of marks: on the photo each one's distance to the front edge stands where it always does, the "off center"
+    beside it; the full-size sheet has every number, the reveal and the lip with a thin line from the sink's own edge."""
+    res = tc.run(synthetic.two_sinks_off_center(str(tmp_path)), "Customer's sink, lip 1 inch.")
+    assert [c["off"] for c in res["centers"]] == pytest.approx([5 / 8, -3 / 4])
+    _, (pic, *more) = painted.email(res, tmp_path / "e")
+    assert not more and painted.problems(res, pic) == []
+    said = [painted.said(it) for it in pic.tagged("inside")]
+    assert said.count('4"') == 2 and {'5/8" off center', '3/4" off center'} <= set(said)
+    sheet = painted.sheet(res, tmp_path)
+    assert not sheet.left and painted.problems(res, sheet) == []
+    assert [painted.said(it) for it in sheet.tagged("inside")].count('1/8" reveal · 1" lip') == 2
+
+
 def painted_labels(res, pic):
     """(the label of each pin on a picture, its finding)."""
     found = dict(pic.drawings[0][1].plan.marked)
