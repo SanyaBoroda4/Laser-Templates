@@ -59,6 +59,8 @@ RING_MIN = 9.0                       # pt: the smallest ring; two corners nearer
 ARROW_PT = 20.0                      # pt: a shorter overhang is a tick across it, not an arrow with two heads
 SHORT_EDGE = 3.0                     # in: the overhang of a shorter edge, at its standard, is written only where there is room
 ON_STONE = 4.0                       # what a radius on the stone costs: more than off it, less than a thin line (canvas.LEAD)
+TURNS = (0, 30, -30, 60, -60, 90, -90, 130, -130, 180)     # deg: where a text is tried round a point, first the way it should go ...
+BETWEEN = (15, -15, 45, -45, 75, -75, 110, -110, 155, -155)     # ... and for "no radius" that found no room, between them (Task 83)
 PIN_LEAD = 20.0                      # what a pin away from its line costs, beside the length of the thin line back to it
 REVEAL_CLEAR = 0.45                  # in: a farmhouse sink's own numbers stand this far in the stone, past its black edge
 TWINS = 30.0                         # pt: two corners of one radius nearer than this (a small jog) share their note
@@ -411,8 +413,8 @@ class Plan:
 
         whole = Polygon(p.poly.exterior)
 
-        def spots(w, h, gap, way):
-            got = self.near_spots(c, w, h, gap, way, [0, *(s * a for a in (15, 30, 45, 60, 75, 90, 110, 130, 155) for s in (1, -1)), 180], 6, r + 1.5 * self.pt)
+        def spots(w, h, gap, way, turns=TURNS):
+            got = self.near_spots(c, w, h, gap, way, turns, 6, r + 1.5 * self.pt)
             if hole is not None:
                 inside = {id(s) for s in within(whole, got, w, h)}
                 for s in got:
@@ -420,16 +422,20 @@ class Plan:
                         s.cost, s.how = s.cost + 2 * ON_STONE, "out"
             return got
 
-        def on():
+        def more():                                  # no room there: between the usual turns, and at an outline's corner on the stone
             out = []
             for n, words in enumerate(forms):
-                w, h = self.cv.size(words, fs)
-                for s in within(stone, spots(w, h, self.cv.gap_for(fs), way), w, h):
-                    s.form, s.how, s.cost = n, "on", ON_STONE + s.cost / 4
-                    out.append(s)
+                w, h, gap = *self.cv.size(words, fs), self.cv.gap_for(fs)
+                got = spots(w, h, gap, way if hole is not None else neg(way), BETWEEN)
+                for s in within(stone, spots(w, h, gap, way), w, h) if hole is None else []:
+                    s.how, s.cost = "on", ON_STONE + s.cost / 4
+                    got.append(s)
+                for s in got:
+                    s.form = n
+                out += got
             return out
         self.cv.text(forms, lambda _, w, h, gap: spots(w, h, gap, way if hole is not None else neg(way)), fs, col, order=11, tag=("noradius", c),
-                     own=frozenset([key]), home=id(p), in_cut=hole is not None, keep_off=None if hole is not None else stone, more=None if hole is not None else on)
+                     own=frozenset([key]), home=id(p), in_cut=hole is not None, keep_off=None if hole is not None else stone, more=more)
 
     def ring_at(self, at):
         """(centre, radius, key) of the ring that marks a place; (the place, 0, None) with none."""
@@ -672,7 +678,7 @@ class Plan:
         self.cv.text(words, lambda _, w, h, gap: self.by_wall(sd, w, h, gap) + self.by_pin(sd, w, h, gap, False), fs, col, order=order, worth=worth, home=id(p),
                      tag=("words", sd))
 
-    def near_spots(self, at, w, h, gap, toward, turns=(0, 30, -30, 60, -60, 90, -90, 130, -130, 180), steps=4, start=0.0):
+    def near_spots(self, at, w, h, gap, toward, turns=TURNS, steps=4, start=0.0):
         """Spots right at a point, `toward` first."""
         out = []
         for step in range(steps):
