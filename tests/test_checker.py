@@ -234,7 +234,7 @@ def test_no_area_name_and_vanity_depth_asks_once(tmp_path):
 
 def test_an_unknown_area_name_still_asks_per_edge(tmp_path):
     """Only a file with NO area name gets the one question; an area name the agent does not know is asked per edge."""
-    path = synthetic.kitchen_run(str(tmp_path), name="demo - mud room")
+    path = synthetic.kitchen_run(str(tmp_path), name="demo - mil suite")
     assert len([f for f in findings(path, "R1", "CHECK") if "job type not known" in f.title]) == 2
 
 
@@ -397,7 +397,7 @@ def test_returns_in_the_json_and_the_text_report(tmp_path):
 
 @pytest.mark.parametrize("name,kind", [
     ("jane doe - master", "vanity"), ("jane doe - drybar", "bar"), ("jane doe - perimeter", "kitchen"),
-    ("jane doe - hearth", "fireplace"), ("jane doe - mud room", None),
+    ("jane doe - hearth", "fireplace"), ("jane doe - mil suite", None),
     ("jane doe - kitchen dry bar", "bar"), ("jane doe - kitchen bar top", "bar"), ("jane doe - kitchen bar", "bar"),   # a bar word wins
     ("jane doe - wet bar", "bar"), ("jane doe - kitchen", "kitchen"), ("jane doe - barn bath", "vanity"),
     ("jane doe - full height", "splash"), ("jane doe - Kitchen Full-Height", "splash"), ("jane doe - fh", "splash"),

@@ -497,6 +497,12 @@ def test_a1_the_room_is_told_from_the_depth_when_the_template_names_none(tmp_pat
     assert "(vanity)" in w.title
     (info,) = found(res, "A1", "INFO")
     assert info.lines[-1].endswith('the template names no kind of room; the piece is 22" deep, so it is judged as a vanity.')
+    # a laundry has the kitchen's overhang (Task 82), and its sink is judged as before: by the depth
+    f = facts(tmp_path / "t2", [tp], name="demo - laundry")
+    laundry = check(tmp_path, [laid(tp)], [f])
+    assert f["job"]["type"] == "laundry" and [(x.level, x.title) for x in found(laundry, "A1")] == [(x.level, x.title) for x in found(res, "A1")]
+    (info,) = found(laundry, "A1", "INFO")
+    assert info.lines[-1].endswith('the template names a laundry job; the piece is 22" deep, so it is judged as a vanity.')
 
 
 def test_a1_an_island_sink_has_no_wall_behind_it(tmp_path):

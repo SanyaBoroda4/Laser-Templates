@@ -1383,6 +1383,17 @@ def bench(folder, high=4.0, longer=0.0, name="demo - bench"):
                            dict(pts=rect(-e - high, 0, high, 14), colors="mmrg")], name=name)
 
 
+def range_piece(folder, wall="left", front=1.5, turned=0, wide=12.0, name="demo - range"):
+    """A small top between a wall and a range, 26" deep: green along its front, `wide` long, yellow where it stands against the range, red at the
+    back and at the wall on its other side (wall: "left" or "right", as seen from the front); its cabinet line `front` in from the green edge
+    (Task 82). turned: by so many quarter turns, as such a piece lies on a real sheet."""
+    from cnc_synthetic import rect
+    pts, line = rect(0, 0, wide, 26.0), ((0, front), (wide, front))
+    for _ in range(turned):
+        pts, line = [(-y, x) for x, y in pts], tuple((-y, x) for x, y in line)
+    return shaped(folder, [dict(pts=pts, colors="gyrr" if wall == "left" else "grry", lines=[line])], name=name)
+
+
 def sink_center(folder, off=0.0, cut=None, line=True, box=(15.0, 30.0), front=1.5, turned=False, cabinet=(1.0, 59.0), name="demo - vanity center"):
     """A 60" x 22" vanity against the wall, its sink cabinet a blue box `box` (from, wide), and the center of its sink `off` to the right of that
     box's middle, as seen from the front (Task 80): the templater's black line through the box (`line`; a number: that far from the middle

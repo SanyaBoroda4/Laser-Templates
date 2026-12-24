@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.47, beta).
+Laser-Templates: countertop template checker (v0.48, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -9,6 +9,10 @@ Rules
       Kitchen and vanity: 1 1/2" on a front, up to 1 3/4" (more is fine: a note; shorter: kitchen critical, vanity warning), 3/4" to
       1 1/8" on an exposed side (1" is the standard; more: warning; less: note). A bar has no set rule: reported, never judged; an edge with no
       cabinet line is not "overhang not added". A bar word in the area name (dry bar, wet bar, bar top) wins over kitchen.
+      A bench or a window seat has no cabinet under it: no overhang is asked for, as on a bar. A laundry, a mud room and the pieces
+      beside a range have the kitchen's overhang (2026-12-24).
+      A green edge that turns off a longer yellow edge (an appliance stands there) is no exposed side because of that edge: on a small
+      top between a wall and a range it is the front (2026-12-24).
       Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
       No area name in the file name: kitchen guessed from a sink cabinet and 24-27" deep wall tops, else asked once.
       R1b: an overhang over 8" (not an island) is shown on the picture and in the post.
@@ -111,7 +115,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.47"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.48"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -147,18 +151,25 @@ CORNER_MIN_TURN = 20.0     # deg, the edge changing direction this much at one s
 CORNER_MAX_RADIUS = 12.0   # in, an arc bigger than this is a curved edge, not a corner radius
 MIN_RADIUS = 1 / 32        # in, an arc smaller than this is a square corner for all practical purposes
 JOB_WORDS = {
-    "vanity": ("master", "bath", "vanity", "powder", "guest", "hall", "primary", "ensuite", "jack"),
+    "vanity": ("master", "bath", "vanity", "vanities", "powder", "guest", "hall", "primary", "ensuite", "jack"),
     "kitchen": ("kitchen", "island", "pantry", "butler", "perimeter"),
     "fireplace": ("surround", "hearth", "fireplace", "mantel", "firebox"),   # no cabinets, no sink, no splash: R1-R4, R6, R7 off
 }
 BAR_AREA = re.compile(r"\b(?:dry|wet)?[ -]?bars?\b")       # bar, drybar, dry bar, wet bar, bar top: a bar, also "kitchen bar"
+# more names (Task 82, the shop's yes of 2026-12-24). A bench or a window seat has no cabinet under it: no overhang is asked for, as on a bar. A
+# laundry, a mud room and the pieces beside a range have the kitchen's overhang, and nothing else of a kitchen's: a sink there takes the lip of its
+# own room, and its distance to the wall goes by the top's depth, as in a room the agent does not know. "Rifle range" and "range road" are streets
+BENCH_AREA = re.compile(r"\bbench(?:es)?\b|\bwindow[ -]?seats?\b")
+KITCHEN_LIKE = {"laundry": r"\blaundry\b", "mud room": r"\bmud[ -]?room\b",
+                "range": r"(?<!rifle )\branges?\b(?! (?:rd|road|st|street|ave|avenue|dr|drive|ln|lane|ct|court|cir|circle|way|pl|place|blvd)\b)"}
+OVERHANG_AS = {"bench": "bar", **dict.fromkeys(KITCHEN_LIKE, "kitchen")}      # R1: whose overhang rule such a job goes by
 # a full-height splash (2026-12-10: "sometime we install tall splashes instead of tile"): the whole area name, or these words in it
 SPLASH_AREAS = ("splash", "splashes", "backsplash", "backsplashes", "back splash")
 SPLASH_TALL = re.compile(r"\b(?:full[\s-]*height|tall\s+splash(?:es)?|fh)\b")
 SPLASH_ANY = re.compile(r"\b(?:back[\s-]?)?splash(?:es)?\b")
 SPLASH_WORD = re.compile(r"spla?sh")       # Task 45: "splash" or the templater's "splsh" anywhere in an area name
 TALL_MIN = 8.0             # in, R9 (Task 45): a piece with outlets this tall as drawn is a full-height splash, not a strip
-JOB_PRIORITY = ("fireplace", "splash", "bar", "kitchen", "vanity")     # an area name with words of two: the first of these
+JOB_PRIORITY = ("fireplace", "splash", "bench", "bar", "kitchen", *KITCHEN_LIKE, "vanity")     # an area name with words of two: the first of these
 NO_CABINET_JOBS = ("fireplace", "splash")
 BRIDGE_MAX_SEGS = 3        # black outline pieces that close a gap in the finish-coloured outline (ASSUMED: left uncoloured by mistake)
 BRIDGE_MAX_LEN = 12.0      # in
@@ -322,6 +333,11 @@ def job_from_filename(path):
     kinds = {k for k, words in JOB_WORDS.items() if any(re.search(rf"\b{w}", low) for w in words)}
     if BAR_AREA.search(low):                             # a bar word wins over "kitchen": "kitchen dry bar" is a bar
         kinds.add("bar")
+    rooms = [x for x in re.split(r"[,&+]|\b(?:and|with)\b", low) if re.search("[a-z]", x)]
+    if rooms and all(BENCH_AREA.search(x) for x in rooms):         # "kitchen bench" is a bench; "bench and vanity" is not: the vanity is still judged
+        kinds.add("bench")
+    if not re.search(r"\b(?:bath|vanit|powder)", low):             # "master laundry" is a laundry, "laundry vanity" a vanity
+        kinds |= {k for k, rx in KITCHEN_LIKE.items() if re.search(rx, low)}
     if low.replace("-", " ") in SPLASH_AREAS or SPLASH_TALL.search(low):
         kinds.add("splash")
     kind = next((k for k in JOB_PRIORITY if k in kinds), None)
@@ -346,11 +362,13 @@ FOUND = {"email subject": "from the email subject", "email text": "from the emai
 
 
 def type_text(job):
-    """'kitchen', 'kitchen (guessed)', 'fireplace (from the email subject)' ..., or None when the type is not known."""
+    """'kitchen', 'kitchen (guessed)', 'fireplace (from the email subject)', "laundry (the kitchen's overhang)" ..., or None when the type
+    is not known."""
     if not job["type"]:
         return None
     how = job.get("found")
-    return job["type"] + (" (guessed)" if job.get("guessed") else f" ({FOUND[how]})" if how in FOUND else "")
+    return job["type"] + (" (guessed)" if job.get("guessed") else f" ({FOUND[how]})" if how in FOUND
+                          else " (the kitchen's overhang)" if job["type"] in KITCHEN_LIKE else "")
 
 
 def names_fireplace(text):
@@ -454,13 +472,14 @@ def tell_splash(job, pieces, subject=None):
     """R9 (2026-12-10): a full-height splash job, never when the drawing shows a cabinet (as R8 does for fireplaces):
     - the area name has "splash" or the templater's "splsh" anywhere in it ("range splash", "sink splsh"; Task 45), also
       when it names another area too ("kitchen splash");
-    - a file whose name gives no known area: the email subject names one, or a piece is one by its shape (tall_by_shape).
+    - a file whose name gives no known area, or only one with the kitchen's overhang (a file named "range" can be the splash behind it): the
+      email subject names one, or a piece is one by its shape (tall_by_shape).
     A file named for another area is otherwise never changed."""
     if cabinet_shown(pieces) or job["type"] in ("splash", "fireplace"):
         return
     if SPLASH_WORD.search((job.get("area") or "").lower()):
         job.update(type="splash", found="area name")
-    elif not job["type"] and names_splash(subject):
+    elif (not job["type"] or job["type"] in KITCHEN_LIKE) and names_splash(subject):
         job.update(type="splash", found="email subject")
     elif any(tall_by_shape(p) for p in pieces):
         job.update(type="splash", found="splash shape")
@@ -943,6 +962,9 @@ def classify_sides(piece):
     or panel ends, whatever its length), or any polished stretch shorter than RETURN_MAX. It needs no cabinet line.
     An exposed side is the end of a run: it turns an OUTSIDE corner off a longer polished edge (the front), and its other
     end runs to a wall, or to another such corner on a peninsula. Every other polished edge is a front.
+    A yellow edge stands against an appliance (a range, a dishwasher): it is no front that a green edge hangs off, so on a small top between a
+    wall and a range the green edge is the front, though the yellow one is longer (Task 82, 2026-12-24). A shorter yellow edge changes nothing:
+    the end of a peninsula beside one is a front as before.
     piece.sides is in order around the outline, so neighbours in the list are neighbours on the stone."""
     ext = piece.poly.exterior
     sides, n = piece.sides, len(piece.sides)
@@ -972,7 +994,8 @@ def classify_sides(piece):
             sd.behind = min((o for o in sides if o is not sd), key=lambda o: o.line.distance(Point(q)))
 
     def reach(i, step):
-        """What edge i runs into at one end: a wall, or a polished edge through an outside corner (longer / shorter), or other."""
+        """What edge i runs into at one end: a wall, or a polished edge through an outside corner (longer / shorter; a longer yellow one beside a
+        green edge: an appliance), or other."""
         sd = sides[i]
         for k in range(1, n):
             nb = sides[(i + step * k) % n]
@@ -982,7 +1005,7 @@ def classify_sides(piece):
                 continue                                   # a return or a clipped corner: look past it
             t = signed_turn(sd.end_dir, nb.start_dir) if step == 1 else signed_turn(nb.end_dir, sd.start_dir)
             if (t > 0) == ccw and 60 <= abs(t) <= 120:
-                return ("longer" if nb.chord > sd.chord else "shorter"), nb
+                return ("shorter" if nb.chord <= sd.chord else "appliance" if nb.color == "yellow" and sd.color == "green" else "longer"), nb
             return "other", nb
         return "none", None
 
@@ -991,9 +1014,9 @@ def classify_sides(piece):
             continue
         ends = [reach(i, -1), reach(i, +1)]
         kinds = [e[0] for e in ends]
-        if "longer" in kinds and all(k in ("longer", "wall") for k in kinds):
+        if "longer" in kinds and all(k in ("longer", "appliance", "wall") for k in kinds):
             sd.role = "side"
-            piece.peninsula = piece.peninsula or kinds == ["longer", "longer"]
+            piece.peninsula = piece.peninsula or "wall" not in kinds
             for kind, nb in ends:                          # the front it hangs off is itself short: could be the other way round
                 if kind == "longer" and nb.chord < RUN_DEPTH_MAX:
                     sd.sure = nb.sure = False
@@ -2360,10 +2383,11 @@ def rule_overhang(pieces, rows, job):
     """R1. Front: 1 1/2" on a kitchen and a vanity (the shop, 2026-12-10). Kitchen: longer is fine for seating (NOTE),
     shorter critical. Vanity: longer a NOTE (customers sometimes ask for more), shorter a WARNING. Exposed side of either:
     3/4" to 1 1/8" as it is written (to 1/16"), so "1 1/8", max 1 1/8"" never comes; more is a WARNING, less a NOTE. A bar has
-    no set rule: every overhang reported, none judged."""
+    no set rule: every overhang reported, none judged; a bench the same. A laundry, a mud room and the pieces beside a range: as a kitchen."""
     findings, fixes = [], []
-    std = STD_OVERHANG.get(job["type"])
-    kitchen, bar = job["type"] == "kitchen", job["type"] == "bar"
+    like = OVERHANG_AS.get(job["type"], job["type"])         # Task 82: whose rule it goes by; the words of a finding name that one
+    std = STD_OVERHANG.get(like)
+    kitchen, bar = like == "kitchen", like == "bar"
     lo_side, hi_side = SIDE_OVERHANG
     once = not job["area"]                     # no area name: one question per file, not one per edge
     unknown = []
@@ -2407,7 +2431,7 @@ def rule_overhang(pieces, rows, job):
             where = f"{side_tag(sd).capitalize()}, {what}"
             r["verdict"] = "ok"
             if bar:                                      # no set rule: reported, never judged
-                r["verdict"] = "bar"
+                r["verdict"] = job["type"]
                 bar_lines.append(f"{where}: {inch(oh)} ({r['cab'][1]:.3f}-{r['cab'][2]:.3f}) past the cabinet line.")
             elif (p.peninsula and oh >= SEATING_MIN) or oh > SEATING_ANY:
                 # seating space, by design (the shop, 2026-12-11): on a peninsula from 6"; on any top over 7" ("whenever there
@@ -2441,7 +2465,7 @@ def rule_overhang(pieces, rows, job):
                         r["verdict"] = "side too wide"
                         findings.append(Finding("R1", "WARNING", p.label, f"{sd.name} overhang is {inch(oh)} on an exposed side, more than {inch(hi_side)}", [
                             f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line. "
-                            f"On a {job['type']}'s exposed side anything bigger than {inch(hi_side)} is flagged."], at=sd.middle,
+                            f"On a {like}'s exposed side anything bigger than {inch(hi_side)} is flagged."], at=sd.middle,
                             email=mail("Exposed end", f"**{inch(oh)}** · max {inch(hi_side)}", sd.name)))
                 elif oh < lo_side - OVERHANG_TOL:
                     r["verdict"] = "side under 3/4 in"
@@ -2464,7 +2488,7 @@ def rule_overhang(pieces, rows, job):
                     continue
                 r["verdict"] = "short"
                 if kitchen:
-                    findings.append(Finding("R1", "CRITICAL", p.label, f"{sd.name} overhang is {inch(oh)}, standard for a {job['type']} is {inch(std)}",
+                    findings.append(Finding("R1", "CRITICAL", p.label, f"{sd.name} overhang is {inch(oh)}, standard for a {like} is {inch(std)}",
                                             [f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line, {inch(std - oh)} short."],
                                             at=sd.middle, email=mail("Front overhang", f"**{inch(oh)}** · standard {inch(std)}", sd.name)))
                 else:                                    # a vanity: not critical, 1" is wanted there at times
@@ -2476,10 +2500,11 @@ def rule_overhang(pieces, rows, job):
                 r["verdict"] = "long"
                 if oh > BIG_OVERHANG:
                     continue                       # R1b shows it, on the picture and in the post
-                why = "fine if it is seating space" if kitchen else f"customers sometimes ask for more than the {inch(std)} standard"
+                seats = job["type"] == "kitchen"         # nobody sits in a laundry, a mud room or beside a range
+                why = "fine if it is seating space" if seats else f"customers sometimes ask for more than the {inch(std)} standard"
                 findings.append(Finding("R1", "NOTE", p.label, f"{sd.name} overhang is {inch(oh)}", [f"{where}: {why}."], at=sd.middle,
                                         email=mail("Front overhang", f"**{inch(oh)}** · standard {inch(std)}"
-                                                   + (", fine for seating" if kitchen else ", if the customer asked"), sd.name)))
+                                                   + (", fine for seating" if seats else ", if the customer asked"), sd.name)))
             elif oh > std + OVERHANG_TOL:                # up to 1/4" over: at the standard (2026-12-11)
                 ok_lines.append(f"{where}: {inch(oh)} overhang, no more than {inch(FRONT_OVER_OK)} over the {inch(std)} "
                                 "standard: as it should be.")
@@ -2488,7 +2513,7 @@ def rule_overhang(pieces, rows, job):
         if ok_lines:
             findings.append(Finding("R1", "INFO", p.label, "overhang as it should be", ok_lines, at=centre(p)))
         if bar_lines:
-            findings.append(Finding("R1", "INFO", p.label, "bar overhang (a bar has no set rule)", bar_lines, at=centre(p)))
+            findings.append(Finding("R1", "INFO", p.label, f"{job['type']} overhang (a {job['type']} has no set rule)", bar_lines, at=centre(p)))
         steps = [s for r in rs if r in good for s in r.get("steps", [])]
         if steps:                                  # the cabinet line drops or steps back along part of an edge (2026-12-10)
             findings.append(Finding("R1", "INFO", p.label, steps[0]["text"] if len(steps) == 1 else
@@ -2504,8 +2529,9 @@ def rule_overhang(pieces, rows, job):
             continue
         if bar:                                          # no cabinet line, and none needed: no corrected sizes
             for r in missing:
-                r["verdict"] = "bar, no cabinet line"
-            findings.append(Finding("R1", "INFO", p.label, "no cabinet line (a bar has no set rule)", [
+                r["verdict"] = f"{job['type']}, no cabinet line"
+            why = "a bench has no cabinet under it" if job["type"] == "bench" else "a bar has no set rule"
+            findings.append(Finding("R1", "INFO", p.label, f"no cabinet line ({why})", [
                 f"{side_tag(r['side']).capitalize()}, green: no black cabinet line inside it." for r in missing], at=missing[0]["side"].middle))
             continue
         add = std if std is not None else (seen[len(seen) // 2] if seen else None)
@@ -2517,7 +2543,7 @@ def rule_overhang(pieces, rows, job):
         if add is not None:
             # each edge by its own standard: an exposed side by the least that is fine, 3/4", on a vanity and on a kitchen
             # (the shop, 2026-12-10: "sides for kitchen is normal withing 3/4 to 1" for kitchen as well")
-            side_add = lo_side if job["type"] in ("vanity", "kitchen") else add
+            side_add = lo_side if like in ("vanity", "kitchen") else add
             fx["adds"] = {id(r["side"]): side_add if r["role"] == "side" else add for r in missing}
             for d in p.dims:
                 if d.measured is None:
@@ -2526,8 +2552,8 @@ def rule_overhang(pieces, rows, job):
                 if more:
                     fx["dims"].append((d, d.measured + more))
             added = list(dict.fromkeys((r["role"] == "side", fx["adds"][id(r["side"])]) for r in missing))
-            each = (f"{inch(added[0][1])} {job['type'] or 'job'} overhang added per missing edge" if len({v for _, v in added}) == 1
-                    else f"{job['type']} overhang added: " + " and ".join(f"{inch(v)} at {'an exposed side' if side else 'a front'}" for side, v in sorted(added)))
+            each = (f"{inch(added[0][1])} {like or 'job'} overhang added per missing edge" if len({v for _, v in added}) == 1
+                    else f"{like} overhang added: " + " and ".join(f"{inch(v)} at {'an exposed side' if side else 'a front'}" for side, v in sorted(added)))
             lines.append("Corrected size: " + ", ".join(f"{d.text.strip()}\" -> {inch(new)}" for d, new in fx["dims"]) + f"  ({each})")
             fixes.append(fx)
         findings.append(Finding("R1", "CRITICAL", p.label, "overhang not added", lines, at=missing[0]["side"].middle,
@@ -3283,7 +3309,7 @@ LIP_AFTER = re.compile(r"^\s*(?:$|[,.;:)(+&-]|(?:on|in|for|at|all|each|both|with
 NO_LIP = re.compile(r"\bno\s+(?:\w+\s+)?lips?\b(?!\s+(?:sizes?|info\w*|measure\w*|dim\w*|details?|given|yet|known|stated))", re.I)     # an answer too
 BATHS = {"master": r"\b(?:master|primary)\b", "guest": r"\bguest\b", "powder": r"\bpowder\b", "hall": r"\bhall\b", "jack and jill": r"\bjack\b"}
 ROOMS = {"kitchen": r"\bkitchens?\b", "perimeter": r"\bperimeter\b", "island": r"\bislands?\b", "bar": r"\b(?:(?:wet|dry|coffee)[\s-]?)?bars?\b",
-         "laundry": r"\b(?:laundry|mud\s?room|utility)\b", "pantry": r"\b(?:pantry|scullery|butlers?)\b", "office": r"\boffice\b",
+         "laundry": r"\b(?:laundry|mud[\s-]?room|utility)\b", "pantry": r"\b(?:pantry|scullery|butlers?)\b", "office": r"\boffice\b",
          "basement": r"\b(?:basement|downstairs)\b", "upstairs": r"\bupstairs\b", "outdoor": r"\b(?:outdoors?|outside|patio|pool|porch)\b",
          "garage": r"\b(?:garage|casita|apartment|cottage)\b", **BATHS}                  # the rooms a line can name, by their words
 EVERY_BATH = re.compile(r"\b(?:vanit(?:y|ies)|bath(?:room)?s?)\b", re.I)      # with no bathroom's name or number beside it: all of them
@@ -4867,7 +4893,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             who = f"EMG sink ({named})" if named else "EMG sink"
             r["verdict"] = f"empty box: {who}, shop adds the cut-out"
             sev, lines = "INFO", [box] + ([f'Named on the drawing: "{named}", one of EMG\'s library sinks. No lip check.'] if named else [])
-            if named and job["type"] not in (None, "vanity"):
+            if named and job["type"] in ("kitchen", "bar"):
                 sev = "CHECK"
                 lines.append(f"Library sinks are for vanities only, and this job is a {job['type']}.")
             findings.append(Finding("R3", sev, p.label, f"sink cabinet box is empty: {who}, cut-out to be added by the shop", lines, at=at,
@@ -4897,7 +4923,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             if over_sink_line(r):
                 lines.append(over_sink_line(r))
             sev = "INFO"
-            if job["type"] not in (None, "vanity"):
+            if job["type"] in ("kitchen", "bar"):
                 sev = "CHECK"
                 lines.append(f"Library cut-outs are for vanities only, and this job is a {job['type']}.")
             findings.append(Finding("R3", sev, p.label, f"EMG library sink ({sk['name']}), named on the drawing" if sk.get("typed")
@@ -6185,7 +6211,7 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
     rule_seams(seams, data, wholes, pre, cut)
     guess_job_type(job, pieces)
     rows = [] if no_cab else measure_overhangs(pieces)          # R8, R9: nothing about cabinet lines
-    bars = [] if no_cab else raised_bars(data, pieces, rows, job, subject, email_text)   # R1r, before R1 judges a top
+    bars = [] if no_cab or job["type"] == "bench" else raised_bars(data, pieces, rows, job, subject, email_text)   # R1r, before R1 judges a top
     barred = {id(b["_piece"]) for b in bars}
     islands = [i for i in island_overhangs(pieces, rows) if id(i["_piece"]) not in barred]
     if not no_cab:
@@ -6415,6 +6441,8 @@ def report(res):
             cab = f"{r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line (line covers {r['cab_cover']:.0%} of the edge)" if r["cab"] else "NO CABINET LINE"
             if r.get("verdict") == "raised bar":
                 cab += "   (raised bar: past the knee wall)" if r["cab"] and r["cab_cover"] >= 0.5 else "   (raised bar: none needed)"
+            elif r.get("verdict") == "bench, no cabinet line":
+                cab += "   (bench: none needed)"
             P(f"  {r['piece'].label:14s} {side_tag(r['side']):26s} {r['role']:6s} {cab}")
             for s in r.get("steps", []):
                 P(f"  {'':14s}   step: {s['lo']:.3f}-{s['hi']:.3f} in for {s['length']:.3f} ({s['a0']:.1f} to {s['a1']:.1f} along the edge), "
@@ -6635,7 +6663,7 @@ def checklist(res):
     def row(name, value):
         if value:
             out.append(dict(row=name, value=value))
-    fine = [r for r in res["rows"] if r.get("verdict") in ("ok", "bar") and r["cab"]]
+    fine = [r for r in res["rows"] if r.get("verdict") in ("ok", "bar", "bench") and r["cab"]]
     row("Seams", "; ".join(x["words"] for x in seam_groups(res)))                       # Task 71
     row("Front overhang", once(overhang_shown(r) for r in fine if r["role"] == "front"))
     row("Exposed end", once(overhang_shown(r) for r in fine if r["role"] == "side"))

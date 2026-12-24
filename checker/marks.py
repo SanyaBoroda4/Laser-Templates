@@ -529,7 +529,7 @@ class Plan:
     # ---- the overhang (R1)
     def overhangs(self):
         """The overhang of every edge past its cabinet line: its number in a pill with a short tick across it; over 8" on its own arrow;
-        an island's sides like every other. A raised bar needs no cabinet line."""
+        an island's sides like every other. A raised bar, a bar and a bench need no cabinet line."""
         res, sty = self.res, self.sty
         bigs = {id(b["side"]): b for b in res.get("bigs", [])}
         pinned = {f.at for _, f in self.marked}
@@ -556,7 +556,7 @@ class Plan:
                 self.cv.text("DW", lambda _, w, h, gap, at=at, n=n: self.near_spots(at, w, h, gap, n, turns=(0,), steps=6), sty["name"], TEXT, order=46,
                              worth=WANTED / 2, home=id(p), kind="dw")
             if none:
-                if verdict not in ("raised bar", "bar, no cabinet line") and not self.calmed("R1", m):
+                if verdict not in ("raised bar", "bar, no cabinet line", "bench, no cabinet line") and not self.calmed("R1", m):
                     self.beside_edge(p, sd, "no cabinet line", SEV["CRITICAL"], sty["ask"], HELPS if m in pinned else WANTED / 2)
                 continue
             lo, hi = r["cab"][1], r["cab"][2]
