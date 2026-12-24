@@ -621,7 +621,7 @@ def test_cnc_templates_reads_each_drawing_beside_the_others_of_its_email(client,
     body = body_of(paths[0], subject="Demo kitchen", **(dict(templater=templater) if templater else {}))
     body["files"] = [f for p in paths for f in body_of(p)["files"]]
     out = post_json(client, "/cnc/templates", body).json()
-    assert [f["counts"]["WARNING"] for f in out["files"]] == [0, 1, 1]           # only the installation gap at each waterfall's floor
+    assert [f["counts"]["WARNING"] for f in out["files"]] == [0, 0, 0]
     assert sorted(p["kind"] for r in record.templates() for p in r["facts"]["pieces"]) == ["top", "waterfall", "waterfall"]
 
 

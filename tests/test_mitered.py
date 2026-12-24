@@ -75,9 +75,38 @@ def test_two_waterfalls_are_no_tops(tmp_path):
     assert rows(res) == {"Island overhang": '1 1/2", 12"', "Corners": "radius where needed",
                          "Mitered edges": "island and 2 waterfalls: both sides of both joints match, 45°"}
     assert not tc.sink_cabinets(res["survey"]) and not res["centers"]
-    assert asked(res) == [("WARNING", "R4", 'no black line at the floor. Installation gap added: 1/16", 1/8" or none?')] * 2      # the question stays
-    told = " ".join(ln for f in res["findings"] if f.piece == '40" x 36" waterfall' and f.rule in ("R2", "R4") for ln in [f.title, *f.lines])
-    assert "at the floor" in told and not [w for w in ("front", "back", "wall", "end") if f" {w} " in told]
+    assert asked(res) == [] and not [f for f in res["findings"] if f.rule in ("R2", "R4")]      # the stone stands on the floor: no gap there (Task 83)
+
+
+@pytest.mark.parametrize("floor, words", [(None, "perfectly straight"), (0.0, "perfectly straight"), (0.015, "perfectly straight"),      # one line, two in one
+                                          (1 / 64, '1/64" off straight'), (1 / 16, '1/16" off straight')])                        # direction, a hair off
+def test_a_waterfalls_floor_line_that_is_too_straight(tmp_path, floor, words):
+    """The shop, 2026-12-24, to the installation gap that was asked for there: "irrelevant as this side of waterfall goes all the way to the floor. THe
+    only thing agent needs to check here is this red line is perfectly straight - in that case I would raise a regular alarm that line is too
+    straight - [the templater] did you template the floor or is that perfectly even? Rarely floors are perfectly even"."""
+    res = tc.run(synthetic.waterfalls(str(tmp_path), floor=floor))
+    told = [(f.severity, f.title) for f in res["findings"] if f.title.startswith("floor line")]
+    straight = words == "perfectly straight"
+    assert [s for s, _ in told] == ["WARNING" if straight else "INFO"] * 2 and all(words in t for _, t in told)
+    assert not [f for f in res["findings"] if f.rule in ("R2", "R4")] and not [g for g in res["gaps"] if g["side"].name == tc.FLOOR]
+    note = "the line is too straight. Did you template the floor, or is it perfectly even?"
+    assert asked(res) == ([("WARNING", "R10", note)] * 2 if straight else [])
+    many = "The lines under 2 waterfalls are **too straight**. Did you template the floor, or is it perfectly even?"
+    assert [r["note"] for r in painted.email_rows.drawing_rows(tc.to_dict(res), 1, {}) if r["row"] == "Floor"] == [many] * straight
+    pics = painted.email(res, tmp_path / "e")[1] + [painted.sheet(res, tmp_path)]
+    for pic in pics:                                                     # beside each pin, and no dashes at the floor
+        assert painted.problems(res, pic) == [] and pic.texts.count("too straight, floor templated ?") == 2 * straight
+        assert "installation gap ?" not in pic.texts and not pic.drawings[0][1].plan.dashes
+
+
+def test_a_floor_line_with_a_step_was_templated_and_a_short_one_is_not_judged(tmp_path):
+    """All of the floor's edge is judged together, from its first corner to its last."""
+    step = [(0, 0), (40, 0), (40, 36), (20, 36), (20, 35.75), (0, 35.75)]
+    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=step, colors="mgrrrg")], name="demo - wf left"))
+    assert names(res) == ["waterfall"] and [t for _, _, t in asked(res)] == [f'40" · {MISSING}']      # nor is a gap asked for at the step
+    assert [sd.name for sd in res["pieces"][0].sides if sd.color == "red"] == [tc.FLOOR] * 3
+    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 5, 36), colors="mgrg")], name="demo - wf right"))
+    assert [t for _, _, t in asked(res)] == [f'5" · {MISSING}']
 
 
 @pytest.mark.parametrize("high, kind", [(4.0, "miter"), (10.0, "miter"), (10.25, "waterfall")])
@@ -204,7 +233,8 @@ def test_the_same_pairs_whichever_drawing_asks(tmp_path):
         return synthetic.shaped(folder(tmp_path, str(next(n))), [dict(pts=pts, colors=colors, lines=[] if leg else [((0, 1.5), (90, 1.5))])],
                                 name=f"demo - {'leg' if leg else 'kitchen'} {deep}")
     email = [one(40.0, False), one(40.125, False), one(40.25, False), one(40.0, True), one(40.125, True)]
-    alone = [bool(asked(tc.run(p, beside=[q for q in order if q != p]), "R10")) for order in ([*email], email[::-1]) for p in email]
+    alone = [any(MISSING in words for *_, words in asked(tc.run(p, beside=[q for q in order if q != p]), "R10")) for order in ([*email], email[::-1])
+             for p in email]
     assert alone == [False, False, True, False, False] * 2
 
 
@@ -223,7 +253,7 @@ def test_the_command_takes_the_drawings_beside_it(tmp_path):
     out = [json.loads(subprocess.run([sys.executable, "-I", tc.__file__, top, *more, "--json"], capture_output=True, text=True, encoding="utf-8").stdout)
            for more in ([], ["--beside", leg, "--beside", top])]
     said = [[f["rule"] for f in (o[0] if isinstance(o, list) else o)["findings"] if f["severity"] == "WARNING"] for o in out]
-    assert said == [["R4", "R10"], ["R4"]]
+    assert said == [["R10"], []]
 
 
 # ---------------------------------------------------------------------------- the center of a sink

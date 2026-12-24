@@ -344,7 +344,8 @@ def test_every_finding_that_matters_has_a_short_line(tmp_path, make):
         if x["severity"] in ("CRITICAL", "WARNING", "CHECK"):
             assert x["email"] and x["email"]["row"] in email_note.ROWS, x["title"]
         if x["email"]:
-            assert len(x["email"]["note"].replace("**", "")) <= 75, x["email"]["note"]
+            words = x["email"]["note"].replace("**", "")
+            assert len(words) <= (100 if "was not checked" in words else 75), words                    # what was not checked is said in two sentences
             assert not painted.piece_sizes(x["email"]["note"], [p["label"] for p in d["pieces"]]), x["email"]["note"]      # Task 76
             assert not painted.bare_gaps(x["email"]["note"]) and not painted.bare_gaps(x["title"]), x["title"]
     assert all(c["row"] in email_note.ROWS and c["value"] and not painted.piece_sizes(c["value"]) for c in d["checklist"])

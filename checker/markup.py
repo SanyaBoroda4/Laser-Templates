@@ -63,7 +63,7 @@ SHEET_FS = (21, 19, 17, 16, 15, 14, 13, 12)      # pt: its card's notes, as big 
 KEY_FS = 13
 KEY = {"overhang": ("dot", OK, "overhang"), "big": ("dot", OK, "overhang"), "off": ("dot", OFF_LINE, "overhang off"),
        "bar": ("dot", OK, "overhang"), "gap": ("dot", GREY, "installation gap"), "wall": ("line", EDGE["black"], "wall line"),
-       "asked": ("dash", SEV["WARNING"], "no black line"), "ring": ("ring", SEV["CRITICAL"], "no radius"), "open": ("dash", OPEN, "outline open"),
+       "asked": ("dash", SEV["WARNING"], "no black line"), "ring": ("ring", SEV["WARNING"], "no radius"), "open": ("dash", OPEN, "outline open"),
        "range": ("line", RNG, "range opening"), "radius": ("dot", NOTE, "R = radius"), "setback": ("line", SET, "setback"),
        "polish": ("ring", POLISH, "polish"), "polished": ("dot", OK, "polished edge"), "black": ("line", SEV["WARNING"], "drawn black"),
        "seam": ("dash", EDGE["red"], "seam"), "sinkcab": ("line", SINK, "sink cabinet"), "free": ("line", SINK, "free space"),
@@ -82,6 +82,7 @@ PHOTO_LOOKS = [(0, 1.0, 0.0), (0, 0.9, 2.0), (1, 1.0, 3.0), (1, 0.9, 5.0), (2, 1
 PHOTO_LEAST = 2                      # the last of them have the smallest texts
 PHOTO_TALL = 1.0, 1.5                # how tall it may be, by its width: the second only for what finds no room in the first
 TOO_FULL = 4                         # more texts than this with no room at the first size: only the smallest texts can help
+UNSAID = 3.0                         # what it costs a size more when a number stands there without its words ("installation gap ?")
 
 
 # ----------------------------------------------------------------------------
@@ -126,31 +127,7 @@ def label_order(res, rows=None):
     return sorted(order, key=lambda i: not (nf[i].severity in SEV and nf[i].at is not None))
 
 
-def places(boxes):
-    """Where each of these boxes (x0, y0, x1, y1) lies among them, as drawn: 'left', 'middle', 'right' where they stand side by side,
-    'upper', 'middle', 'lower' where one lies above the other, else 'upper left' ...; 'first', 'second' ... from the left or from the
-    top when that does not tell them apart. [''] for one alone."""
-    n = len(boxes)
-    if n < 2:
-        return [""] * n
-
-    def in_line(lo, hi):                             # one after the other this way, each clear of the next
-        order = sorted(range(n), key=lambda k: boxes[k][lo] + boxes[k][hi])
-        least = min(b[hi] - b[lo] for b in boxes)
-        return order if all(boxes[b][lo] >= boxes[a][hi] - 0.1 * least for a, b in zip(order, order[1:])) else None
-    across, down = in_line(0, 2), (in_line(1, 3) or [])[::-1]
-    order, words = (across, ("left", "middle", "right")) if across else (down, ("upper", "middle", "lower"))
-    if order and n <= 3:
-        said = dict(zip(order, words if n == 3 else (words[0], words[2])))
-    else:
-        cx, cy = [(b[0] + b[2]) / 2 for b in boxes], [(b[1] + b[3]) / 2 for b in boxes]
-        mx, my = (min(cx) + max(cx)) / 2, (min(cy) + max(cy)) / 2
-        said = {k: ("upper " if cy[k] > my else "lower ") + ("left" if cx[k] < mx else "right") for k in range(n)}
-        if order or len(set(said.values())) < n:
-            order = order or sorted(range(n), key=lambda k: (-round(cy[k]), cx[k]))
-            nth = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
-            said = {k: nth[i] if i < len(nth) else f"{i + 1}th" for i, k in enumerate(order)}
-    return [said[k] for k in range(n)]
+places = tc.places                   # where each piece lies among its kind, as drawn: 'left', 'upper right' ...
 
 
 def piece_names(pieces, letter_):
@@ -365,7 +342,7 @@ def best_plan(res, frame, paper, looks, least=WANTED, last=None, **shows):
         sty, scale, dear = looks.pop(0)
         cv = Canvas(72 * scale, frame, room=(paper[0] / scale, paper[1] / scale), k=sty["k"])
         Plan(cv, res, sty, **shows).build()
-        score = cv.settle() + dear
+        score = cv.settle() + dear + sum(UNSAID for it in cv.left if it.tag and it.tag[0] == "ask" and not it.meek)
         if best is None and last and crowd(cv)["forced"] > TOO_FULL:
             looks = looks[-last:]
         if best is None or score < best[0]:
@@ -377,8 +354,9 @@ def best_plan(res, frame, paper, looks, least=WANTED, last=None, **shows):
 
 
 def crowded(cv, least=WANTED):
-    """Whether a text the picture needs found no room, or stands on the stone (a radius) or further out with a thin line."""
-    return any(it.worth >= least for it in cv.left) or any(it.at is not None and it.spot().how in ("lead", "on") for it in cv.items)
+    """Whether a text the picture needs found no room (or one that yields to every other: another look may have it), or stands on the stone (a
+    radius), outside its piece (a sink's) or further out with a thin line."""
+    return any(it.worth >= least or it.meek for it in cv.left) or any(it.at is not None and it.spot().how in ("lead", "on", "out") for it in cv.items)
 
 
 def crowd(cv):
@@ -387,8 +365,10 @@ def crowd(cv):
 
 
 def lost(cv):
-    """What the texts and pins left out that the picture needs are worth together."""
-    return sum(it.worth for it in cv.left if it.worth >= WANTED)
+    """What the texts and pins left out that the picture needs are worth together; a pin that stands away from its line counts a little, and so
+    does a text about a sink that stands outside its piece."""
+    away = [it.spot().how for it in cv.items if it.at is not None and (it.radius or it.spot().how == "out")]
+    return sum(it.worth for it in cv.left if it.worth >= WANTED) + WANTED * away.count("lead") + WANTED / 2 * away.count("out")
 
 
 def paint(fig, cv, scale, x, y, w, h):
@@ -576,7 +556,7 @@ def zoom_kind(res, f):
         return math.dist(q, f.at) < 1e-6
     if f.rule == "R1":
         row = next((r for x in res["rows"] for r in [x, *(x.get("parts") or [])] if here(r["side"].middle)), None)
-        if row and row["cab"] is not None and row["cab_cover"] >= 0.5:
+        if row and tc.on_cabinet(row):
             return "overhang", row
         if row and row.get("verdict") == "no cabinet line":
             return "none", [r["side"] for r in res["rows"] if r["piece"] is row["piece"] and r.get("verdict") == row["verdict"]]
@@ -587,8 +567,9 @@ def zoom_kind(res, f):
         fit = next((r["fit"] for r in res["survey"] if r.get("fit") and r["fit"]["level"] == "CRITICAL" and here(r["fit"]["at"])), None)
         if fit:
             return "sink", fit
-    if f.rule == "R0":
-        return "open", [q for o in res["data"].get("opens", []) for q in o["ends"]] or [f.at]
+    if f.rule == "R0":                               # of a top that was not checked its own openings, or where its lines meet (Task 83)
+        t = next((t for t in res["data"].get("unchecked", []) if here(t["at"])), None)
+        return "open", (t["ends"] if t else [q for o in res["data"].get("opens", []) for q in o["ends"]]) or [f.at]
     return "line", None
 
 
@@ -601,9 +582,9 @@ def zoom_segs(res, f, kind, item):
         return [s for sd in item for s in sd.segs]
     if kind == "splash":
         return [s for sd in item["piece"].sides for s in sd.segs]
-    if kind == "open":                               # the lines that end there
-        return [s for s in res["data"]["segs"] if s.layer == tc.OUTLINE_LAYER and s.kind != "CIRCLE"
-                and any(math.dist(q, e) <= tc.JOIN_TOL for q in (s.p0, s.p1) for e in item)]
+    if kind == "open":                               # the lines that end there, or meet there
+        return [s for s in res["data"]["segs"] if s.layer == tc.OUTLINE_LAYER and s.kind != "CIRCLE" and s.color in tc.OUTLINE_COLORS
+                and any(LineString(seg_xy(s)).distance(Point(e)) <= 2 * tc.JOIN_TOL for e in item)]
     here, pieces = Point(f.at), res["pieces"]
     loops = [lp for p in pieces for lp in p.inner_loops]
     edge = next((sd for p in pieces for sd in p.sides if math.dist(sd.middle, f.at) < 1e-6), None)
@@ -705,6 +686,7 @@ def zoomed_photo(res, i, f, png, label, words, scale):
     elif kind == "sink":
         plan.sink_fit(item, 0, ZOOM["small"], plan.any_home(f.at), space=True)
     elif kind == "open":
+        plan.unchecked()
         plan.openings()
     plan.pins()
     cv.settle()

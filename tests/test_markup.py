@@ -6,6 +6,7 @@ import math
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import matplotlib.pyplot as plt
 import pytest
@@ -235,6 +236,52 @@ def test_a_text_stands_right_at_its_place_and_leaves_out_what_has_no_room():
     assert pin.spot().x == 5                                             # a pin stands on a line of the drawing
 
 
+@pytest.mark.parametrize("meek", [False, True])
+def test_a_text_that_yields_pushes_no_other_one_out(meek):
+    """Task 83: a wall's words stand where there is room. What stands in their way may move for them, but never goes."""
+    cv = canvas.Canvas(72.0, (0, 6, 0, 4))
+    small = cv.text("small", [canvas.Spot(3, 3)], 20, "k", worth=canvas.HELPS, order=2)
+    moves = cv.text("moves", [canvas.Spot(1, 1), canvas.Spot(1, 2, cost=0.5)], 20, "k", worth=canvas.WANTED, order=2)
+    it = cv.text("wall", [canvas.Spot(3, 3.02)], 20, "k", worth=canvas.WANTED / 2, order=3, meek=meek)
+    other = cv.text("bump", [canvas.Spot(1, 1.02)], 20, "k", worth=canvas.WANTED / 2, order=3, meek=meek)
+    cv.settle()
+    cv.polish()
+    assert (small.at, it.at) == ((0, None) if meek else (None, 0))
+    assert (moves.at, other.at) == (1, 0)                               # it has another place, so both stand there
+
+
+def test_a_thin_line_never_runs_along_an_edge_of_the_drawing():
+    """Task 83: nobody can tell what such a line leads to."""
+    for y, free in ((2.01, False), (2.5, True)):
+        cv = canvas.Canvas(72.0, (0, 6, 0, 4))
+        cv.outlines.append(LineString([(0, 2), (6, 2)]))
+        it = cv.text("far", [canvas.Spot(4, y, how="lead", wire=((1, y), (3.7, y)))], 20, "k")
+        cv.settle()
+        assert (it.at is not None) == free
+
+
+def test_a_size_that_has_all_the_words_beats_bigger_letters(monkeypatch):
+    """Task 83: a number that stands there without "installation gap ?" left the shop asking what it is about. Only a wall's own words, which yield to
+    every other text, don't count."""
+    chosen = {}
+    for tag, meek in (("ask", False), ("ask", True), ("note", False)):
+        class Fake:
+            def __init__(self, ppu, *a, k=1.0, **kw):
+                self.big, self.items = k > 1, []
+                self.left = [SimpleNamespace(tag=(tag,), meek=meek, worth=canvas.HELPS, at=None)] if self.big else []
+
+            def settle(self):
+                return canvas.HELPS * self.big
+
+            def polish(self):
+                pass
+        monkeypatch.setattr(markup, "Canvas", Fake)
+        monkeypatch.setattr(markup, "Plan", lambda *a, **kw: SimpleNamespace(build=lambda: None))
+        looks = [(dict(k=2.0), 1.0, 0.0), (dict(k=1.0), 1.0, canvas.HELPS + 1.0)]
+        chosen[tag, meek] = markup.best_plan({}, (0, 1, 0, 1), (1, 1), looks, least=0)[0].big
+    assert chosen == {("ask", False): False, ("ask", True): True, ("note", False): True}
+
+
 def test_a_text_sits_inside_no_piece_but_its_own():
     cv = canvas.Canvas(72.0, (0, 6, 0, 4))
     mine, other = shapely.box(0.2, 0.2, 2, 2), shapely.box(3, 0.2, 5.8, 3.8)
@@ -364,13 +411,39 @@ def test_the_name_of_a_standing_strip_is_upright_in_it(tmp_path):
     assert it.spot().rot == 90 and shapely.box(45, 5, 55, 45).contains(painted.shape(it))
 
 
+@pytest.mark.parametrize("make, many", [(synthetic.square_corners, 1), (synthetic.crossed, 1), (synthetic.cutout, 4), (synthetic.sink_and_cooktop, 4)])
+def test_every_corner_with_no_radius_says_so_at_its_ring(tmp_path, make, many):
+    """Task 83 (the shop, 2026-12-24: "it should also mention that there is no radius if there is no radius"): at one corner and at four, on the photo
+    and on the sheet, in the color of its finding; at a cut-out's corner in the opening or on the stone, never outside the piece."""
+    res = tc.run(make(str(tmp_path)))
+    flagged = [f for f in res["findings"] if f.rule == "R6" and f.severity in ("CRITICAL", "WARNING", "CHECK")]
+    for pic in (painted.email(res, tmp_path / "e")[1][0], painted.sheet(res, tmp_path)):
+        assert painted.problems(res, pic) == [] and pic.texts.count("no radius") == many
+        words = [it for it in pic.tagged("noradius") if " ".join(it.forms[it.spot().form].split()) == "no radius"]
+        assert len(words) == many and {it.color for it in words} <= {canvas.SEV[f.severity] for f in flagged}
+        inside = [any(shapely.Polygon(p.poly.exterior).contains(shapely.Point(it.spot().x, it.spot().y)) for p in res["pieces"]) for it in words]
+        assert inside == [many == 4] * many
+
+
+@pytest.mark.parametrize("kw, beside, row", [
+    (dict(gap=0.4375), 'wall not straight 7/16"', 'Back: the wall is not straight, a straight cut leaves a **7/16"** gap'),
+    (dict(square=0.5), 'wall not parallel 1/2"', 'Back: not parallel to the front by **1/2"**'), (dict(bump=0.25), 'wall bump 1/4"', 'Back: a **1/4"** bump in 6"')])
+def test_a_walls_number_says_what_it_is_about(tmp_path, kw, beside, row):
+    """Task 83: he had to ask what three numbers on a photo meant."""
+    res = tc.run(synthetic.uneven_wall(str(tmp_path), **kw))
+    assert [r["note"] for r in painted.email_rows.drawing_rows(tc.to_dict(res), 1, {}) if r["row"] == "Wall"] == [row]
+    for pic in (painted.email(res, tmp_path / "e")[1][0], painted.sheet(res, tmp_path)):
+        assert painted.problems(res, pic) == [] and [" ".join(t.split()) for t in pic.texts].count(beside) == 1
+
+
 def test_a_square_corner_that_needs_a_radius_has_a_ring_with_its_pin_and_no_radius_note(tmp_path):
+    """The ring in the color of its finding (Task 83: it was red beside an orange number)."""
     res = tc.run(synthetic.square_corners(str(tmp_path)))
     flagged = [c["at"] for c in res["corners"] if c["verdict"] == "flag"]
     pic = painted.sheet(res, tmp_path)
     rings = [q for q in pic.patches if (q.get_gid() or "").startswith("m:ring")]
     assert flagged and sorted(q.center for q in rings) == sorted(flagged)
-    assert all(q.get_edgecolor()[:3] == to_rgb(canvas.SEV["CRITICAL"]) for q in rings) and "no radius" in pic.key
+    assert all(q.get_edgecolor()[:3] == to_rgb(canvas.SEV["WARNING"]) for q in rings) and "no radius" in pic.key
     r6 = [i for i, f in markup.numbered(res) if f.rule == "R6" and f.severity == "WARNING"]
     for i in r6:                                                         # the number touches the ring, off the stone where it can
         disc = painted.shape(pic.pins[res["labels"][i]])
@@ -578,7 +651,8 @@ def test_a_pin_has_no_line_and_the_photos_texts_are_as_big_as_in_the_approved_ex
         assert len(sizes) <= 1 and sizes <= {30, 27, 23}, (make.__name__, sizes)
         seen |= {(make.__name__, max(sizes))} if sizes else set()
         assert round(next(px for words, px in p.px if words.startswith("A · "))) == 30             # its name on top
-    assert {name for name, px in seen if px < 30} == {"long_top", "cut_off_center", "two_sinks_off_center"}      # a 15' top; small sinks full of marks
+    # a 15' top; small sinks full of marks; since Task 83 "no radius" stands at each of the four corners of a sink's cut-out
+    assert {name for name, px in seen if px < 30} == {"long_top", "cut_off_center", "two_sinks_off_center", "sink_and_cooktop"}
 
 
 def boxes(*xs):

@@ -1352,17 +1352,20 @@ def mitered_island(folder, apron=2.9375, deep=None, leave_out=(), longer=0.0, si
     return shaped(folder, [dict(pts=rect(0, 0, L, D), colors="mmmm", lines=cabinet)] + [p for side, p in aprons.items() if side not in leave_out], name=name)
 
 
-def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True, tall=36.0, size=(90.0, 40.0), name="demo - kitchen waterfalls"):
+def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True, tall=36.0, size=(90.0, 40.0), floor=1 / 16,
+               name="demo - kitchen waterfalls"):
     """An island with a waterfall at each end (Task 80): both legs 8" off the end they are mitered to, purple there and red where they stand on the
     floor, with the end of the cabinet behind them drawn in blue (`behind`), open at the floor for its toe kick ("box": closed). longer: the
-    right leg is this much deeper than the top; top=False: the legs alone, as in a drawing of their own."""
+    right leg is this much deeper than the top; top=False: the legs alone, as in a drawing of their own. floor: the floor line is this far
+    off straight in its middle, as a floor is that was templated (Task 83); 0.0: two lines in one direction; None: one straight line."""
     from cnc_synthetic import rect
-    (L, D), e, more = size, 8.0, longer
+    (L, D), e, more, bent = size, 8.0, longer, floor is not None
     pieces = [dict(pts=rect(0, 0, L, D), colors="gmgm", lines=[((0, 1.5), (L, 1.5)), ((0, D - 12), (L, D - 12))])] if top else []
     if "left" in legs:
-        pieces.append(dict(pts=rect(-e - tall, 0, tall, D), colors="gmgr"))
+        pieces.append(dict(pts=rect(-e - tall, 0, tall, D) + [(-e - tall - (floor or 0), D / 2)] * bent, colors="gmgr" + "r" * bent))
     if "right" in legs:
-        pieces.append(dict(pts=rect(L + e, 0, tall, D + more), colors="grgm"))
+        a, b, c, d4 = rect(L + e, 0, tall, D + more)
+        pieces.append(dict(pts=[a, b, *[(L + e + tall + (floor or 0), (D + more) / 2)] * bent, c, d4], colors="gr" + "r" * bent + "gm"))
     path = shaped(folder, pieces, name=name)
     if behind:
         d = ezdxf.readfile(path)
@@ -1373,6 +1376,91 @@ def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True
                 d.modelspace().add_line(p, q, dxfattribs=B)
         d.saveas(path)
     return path
+
+
+def farmhouse(folder, wide=30.0, deep=19.0, reveal=(0.25, 0.25, 0.25), island=False, colors="ggg", turned=0, name="demo - kitchen farmhouse"):
+    """A 90" x 25 1/2" run between two walls with a farmhouse sink in its front edge (Task 83): a notch `wide` x `deep`, open to the front, its two
+    inside corners rounded, its three sides in `colors`; the sink's own edge, a black line `reveal` inside the stone on the left, at the back and
+    on the right (None: not drawn); the cabinet line 1 1/2" in on both sides of the notch. island: the same notch in the long side of a
+    90" x 40" island, green all round. turned: by so many quarter turns."""
+    L, D, a = 90.0, 40.0 if island else 25.5, 30.0
+    b, end = a + wide, "g" if island else "r"
+    pts = [(0, 0), (a, 0), (a, deep), (b, deep), (b, 0), (L, 0), (L, D), (0, D)]
+    lines = [((1.5 if island else 0, 1.5), (a - 1.5, 1.5)), ((b + 1.5, 1.5), (L - 1.5 if island else L, 1.5))]
+    if island:
+        lines += [((L - 1.5, 1.5), (L - 1.5, D - 12)), ((L - 1.5, D - 12), (1.5, D - 12)), ((1.5, D - 12), (1.5, 1.5))]
+    if reveal:
+        p, q, r = reveal
+        lines += [((a - p, 0), (a - p, deep + q)), ((a - p, deep + q), (b + r, deep + q)), ((b + r, deep + q), (b + r, 0))]
+    for _ in range(turned):
+        pts, lines = [(-y, x) for x, y in pts], [tuple((-y, x) for x, y in ln) for ln in lines]
+    round_ = {1: 0.25, 2: 0.5, 3: 0.5, 4: 0.25, **({0: 0.25, 5: 0.25, 6: 0.25, 7: 0.25} if island else {})}
+    return shaped(folder, [dict(pts=pts, colors="g" + colors + "g" + end * 3, radius=round_, lines=lines)], name=name)
+
+
+def crossed(folder, past=1.5, other=None, name="demo - kitchen crossed"):
+    """A 96" x 25 1/2" run between a wall on its left and a green right end, 1 1/2" and 1" past the cabinet: its front runs `past` beyond the corner
+    with the right end, and that end `other` beyond the front (None: as far), so that the two lines cross there and the outline has two
+    free ends (Task 83)."""
+    d, m = _doc()
+    L, D, other = 96.0, 25.5, past if other is None else other
+    m.add_line((0, 0), (L + past, 0), dxfattribs=G)
+    m.add_line((L, -other), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R)
+    m.add_line((0, D), (0, 0), dxfattribs=R)
+    m.add_line((0, 1.5), (L - 1, 1.5), dxfattribs=K)
+    m.add_line((L - 1, 1.5), (L - 1, D), dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def side_in(folder, attrs=B, box=False, second=False, name="demo - kitchen one side"):
+    """Two runs, 60" x 25 1/2" each, the right one with its left end drawn in another color, `attrs` (Task 83), from the front to the wall (None: not
+    drawn at all). box: a blue sink cabinet stands there instead, its side in the place of the missing edge. second: that line drawn twice."""
+    d, m = _doc()
+    for x in (0.0, 90.0):
+        m.add_line((x, 0), (x + 60, 0), dxfattribs=G)
+        m.add_line((x + 60, 0), (x + 60, 25.5), dxfattribs=R)
+        m.add_line((x + 60, 25.5), (x, 25.5), dxfattribs=R)
+        m.add_line((x, 1.5), (x + 60, 1.5), dxfattribs=K)
+        if not x:
+            m.add_line((x, 25.5), (x, 0), dxfattribs=R)
+    for _ in range(1 + second if attrs else 0):
+        m.add_line((90, 25.5), (90, 0), dxfattribs=attrs)
+    if box:
+        for p, q in (((90, 25.5), (120, 25.5)), ((120, 25.5), (120, 0)), ((120, 0), (90, 0))):
+            m.add_line(p, q, dxfattribs=attrs)
+    return _save(d, folder, name)
+
+
+def strip_behind(folder, strip=1.25, name="demo - kitchen strip"):
+    """Two tops, 30" x 25 1/2", with a range between them and a strip of stone behind it, `strip` deep, that shares its lines with both (Task 83):
+    three lines meet at each top's corner at the wall, so no single line goes round either top."""
+    d, m = _doc()
+    for a, b, c in (((0, 0), (30, 0), G), ((30, 0), (30, 25.5), Y), ((60, 0), (60, 25.5), Y), ((60, 0), (90, 0), G), ((90, 0), (90, 25.5), R),
+                    ((90, 25.5), (60, 25.5), R), ((60, 25.5), (30, 25.5), R), ((30, 25.5), (0, 25.5), R), ((0, 25.5), (0, 0), R),
+                    ((30, 25.5 - strip), (60, 25.5 - strip), Y), ((0, 1.5), (30, 1.5), K), ((60, 1.5), (90, 1.5), K)):
+        m.add_line(a, b, dxfattribs=c)
+    return _save(d, folder, name)
+
+
+def short_edge(folder, short=1.5, color=Y, beside=True, name="demo - kitchen short edge"):
+    """A 30" x 25 1/2" top between a wall and a range, whose side at the range (`color`) is drawn only as far as the cabinet, `short` before the
+    front (Task 83); beside: the top on the other side of the range, 30" away, so that its opening is measured."""
+    d, m = _doc()
+    for a, b, c in (((0, 0), (30, 0), G), ((30, short), (30, 25.5), color), ((30, 25.5), (0, 25.5), R), ((0, 25.5), (0, 0), R), ((0, 1.5), (30, 1.5), K)):
+        m.add_line(a, b, dxfattribs=c)
+    if beside:
+        for a, b, c in (((60, 0), (90, 0), G), ((90, 0), (90, 25.5), R), ((90, 25.5), (60, 25.5), R), ((60, 25.5), (60, 0), Y), ((60, 1.5), (90, 1.5), K)):
+            m.add_line(a, b, dxfattribs=c)
+    return _save(d, folder, name)
+
+
+def small_top(folder, bottom=1.5, left=0.75, wide=24.0, name="demo - kitchen small top"):
+    """A top `wide` x 25 1/2" in a corner of the walls, its bottom and its left edge green, so either could be the front (Task 83): the cabinet line
+    `bottom` in from the one and `left` in from the other."""
+    from cnc_synthetic import rect
+    return shaped(folder, [dict(pts=rect(0, 0, wide, 25.5), colors="grrg", radius={0: 0.25},
+                                lines=[((left, bottom), (wide, bottom)), ((left, bottom), (left, 25.5))])], name=name)
 
 
 def bench(folder, high=4.0, longer=0.0, name="demo - bench"):

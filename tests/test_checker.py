@@ -285,8 +285,7 @@ def test_a_black_corner_between_two_green_edges_reads_as_green(tmp_path):
 
 def test_open_outline_is_reported_not_crashed(tmp_path):
     path = synthetic.open_outline(str(tmp_path))
-    crit = findings(path, "R0", "CRITICAL")
-    assert any("no closed piece outline" in f.title for f in crit), titles(crit)
+    assert [f.title for f in findings(path, "R0", "CRITICAL")] == ["the top was not checked: its outline does not close"]       # Task 83
 
 
 # ---------------------------------------------------------------------------- R2: uneven wall (limits set 2026-12-04)
@@ -984,9 +983,49 @@ def test_when_no_line_runs_along_half_the_edge_the_lines_together_decide(tmp_pat
     assert not [f for f in res["findings"] if f.severity == "CRITICAL"], titles(res["findings"])
     (row,) = res["rows"]
     assert row["cab"][0] == pytest.approx(1.5) and len(row["steps"]) == 1 and row["steps"][0]["drops"]
-    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 20.0), (0.4375, 50.0, 64.0))))   # 47% in all
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((2.5, 0.0, 20.0), (0.4375, 50.0, 64.0))))   # 47% in all, no piece of it at 5/8" to 2"
     (crit,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
     assert crit.title == "overhang not added" and res["rows"][0]["steps"] == []
+
+
+@pytest.mark.parametrize("lines, cab", [
+    # 7" of a 72" front, 4" of it, two bits of one line; at 5/8" and at 2" as well; a stub at each end
+    (((1.5, 30.0, 37.2),), 1.5), (((1.5, 0.0, 20.0), (0.4375, 50.0, 64.0)), 1.5), (((1.5, 20.0, 22.5), (1.5, 50.0, 52.5)), 1.5),
+    (((0.625, 30.0, 34.0),), 0.625), (((2.0, 30.0, 34.0),), 2.0), (((1.5, 1.0, 3.5), (1.5, 68.5, 71.0)), 1.5),
+    # none; too short; too near and too far; one stub; two that are not in one line; two that are not at the ends
+    ((), None), (((1.5, 30.0, 33.5),), None), (((0.5, 30.0, 40.0),), None), (((2.25, 30.0, 40.0),), None),
+    (((1.5, 1.0, 3.5),), None), (((1.5, 1.0, 2.5), (1.0, 69.5, 71.0)), None), (((1.5, 20.0, 21.5), (1.5, 50.0, 51.5)), None)])
+def test_a_piece_of_the_cabinet_line_is_enough(tmp_path, lines, cab):
+    """Task 83 (2026-12-24): the overhang was added there, however little of the line was drawn. Never "no overhang added" on it; what was added is
+    judged as ever (5/8" is short on a front)."""
+    res = tc.run(synthetic.dropped_line(str(tmp_path), lines=lines))
+    crit = [f.title for f in res["findings"] if f.severity == "CRITICAL"]
+    (row,) = res["rows"]
+    assert crit == (["overhang not added"] if cab is None else ['front overhang is 5/8", standard for a kitchen is 1 1/2"'] if cab < 1 else [])
+    assert tc.on_cabinet(row) == bool(cab)
+    if cab:
+        assert row["cab"][0] == pytest.approx(cab) and row["partly"] and "drawn along a part of it only" in tc.report(res)
+
+
+def test_a_short_bit_of_line_counts_only_where_no_longer_one_stands(tmp_path):
+    """Two stubs at 1 1/2" beside a whole line at 1": the whole one is the cabinet line, and the stubs change nothing."""
+    whole = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.0, 0.0, 72.0),)))
+    stubs = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.0, 0.0, 72.0), (1.5, 1.0, 3.5), (1.5, 68.5, 71.0))))
+    assert [r["cab"] for r in whole["rows"]] == [r["cab"] for r in stubs["rows"]] and titles(whole["findings"]) == titles(stubs["findings"])
+
+
+@pytest.mark.parametrize("bottom, left, front, asked", [(1.5, 0.75, "front", False), (0.75, 1.5, "left end", False), (1.75, 1.125, "front", False),
+                                                        (1.5, 1.5, None, True), (1.5, 1.25, None, True)])
+def test_the_two_open_edges_of_a_small_top(tmp_path, bottom, left, front, asked):
+    """Task 83 (2026-12-24): one at 1 1/2" to 1 3/4", the other at 3/4" to 1 1/8": the first is the front, the second the exposed end, both ways
+    round, and nothing is asked."""
+    res = tc.run(synthetic.small_top(str(tmp_path), bottom, left))
+    assert any(f.severity == "CHECK" and f.title.endswith("front or exposed side?") for f in res["findings"]) == asked
+    if front:
+        assert not [f for f in res["findings"] if f.rule == "R1" and f.severity != "INFO"]
+        assert [r["side"].name for r in res["rows"] if r["role"] == "front"] == [front]
+        assert {c["row"]: c["value"] for c in tc.checklist(res) if "verhang" in c["row"] or "end" in c["row"]} == {
+            "Front overhang": tc.inch(max(bottom, left)), "Exposed end": tc.inch(min(bottom, left))}
 
 
 # R1r (the shop, 2026-12-10): raised bars
@@ -1388,7 +1427,7 @@ def test_a_red_cut_out_in_the_sink_box_of_an_open_outline_is_the_drop_in_sink_ne
     res = tc.run(synthetic.open_sink(str(tmp_path), gap=4.0, name="demo - kitchen open sink 2"))    # too wide to close
     assert res["pieces"] == [] and [o["kind"] for o in res["data"]["orphans"]] == ["drop-in"]
     (f,) = [f for f in res["findings"] if f.rule == "R0"]
-    assert 'a drop-in sink cut-out 31 1/2" × 20 1/2" (red), a cut-out of that outline, not a piece' in " ".join(f.lines)
+    assert 'a drop-in sink cut-out 31 1/2" × 20 1/2" (red), a cut-out of that outline, not a piece' in " ".join(f.lines) and f.severity == "CRITICAL"
     res = tc.run(synthetic.open_sink(str(tmp_path), gap=4.0, box=60.0, name="demo - kitchen open sink 3"))      # the cabinet's outline (Task 81)
     assert res["pieces"] == [] and [o["kind"] for o in res["data"]["orphans"]] == ["cooktop"]                    # told by its size alone
 
@@ -1522,11 +1561,13 @@ def test_an_outline_open_from_the_front_to_its_cabinet_line_asks_whether_that_en
     assert g["end_of_overhang"] and g["short"] == 'open 1 1/2" at the left end of the front, from the front edge to the cabinet line'
 
 
-@pytest.mark.parametrize("gap,cab", [(1.5, 2.0), (1.0, 1.5)])
-def test_a_gap_that_does_not_end_on_the_cabinet_line_keeps_the_warning(tmp_path, gap, cab):
+@pytest.mark.parametrize("gap,cab,title", [(1.5, 2.0, 'the red edge stops 1 1/2" before the corner'), (1.0, 1.5, 'the red edge stops 1" before the corner'),
+                                           (0.5, 1.5, "outline open in 1 place: close it before the stone is cut")])
+def test_a_gap_that_does_not_end_on_the_cabinet_line_keeps_the_warning(tmp_path, gap, cab, title):
+    """5/8" or more of an edge left out has words of its own since Task 83."""
     res = tc.run(synthetic.open_end(str(tmp_path), gap=gap, cab=cab, name=f"demo - kitchen open end {gap} {cab}"))
     (f,) = [f for f in res["findings"] if f.rule == "R0"]
-    assert (f.severity, f.title) == ("WARNING", "outline open in 1 place: close it before the stone is cut")
+    assert (f.severity, f.title) == ("WARNING", title)
     assert not tc.to_dict(res)["outline_gaps"][0]["end_of_overhang"]
 
 
@@ -1744,14 +1785,15 @@ def test_a_bottom_line_drawn_past_both_corners_is_read_up_to_the_edges(tmp_path)
     assert p.tall and p.label == '60" × 17 1/2" splash' and p.bbox[0] == pytest.approx(0.0) and p.bbox[2] == pytest.approx(60.0)
 
 
-def test_a_line_a_quarter_inch_past_the_corner_is_not_read_up_to_it(tmp_path):
+def test_a_line_a_quarter_inch_past_the_corner_is_read_up_to_it_and_must_be_trimmed(tmp_path):
+    """Until Task 83 the splash was not checked at all then."""
     res = tc.run(synthetic.range_splash(str(tmp_path), past=0.25))
-    assert res["open_chains"] and not res["data"]["tees"]
-    assert any(f.rule == "R0" and f.severity in ("CRITICAL", "WARNING") for f in res["findings"])     # as before: R0
+    assert not res["open_chains"] and [p.label for p in res["pieces"]] == ['60" × 17 1/2" splash']
+    assert [(f.severity, f.email["note"]) for f in res["findings"] if f.rule == "R0"] == [("WARNING", '1 line runs **1/4"** past its corner: trim it')] * 2
 
 
 def test_an_outlet_is_never_a_piece_also_in_an_outline_that_does_not_close(tmp_path):
-    res = tc.run(synthetic.range_splash(str(tmp_path), past=0.25))
+    res = tc.run(synthetic.range_splash(str(tmp_path), past=3.0))
     assert all("2 1/2" not in p.label for p in res["pieces"])
     assert sum(1 for o in res["data"]["orphans"] if o["kind"] == "outlet") == 2
     # an outlet with no piece round it at all: named in the R0 finding, never a piece

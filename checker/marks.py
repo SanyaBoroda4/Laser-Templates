@@ -14,7 +14,11 @@ inches). If it is taller then omit." So:
   - the installation gap (R4) stands in grey at its own wall; with no black line, orange dashes where that line would be, the
     pin on them, and "installation gap ?" where the words fit;
   - no size of a piece, but a splash's height from 2" to 6", inside it, and a miter's (R10; `Piece.hangs` calls it an apron);
-  - a sink off the middle of its cabinet (R3c): its center line lit up, the middle dashed beside it, how far apart they are.
+  - a sink off the middle of its cabinet (R3c): its center line lit up, the middle dashed beside it, how far apart they are;
+  - a farmhouse sink (R3, Task 83) by its name with its reveal, in the notch it stands in;
+  - in two or three words what a mark is about, where a number alone left the shop asking (2026-12-24): "no radius" at a corner's
+    ring, "wall not straight 7/16\"" beside a wall's pin, "not drawn 1 1/2\"" where an edge stops short, "not checked" on a top whose
+    outline does not close.
 
 On the photo of an area in the email (Task 79) a value inside a sink stands where it has room, with its own arrow; without room neither is
 there. The full-size sheet has every one of them.
@@ -55,6 +59,8 @@ RING_MIN = 9.0                       # pt: the smallest ring; two corners nearer
 ARROW_PT = 20.0                      # pt: a shorter overhang is a tick across it, not an arrow with two heads
 SHORT_EDGE = 3.0                     # in: the overhang of a shorter edge, at its standard, is written only where there is room
 ON_STONE = 4.0                       # what a radius on the stone costs: more than off it, less than a thin line (canvas.LEAD)
+PIN_LEAD = 20.0                      # what a pin away from its line costs, beside the length of the thin line back to it
+REVEAL_CLEAR = 0.45                  # in: a farmhouse sink's own numbers stand this far in the stone, past its black edge
 TWINS = 30.0                         # pt: two corners of one radius nearer than this (a small jog) share their note
 USUAL_RADII = (0.25, 0.5)            # in: nearly every corner of an outline has one of these: the first notes to go when a drawing is too full
 CURVE_MIN_SWEEP = 15.0               # deg, a curve bigger than a corner radius gets a note when it turns this much
@@ -269,6 +275,8 @@ class Plan:
         self.corner_rings()
         self.do_not_cut()
         self.install_gaps()
+        self.beside_pins()
+        self.unchecked()
         self.openings()
         self.drawn_black()
         self.sinks()
@@ -355,13 +363,15 @@ class Plan:
         return next((id(p) for p in self.pieces if p.poly.buffer(0.05).contains(c)), None)
 
     def corner_rings(self):
-        """A red ring at every corner with no radius where one is needed (R6), an orange one where the polish starts at the end of
-        a wall (R5). Two near each other are drawn smaller, so that they don't cross; two very near ones as one ring round both. An
-        edge that has a pin of its own is not swallowed by a ring."""
+        """A ring at every corner with no radius where one is needed (R6), in the color of its finding and with "no radius" beside it (the shop,
+        2026-12-24: "it should laso mention that there is no radius"), another where the polish starts at the end of a wall (R5). Two near each
+        other are drawn smaller, so that they don't cross; two very near ones as one ring round both. An edge that has a pin of its own is not
+        swallowed by a ring."""
         res, out = self.res, []
         for c in res["corners"]:
             if c["verdict"] == "flag" and not self.calmed("R6", c["at"]):
-                out.append([c["at"], "ring", SEV["CRITICAL"], 2.0])
+                sev = next((f.severity for _, f in self.marked if f.rule == "R6" and math.dist(f.at, c["at"]) < 1e-6), "WARNING")
+                out.append([c["at"], "ring", SEV[sev], 2.4])
         for r in res["returns"]:
             out.append([r["point"], "black", SEV["WARNING"], 2.4] if r["black"] else [r["point"], "polish", POLISH, 2.4])
         least, groups = RING_MIN * self.pt, []
@@ -374,7 +384,7 @@ class Plan:
         mine = {q[0] for q in out}
         for i, g in enumerate(groups):
             for _, f in self.marked if len(g) == 1 else []:
-                if f.at not in mine:                  # a wall's dashes are longer than its pin
+                if f.at not in mine and math.dist(f.at, at[i]) > least:      # a wall's dashes are longer than its pin; one in it: beside it
                     room = 2.0 if (f.email or {}).get("asks") != "gap" else 4.0 + 0.5 * DASH_MIN * self.k
                     size[i] = min(size[i], max(math.dist(f.at, at[i]) - room * self.pt, least))
             for j in range(i):
@@ -386,7 +396,40 @@ class Plan:
             _, kind, col, lw = g[0]
             self.cv.ring(c, r, col, lw * self.k, f"ring{n}")
             self.cv.kinds.add(kind)
+            if any(q[1] == "ring" for q in g) and not self.moot(c):
+                self.no_radius(c, r, col, f"ring{n}")
             self.rings += [(q[0], c, r, f"ring{n}") for q in g]
+
+    def no_radius(self, c, r, col, key):
+        """"no radius" right at a corner's ring (c, r): off the stone; at a cut-out's corner in the opening or on the stone beside it, outside the piece,
+        where a wall's words and the setbacks stand, only when all else is full. An outline's corner with no room off the stone has it on the stone."""
+        p = min(self.pieces, key=lambda q: q.poly.distance(Point(c)))
+        hole = next((h for h in self.holes[id(p)] if h.exterior.distance(Point(c)) <= r), None)
+        mid = (p.poly if hole is None else hole).representative_point().coords[0]
+        way = unit((mid[0] - c[0], mid[1] - c[1])) if math.dist(c, mid) > 1e-6 else (0.0, -1.0)       # into the opening, or into the stone
+        stone, forms, fs = p.poly.difference(unary_union(self.holes[id(p)])), ["no radius", "no\nradius"], self.sty["ask"]
+
+        whole = Polygon(p.poly.exterior)
+
+        def spots(w, h, gap, way):
+            got = self.near_spots(c, w, h, gap, way, steps=6, start=r + 1.5 * self.pt)
+            if hole is not None:
+                inside = {id(s) for s in within(whole, got, w, h)}
+                for s in got:
+                    if id(s) not in inside:
+                        s.cost, s.how = s.cost + 2 * ON_STONE, "out"
+            return got
+
+        def on():
+            out = []
+            for n, words in enumerate(forms):
+                w, h = self.cv.size(words, fs)
+                for s in within(stone, spots(w, h, self.cv.gap_for(fs), way), w, h):
+                    s.form, s.how, s.cost = n, "on", ON_STONE + s.cost / 4
+                    out.append(s)
+            return out
+        self.cv.text(forms, lambda _, w, h, gap: spots(w, h, gap, way if hole is not None else neg(way)), fs, col, order=11, tag=("noradius", c),
+                     own=frozenset([key]), home=id(p), in_cut=hole is not None, keep_off=None if hole is not None else stone, more=None if hole is not None else on)
 
     def ring_at(self, at):
         """(centre, radius, key) of the ring that marks a place; (the place, 0, None) with none."""
@@ -426,6 +469,19 @@ class Plan:
             if sd.middle in asked:
                 self.words[sd.middle] = cv.text(["installation gap ?", "installation\ngap ?"], lambda words, w, h, gap, sd=sd: self.by_pin(
                     sd, w, h, gap, "\n" in words), sty["ask"], SEV["WARNING"], order=60, worth=HELPS, home=id(p), tag=("ask", sd))
+
+    def beside_pins(self):
+        """What the pin on an edge is about, right beside it (Finding.beside): a floor line that is too straight, or further out with a thin line; a
+        wall that is not straight. The wall's words stand where there is room: no other text goes for them."""
+        for _, f in self.marked:
+            p, sd = next(((q, s) for q in self.pieces for s in q.sides if math.dist(s.middle, f.at) < 1e-6), (None, None))
+            if sd is not None and f.beside:
+                firm = f.rule == "R10"               # a wall's words choose before the question on a gap, which often stands at several walls
+                far = lambda f=f, sd=sd: [q for k, words in enumerate(f.beside) for q in self.leads(                                    # noqa: E731
+                    sd.middle, words, self.sty["ask"], sd.normal, self.sty["pin"] * self.pt, form=k)]
+                self.words[(f.rule, f.at)] = self.cv.text(
+                    list(f.beside), lambda said, w, h, gap, sd=sd: self.by_pin(sd, w, h, gap, said.count("\n")), self.sty["ask"], SEV[f.severity],
+                    order=59, worth=WANTED if firm else WANTED / 2, meek=not firm, home=id(p), tag=("ask", sd, f.rule), more=far if firm else None)
 
     def dashed(self, p, sd):
         """The missing black line of a wall: along it, DASH_PT outside, stopping short of the next edge and of every ring."""
@@ -470,7 +526,7 @@ class Plan:
 
     def by_pin(self, sd, w, h, gap, two):
         """Spots for the words beside a pin on an edge, wherever along the edge it is: level, right or left of it, outside the dashes, then
-        inside the stone; along a wall that stands up, no further than its end. Two lines cost a little more."""
+        inside the stone; along a wall that stands up, no further than its end. two: how many more lines than one they have, each costs a little."""
         rad, half, out = self.sty["pin"] * self.pt, 0.5 * DASH_PT * self.k * self.pt, []
         flat, L = abs(sd.normal[1]) >= abs(sd.normal[0]), sd.length
         for dt in spread(24, 0.02 if L > 12 * rad else 0.05, max(0.0, 0.5 - 1.25 * rad / L)):
@@ -545,7 +601,7 @@ class Plan:
             if verdict == "overhang end":                    # the end of a front's overhang (R1): fine
                 self.beside_edge(p, sd, "end of overhang", OK, sty["small"], HELPS)
                 continue
-            none = r["cab"] is None or r["cab_cover"] < 0.5
+            none = not tc.on_cabinet(r)
             for st in r.get("steps", []):                    # the cabinet line drops (or steps back) along part of it
                 words = f"{'drops' if st['drops'] else 'steps back'} to {tc.inch(st['mean'])}"
                 self.cv.text(words, lambda _, w, h, gap, at=st["at"], n=sd.normal: self.near_spots(at, w, h, gap, n), sty["small"], OK, order=45,
@@ -658,9 +714,23 @@ class Plan:
         return out
 
     # ---- the outline: open, drawn black, polished where the wall ends
+    def unchecked(self):
+        """R0 (Task 83): a top whose outline does not close is not checked, and it says so in red, in it."""
+        w = self.window
+        for t in self.data.get("unchecked", []):
+            shape = t["poly"] if w is None else t["poly"].intersection(box(w[0], w[2], w[1], w[3]))
+            if shape.is_empty:
+                continue
+            self.cv.area(t["poly"].exterior.coords, SEV["CRITICAL"], z=0.4, alpha=0.06)
+            self.cv.stones.append((t["poly"].buffer(-0.02), id(t)))
+            self.cv.text(["not checked", "not\nchecked"], lambda _, w, h, gap, shape=shape: within(shape, self.in_shape(shape, w, h, 2 * gap), w, h)
+                         + [dearer(s, 2.0) for s in self.round_box(shape.bounds, w, h, gap)], self.sty["name"], SEV["CRITICAL"], weight="bold", order=7,
+                         home=id(t), tag=("unchecked", t["name"]),
+                         more=lambda t=t: self.leads(t["poly"].representative_point().coords[0], "not checked", self.sty["name"], (0.0, -1.0)))
+
     def openings(self):
-        """A gap in the outline (R0, Task 22): dashed where it was closed for the check, with its size; one too wide to close: its size
-        between its two ends."""
+        """A gap in the outline (R0, Task 22): dashed where it was closed for the check, with its size, or as the rest of an edge that is "not
+        drawn" (Task 83); one too wide to close: its size between its two ends."""
         cv, sty, n = self.cv, self.sty, 0
         pins = [f.at for _, f in self.marked]
         for g in self.data.get("gaps", []):
@@ -670,9 +740,9 @@ class Plan:
             cv.line([s.p0, s.p1], OPEN, 1.9 * self.k, z=4, dash=(2, 1.5), key=key)
             cv.kinds.add("open")
             self.lines[key] = LineString([s.p0, s.p1])
-            c = g["piece"].poly.centroid
-            size = tc.inch(g["length"], 32)
-            self.open_size([f"open {size}: polished?", f"open {size}\npolished?"] if g.get("end") else [f"open {size}"], s.mid,
+            c, size, short = g["piece"].poly.centroid, tc.inch(g["length"], 32), tc.inch(g["length"])
+            self.open_size([f"not drawn {short}", f"not drawn\n{short}"] if g.get("stops") else
+                           [f"open {size}: polished?", f"open {size}\npolished?"] if g.get("end") else [f"open {size}"], s.mid,
                            unit((s.mid[0] - c.x, s.mid[1] - c.y)), key, any(math.dist(q, s.mid) < 1.0 for q in pins))
         for o in self.data.get("opens", []):
             a, b = o["ends"]
@@ -689,12 +759,13 @@ class Plan:
         fs, rad = self.sty["num"], self.sty["pin"] * self.pt
         self.cv.text(forms, lambda words, w, h, gap: ([Spot(*at)] if on else []) + self.near_spots(at, w, h, gap, out)
                      + ([dearer(s, 0.5) for s in self.near_spots(at, w, h, gap, out, start=rad)] if pinned else []), fs, OPEN_TEXT, pill=True, order=12,
-                     worth=WANTED if pinned else MUST, line=OPEN, tag=("open", at), more=lambda: self.leads(at, forms[0], fs, out, pill=True))
+                     worth=3 * WANTED if pinned else MUST, line=OPEN, tag=("open", at), more=lambda: self.leads(at, forms[0], fs, out, pill=True))
 
     def drawn_black(self):
-        """A stretch drawn black (not one between two green edges, read as green): a band in the warning's colour."""
-        greened = {id(path) for path in self.data.get("greened", [])}
-        for path in self.data.get("bridged", []):
+        """A stretch drawn black (not one between two green edges, read as green), and a whole side drawn black or blue (Task 83): a band in the
+        warning's colour."""
+        greened, wrong = {id(path) for path in self.data.get("greened", [])}, {w["handle"] for w in self.data.get("wrong_sides", [])}
+        for path in [*self.data.get("bridged", []), [s for s in self.data["segs"] if s.handle in wrong]]:
             if id(path) in greened or not path:
                 continue
             self.cv.kinds.add("black")
@@ -812,9 +883,48 @@ class Plan:
                 out += [Spot(x, b[3] + d + h / 2, cost=0.3 * j + 0.5 * step), Spot(x, b[1] - d - h / 2, cost=0.6 + 0.3 * j + 0.5 * step)]
         return out + self.in_shape(p.poly, w, h, 2 * gap, cost=1.0, n=7)
 
+    def farmhouse(self, p, f):
+        """A farmhouse sink (R3, Task 83; the shop, 2026-12-24: "it woukd be nice if you determine overhang"): what it is and its reveal, in its notch or
+        right in front of it; where the reveal is not the same all round, each side's own too, just past the sink's black edge."""
+        a, b, c = f["sides"]
+        hole, reveal = Polygon([a.p0, a.p1, b.p0, b.p1, c.p0, c.p1]).buffer(0), tc.farm_reveal(f)
+        forms = [f"farmhouse sink\nreveal {reveal}", f"farmhouse\nsink\nreveal {reveal}"] if reveal else ["farmhouse sink", "farmhouse\nsink"]
+        front = (b.middle[0] + b.normal[0] * f["deep"], b.middle[1] + b.normal[1] * f["deep"])      # the middle of its opening
+
+        def spots(_, w, h, gap):
+            before = self.near_spots(front, w, h, gap, b.normal, turns=(0, 12, -12, 25, -25), steps=14)
+            return self.in_shape(hole, w, h, gap) + [dearer(s, 0.3) for s in before]
+        self.cv.text(forms, spots, self.sty["small"], SINK, order=9, home=id(p), in_cut=True, tag=("farm", b))
+        said = [tc.least_most(*r) if r else None for r in f["reveal"]]
+
+        def by_side(sd, w, h, gap, way, start, cost):
+            out = []
+            for dt in spread(6, 0.08, 0.4):
+                q, n = self.normal_at(sd, 0.5 + dt)
+                out += [Spot(*off(q, (way * n[0], way * n[1]), w, h, start + gap + 4 * step * self.pt), cost=cost + 2 * abs(dt) + 0.4 * step) for step in range(5)]
+            return out
+
+        def in_notch(sd, forms):                     # no room in the stone at all: on the side's other side
+            out = []
+            for k, words in enumerate(forms):
+                got = by_side(sd, *self.cv.size(words, self.sty["small"]), self.cv.gap_for(self.sty["small"]), 1, 2 * self.pt, 1.5 + 0.6 * k)
+                for s in got:
+                    s.form = k
+                out += got
+            return out
+        for sd, words in zip(f["sides"], said) if len({s for s in said if s}) > 1 else ():
+            if words:                                # just past the sink's black edge
+                forms = list(dict.fromkeys([words, words.replace("–", "–\n")]))
+                clear = (1.6 if self.tight else 2.2) * self.pt + REVEAL_CLEAR
+                self.cv.text(forms, lambda said, w, h, gap, sd=sd: by_side(sd, w, h, gap, -1, clear, 0.6 * ("\n" in said)), self.sty["small"], SINK, order=21,
+                             worth=2 * WANTED, home=id(p), tag=("reveal", sd), more=lambda sd=sd, forms=forms: in_notch(sd, forms))
+
     def cutout_names(self):
-        """A red cut-out by what it is: the cooktop, the drop-in sink's cut-out, an outlet (small, R9: its size below)."""
+        """A farmhouse sink's notch, and a red cut-out by what it is: the cooktop, the drop-in sink's cut-out, an outlet (small, R9: its size
+        below)."""
         for p in self.pieces:
+            for f in p.farm:
+                self.farmhouse(p, f)
             for lp in p.inner_loops:
                 c = lp["poly"].centroid.coords[0]
                 if lp["kind"] not in tc.RED_CUTOUTS or self.moot(c) or lp["kind"] == "outlet" and p.tall:
@@ -1186,32 +1296,35 @@ class Plan:
         rad = self.sty["pin"] * self.pt
         for i, f in self.marked:
             spots, own, about = self.pin_spots(f, rad)
-            for _, c, r, key in self.rings:          # beside another finding's ring: on its line rather than nowhere
-                if key not in own and about.distance(Point(c)) < r + 2 * rad and about.length < 4.4 * rad:
+            for _, c, r, key in {q[3]: q for q in self.rings}.values():      # beside another finding's ring: on its line rather than nowhere
+                inside = math.dist(f.at, c) < r
+                if key not in own and (inside or about.distance(Point(c)) < r + 2 * rad and about.length < 4.4 * rad):
                     own.append(key)
                     for s in spots:
                         s.cost += 2.5 * (math.dist((s.x, s.y), c) < r + rad)
+                    if inside:                       # its very place is in that ring: right outside it, so that the ring stays in sight
+                        spots, about = spots + self.round_ring(f.at, c, r, rad, ((1.0, 0.3),)), unary_union([about, Point(c).buffer(r)])
             pin = self.cv.pin(self.labels.get(i) or f"F{i}", SEV[f.severity], spots, self.sty["pin_fs"], self.sty["pin"], own=frozenset(own),
-                              tag=("pin", i, about))
-            if (f.email or {}).get("asks") == "gap" and f.at in self.words:
-                self.words[f.at].follow = pin        # "installation gap ?" stands right beside its own number
+                              tag=("pin", i, about), line=SEV[f.severity], more=lambda at=f.at, rad=rad: self.pin_leads(at, rad))
+            said = self.words.get((f.rule, f.at)) or (self.words.get(f.at) if (f.email or {}).get("asks") == "gap" else None)
+            if said is not None:
+                said.follow = pin                    # "installation gap ?" stands right beside its own number
+
+    def pin_leads(self, at, rad):
+        """No room at its line at all (Task 83: a small piece with a question at every wall): further out, with a thin line rather than nowhere."""
+        out = self.cv.lead_spots(at, 2 * rad, 2 * rad, 3 * self.pt, base=PIN_LEAD)
+        for s in out:
+            v = unit((s.x - at[0], s.y - at[1]))
+            s.wire = (at, (s.x - v[0] * rad, s.y - v[1] * rad))
+        return out
 
     def pin_spots(self, f, rad):
         """(the spots of a finding's pin, the check's lines it may stand on, what it is about: it touches that)."""
         at, here = f.at, Point(f.at)
         p, sd = next(((q, s) for q in self.pieces for s in q.sides if math.dist(s.middle, at) < 1e-6), (None, None))
         ctr, r, key = self.ring_at(at)
-        if key:                                      # on its corner's ring, off the stone first
-            stone = unary_union([q.poly for q in self.pieces])
-            c = min(self.pieces, key=lambda q: q.poly.distance(here)).poly.centroid
-            base = unit((at[0] - c.x, at[1] - c.y)) if math.dist(at, (c.x, c.y)) > 1e-6 else (0.0, 1.0)
-            out = []
-            for far, more in ((0.35, 0.0), (0.8, 0.5)):
-                for a in range(0, 360, 15):
-                    v = turn(base, a)
-                    x, y = ctr[0] + v[0] * (r + far * rad), ctr[1] + v[1] * (r + far * rad)
-                    out.append(Spot(x, y, cost=min(a, 360 - a) / 120 + more + (0.7 if stone.intersects(Point(x, y).buffer(rad)) else 0.0)))
-            return out, [key], Point(ctr).buffer(r).exterior
+        if key:                                      # on its corner's ring; right outside one that it would cover
+            return self.round_ring(at, ctr, r, rad, ((0.35, 0.0), (0.8, 0.5)) if r > rad else ((1.0, 0.0),)), [key], Point(ctr).buffer(r).exterior
         if sd is not None:
             return self.pin_on_edge(p, sd, rad, (f.email or {}).get("asks") == "gap")
         key, line = next(((k, ln) for k, ln in self.lines.items() if k.startswith("center") and ln.distance(here) < 0.05), (None, None))
@@ -1244,6 +1357,18 @@ class Plan:
         for j in (1, 2, 3):
             out += [Spot(at[0] + v[0] * j * rad, at[1] + v[1] * j * rad, cost=j) for v in (turn((0, 1), a) for a in range(0, 360, 30))]
         return out, [], shape
+
+    def round_ring(self, at, ctr, r, rad, fars):
+        """Spots for a pin round a ring, off the stone first: this share of the pin outside its line, at this cost."""
+        stone = unary_union([q.poly for q in self.pieces])
+        c = min(self.pieces, key=lambda q: q.poly.distance(Point(at))).poly.centroid
+        base, out = unit((at[0] - c.x, at[1] - c.y)) if math.dist(at, (c.x, c.y)) > 1e-6 else (0.0, 1.0), []
+        for far, more in fars:
+            for a in range(0, 360, 15):
+                v = turn(base, a)
+                x, y = ctr[0] + v[0] * (r + far * rad), ctr[1] + v[1] * (r + far * rad)
+                out.append(Spot(x, y, cost=min(a, 360 - a) / 120 + more + (0.7 if stone.intersects(Point(x, y).buffer(rad)) else 0.0)))
+        return out
 
     def pin_on_edge(self, p, sd, rad, asked):
         """On its edge (between the edge and its dashes, touching both), from the middle outwards; at a short one just outside it."""

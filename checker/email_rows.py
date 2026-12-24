@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import re
 
-ROWS = ("Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
+ROWS = ("Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Floor", "Sink",
         "Cooktop", "Outlets", "Range opening", "Installation gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges",
         "Drawing")                                # the checker's EMAIL_ROWS
 BOTH = ("Front overhang", "Exposed end", "Installation gap")    # these show the good values beside a problem; other rows one or the other

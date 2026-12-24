@@ -58,8 +58,10 @@ LEAD_MAX = 72.0                      # pt: the longest such line
 LEAD = 5.0                           # what a line costs, beside its length: more than any spot right at the place
 MUST, WANTED, HELPS = 100.0, 12.0, 2.0          # what leaving a text out costs: a value the picture needs, one the shop
                                      # asked for, words the card has as well
+MEEK = HELPS + 0.2                   # what a text costs that yields to all others, once it is left out
 MARK_GAP = 2.0                       # pt between a line of the check's and another, or a pin ...
 HEAD_GAP = 7.0                       # ... and between an arrow that goes with its text and another line: room for the heads
+ALONG = 2.0, 9.0                     # pt: a thin line this near an edge of the drawing for longer than that runs along it: never
 TRIES, MOVES, PIN_MOVES = 48, 3, 8   # a crowded text tries this many of its spots, moving this many others at most; a pin more
 GAIN = 0.3                           # what a move must make better at least
 BLOCK = 64                           # the spots of an item are looked at this many at a time, the cheapest first
@@ -195,7 +197,7 @@ class Spot:
     rot: float = 0.0
     cost: float = 0.0
     wire: tuple = None                           # the points of a line of the check's, drawn with it
-    how: str = ""                                # tick, arrow or lead; on: it stands on what its item keeps off
+    how: str = ""                                # tick, arrow or lead; on: it stands on what its item keeps off; out: outside its piece
     form: int = 0
 
 
@@ -222,6 +224,8 @@ class Item:
     spots: list = field(default_factory=list)
     more: object = None                          # further spots, asked for only when none of these is free
     follow: object = None                        # the pin these words go with: they stand right beside it, wherever it is
+    meek: bool = False                           # it yields to every other text: what stands in its way may move for it, never go, and leaving
+                                                 # it out costs next to nothing (MEEK)
     at: int = None                               # the spot it got
 
     def spot(self):
@@ -412,7 +416,7 @@ class Canvas:
         b, (rw, rh) = it._full, self.room
         keep = np.flatnonzero((np.maximum(b[:, 2], x1) - np.minimum(b[:, 0], x0) <= rw + 1e-9)
                               & (np.maximum(b[:, 3], y1) - np.minimum(b[:, 1], y0) <= rh + 1e-9))
-        for taken in (self._by_shapes, self._by_marks, self._by_lines):
+        for taken in (self._by_shapes, self._by_marks, self._by_lines, self._by_edges):
             if len(keep):
                 keep = keep[~taken(it, keep, it._box[keep], it._wire[keep])]
         if self._edges is not None and any(s.how == "lead" for s in it.spots):
@@ -461,6 +465,15 @@ class Canvas:
             i, j = self._tree.query(box, predicate="dwithin", distance=it.gap + self._most)
             i, j = i[~own[j]], j[~own[j]]
             out[i[shapely.dwithin(box[i], self._solids[j], it.gap + self._halves[j])]] = True
+        return out
+
+    def _by_edges(self, it, keep, box, wire):
+        """... by its thin line, where that runs along an edge of the drawing: nobody can tell what it leads to."""
+        out, lead = np.zeros(len(keep), bool), np.array([it.spots[n].how == "lead" for n in keep], bool)
+        if self.outlines and lead.any():
+            if self._bands is None:
+                self._bands = unary_union([g.buffer(ALONG[0] * self.pt) for g in self.outlines])
+            out[lead] = shapely.length(shapely.intersection(wire[lead], self._bands)) > ALONG[1] * self.pt
         return out
 
     def _hits(self, it, pick, others):
@@ -545,7 +558,7 @@ class Canvas:
         return shapely.distance(it._box[pick], pin._box[pin.at]) <= BESIDE * self.k * self.pt
 
     def _pays(self, it):
-        return it.worth if it.at is None else float(it._cost[it.at])
+        return float(it._cost[it.at]) if it.at is not None else MEEK if it.meek else it.worth
 
     def _too_wide(self, it, n, far):
         """Which of the others (far: their bounds) hold the picture so wide or so tall that spot n of an item does not fit in its room."""
@@ -559,7 +572,7 @@ class Canvas:
     def _make_room(self, it):
         """Tries the better spots of an item, moving what stands there to other spots of its own; True when the picture gets better
         by it."""
-        now = self._pays(it)
+        now = it.worth if it.at is None else self._pays(it)
         others = self.placed(it)
         pick = np.flatnonzero(it._cost < min(now, it.worth) - GAIN)[:TRIES]
         pick = pick[self._beside(it, pick)]
@@ -586,7 +599,7 @@ class Canvas:
                     break
                 o.at = self._best(o)
                 total += self._pays(o) - least[id(o)]
-            if total < goal:
+            if total < goal and not (it.meek and any(o.at is None for o in foes)):
                 return True
             for o, n0 in was:
                 o.at = n0
@@ -598,7 +611,7 @@ class Canvas:
         self._tree = shapely.STRtree(self.solid) if self.solid else None
         self._most = float(self._halves.max()) if self.solid else 0.0
         self._marks = shapely.STRtree(self.marks) if self.marks else None
-        self._edges = shapely.STRtree(self.outlines) if self.outlines else None
+        self._edges, self._bands = shapely.STRtree(self.outlines) if self.outlines else None, None
         if self.marks and not self.crop:         # every mark whole
             b = shapely.bounds(np.array(self.marks, dtype=object))
             d = 3 * self.pt
@@ -636,8 +649,8 @@ class Canvas:
             self._trim(it)
 
     def _foes(self, it):
-        """What stands at an item's spots now, and could go further out."""
-        others = [o for o in self.placed(it) if o.more is not None]
+        """What stands at an item's spots now, and could go further out; a pin only for another pin."""
+        others = [o for o in self.placed(it) if o.more is not None and (it.radius or not o.radius)]
         hits = self._hits(it, np.arange(min(len(it.spots), TRIES)), others)
         return [others[j] for j in np.flatnonzero(hits.any(axis=0))]
 

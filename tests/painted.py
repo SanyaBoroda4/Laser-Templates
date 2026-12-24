@@ -161,11 +161,19 @@ def email(res, folder, files=True, **kw):
 # ---------------------------------------------------------------------------- the checks, on the check's own result
 def place(plan, f):
     """What a finding is about, measured on the drawing: the ring round its corner, the edge whose middle it is at (the dashes of a
-    missing wall line with it), the cut-out it lies in, else every line through or near its place, else the piece it lies in."""
+    missing wall line with it), the cut-out it lies in, else every line through or near its place, else the piece it lies in. With its place in
+    another finding's ring, that ring too: the pin stands right outside it, so that the ring stays in sight (Task 83)."""
     at = Point(f.at)
     ring = next((Point(c).buffer(r).exterior for q, c, r, _ in plan.rings if math.dist(q, f.at) < 1e-6), None)
     if ring is not None:
         return ring
+    round_it = [Point(c).buffer(r) for _, c, r, _ in plan.rings if math.dist(c, f.at) < r]
+    if round_it:
+        return shapely.union_all([own_place(plan, f, at), *round_it])
+    return own_place(plan, f, at)
+
+
+def own_place(plan, f, at):
     side = next((sd for p in plan.pieces for sd in p.sides if math.dist(sd.middle, f.at) < 1e-6), None)
     if side is not None:
         return side.line

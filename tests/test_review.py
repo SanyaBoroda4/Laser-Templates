@@ -1056,6 +1056,24 @@ def test_the_ai_does_not_ask_again_about_a_sinks_center_or_a_mitered_edge(tmp_pa
     assert out["questions"] == asks[3:] and all("the Mitered edges row covers it" in r["reason"] for r in out["rejected"])
 
 
+def test_a_floor_line_that_is_too_straight_is_lowered_only_when_his_note_speaks_of_the_floor(tmp_path):
+    """Task 83 (the shop, 2026-12-24: "did you template the floor or is that perfectly even?"): only his own words can settle it, and "second floor"
+    says nothing about it."""
+    f = entry_of(synthetic.waterfalls, tmp_path, floor=None)
+    xs = [x for x in f["findings"] if x["rule"] == "R10" and x["severity"] == "WARNING"]
+    assert len(xs) == 2 and all(review.asked_what(x) == "floor" and x["email"]["row"] == "Floor" for x in xs)
+    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows a level floor.") for x in xs])
+    for note in (None, "", "Two people.", "Second floor, no elevator", "Kitchen on the 1st floor", "Main floor", "see the floor plan",
+                 "Thanks\n\n> Floor: the line is too straight. Did you template the floor?"):
+        out = review.check(raw, [f], [], note)
+        assert out["findings"] == [] and len(out["rejected"]) == 2, note
+    for note in ("The floor is perfectly even there.", "Floors are dead level", "I templated the floor on both sides, second floor"):
+        assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"] * 2, note
+    asks = ["Is the floor under the waterfalls level?", "Which way do the veins run on the waterfalls?"]
+    out = review.check(answer(questions_for_templater=asks), [f], [])
+    assert out["questions"] == asks[1:] and "the Floor row covers it" in out["rejected"][0]["reason"]
+
+
 def test_the_ai_calls_a_piece_by_its_letter_and_place():
     """Task 76 (the shop: "we dont need to write all dimensions like length and width of each piece"): the checker's names in its words become the
     pictures', its answer may use either, and the rules and prompts say so."""

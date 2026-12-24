@@ -30,7 +30,7 @@ def closer(res, keep=KEEP):
 
 def _spans(res, axis):
     """From where to where each thing drawn and each opening measured lies on an axis (0: x, 1: y)."""
-    for shape in [p.poly for p in res["pieces"]] + [o["poly"] for o in res["data"].get("loose", [])]:
+    for shape in [p.poly for p in res["pieces"]] + [o["poly"] for k in ("loose", "unchecked") for o in res["data"].get(k, [])]:
         yield shape.bounds[axis], shape.bounds[axis + 2]
     for s in res["data"]["segs"]:
         if s.layer not in tc.ANNOTATION_LAYERS:

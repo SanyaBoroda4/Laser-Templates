@@ -258,7 +258,7 @@ def check_dxf(dxf: Path, email: Path | None, crm: Path | None = None, beside: Se
 
 LISTS = ("polish_returns", "islands", "sink_cabinets", "notes", "seams", "seam_groups", "setbacks", "splashes", "range_openings", "install_gaps",
          "big_overhangs", "fireplace_edges", "raised_bars", "tall_splashes", "pieces", "checklist", "sink_walls",
-         "cutout_list")                          # from the checker's JSON
+         "cutout_list", "outline_gaps", "farm_sinks", "unchecked")         # from the checker's JSON; the last three for the AI's job reader (Task 83)
 
 
 def file_entry(name: str, res: dict | None, err: str | None) -> dict:

@@ -119,7 +119,8 @@ ROW_TOPICS = {
     "Wall": (r"out of square", r"not (?:straight|parallel|square)", rf"walls?{_NEAR}(?:uneven|bows?|bumps?|wavy)"),
     "Sink": (r"(?:sink|lip) (?:lip|rim|size|model|spec)", r"lip size", r"reveal", rf"sink{_NEAR}(?:fits?|panels?|anchors?)",
              rf"sink{_NEAR}off[- ]?cent(?:er|re)", rf"(?:cent(?:er|re)(?:ed|d)?|middle){_NEAR}cabinet",       # where its center is (Task 80)
-             rf"cabinet{_NEAR}(?:cent(?:er|re)(?:ed|d)?|middle)"),
+             rf"cabinet{_NEAR}(?:cent(?:er|re)(?:ed|d)?|middle)",
+             r"(?:farm ?house|apron[- ]front)(?: style)? sinks?"),                       # read from its notch (Task 83)
     "Cooktop": (rf"cooktop{_NEAR}(?:cut-?out|corners?|size)",),
     "Outlets": (r"outlets?",),
     "Range opening": (r"range (?:opening|width|notch)", rf"opening{_NEAR}range", r"slide-?in"),
@@ -136,7 +137,11 @@ ROW_TOPICS = {
     "Mitered edges": (r"mit(?:er|re)(?:s|ed|d)?", r"purple", r"magenta", r"(?:other|second|missing) (?:waterfall|apron|leg)s?",
                       rf"(?:waterfall|apron)s?{_NEAR}(?:join(?:s|ed)?|match(?:es)?|other side|same (?:length|size))"),
     "Edge profile": (r"bevel\w*", r"bull-?nose", r"ogee", r"edge profile", r"profile"),
-    "Drawing": (rf"(?:outline|drawing)s?{_NEAR}(?:open|not closed|gaps?)", r"close (?:it|them|the outlines?)"),
+    # Task 83 (the shop, 2026-12-24: "did you template the floor or is that perfectly even?"): the row asks that itself
+    "Floor": (rf"floors?{_NEAR}(?:even|uneven|level|straight|flat|template[ds]?|measured?)",
+              rf"(?:even|uneven|level|straight|flat|template[ds]?|measured?){_NEAR}floors?"),
+    "Drawing": (rf"(?:outline|drawing)s?{_NEAR}(?:open|not closed|gaps?)", r"close (?:it|them|the outlines?)",
+                rf"(?:top|piece|splash|outline|drawing)(?:e?s)?{_NEAR}not (?:been )?checked", rf"lines?{_NEAR}past (?:the|its|their) corners?"),
 }
 ROW_TOPICS = {row: [re.compile(rf"\b{p}\b", re.I) for p in phrases] for row, phrases in ROW_TOPICS.items()}
 # Task 26: the rulebook's never-ask topics (service/review_rules.md, "Never ask ..."), dropped whatever the rows say.
@@ -791,6 +796,10 @@ ASKED = {
     # a mitered edge with no other side, or with two of different length (R10, Task 80; the shop: "it is always 2 sides")
     "miter": (r"\bmit(?:er|re)(?:s|ed|d)?\b|\bwaterfalls?\b|\baprons?\b|\blegs?\b",
               "a mitered edge has two sides that match: lowered only when the templater's note speaks of it (the shop, 2026-12-24)"),
+    # a floor line that is perfectly straight (R10, Task 83; the shop: "did you template the floor or is that perfectly even? Rarely floors
+    # are perfectly even"). "First floor" is where the install is, and says nothing about it
+    "floor": (r"(?<!first )(?<!second )(?<!third )(?<!main )(?<!ground )(?<!upper )(?<!top )(?<!1st )(?<!2nd )(?<!3rd )\bfloors?\b(?! plan)",
+              "a floor line that is too straight is a warning: lowered only when the templater's note speaks of the floor (the shop, 2026-12-24)"),
 }
 ASKED = {what: (re.compile(words, re.I), reason) for what, (words, reason) in ASKED.items()}
 
