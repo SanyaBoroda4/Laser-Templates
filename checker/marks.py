@@ -412,7 +412,7 @@ class Plan:
         whole = Polygon(p.poly.exterior)
 
         def spots(w, h, gap, way):
-            got = self.near_spots(c, w, h, gap, way, steps=6, start=r + 1.5 * self.pt)
+            got = self.near_spots(c, w, h, gap, way, [0, *(s * a for a in (15, 30, 45, 60, 75, 90, 110, 130, 155) for s in (1, -1)), 180], 6, r + 1.5 * self.pt)
             if hole is not None:
                 inside = {id(s) for s in within(whole, got, w, h)}
                 for s in got:
@@ -466,6 +466,8 @@ class Plan:
             if line:
                 self.dashes[id(sd)] = shapely.MultiLineString(line)
                 cv.kinds.add("asked")
+            else:
+                cv.hidden += 1                       # a ring covers all of it: another plan, with smaller rings, may show it
             if sd.middle in asked:
                 self.words[sd.middle] = cv.text(["installation gap ?", "installation\ngap ?"], lambda words, w, h, gap, sd=sd: self.by_pin(
                     sd, w, h, gap, "\n" in words), sty["ask"], SEV["WARNING"], order=60, worth=HELPS, home=id(p), tag=("ask", sd))

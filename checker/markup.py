@@ -365,10 +365,10 @@ def crowd(cv):
 
 
 def lost(cv):
-    """What the texts and pins left out that the picture needs are worth together; a pin that stands away from its line counts a little, and so
-    does a text about a sink that stands outside its piece."""
+    """What the texts and pins left out that the picture needs are worth together, and the walls whose dashes a ring covers; a pin that stands away
+    from its line counts a little, and so does a text about a sink that stands outside its piece."""
     away = [it.spot().how for it in cv.items if it.at is not None and (it.radius or it.spot().how == "out")]
-    return sum(it.worth for it in cv.left if it.worth >= WANTED) + WANTED * away.count("lead") + WANTED / 2 * away.count("out")
+    return sum(it.worth for it in cv.left if it.worth >= WANTED) + WANTED * (away.count("lead") + cv.hidden) + WANTED / 2 * away.count("out")
 
 
 def paint(fig, cv, scale, x, y, w, h):

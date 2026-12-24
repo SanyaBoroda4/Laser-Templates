@@ -251,10 +251,11 @@ def test_a_text_that_yields_pushes_no_other_one_out(meek):
 
 
 def test_a_thin_line_never_runs_along_an_edge_of_the_drawing():
-    """Task 83: nobody can tell what such a line leads to."""
+    """Task 83: nobody can tell what such a line leads to. Straight across the edges it may run, however many there are: a wall, its black line and
+    the splash beside it are three or four."""
     for y, free in ((2.01, False), (2.5, True)):
         cv = canvas.Canvas(72.0, (0, 6, 0, 4))
-        cv.outlines.append(LineString([(0, 2), (6, 2)]))
+        cv.outlines += [LineString([(0, 2), (6, 2)]), *(LineString([(x, 1), (x, 3)]) for x in (1.4, 1.8, 2.2, 2.6, 3.0))]
         it = cv.text("far", [canvas.Spot(4, y, how="lead", wire=((1, y), (3.7, y)))], 20, "k")
         cv.settle()
         assert (it.at is not None) == free
@@ -280,6 +281,26 @@ def test_a_size_that_has_all_the_words_beats_bigger_letters(monkeypatch):
         looks = [(dict(k=2.0), 1.0, 0.0), (dict(k=1.0), 1.0, canvas.HELPS + 1.0)]
         chosen[tag, meek] = markup.best_plan({}, (0, 1, 0, 1), (1, 1), looks, least=0)[0].big
     assert chosen == {("ask", False): False, ("ask", True): True, ("note", False): True}
+
+
+def test_a_wall_whose_dashes_a_ring_covers_counts_as_left_out(tmp_path):
+    """Task 83: a plan with smaller rings is tried then, so that every wall with no black line shows its dashes (the short end of a raised bar, with the
+    ring where the polish starts right on it)."""
+    res = tc.run(synthetic.raised_bar(str(tmp_path)))
+    markup.assign_labels(res, 0)
+    marked = [(i, f) for i, f in markup.numbered(res) if f.at is not None and f.severity in markup.SEV]
+    cv = markup.photo_plan(res, marked, res["labels"])[0]
+    assert cv.hidden == 0
+    now = markup.lost(cv)
+    cv.hidden = 1
+    assert markup.lost(cv) == now + canvas.WANTED
+    plan = marks.Plan(canvas.Canvas(72.0, (0, 100, 0, 60)), res, markup.photo_looks(1.0)[0][0], marked=marked, labels=res["labels"], photo=True)
+    plan.build()
+    walls = [g["side"] for g in res["gaps"] if not g.get("gap")]
+    assert walls and plan.cv.hidden == 0
+    plan.rings.append((walls[0].middle, walls[0].middle, walls[0].length, "ring9"))                 # a ring as big as the wall is long
+    plan.install_gaps()
+    assert plan.cv.hidden == 1
 
 
 def test_a_text_sits_inside_no_piece_but_its_own():

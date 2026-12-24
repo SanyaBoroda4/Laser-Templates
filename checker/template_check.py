@@ -6677,8 +6677,9 @@ def open_tops(data, pieces, open_chains, job):
         net += [LineString(p.poly.exterior.coords) for p in pieces if any(p.poly.exterior.distance(whole[k]) <= 1.5 * JOIN_TOL for k in mine)]
         faces, lines = [f for f in polygonize(unary_union(net)) if is_top(f)], sum(len(chains[k]) for k in mine)
         if not faces and lines >= 3:                 # an opening too wide to be one gap: as its longest chain closes on itself
-            shape = chain_polygon(max((chains[k] for k in mine), key=len))
-            faces = [f for f in [max(getattr(shape, "geoms", [shape]), key=lambda g: g.area)] if is_top(f)]
+            most = max((chains[k] for k in mine), key=len)        # single lines that only touch each other: what they stand round
+            shape = chain_polygon(most) if len(most) >= 3 else unary_union([whole[k] for k in mine]).convex_hull
+            faces = [f for f in [max(getattr(shape, "geoms", [shape]), key=lambda g: g.area)] if f.geom_type == "Polygon" and is_top(f)]
         for f in faces:
             own = [o for o in opens if f.exterior.distance(Point((o["ends"][0][0] + o["ends"][1][0]) / 2, (o["ends"][0][1] + o["ends"][1][1]) / 2)) <= 0.05]
             tops.append(dict(poly=f, opens=own, chains=mine, lone=lines < 3))

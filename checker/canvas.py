@@ -250,6 +250,7 @@ class Canvas:
         self.items = []
         self.kinds = set()                       # the kinds of marks on it, for the key
         self.left = []                           # what found no spot
+        self.hidden = 0                          # walls whose dashes a ring covers whole
         self.score = 0.0
         self._turns = itertools.count()          # a number for each list of spots, so that what is remembered of an old one is not used
 
@@ -468,12 +469,15 @@ class Canvas:
         return out
 
     def _by_edges(self, it, keep, box, wire):
-        """... by its thin line, where that runs along an edge of the drawing: nobody can tell what it leads to."""
+        """... by its thin line, where that runs along an edge of the drawing: nobody can tell what it leads to. Across one it may."""
         out, lead = np.zeros(len(keep), bool), np.array([it.spots[n].how == "lead" for n in keep], bool)
         if self.outlines and lead.any():
             if self._bands is None:
                 self._bands = unary_union([g.buffer(ALONG[0] * self.pt) for g in self.outlines])
-            out[lead] = shapely.length(shapely.intersection(wire[lead], self._bands)) > ALONG[1] * self.pt
+            longest = np.zeros(len(keep))                # its longest stretch in one: a line that crosses three edges runs along none
+            parts, whose = shapely.get_parts(shapely.intersection(wire[lead], self._bands), return_index=True)
+            np.maximum.at(longest, np.flatnonzero(lead)[whose], shapely.length(parts))
+            out = longest > ALONG[1] * self.pt
         return out
 
     def _hits(self, it, pick, others):

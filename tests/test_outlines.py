@@ -142,6 +142,15 @@ def test_three_lines_that_meet_at_a_corner(tmp_path):
     assert big.count("not checked") == 2
 
 
+def test_single_lines_that_only_touch_each_other():
+    """No two of them run on into each other, so there is no chain to close: the top is what they stand round, and the check goes on."""
+    lines = [tc.Seg("LINE", tc.OUTLINE_LAYER, "red", str(n), p, q) for n, (p, q) in enumerate((((0, 0), (40, 0)), ((20, 0), (20, 25)), ((0, 12), (20, 12))))]
+    data = dict(segs=lines, opens=[])
+    tc.open_tops(data, [], [[s] for s in lines], dict(type="kitchen"))
+    (t,) = data["unchecked"]
+    assert (t["name"], t["kind"]) == ("top", "top") and t["poly"].bounds == (0, 0, 40, 25) and data["astray"] == []
+
+
 def test_the_ai_never_calls_such_a_top_fine_and_never_lowers_it(tmp_path):
     from service import app as svc
     from service import reader, review
