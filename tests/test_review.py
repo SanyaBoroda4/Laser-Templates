@@ -131,8 +131,8 @@ def answer(**over):
 
 # ---------------------------------------------------------------------------- the whole path, through the service
 def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
-    vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # D1: F1 R1 CRITICAL, F2 R4 CHECK
-    square = synthetic.square_corners(str(tmp_path))                     # D2: F1 R6 WARNING, F2 R4 CHECK
+    vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # D1: F1 R1 CRITICAL, F2 and F3 R4 WARNING
+    square = synthetic.square_corners(str(tmp_path))                     # D2: F1 to F3 R4 WARNING, F4 R6 WARNING
     fake = use(monkeypatch, FakeClient(answer(
         job_reading=dict(layout="A vanity on two walls, and a kitchen run with a tall pantry cabinet at its left end.",
                          pieces=[dict(drawing="D1", piece='48" top', **{"is": "vanity top on two walls"}, photo=None),
@@ -141,9 +141,9 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
         findings=[
             dict(id="D1-F1", verdict="explain", new_severity=None,
                  note="The front was drawn on the cabinet line, so the overhang must be added before cutting."),
-            dict(id="D2-F1", verdict="lower", new_severity="CHECK",
-                 note="The photo shows a tall cabinet against that corner; it may not be exposed."),
-            dict(id="D2-F2", verdict="keep", new_severity=None, note=""),
+            dict(id="D2-F4", verdict="lower", new_severity="CHECK",
+                 note="The photo shows a tall cabinet against that corner of the 60\" top; it may not be exposed."),
+            dict(id="D2-F1", verdict="keep", new_severity=None, note=""),
         ],
         photo_notes=[dict(photo="P1", note="A tall pantry cabinet stands at the left end of the run.")],
         email_points=["The splash goes all round the room."],
@@ -155,16 +155,17 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     rev = body["review"]
     assert rev["ok"] and rev["status"] == "ok" and rev["error"] is None
     assert rev["model"] == "claude-opus-5-5"
-    assert [f["ref"] for f in rev["findings"]] == ["D1-F1", "D2-F1"]          # a bare "keep" is not shown
+    assert [f["ref"] for f in rev["findings"]] == ["D1-F1", "D2-F4"]          # a bare "keep" is not shown
     low = rev["findings"][1]
     assert (low["verdict"], low["severity"], low["new_severity"]) == ("lower", "WARNING", "CHECK")
-    assert low["file"] == os.path.basename(square) and low["id"] == "F1"
+    assert low["file"] == os.path.basename(square) and low["id"] == "F4"
+    assert low["note"] == "The photo shows a tall cabinet against that corner of top B; it may not be exposed."          # no size (Task 76)
     assert rev["photo_notes"] == [dict(photo="kitchen.jpg", id="P1", note="A tall pantry cabinet stands at the left end of the run.")]
     assert rev["photos"] == dict(used=["kitchen.jpg"], skipped=[])
     assert rev["questions"] == ["Is the left return a wall or a panel?"]
     assert rev["rejected"] == []
     assert rev["usage"]["input_tokens"] == 1234 and rev["usage"]["output_tokens"] == 321
-    assert body["files"][1]["findings"][0]["severity"] == "WARNING"           # the checker's result is untouched
+    assert body["files"][1]["findings"][3]["severity"] == "WARNING"           # the checker's result is untouched
 
     assert rev["job_reading"]["layout"].startswith("A vanity on two walls")
     assert [(p["drawing"], p["piece"], p["photo"], p["photo_name"]) for p in rev["job_reading"]["pieces"]] == [
@@ -176,9 +177,10 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert lines[:6] == ["<b>Template check</b>", "Demo &lt;job&gt;",
                          "<b>AI:</b> The vanity front has no overhang added (D1-F1). The photo explains the short wall at the left of the kitchen.",
                          "<b>AI read the job:</b> A vanity on two walls, and a kitchen run with a tall pantry cabinet at its left end.",
-                         '• D1 48" top: vanity top on two walls', '• D2 60" top: kitchen run on base cabinets (P1)']
+                         "• top A: vanity top on two walls", "• top B: kitchen run on base cabinets (P1)"]      # called as on the pictures (Task 76)
     assert "   ↳ AI: The front was drawn on the cabinet line, so the overhang must be added before cutting." in lines
-    assert any(ln.startswith("• B1 [R6 WARNING→CHECK] 60\" top:") for ln in lines)          # D2's first picture: B (Task 27)
+    (i,) = [i for i, ln in enumerate(lines) if ln.startswith("• B1 [R6 WARNING→CHECK] Corners: ")]          # D2's first picture: B (Task 27)
+    assert lines[i + 1] == "   ↳ AI: The photo shows a tall cabinet against that corner of top B; it may not be exposed."
     assert any(ln.endswith("(AI lowered 1)") for ln in lines)
     i = lines.index("<b>AI read the photos:</b>")
     assert lines[i + 1] == "• kitchen.jpg: A tall pantry cabinet stands at the left end of the run."
@@ -189,7 +191,7 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     txt = body["report_txt"]
     assert "AI REVIEW (beta)" in txt and "Model: claude-opus-5-5." in txt
     assert f"D2 = {os.path.basename(square)}" in txt
-    assert "D2-F1 [R6 WARNING -> CHECK]" in txt and "lower: The photo shows a tall cabinet against that corner" in txt
+    assert "D2-F4 [R6 WARNING -> CHECK]" in txt and "lower: The photo shows a tall cabinet against that corner" in txt
     assert "Questions for Robin:" in txt and "kitchen.jpg: A tall pantry cabinet" in txt
     assert "The job (the AI's own reading): A vanity on two walls" in txt and '  D2 60" top: kitchen run on base cabinets (P1, kitchen.jpg)' in txt
 
@@ -204,9 +206,9 @@ def test_valid_review_is_assembled(env, monkeypatch, tmp_path):
     assert "Robin" in call["system"] and "<shop_rules>" in call["system"] and "Colour legend" in call["system"]
     content = call["messages"][0]["content"]
     text = content[0]["text"]
-    assert '<drawing id="D1"' in text and '<drawing id="D2"' in text and "D2-F1 | R6 | WARNING" in text
+    assert '<drawing id="D1"' in text and '<drawing id="D2"' in text and "D2-F4 | R6 | WARNING" in text
     assert "<templater_note>\nsplash all round\n</templater_note>" in text
-    assert 'Pieces (name each top exactly so in job_reading): "48" top"' in text
+    assert 'Pieces (name each top exactly as quoted in job_reading, and as after the = in your words): "48" top" = top A' in text
     assert 'D1 picture = "' + os.path.basename(vanity) + '"' in text
     # the photo first, then the picture of each drawing (its markup), each after its label; no close-up
     labels = [b["text"] for b in content[1:] if b["type"] == "text"][:-1]
@@ -767,7 +769,7 @@ def entry_of(make, tmp_path, **kw):
 
 
 def test_the_split_review_reads_the_job_then_judges_it(split, monkeypatch, tmp_path):
-    vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # F1 R1 CRITICAL, F2 R4 CHECK (a Wall gap row)
+    vanity = synthetic.vanity(str(tmp_path), cabinet_lines=False)       # F1 R1 CRITICAL, F2 and F3 R4 WARNING (an Installation gap row)
     name = os.path.basename(vanity)
     fake = use(monkeypatch, SplitFake(dict(
         reader=reading(job_reading=dict(layout="A vanity between two walls, the mirror above it.",
@@ -792,7 +794,7 @@ def test_the_split_review_reads_the_job_then_judges_it(split, monkeypatch, tmp_p
     assert "<reading_guide>" in call["system"] and "Colour legend" in call["system"]
     assert "<shop_rules>" not in call["system"] and "R2 Walls" not in call["system"] and "WARNING" not in call["system"]
     text = call["messages"][0]["content"][0]["text"]
-    assert 'Pieces (name each top exactly so in job_reading): "48" top" (top)' in text
+    assert 'Pieces (name each top exactly as quoted in job_reading, and as after the = in your words): "48" top" = top A (top)' in text
     assert "<templater_note>\nsplash all round\n</templater_note>" in text
     assert "Findings:" not in text and "Checker report" not in text and "D1-F1" not in text and "overhang not added" not in text
     content = call["messages"][0]["content"]
@@ -808,7 +810,8 @@ def test_the_split_review_reads_the_job_then_judges_it(split, monkeypatch, tmp_p
     assert "<reader_reading>" in text and "A vanity between two walls, the mirror above it." in text
     assert "The left end of the vanity meets a painted panel." in text and "whether the right end stands free" in text
     assert 'Checklist rows the email to Robin shows for this drawing ("Vanity")' in text
-    assert "    ? Wall gap (A2): No wall line on the back and left end. Was the 1/16\" gap added?" in text     # its label (Task 27)
+    assert ("    ! Installation gap (A2, A3): No black line on the back and left end. Installation gap added: 1/16\", 1/8\" or none?"
+            in text)                                                                            # its labels (Task 27)
     content = call["messages"][0]["content"]
     assert [b["text"] for b in content if b["type"] == "text"][1:-1] == [f'D1 picture: "{name}"']
     assert sum(1 for b in content if b["type"] == "image") == 1 and "vanity.jpg" not in text.split("<reader_reading>")[0]
@@ -993,10 +996,60 @@ def test_a_cut_out_question_of_the_code_comes_first_and_the_notes_reach_the_resu
     assert props["drawing"] == props["piece"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
 
 
+@pytest.mark.parametrize("note,drawn,allowed", [
+    (None, None, False), ("Ive moved the sink.", None, False), ("1/8 gap added on all walls", None, True), ("Installation gap is in.", None, True),
+    ("I deleted the wall lines, the gap is added", None, True), ("Black line deleted on the left", None, True),
+    ("Singapore grey, no gaping holes", None, False),
+    ("Thanks\n\n> Installation gap added: 1/16, 1/8 or none?", None, False),            # our own question, quoted, is not his note
+    (None, "gap added", True), (None, "Put the sink in the cabinet", False)])
+def test_a_wall_with_only_a_red_line_is_lowered_only_when_his_note_speaks_of_the_gap(tmp_path, note, drawn, allowed):
+    """Task 76 (the shop, 2026-12-23: "if there is no black line but only red then it must be a warning (not ctirical) asking if 1/16 or 1/8 or
+    any gap was added"): the gate refuses it, as for the sink lip, unless the templater's own note speaks of the installation gap."""
+    f = entry_of(synthetic.vanity, tmp_path)
+    f["notes"] = [drawn] if drawn else []
+    asked = [x for x in f["findings"] if review.asks_the_gap(x)]
+    assert [(x["severity"], x["rule"]) for x in asked] == [("WARNING", "R4")] * 2
+    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="He says it is there.") for x in asked])
+    out = review.check(raw, [f], [], note)
+    if allowed:
+        assert [x["new_severity"] for x in out["findings"]] == ["NOTE"] * 2 and out["rejected"] == []
+    else:
+        assert out["findings"] == [] and {r["reason"] for r in out["rejected"]} == {
+            "a wall with only a red line is a warning: lowered only when the templater's note speaks of the installation gap (the shop, 2026-12-23)"}
+    word = dict(id=f"D1-{asked[0]['id']}", verdict="explain", new_severity=None, note="The tile covers the gap there.")
+    said = review.check(answer(findings=[word]), [f], [])
+    assert [x["note"] for x in said["findings"]] == ["The tile covers the installation gap there."]                    # a word on it is welcome
+
+
+def test_other_findings_on_the_installation_gap_are_lowered_as_before(tmp_path):
+    f = entry_of(synthetic.vanity, tmp_path, gap=3 / 16)
+    (x, *_) = [x for x in f["findings"] if x["rule"] == "R4" and x["severity"] == "WARNING"]
+    assert not review.asks_the_gap(x)
+    out = review.check(answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="CHECK", note="The photo shows trim there.")]), [f], [])
+    assert [y["new_severity"] for y in out["findings"]] == ["CHECK"] and out["rejected"] == []
+
+
+def test_the_ai_calls_a_piece_by_its_letter_and_place():
+    """Task 76 (the shop: "we dont need to write all dimensions like length and width of each piece"): the checker's names in its words become the
+    pictures', its answer may use either, and the rules and prompts say so."""
+    f = with_pieces(one_file(), '48" top', '60" top')
+    f["pieces"] = [dict(p, name=n) for p, n in zip(f["pieces"], ("left top A", "right top A"))]
+    assert review.piece_list(f) == '"48" top" = left top A; "60" top" = right top A'
+    out = review.check(answer(summary='The 48" top has no overhang.', questions_for_templater=['Does the 60" top meet the tall cabinet?'],
+                              email_points=['The 60″ top is new.'], job_reading=dict(layout='The 48" top is the vanity, the wall gap is small.', pieces=[
+                                  piece("D1", "left top A", "vanity top"), piece("D1", '60" top', 'shelf beside the 48" top')])), [f], [])
+    assert out["summary"] == "Left top A has no overhang." and out["questions"] == ["Does right top A meet the tall cabinet?"]
+    assert out["email_points"] == ["Right top A is new."] and out["rejected"] == []
+    assert out["job_reading"]["layout"] == "Left top A is the vanity, the installation gap is small."
+    assert [(p["piece"], p["is"]) for p in out["job_reading"]["pieces"]] == [('48" top', "vanity top"), ('60" top', "shelf beside left top A")]
+    for words in (review.SYSTEM, review.REVIEWER_SYSTEM, reader.SYSTEM):
+        assert "by its letter and place" in words and "never by its size" in words
+
+
 def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_path):
     """The 12-11 [TEST] emails: most questions said again what a checklist row already says or asks."""
-    f = entry_of(synthetic.square_corners, tmp_path)          # ✓ Front overhang, ✓ Exposed end, ! Corners, ? Wall gap
-    f["checklist"].append(dict(row="Splashes", value='60" × 4"'))
+    f = entry_of(synthetic.square_corners, tmp_path)          # ✓ Front overhang, ✓ Exposed end, ! Corners, ! Installation gap
+    f["checklist"].append(dict(row="Splashes", value='1 × 4"'))
     asks = ["Did you add the installation gap and delete the wall lines on the left?",
             "The small inside corner at the front has no radius: should it have one?",
             "The open end overhangs more than standard: is that wanted?",
@@ -1005,7 +1058,7 @@ def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_p
     out = review.check(answer(questions_for_templater=asks), [f], [])
     assert out["questions"] == asks[3:]
     assert [r["reason"] for r in out["rejected"]] == [
-        'repeats a checklist row: the Wall gap row covers it ("installation gap")',
+        'repeats a checklist row: the Installation gap row covers it ("installation gap")',
         'repeats a checklist row: the Corners row covers it ("radius")',
         'repeats a checklist row: the Exposed end row covers it ("open end overhangs")']
     assert review.question_drops(out["rejected"]) == {"repeats a row": 3}

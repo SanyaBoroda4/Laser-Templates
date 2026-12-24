@@ -20,9 +20,9 @@ numbers, everything else thin and faded. Two pieces too close (A3): two panels, 
 section across the gap below. A picture that fails is left out and named under "failed"; the others are still drawn.
 
 Made for a phone: 1080 px wide (7.2 in at 150 dpi), square or upright; every text 15 pt (31 px) or more, and a third of its
-size clear of every line and every other text: the template pictures' rule and their layout code (checker/markup.py:
-Layout(rel=1/3), put, f_marker; text_clashes and cut_count check a drawn picture). Lines first, then texts; the tints sit
-on their own axes underneath, so a text may stand on a tint but never on a line.
+size clear of every line and every other text (cnc/placing.py: Layout(rel=1/3), put, f_marker; text_clashes and cut_count
+check a drawn picture). Lines first, then texts; the tints sit on their own axes underneath, so a text may stand on a tint
+but never on a line.
 """
 from __future__ import annotations
 
@@ -36,9 +36,8 @@ import time
 from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for _p in (ROOT, os.path.join(ROOT, "checker")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 import matplotlib
 
@@ -50,9 +49,8 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry import box as sbox
 from shapely.ops import nearest_points, unary_union
 
-import markup as mk                                  # the template pictures' layout: Layout, put, f_marker, off, text_clashes
-
 from cnc import picture as pic                       # the sheet's colours, and its way of fitting a label inside a shape
+from cnc import placing as mk                        # where its texts go: Layout, put, f_marker, off, text_clashes
 from cnc.words import TEMPLATER, cap, clean, inch, plural
 
 DPI = 150

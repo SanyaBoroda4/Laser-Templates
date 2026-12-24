@@ -5,12 +5,13 @@ checklitsts. If need some remark then a note next to to it." And: "Also I want a
 but full size picture in the email so it is visible without clicking for attached pic".
 
 build() makes the note from the checker's result at the final levels (after the AI review): one section per drawing, its
-rows in the order of ROWS (checker/email_rows.py, which the email pictures' panel shares). A ✓ row comes from the checker's checklist and shows the values; a problem row comes from a
-finding's own short form (Finding.email), grouped when the same thing is on several tops, with its F numbers. The marks:
+rows in the order of ROWS (checker/email_rows.py, which the pictures' card shares). A ✓ row comes from the checker's
+checklist and shows the values; a problem row comes from a finding's own short form (Finding.email), grouped when the same
+thing is at several places, with the labels of the pins on the pictures. The marks:
 ✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question). Other notes and
 information get no row. Up to three of the review's questions for the templater follow the last drawing's rows. Then
-"Drawings": every picture, in drawing order, each under a small grey caption ('Kitchen 1/3 · 110 5/16" top · F2, F5'). When a
-sink's lip is asked, one blue row right under the summary says so for the whole email (Task 75, email_rows.lip_row). The
+"Drawings": every picture, in drawing order, each under a small grey caption ('A · Kitchen 1/3 · A1, A2'; no size of a piece,
+Task 76). When a sink's lip is asked, one blue row right under the summary says so for the whole email (Task 75, email_rows.lip_row). The
 shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo". Since Task 60 (2026-12-16) a
 close-up of each CRITICAL and WARNING follows its group's picture ('A · Kitchen 1/3 · close-up of A2'), ten at most, and a
 line says how many more there are; one whose finding the AI review lowered below a WARNING is left out. The list and the
@@ -94,14 +95,12 @@ def _table(rows: str, width: int) -> str:
 
 
 def caption(name: str, k: int, n: int, pic: dict) -> str:
-    """The small grey line over a picture: 'A · Kitchen 1/3 · 110 5/16" top · A1, A2' (its letter first, Task 27), and
-    for the close-up of a group's sinks after its picture 'A · Kitchen 1/3 · sink close-up · A3'. A picture turned to lie
-    across says so: the notes' left, right, top and bottom are the drawing's. With no letter (no labels): its F numbers."""
+    """The small grey line over a picture: 'A · Kitchen 1/3 · A1, A2' (its letter first, Task 27), and for the close-up of a
+    group's sinks after its picture 'A · Kitchen 1/3 · sink close-up · A3'. A picture turned to lie across says so: the notes'
+    left, right, top and bottom are the drawing's. With no letter (no labels): its F numbers. No size of a piece (Task 76)."""
     parts = ([pic["letter"]] if pic.get("letter") else []) + [name + (f" {k}/{n}" if n > 1 else "")]
     if pic.get("closeup"):                           # 'sink close-up', 'sink close-up 2/2', 'cooktop close-up'
         parts.append(pic["closeup"] if isinstance(pic["closeup"], str) else "sink close-up")
-    elif pic.get("pieces"):
-        parts.append(", ".join(pic["pieces"]))
     if pic.get("letter") and pic.get("labels"):
         parts.append(refs_text(pic["labels"]))
     elif not pic.get("letter") and pic.get("findings"):

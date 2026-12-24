@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.43, beta).
+Laser-Templates: countertop template checker (v0.44, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
 Rules
   R1  Overhang on exposed (green) edges: cabinet line must be there, at the standard distance (the shop, 2026-12-10).
-      Kitchen and vanity: 1 1/2" on a front, up to 1 3/4" (more is fine: a note; shorter: kitchen critical, vanity warning), 3/4" to 1"
-      on an exposed side (more: warning; less: note). A bar has no set rule: reported, never judged; an edge with no
+      Kitchen and vanity: 1 1/2" on a front, up to 1 3/4" (more is fine: a note; shorter: kitchen critical, vanity warning), 3/4" to
+      1 1/8" on an exposed side (1" is the standard; more: warning; less: note). A bar has no set rule: reported, never judged; an edge with no
       cabinet line is not "overhang not added". A bar word in the area name (dry bar, wet bar, bar top) wins over kitchen.
       Islands (no red edge, cabinet lines inside): the overhang on each side is reported, not judged.
       No area name in the file name: kitchen guessed from a sink cabinet and 24-27" deep wall tops, else asked once.
@@ -45,7 +45,8 @@ Rules
       sink row. A customer's sink with no sink line: the usual 1/8" reveal.
       A red cut-out no bigger than 7" either way is an outlet (or switch) box, never a sink: listed, no setbacks; a piece
       with outlets and nothing of a top's is a splash.
-  R4  Installation gap: red (CNC) edge sits 1/16" or 1/8" inside the black wall line (both fine, reported).
+  R4  Installation gap: red (CNC) edge sits 1/16" to 1/8" inside the black wall line, as written to 1/32" (fine, reported);
+      another size, or none: warning. Only a red line, no wall line: a warning for each wall, was an installation gap added?
       A red step under 2" at the end of a wall is not judged: the wall line turns away there. Not on fireplace jobs.
   R5  Polish map: where polish runs, where it stops, exact lengths.
       Polish where the wall ends (returns): where a red edge turns green or yellow part-way, how much to polish,
@@ -66,14 +67,15 @@ Rules
   R9  Full-height splashes: told from the area name (full height, fh, tall splash, backsplash, splash) or, with no
       known area, the email subject; never when the drawing shows a cabinet. Every piece but a plain strip is a splash,
       width x height as drawn upright. No radius (R6), cabinet line (R1), sink (R3) or range (R7) checks; the bottom edge
-      stands on the counter: no wall (R2) or gap (R4) there.
+      stands on the counter: no wall (R2) or installation gap (R4) there.
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about, unless between
       two green edges (read as green). A red line across a top is a seam; a loose stub under 1/2" is left out.
       An outline open by 2" or less is closed with a straight line for the check (no colour: nothing judged on it, drawn
       dashed) and the gap listed with its place and size; a wider gap is listed too, and the outline drawn as it is. A
       closed red loop in a sink box or inside an outline that does not close is a cut-out, never a piece.
       A closed black outline outside every piece is listed with its size (information), and keeps its own labels.
-  Splashes: every splash's height is listed (picture and post).
+  Splashes: the height of a splash 2" to 6" tall is shown (picture, email and post). It is the only size of a piece shown
+      there (2026-12-23); the report has them all.
   Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
 
 Colour legend (shop standard)
@@ -102,7 +104,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.43"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.44"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -123,7 +125,12 @@ ANNOTATION_LAYERS = ("Dimensions", "Connector_lines", "Defpoints", "0")
 STD_OVERHANG = {"kitchen": 1.5, "vanity": 1.5}    # past the cabinet line, on the FRONT edge. The shop (2026-12-10): "lets
 # keep 1.5" as a standard ovehang for both kitchen and vanities (for front). For sides standard is 3/4 to 1"" (a vanity
 # was 3/4" on front and side). More on a front is fine: seating on a kitchen; on a vanity customers sometimes ask for it.
-SIDE_OVERHANG = (0.75, 1.0)   # in, an exposed side, kitchen or vanity: more than 1" is flagged (shop rule, 2026-11-25)
+SIDE_STD = 1.0                # in, an exposed side, kitchen or vanity: the standard ...
+SIDE_OVERHANG = (0.75, 1.125)  # ... and what is fine. The shop (2026-12-23): "for the exposed end on the side overhang can be 1 but
+# also 1 1/8 is fine - I would outline it" (side_outlined). More is flagged (before: more than 1", 2026-11-25)
+SPLASH_SHOWN = (1.875, 6.125)   # in, a splash 2" to 6" tall, 1/8" either way: its height is the only size of a piece in the pictures,
+# the email and the post. The shop (2026-12-23): "we dont need to write all dimensions like length and width of each piece. I
+# only need to see how tall are splashes ( incase it is betwee 2-6 inches). If it is taller then omit" (splash_shown)
 # bars: no set rule (2026-12-10: "for bar there is no certain rule as there is not cabinet line so it may different"):
 # every overhang is reported, none judged, and an edge with no cabinet line is not "overhang not added"
 # corners (shop rule, 2026-11-25): a corner cannot be 90 degrees, outside or inside. Radii on one top need not match.
@@ -152,9 +159,8 @@ MARK_MAX = 3.0             # in, a black line inside a top shorter than this, to
 WALL_LINE_MIN = 1.0        # in, R4 (Task 28): a black line at least this long, outside a top, with WALL_LINE_SHARE of it within
 WALL_LINE_SHARE = 0.6      # 1/4" of the outline, is a wall line, though its end runs on past the corner (the wall goes on)
 LIBRARY_SINKS = ("oval large", "oval small", "rectangular large", "rectangular small")   # EMG library, vanities only
-INSTALL_GAP = 1 / 16       # in, red (CNC) edge sits this far inside the black wall line
-INSTALL_GAPS = (1 / 16, 1 / 8)   # in, either is fine (the shop, 2026-12-07: "Installation gap can be 1/8 or 1/16")
-INSTALL_GAP_TOL = 0.01     # the templating software writes 0.062 and 0.125
+INSTALL_GAPS = (1 / 16, 1 / 8)   # in, R4: the red (CNC) edge sits this far inside the black wall line. From the one to the other is
+# fine, as it is written to 1/32" (the shop, 2026-12-23; "Installation gap can be 1/8 or 1/16", 2026-12-07)
 # R4, a red edge with no wall line within 1/4" (Task 71, the shop, 2026-12-21, on a range splash whose wall runs 3/4" from its
 # right edge: "agent did not notice the wall line on the right"): the wall line is looked for further out
 WALL_FAR = 1.5             # in outside the red edge, at most
@@ -162,7 +168,8 @@ WALL_FAR_ANGLE = 2.0       # deg: parallel to it within this
 WALL_FAR_SHARE = 0.5       # of the edge, at least, along which its parts (lines and nearly straight arcs) run together
 WALL_FAR_MIN = 1.0         # in: a part that runs beside the edge for less than this is not one
 WALL_BOW = 1 / 16          # in: an arc bowed less than this is read as a straight wall line
-NO_GAP = 1 / 32            # in, R4 on a full-height splash (Task 39): a red line closer than this to its wall line has no gap
+NO_GAP = 1 / 32            # in, R4: a red line closer than this to its wall line has no installation gap
+SHORT_WALL = 6.0           # in, R4: a red edge shorter than this with no wall line is asked about with the longer one beside it
 # seams (2026-12-04): a straight red line across a top, from the outline to the outline, is a seam, not an edge
 SEAM_SHORT_MAX = 1.5       # in, a seam may stop this far short of the edge (one stopped 11/16" short of a stepped-out front)
 SEAM_SHORT_CHECK = 1 / 16  # in, a seam that stops short by more than this is asked about
@@ -262,6 +269,10 @@ def angle_between(a, b):
 def signed_turn(u, v):
     """Degrees turned going from direction u to direction v: + = to the left, - = to the right."""
     return math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]))
+
+
+def round16(v):
+    return round(v * 16) / 16
 
 
 def round32(v):
@@ -640,19 +651,21 @@ class Finding:
 
 # the rows of the email's checklist, in order (the shop, 2026-12-10: "We need very short beatiful note that will look like
 # table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it")
-EMAIL_ROWS = ("Size", "Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
-              "Cooktop", "Outlets", "Range opening", "Wall gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges", "Drawing")
+EMAIL_ROWS = ("Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Sink",
+              "Cooktop", "Outlets", "Range opening", "Installation gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges",
+              "Drawing")
 
 
-def mail(row, note, edge=None, many=None, label=True, asks=None):
+def mail(row, note, edge=None, many=None, asks=None):
     """A finding's short form for the email, written where the finding is made: the checklist row, a note of at most about
-    70 characters (**x** for what stands out), the edge it is about, `many`: the note when the same finding is on several
-    tops ({tops}) or several times ({n}), and label=False when the note needs no piece name. Findings at CRITICAL, WARNING
-    and CHECK get a row by their level; a NOTE or INFO with a form is an overhang off its standard, a yellow row.
-    asks="lip": the question of a sink's lip (Task 75). It is always asked: the email repeats it on top, and the AI review
-    may not lower it."""
+    70 characters (**x** for what stands out), the edge it is about, and `many`: the note when the same finding is on several
+    tops ({tops}), several times ({n}) or at several walls ({walls}). No note names a piece: its size is in the report, and
+    the number on the picture shows it (the shop, 2026-12-23). Findings at CRITICAL, WARNING and CHECK get a row by their
+    level; a NOTE or INFO with a form is an overhang off its standard, a yellow row.
+    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75; the email repeats
+    it on top). "gap": a wall with only a red line, was an installation gap added (Task 76)."""
     assert row in EMAIL_ROWS
-    return dict(row=row, note=note, edge=edge, many=many, label=label, **({"asks": asks} if asks else {}))
+    return dict(row=row, note=note, edge=edge, many=many, **({"asks": asks} if asks else {}))
 
 
 def centre(piece):
@@ -1000,7 +1013,7 @@ def close_gaps(loops):
     """R0 (the shop, 2026-12-11: a kitchen open for 1 1/2" was read as one small "top", its sink cut-out): the free
     ends of the open chains, paired nearest first, each pair at most GAP_CLOSE_MAX apart, and kept only where every chain
     of a loop is joined at both ends. Returns the straight lines that close them, colour OPEN: no finish, nothing is
-    judged on them (no polish, no radius, no wall gap)."""
+    judged on them (no polish, no radius, no installation gap)."""
     chains = [c for c, ok in loops if not ok]
     ends = free_ends(loops)
     pairs = sorted((dist(a[0], b[0]), i, j) for i, a in enumerate(ends) for j, b in enumerate(ends) if i < j
@@ -2005,7 +2018,8 @@ def overhang_end(r, rs, good):
 def rule_overhang(pieces, rows, job):
     """R1. Front: 1 1/2" on a kitchen and a vanity (the shop, 2026-12-10). Kitchen: longer is fine for seating (NOTE),
     shorter critical. Vanity: longer a NOTE (customers sometimes ask for more), shorter a WARNING. Exposed side of either:
-    3/4" to 1"; more is a WARNING, less a NOTE. A bar has no set rule: every overhang reported, none judged."""
+    3/4" to 1 1/8" as it is written (to 1/16"), so "1 1/8", max 1 1/8"" never comes; more is a WARNING, less a NOTE. A bar has
+    no set rule: every overhang reported, none judged."""
     findings, fixes = [], []
     std = STD_OVERHANG.get(job["type"])
     kitchen, bar = job["type"] == "kitchen", job["type"] == "bar"
@@ -2074,8 +2088,8 @@ def rule_overhang(pieces, rows, job):
                     f"Area name '{job['area']}' is not classed as vanity, bar or kitchen."], at=sd.middle,
                     email=mail("Front overhang" if r["role"] == "front" else "Exposed end", f"**{inch(oh)}** · job type not known", sd.name)))
             elif r["role"] == "side":
-                # shop rules: an exposed side is 3/4" to 1"; anything bigger than 1" is flagged (kitchen 2026-11-25, vanity 2026-12-10)
-                if round32(oh) > hi_side:
+                # shop rules: an exposed side is 3/4" to 1 1/8" (2026-12-23; a kitchen's and a vanity's alike, 2026-12-10)
+                if round16(oh) > hi_side:
                     if not sd.sure and oh >= std - OVERHANG_TOL:
                         r["verdict"] = "front or side?"
                         findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
@@ -2083,7 +2097,7 @@ def rule_overhang(pieces, rows, job):
                             "On a piece this small the agent cannot tell which of the two this edge is."], at=sd.middle,
                             email=mail("Exposed end", f"**{inch(oh)}** · front or exposed side?", sd.name)))
                     else:
-                        r["verdict"] = "side over 1 in"
+                        r["verdict"] = "side too wide"
                         findings.append(Finding("R1", "WARNING", p.label, f"{sd.name} overhang is {inch(oh)} on an exposed side, more than {inch(hi_side)}", [
                             f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line. "
                             f"On a {job['type']}'s exposed side anything bigger than {inch(hi_side)} is flagged."], at=sd.middle,
@@ -2092,14 +2106,15 @@ def rule_overhang(pieces, rows, job):
                     r["verdict"] = "side under 3/4 in"
                     findings.append(Finding("R1", "NOTE", p.label, f"{sd.name} overhang is {inch(oh)} on an exposed side, under {inch(lo_side)}", [
                         f"{where}: green edge is {r['cab'][1]:.3f}-{r['cab'][2]:.3f} in past the cabinet line. "
-                        f"The standard for an exposed side is {inch(lo_side)} to {inch(hi_side)}."], at=sd.middle,
+                        f"On an exposed side {inch(SIDE_STD)} is the standard, and {inch(lo_side)} to {inch(hi_side)} is fine."], at=sd.middle,
                         email=mail("Exposed end", f"**{inch(oh)}** · min {inch(lo_side)}", sd.name)))
                 elif kitchen:
                     ok_lines.append(f"{where}: {inch(oh)} overhang. Not more than {inch(hi_side)}, correct for a kitchen's exposed side.")
                 else:
-                    ok_lines.append(f"{where}: {inch(oh)} overhang, {inch(lo_side)} to {inch(hi_side)}: standard for an exposed side.")
+                    ok_lines.append(f"{where}: {inch(oh)} overhang. On an exposed side {inch(SIDE_STD)} is the standard, "
+                                    f"and {inch(lo_side)} to {inch(hi_side)} is fine.")
             elif oh < std - OVERHANG_TOL:
-                if kitchen and not sd.sure and round32(oh) <= hi_side:
+                if kitchen and not sd.sure and round16(oh) <= hi_side:
                     r["verdict"] = "front or side?"
                     findings.append(Finding("R1", "CHECK", p.label, f"{sd.name} overhang is {inch(oh)}: front or exposed side?", [
                         f"{where}: short for a front ({inch(std)}), right for an exposed side. "
@@ -2159,7 +2174,7 @@ def rule_overhang(pieces, rows, job):
             r["verdict"] = "no cabinet line"
         fx = dict(piece=p, sides=[r["side"] for r in missing], add=add, dims=[], splashes=[])
         if add is not None:
-            # each edge by its own standard: an exposed side by the least of its 3/4" to 1", on a vanity and on a kitchen
+            # each edge by its own standard: an exposed side by the least that is fine, 3/4", on a vanity and on a kitchen
             # (the shop, 2026-12-10: "sides for kitchen is normal withing 3/4 to 1" for kitchen as well")
             side_add = lo_side if job["type"] in ("vanity", "kitchen") else add
             fx["adds"] = {id(r["side"]): side_add if r["role"] == "side" else add for r in missing}
@@ -2182,8 +2197,19 @@ def rule_overhang(pieces, rows, job):
         findings.append(Finding("R1", "CHECK", "job", "job type not known: overhang standards not checked", unknown + [
             "The file name has no area name, and the agent could not tell the job type (a kitchen needs a sink cabinet "
             f"and tops {inch(KITCHEN_DEPTH[0])}–{inch(KITCHEN_DEPTH[1])} deep against a wall). What job is it?"],
-            email=mail("Drawing", "job type not known: which area is it?", label=False)))
+            email=mail("Drawing", "job type not known: which area is it?")))
     return findings, fixes
+
+
+def side_outlined(r):
+    """An exposed side wider than its standard 1" and still fine (up to 1 1/8"): the pictures outline its number."""
+    return r["role"] == "side" and r.get("verdict") == "ok" and round16(r["cab"][0]) > SIDE_STD
+
+
+def overhang_shown(r):
+    """An overhang as the pictures and the email's list write it: the one number R1 goes by when it is outlined, else the smallest and the
+    largest where the cabinet line is not parallel."""
+    return inch(r["cab"][0]) if side_outlined(r) else span(r["cab"][1], r["cab"][2])
 
 
 def splash_followups(pieces, fixes, findings):
@@ -2220,7 +2246,7 @@ def splash_followups(pieces, fixes, findings):
             fx["splashes"].append((sp, length, length + grow))
             findings.append(Finding("R1", "CRITICAL", top.label, "splash must grow with the corrected edge",
                                     [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."],
-                                    at=centre(sp), email=mail("Splashes", f"{sp.label}: {inch(length)} → **{inch(length + grow)}**", label=False)))
+                                    at=centre(sp), email=mail("Splashes", f"length {inch(length)} → **{inch(length + grow)}**")))
 
 
 def cut_lines(data, piece):
@@ -2641,12 +2667,12 @@ def rule_ranges(ranges, findings):
             findings.append(Finding("R7", "WARNING", where, f"range opening {inch(v)}: narrower than a {w}\" range needs", [
                 f"{what[0].upper() + what[1:]} is {inch(v)} ({v:.3f}) at {n.removeprefix('the ')}, "
                 f"{inch(w - v, 32)} ({w - v:.3f}) under {w}\": {range_text(r)}. A {w}\" range needs a {w}\" opening. "
-                f"Ask {TEMPLATER}."], at=mid, email=mail("Range opening", f"**{inch(v)}** · narrower than a {w}\" range", label=False)))
+                f"Ask {TEMPLATER}."], at=mid, email=mail("Range opening", f"**{inch(v)}** · narrower than a {w}\" range")))
         if r["taper"] >= RANGE_TAPER - 1e-9:
             findings.append(Finding("R7", "CHECK", where, f"range opening is {inch(min(r['values']))} at one end and {inch(max(r['values']))} at the other", [
                 f"{what[0].upper() + what[1:]} differs by {inch(r['taper'], 32)} ({r['taper']:.3f}): {range_text(r)}. "
                 f"Is that right for the range? Ask {TEMPLATER}."], at=mid,
-                email=mail("Range opening", f"**{inch(min(r['values']))}** at one end, **{inch(max(r['values']))}** at the other", label=False)))
+                email=mail("Range opening", f"**{inch(min(r['values']))}** at one end, **{inch(max(r['values']))}** at the other")))
 
 
 def range_json(r):
@@ -3307,14 +3333,16 @@ def sink_fit(r, lip=None):
         fit["move"] = (fit["left"] - fit["right"]) / 2          # + = the cut-out moves to the left
     fit["level"], fit["installers"] = fit_level(fit)
 
-    # for the pictures: the box frame (s across the box to the right, t from the front toward the wall)
+    # for the pictures: the box frame (s across the box to the right, t from the front toward the wall); the box is sL to sR and b0 to b1,
+    # the cut-out c0 to c1 and n0 to n1, the sink s0 to s1 and o0 to o1
     tm = (n0 + n1) / 2
 
     def panel_s(panel):
         (a, b), ta, tb = panel, dot(panel[0], n_in), dot(panel[1], n_in)
         k = (tm - ta) / (tb - ta) if abs(tb - ta) > 1e-9 else 0.5
         return dot((a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k), rt)
-    frame = dict(rt=rt, n_in=n_in, tm=tm, sL=panel_s(bx["left_panel"]), sR=panel_s(bx["right_panel"]), c0=lo, c1=hi, n0=n0, n1=n1)
+    ts = [dot(q, n_in) for panel in (bx["left_panel"], bx["right_panel"]) for q in panel]
+    frame = dict(rt=rt, n_in=n_in, tm=tm, sL=panel_s(bx["left_panel"]), sR=panel_s(bx["right_panel"]), b0=min(ts), b1=max(ts), c0=lo, c1=hi, n0=n0, n1=n1)
     if fit["how"] == "outline":                                 # the outline as drawn, front to back about the ring's distance out
         frame.update(s0=min(dot(q, rt) for q in fit["beside"]), s1=max(dot(q, rt) for q in fit["beside"]),
                      o0=n0 - fit["ring"], o1=n1 + fit["ring"])
@@ -4156,11 +4184,14 @@ def seam_text(sm):
     return txt + (", across " + " and ".join(sm["crosses"]) if sm["crosses"] else ", across no cut-out or box")
 
 
-def seam_short(sm):
-    """For the chat: '119 3/8" top: 24 7/8" across the cooktop cut-out and the cooktop box, stops 11/16" short of the bottom edge'."""
+def seam_short(sm, length=True):
+    """'119 3/8" top: 24 7/8" across the cooktop cut-out and the cooktop box, stops 11/16" short of the bottom edge'; for the chat
+    without the seam's length, which is the top's own width there (Task 76)."""
     short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
-    return (f"{sm['piece'].label}: {inch(sm['length'])}" + (" across " + " and ".join(c.split(" (")[0] for c in sm["crosses"]) if sm["crosses"] else "")
-            + (f", stops {inch(short[0]['short'])} short of the {short[0]['side'].name}" if short else ""))
+    words = ([inch(sm["length"])] if length else []) + (["across " + " and ".join(c.split(" (")[0] for c in sm["crosses"])] if sm["crosses"] else [])
+    stops = [f"stops {inch(short[0]['short'])} short of the {short[0]['side'].name}"] if short else []
+    said = ", ".join(([" ".join(words)] if words else []) + stops)
+    return sm["piece"].label + (f": {said}" if said else "")
 
 
 def rule_seams(seams, data, pieces, findings, cut=None):
@@ -4175,7 +4206,7 @@ def rule_seams(seams, data, pieces, findings, cut=None):
                                 f"seams: {seams_words(mine, parts)}" if parts else f"{n} drawn across the {'splash' if p.tall else 'top'} (red line)",
                                 [f"Seam {seam_text(sm)}." for sm in mine]
                                 + ([f"The pieces after the seams: {'; '.join(q.label for q in parts)}. Each is checked on its own; an edge along "
-                                    "a seam is no exposed edge: no polish, no radius and no wall gap there."] if parts else
+                                    "a seam is no exposed edge: no polish, no radius and no installation gap there."] if parts else
                                    ["A seam is not an edge: it is left out of the outline, so the top reads as one piece."]),
                                 at=mine[0]["seg"].mid))
         for sm in mine:
@@ -4197,16 +4228,17 @@ def seam_json(sm):
     short = [e for e in sm["ends"] if e["short"] > JOIN_TOL]
     return dict(piece=sm["piece"].label, length=round(sm["length"], 3), crosses=sm["crosses"],
                 short=round(short[0]["short"], 3) if short else 0.0, short_of=short[0]["side"].name if short else None,
-                between=list(sm.get("between") or []), text=seam_short(sm))
+                between=list(sm.get("between") or []), text=seam_short(sm), post=seam_short(sm, length=False))
 
 
 def check_seam_pieces(data, wholes, cut, job, rows, gaps, barred, findings, fireplace=False, tall=False):
-    """Task 71: every piece the seams cut a top into, checked on its own: its overhang past the cabinet line, its gap to
-    the wall and its polish, measured along its own edges. (The pieces of a full-height splash are checked like any
+    """Task 71: every piece the seams cut a top into, checked on its own: its overhang past the cabinet line, its
+    installation gap and its polish, measured along its own edges. (The pieces of a full-height splash are checked like any
     splash: they are the pieces of the run.) What each measures is added to the seams' INFO; a finding of its own only
     where the piece fails and the top as a whole does not (a gap or an overhang wrong on one side of the seam, hidden in
     the middle value of the whole edge). A run that goes on over the seam keeps its role: a piece's edge is a front, an
-    exposed side or a wall as on the whole top. Returns [dict(whole, piece, short)]."""
+    exposed side or a wall as on the whole top. The whole edge's row or gap then has `parts`, each piece's own: the pictures write
+    those (Task 76), so that no number stands beside a note that says another one. Returns [dict(whole, piece, short)]."""
     out = []
     for p in wholes:
         parts = cut.get(id(p)) or []
@@ -4220,28 +4252,32 @@ def check_seam_pieces(data, wholes, cut, job, rows, gaps, barred, findings, fire
         own = [] if fireplace or tall or id(p) in barred else measure_overhangs(parts)
         found = rule_overhang(parts, own, dict(job))[0] if own else []
         whole_rows = {id(r["side"]): r for r in rows if r["piece"] is p}
-        for r in own:                            # its overhang, where the whole edge's is another one
-            w = whole_rows.get(id(of.get(r["side"].segs[0].handle)))
-            if r.get("verdict") in ("short", "side over 1 in", "front or side?") and (w or {}).get("verdict") != r["verdict"]:
+        on = [(whole_rows.get(id(of.get(r["side"].segs[0].handle))), r) for r in own]
+        for w, r in on:                          # its overhang, where the whole edge's is another one
+            if r.get("verdict") in ("short", "side too wide", "front or side?") and (w or {}).get("verdict") != r["verdict"]:
                 findings += [f for f in found if f.severity in ("CRITICAL", "WARNING", "CHECK") and f.at == r["side"].middle]
+                if w is not None and w["cab"] and r["cab"]:
+                    w["parts"] = [o for v, o in on if v is w and o["cab"] and o["cab_cover"] >= 0.5]
         mine = [] if fireplace or tall else measure_gaps(parts, data.get("wall_blacks") or ())
         asked = []
         rule_gaps(parts, mine, asked)
         whole_gaps = {id(g["side"]): g for g in gaps if g["piece"] is p}
-        for g in mine:                           # its gap, where the whole edge's is fine or was not measured
-            w = whole_gaps.get(id(of.get(g["side"].segs[0].handle)))
+        on = [(whole_gaps.get(id(of.get(g["side"].segs[0].handle))), g) for g in mine]
+        for w, g in on:                          # its gap, where the whole edge's is fine or was not measured
             if g.get("gap") and not g.get("step") and not g.get("fine") and (w is None or w.get("fine") or not w.get("gap")):
                 findings += [f for f in asked if f.severity == "WARNING" and f.at == g["side"].middle]
+                if w is not None and w.get("gap"):
+                    w["parts"] = [o for v, o in on if v is w and o.get("gap") and not o.get("step")]
         for q in parts:
             words = []
             over = [inch(r["cab"][0]) for r in own if r["piece"] is q and r["cab"] and r["cab_cover"] >= 0.5]
             if over:
                 words.append("overhang " + ", ".join(dict.fromkeys(over)))
-            met = [inch(g.get("fine") or g["gap"][1]) for g in mine if g["piece"] is q and g.get("gap") and not g.get("step")]
+            met = [gap_text(g["gap"][1]) for g in mine if g["piece"] is q and g.get("gap") and not g.get("step")]
             if met:
-                words.append("gap to the wall " + ", ".join(dict.fromkeys(met)))
+                words.append("installation gap " + ", ".join(dict.fromkeys(met)))
             elif any(g["piece"] is q and not g.get("step") for g in mine):
-                words.append("no wall line")
+                words.append("no black line at the wall")
             pol = sum(sg.length for sg in q.segs if sg.color in POLISHED and sg.handle in of)
             if not tall:
                 words.append(f"polish {inch(pol)}" if pol >= 1 / 32 else "no polished edge")
@@ -4447,7 +4483,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
         findings.append(Finding("R3", "INFO" if found else "CHECK", p.label,
                                 f"customer's sink: {'no lip, as written' if r['written']['sizes'] == [0.0] else 'lip size found'}; {over}" if found
                                 else f"{ask_templater()} the sink lip: customer's sink, cut-out drawn on site", lines, at=at,
-                                email=None if found else mail("Sink", f"{ask_templater()} the sink lip: customer's sink", label=False,
+                                email=None if found else mail("Sink", f"{ask_templater()} the sink lip: customer's sink",
                                                               many=f"{ask_templater()} the sink lips: {{n}} customer's sinks", asks="lip")))
     rule_sink_fit(rows, findings)
     return rows
@@ -4544,8 +4580,8 @@ def splash_polish(p):
 
 def tall_splashes(pieces, gaps=(), returns=()):
     """One entry per full-height splash: width × height as it stands (and its tallest point when a section rises 1" or
-    more higher), where it is polished, and its block for the post and the email (Task 45): its size, the gaps to the
-    wall, the polish and its outlets."""
+    more higher), where it is polished, and its block for the post and the email (Task 45): its size (in the report only), the
+    installation gaps, the polish and its outlets."""
     out = []
     for p in (x for x in pieces if x.tall):
         w, h, top = upright_size(p)
@@ -4557,7 +4593,7 @@ def tall_splashes(pieces, gaps=(), returns=()):
         places = outlet_places(p)
         mine = [g for g in gaps if g["piece"] is p]
         gap_words, gap_fine, polish_words = tall_gap_words(p, mine), tall_gap_words(p, mine, fine_only=True), tall_polish_words(p, rets)
-        block = [size_long, "Gaps to the wall: " + gap_words, "Polish: " + polish_words]
+        block = [size_long, "Installation gap: " + gap_words, "Polish: " + polish_words]
         outlet_words = None
         if places:
             sizes = [o["size"] for o in places]
@@ -4574,8 +4610,9 @@ def tall_splashes(pieces, gaps=(), returns=()):
 
 
 def tall_gap_words(p, rows, fine_only=False):
-    """The gaps to the wall of a full-height splash in a few words (Task 45): '1/8" along the top, 1/16" at the sides;
-    right end 3/16" (!)'. Short steps are left out; an edge with no wall line is said so."""
+    """The installation gaps of a full-height splash in a few words (Task 45), from small to large, each place once: '1/16"
+    and 3/32" at the sides, 1/8" along the top; right end 3/16" (!)'. Short steps are left out; an edge with no black line is
+    said so."""
     minx, maxx = p.bbox[0], p.bbox[2]
 
     def group(sd):
@@ -4595,15 +4632,15 @@ def tall_gap_words(p, rows, fine_only=False):
             continue
         sd = g["side"]
         if g.get("gap") is None:
-            other.append(f"{name(sd)} {inch(g['length'])}: no wall line (!)")
+            other.append(f"{name(sd)}: no black line (!)")
         elif g.get("fine"):
-            fine.setdefault(inch(g["fine"]), []).append(group(sd))
-        elif g["gap"][1] < NO_GAP:
-            other.append(f"{name(sd)}: no gap (!)")
+            fine.setdefault(group(sd), set()).add(g["fine"])
         else:
-            other.append(f"{name(sd)} {inch(g['gap'][1])} (!)")
-    parts = [f"{v} " + _and(list(dict.fromkeys(ws))) for v, ws in fine.items()]
-    text = ", ".join(parts)
+            other.append(f"{name(sd)}: {gap_text(g['gap'][1])} (!)")
+    alike = {}                                   # the sizes -> the places that have just these
+    for place, sizes in fine.items():
+        alike.setdefault(tuple(sorted(sizes)), []).append(place)
+    text = ", ".join(f"{sizes_text(sizes)} {_and(places)}" for sizes, places in sorted(alike.items()))
     if fine_only:
         return text
     if other:
@@ -4656,7 +4693,7 @@ def rule_tall(job, talls, findings):
     findings.append(Finding("R9", "INFO", "job", f"full-height splash job, {how}", [
         "On a full-height splash there is no cabinet line (R1), no sink (R3), no range opening (R7), and no corner needs a "
         "radius (R6). The bottom edge stands on the counter: no wall (R2) and no installation gap (R4) there. The other red "
-        "edges and the polish are checked as always; a red edge with no black wall line, or on its wall line with no gap, is a "
+        "edges and the polish are checked as always; a red edge with no black wall line, or on it with no installation gap, is a "
         "WARNING with the question to the templater (R4, 2026-12-15)."]))
     for t in talls:
         findings.append(Finding("R9", "INFO", t["piece"].label, f"full-height splash {t['short']}", [
@@ -4674,7 +4711,7 @@ def tall_json(t):
 
 
 # ----------------------------------------------------------------------------
-# R4 - 1/16" installation gap between the wall (black) and the CNC line (red)
+# R4 - the installation gap between the wall (black) and the CNC line (red), 1/16" to 1/8"
 # ----------------------------------------------------------------------------
 def wall_step(piece, k):
     """A red edge under WALL_STEP_MAX at the end of a wall: through short red edges it reaches a longer red edge (the
@@ -4735,7 +4772,7 @@ def far_wall(sd, blacks):
 
 
 def measure_gaps(pieces, blacks=()):
-    """R4: every red edge that stands against a wall, and the gap to its black wall line along it (within 1/4"; with none
+    """R4: every red edge that stands against a wall, and the installation gap to its black wall line along it (within 1/4"; with none
     there, the one further out: far_wall, `far`). blacks: the black lines of the drawing a wall further out can be."""
     rows = []
     tops = [p for p in pieces if p.kind == "top"]
@@ -4754,7 +4791,7 @@ def measure_gaps(pieces, blacks=()):
             cover = len(near) / len(pts) if pts and ds else 0.0
             if cover < 0.05:
                 near, cover = [], 0.0
-            ok = sum(1 for d in near if any(abs(d - g) <= INSTALL_GAP_TOL for g in INSTALL_GAPS)) / len(near) if near else 0.0
+            ok = sum(1 for d in near if fine_gap(d)) / len(near) if near else 0.0
             row = dict(piece=p, side=sd, length=sd.chord, cover=cover, ok_share=ok,
                        gap=(near[0], near[len(near) // 2], near[-1]) if near else None, splash=None, marks=[], step=False)
             out = far_wall(sd, blacks) if not near and blacks else None
@@ -4782,8 +4819,25 @@ def measure_gaps(pieces, blacks=()):
 
 
 def fine_gap(mid):
-    """1/16 or 1/8 when the gap is one of them (within INSTALL_GAP_TOL), else None."""
-    return next((g for g in INSTALL_GAPS if abs(mid - g) <= INSTALL_GAP_TOL), None)
+    """The installation gap as it is written (to 1/32"), when that is from 1/16" to 1/8" (R4); else None."""
+    gap = round32(mid)
+    return gap if INSTALL_GAPS[0] <= gap <= INSTALL_GAPS[1] else None
+
+
+def short_wall(length):
+    """Whether a wall is a step too short for a question of its own beside a longer one (R4): under SHORT_WALL, as it is written."""
+    return round16(length) < SHORT_WALL
+
+
+def gap_text(mid):
+    """One number for an installation gap everywhere, to the nearest 1/32" (0.080 and 0.100 are '3/32"'); 'none' when the red
+    line is on the black one. Decimals only in the report's lines."""
+    return inch(mid, 32) if mid >= NO_GAP else "none"
+
+
+def sizes_text(sizes):
+    """'1/16" and 3/32"': installation gaps from small to large, each once."""
+    return _and([gap_text(z) for z in sorted(set(sizes))])
 
 
 def join_names(names):
@@ -4800,84 +4854,78 @@ def _and(words):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
+FINE_GAPS = "1/16\" to 1/8\""
+ONLY_RED = "no black line on {walls}. Installation gap added: 1/16\", 1/8\" or none?"
+ASK_GAP = "Added: 1/16\", 1/8\" or none?"                  # the same on a picture's card, under the name "Installation gap"
+
+
 def rule_gaps(pieces, gaps, findings):
-    """R4. A wall line with the red line 1/16" or 1/8" inside it is fine: INFO, written along the edge on the picture and
-    one line in the post (the shop, 2026-12-07: "it is not a warning but agent must just mention it and reflect on the
-    drawing"). A wall line along part of the edge is fine too: the gap where it runs (the shop, 2026-12-12: only a line not
-    closed at the overhang matters; the templater leaves black lines open). Any other gap: WARNING. No wall line: CHECK.
-    The cover and the gap are measured along the red edge as drawn, its lines and arcs (measure_gaps).
-    A full-height splash (R9, Task 39, 2026-12-15: the installers found no gap on one): a red edge with no wall line is a
-    WARNING, and so is one on its wall line with no gap (under NO_GAP); both ask the templater whether he allowed it."""
+    """R4, each wall by itself. The red line 1/16" to 1/8" inside its black wall line, as written (fine_gap), is fine: INFO, the
+    size at that wall on the picture and in the email's row (the shop, 2026-12-07: "it is not a warning but agent must just
+    mention it and reflect on the drawing"; 2026-12-23: every size between the two). A wall line along part of the edge is
+    fine too, with the gap where it runs (2026-12-12: only a line not closed at the overhang matters; the templater leaves
+    black lines open). Another size, none at all, or a wall line further out: WARNING.
+    Only a red line, no wall line: a WARNING for each wall (the shop, 2026-12-23: "if there is no black line but only red then
+    it must be a warning (not ctirical) asking if 1/16 or 1/8 or any gap was added", and "should be a separate note about
+    installation gap for right wall"), never lowered by the AI review; one under SHORT_WALL goes with the longer one beside it.
+    The cover and the gap are measured along the red edge as drawn, its lines and arcs (measure_gaps)."""
     for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
         mine = [g for g in gaps if g["piece"] is p and not g.get("step")]     # a short step at a wall end: not judged
         none = [g for g in mine if g["cover"] == 0]
-        tall = bool(getattr(p, "tall", False))
         fine = []
         for g in mine:
             g["fine"] = None
             if g["cover"] == 0:
                 continue
-            name = side_tag(g["side"], 4)
-            if tall and g["gap"][1] < NO_GAP:
-                findings.append(Finding("R4", "WARNING", p.label, f"full-height splash: no installation gap on the {g['side'].name}: "
-                                        "the red line is on the black wall line",
-                                        [f"{name.capitalize()}: the red line sits {g['gap'][1]:.3f} in from the black wall line (from {g['gap'][0]:.3f} "
-                                         f"to {g['gap'][2]:.3f}): no room to set the splash. 1/16\" or 1/8\" is needed, as on a top.",
-                                         f"Ask {TEMPLATER}: did you allow 1/16\" or 1/8\" there?"],
-                                        at=g["side"].middle,
-                                        email=mail("Wall gap", "**no gap**: red on the wall line. Did you allow 1/16\" or 1/8\"?", g["side"].name)))
-            elif g.get("far"):                   # the wall line runs further out than a gap (Task 71): asked, with the number
-                size, side_ = inch(g["gap"][1]), g["side"].name
-                where = side_.removesuffix(" edge").removesuffix(" end").removesuffix(" side")
+            sd, (least, gap, most) = g["side"], g["gap"]
+            name = side_tag(sd, 4).capitalize()
+            if g.get("far"):                     # the wall line runs further out (Task 71): asked, with the number
+                size, where = inch(gap), sd.name.removesuffix(" edge").removesuffix(" end").removesuffix(" side")
                 findings.append(Finding("R4", "WARNING", p.label, f"{size} to the wall on the {where}: on purpose?", [
-                    f"{name.capitalize()}: the black wall line runs {size} ({g['gap'][0]:.3f} to {g['gap'][2]:.3f}) outside the red line"
-                    + (f", along {g['cover']:.0%} of the edge" if g["cover"] < 0.9 else "") + f". An installation gap is {inch(1 / 16)} or {inch(1 / 8)}."]
+                    f"{name}: the black wall line runs {size} ({least:.3f} to {most:.3f}) outside the red line"
+                    + (f", along {g['cover']:.0%} of the edge" if g["cover"] < 0.9 else "") + f". An installation gap is {FINE_GAPS}."]
                     + ([f"It is about the thickness of a stone splash ({inch(ON_WALL['stone'])}): room for the splash on that wall?"]
-                       if abs(g["gap"][1] - ON_WALL["stone"]) <= 1 / 8 else [])
-                    + [f"Ask {TEMPLATER}: {size} to the wall on the {where}: on purpose?"], at=g["side"].middle,
-                    email=mail("Wall gap", f"**{size}** to the wall: on purpose?", side_)))
-            elif fine_gap(g["gap"][1]) is None:
-                findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {g['side'].name} is {g['gap'][1]:.3f} in, should be 1/16\" or 1/8\"",
-                                        [f"{name.capitalize()}: along most of the edge the red line sits {g['gap'][1]:.3f} in inside the black wall line "
-                                         f"(from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}; {g['ok_share']:.0%} of it within {INSTALL_GAP_TOL:.3f} of 1/16\" or 1/8\")."],
-                                        at=g["side"].middle,
-                                        email=mail("Wall gap", f"**{g['gap'][1]:.3f}\"** · should be 1/16\" or 1/8\"", g["side"].name)))
+                       if abs(gap - ON_WALL["stone"]) <= 1 / 8 else [])
+                    + [f"Ask {TEMPLATER}: {size} to the wall on the {where}: on purpose?"], at=sd.middle,
+                    email=mail("Installation gap", f"**{size}** to the wall: on purpose?", sd.name)))
+            elif gap < NO_GAP:
+                findings.append(Finding("R4", "WARNING", p.label, f"no installation gap on the {sd.name}: the red line is on the black wall line", [
+                    f"{name}: the red line sits {gap:.3f} in from the black wall line (from {least:.3f} to {most:.3f}): no room to set the "
+                    f"stone. An installation gap is {FINE_GAPS}.",
+                    f"Ask {TEMPLATER}: was an installation gap added there?"], at=sd.middle,
+                    email=mail("Installation gap", f"**none**: red on the black line · should be {FINE_GAPS}", sd.name)))
+            elif fine_gap(gap) is None:
+                findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {sd.name} is {gap_text(gap)}, should be {FINE_GAPS}", [
+                    f"{name}: along most of the edge the red line sits {gap:.3f} in inside the black wall line (from {least:.3f} to "
+                    f"{most:.3f}; {g['ok_share']:.0%} of it {FINE_GAPS})."], at=sd.middle,
+                    email=mail("Installation gap", f"**{gap_text(gap)}** · should be {FINE_GAPS}", sd.name)))
             else:
-                g["fine"] = fine_gap(g["gap"][1])
+                g["fine"] = fine_gap(gap)
                 fine.append(g)
         if fine:
-            sizes = sorted({g["fine"] for g in fine})
-            title = "; ".join(f"{inch(z)} on the {join_names([g['side'].name for g in fine if g['fine'] == z])}" for z in sizes)
+            title = "; ".join(f"{gap_text(z)} on the {join_names([g['side'].name for g in fine if g['fine'] == z])}" for z in sorted({g["fine"] for g in fine}))
             findings.append(Finding("R4", "INFO", p.label, f"installation gap: {title}", [
-                f"{side_tag(g['side'], 4).capitalize()}: {inch(g['fine'])} ({g['gap'][1]:.3f}; from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}) "
-                "inside the black wall line. 1/16\" and 1/8\" are both fine."
+                f"{side_tag(g['side'], 4).capitalize()}: {gap_text(g['fine'])} ({g['gap'][1]:.3f}; from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}) "
+                f"inside the black wall line. {FINE_GAPS} is fine."
                 + (f" The wall line runs along {g['cover']:.0%} of the edge; the rest is not flagged (the shop, 2026-12-12)."
                    if g["cover"] < 0.9 else "") for g in fine], at=fine[0]["side"].middle))
-        if none and tall:
-            names = join_names([g["side"].name for g in none])
-            findings.append(Finding("R4", "WARNING", p.label, f"full-height splash: only a red line on the {names}, no black wall line: "
-                                    "the installation gap cannot be measured",
-                                    ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
-                                     + ". With only the red line there is nothing to measure the gap from: it may be in, or the wall line "
-                                     "may have been turned red with no gap (the installers met that on a full-height splash, 2026-12-14).",
-                                     f"Ask {TEMPLATER}: did you allow 1/16\" or 1/8\" on the {names}?"],
-                                    at=none[0]["side"].middle,
-                                    email=mail("Wall gap", "**no wall line**: gap not measurable. Did you allow 1/16\" or 1/8\"?",
-                                               none[0]["side"].name if len(none) == 1 else None,
-                                               many="**no wall line** on {tops} splashes. Did you allow 1/16\" or 1/8\"?")))
-        elif none:
-            lines = ["No black wall line outside: " + ", ".join(side_tag(g["side"], 4) for g in none)
-                     + f". Either the 1/16\" gap was added and the wall line deleted, or the wall line was turned red with no gap. Ask {TEMPLATER} which."]
-            for g in none:
-                if g["splash"]:
-                    lines.append(f"Hint: the splash on the {g['side'].name} is {g['splash'][0]:.3f} in, the red edge {g['length']:.3f} in "
-                                 f"({g['splash'][1]:+.3f}). Where the gap is drawn the splash follows the wall and is about 1/16 longer.")
-                for m, d in g["marks"]:
-                    lines.append(f"Hint: a black mark ({inch(m.length, 16)} long) ends {d:.3f} in from the {g['side'].name}, i.e. on the red line itself. "
-                                 "If black is the wall as measured, there is no 1/16 between wall and red line at that spot.")
-            findings.append(Finding("R4", "CHECK", p.label, "1/16\" installation gap cannot be confirmed", lines, at=none[0]["side"].middle,
-                                    email=mail("Wall gap", f"no wall line on the {join_names([g['side'].name for g in none])}. Was the 1/16\" gap added?",
-                                               many="no wall line on {tops} tops. Was the 1/16\" gap added?")))
+        asked = [g for g in none if not short_wall(g["length"])] or sorted(none, key=lambda g: -g["length"])[:1]
+        steps = [g for g in none if g not in asked]
+        for g in asked:
+            sd = g["side"]
+            lines = [f"No black wall line outside the {side_tag(sd, 4)}. Either the installation gap was added and the black line deleted, or "
+                     f"the black line was turned red with no installation gap. Ask {TEMPLATER} which."]
+            if g is asked[0] and steps:
+                lines.append(f"No black wall line either, each under {inch(SHORT_WALL)}: {', '.join(side_tag(s['side'], 4) for s in steps)}.")
+            if g["splash"]:
+                lines.append(f"Hint: the splash on the {sd.name} is {g['splash'][0]:.3f} in, the red edge {g['length']:.3f} in "
+                             f"({g['splash'][1]:+.3f}). Where the installation gap is drawn the splash follows the wall and is about 1/16 longer.")
+            for m, d in g["marks"]:
+                lines.append(f"Hint: a black mark ({inch(m.length, 16)} long) ends {d:.3f} in from the {sd.name}, i.e. on the red line itself. "
+                             "If black is the wall as measured, there is no 1/16 between wall and red line at that spot.")
+            findings.append(Finding("R4", "WARNING", p.label, f"only a red line on the {sd.name}, no black wall line: was an installation gap added, "
+                                    "1/16\" or 1/8\"?", lines, at=sd.middle,
+                                    email=mail("Installation gap", f"no black line. {ASK_GAP}", sd.name, many=ONLY_RED, asks="gap")))
 
 
 # ----------------------------------------------------------------------------
@@ -5311,15 +5359,14 @@ def fireplace_edges(data, pieces, job, profile=None):
         name = f"{p.fp.capitalize()} {size}"
         prof = hearth and named
         what = profile_text(profile, short=True) if prof else "polish (eased)" if hearth else "polish"
-        if edged <= 1e-6:
-            btxt = "no polished edge" if not prof else f"no {what}"
-        elif surround:
-            btxt = f"{what} {inch(edged)} ({inch(outside)} outside, {inch(opening)} round the opening)"
-        else:
-            btxt = f"{what} {inch(edged)} (" + ", ".join(f"{b['edge']} {inch(b['length'])}" for b in greens) + ")" if len(greens) > 1 \
-                else f"{what} {inch(edged)}"
-        if prof:
-            btxt += f" ({profile_text(profile).split(' (', 1)[1]}"             # his words, and where they are
+        flat_words = f"flat {flat_text(flats)}; " if hearth and flats else ""
+        words = f"{what} {inch(edged)}" if edged > 1e-6 else f"no {what if prof else 'polished edge'}"
+        said = f" ({profile_text(profile).split(' (', 1)[1]}" if prof else ""  # his words, and where they are
+        long_ = bare = ""                         # where it is: with each edge's length, and without (the post, Task 76)
+        if edged > 1e-6 and surround:
+            long_ = bare = f" ({inch(outside)} outside, {inch(opening)} round the opening)"
+        elif edged > 1e-6 and len(greens) > 1:
+            long_, bare = " (" + ", ".join(f"{b['edge']} {inch(b['length'])}" for b in greens) + ")", f" ({_and([b['edge'] for b in greens])})"
         heading = ("Flat edge and " + (profile["name"] if prof else "polish")) if hearth and flats else \
                   ("Edge profile" if prof else "Polish")
         out.append(dict(piece=p.label, name=name, kind=p.fp, how=p.fp_how, hearth=hearth, flat=flat,
@@ -5327,7 +5374,7 @@ def fireplace_edges(data, pieces, job, profile=None):
                         polish=0.0 if prof else edged, outside=outside, opening=opening,
                         flats=flats, greens=greens, surround=surround, profile=profile if hearth and profile else None, _piece=p,
                         heading=heading,
-                        short=f"{name}: " + (f"flat {flat_text(flats)}; " if hearth and flats else "") + btxt))
+                        short=f"{name}: {flat_words}{words}{long_}{said}", post=flat_words + words + bare + said))
     return out
 
 
@@ -5390,7 +5437,7 @@ def rule_fireplace(job, edges, findings, profile=None):
             findings.append(Finding("R8", "CHECK", fe["piece"], f'edge profile left open: {whose_words()} {src}: "{p["open_quote"]}"', [
                 f"{fe['name']}: the green edge, {inch(edged)}, is " + (f"shown as {profile_text(p)}" if prof else "read as the eased, polished edge")
                 + f", but the {src} leaves the profile open. Ask: {ask}, or the plain eased edge?"], at=centre(fe["_piece"]),
-                email=mail("Edge profile", f'"{_short_quote(p["open_quote"])}": **{ask}** or eased?', label=False)))
+                email=mail("Edge profile", f'"{_short_quote(p["open_quote"])}": **{ask}** or eased?')))
 
 
 def whose_words():
@@ -5414,7 +5461,8 @@ def fireplace_json(fe):
                                                     open=bool(p.get("open")), open_source=p.get("open_source"), open_quote=p.get("open_quote")),
                 flats=[dict(edge=f["edge"], length=num(f["length"]), corner=f["corner"],
                             green_after=[num(x["green"]) for x in f["into"]]) for f in fe["flats"]],
-                greens=[dict(edge=b["edge"], length=num(b["length"])) for b in fe["greens"]], heading=fe["heading"], short=fe["short"])
+                greens=[dict(edge=b["edge"], length=num(b["length"])) for b in fe["greens"]], heading=fe["heading"], short=fe["short"],
+                post=fe["post"])
 
 
 # ----------------------------------------------------------------------------
@@ -5758,14 +5806,13 @@ def outline_gap_email(data, open_chains):
         g = gaps[0]
         a, b = end_names(g["side"])
         end = a if dist(g["side"].p0, g["seg"].mid) <= dist(g["side"].p1, g["seg"].mid) else b
-        return mail("Drawing", f"{g['piece'].label} open **{inch(g['length'], 32)}** at the {end} of the {g['side'].name}: "
-                    "close it", label=False)
+        return mail("Drawing", f"outline open **{inch(g['length'], 32)}** at the {end} of the {g['side'].name}: close it")
     if len(gaps) + len(opens) == 1:
-        return mail("Drawing", f"outline open **{inch((gaps + opens)[0]['length'], 32)}**: close it", label=False)
+        return mail("Drawing", f"outline open **{inch((gaps + opens)[0]['length'], 32)}**: close it")
     if gaps or opens:
         sizes = ", ".join(inch(x["length"], 32) for x in gaps + opens)
-        return mail("Drawing", f"outline open in {len(gaps) + len(opens)} places ({sizes}): close them", label=False)
-    return mail("Drawing", f"{len(open_chains)} outline{'s do' if len(open_chains) != 1 else ' does'} not close", label=False)
+        return mail("Drawing", f"outline open in {len(gaps) + len(opens)} places ({sizes}): close them")
+    return mail("Drawing", f"{len(open_chains)} outline{'s do' if len(open_chains) != 1 else ' does'} not close")
 
 
 def outline_findings(data, pieces, open_chains, returns=()):
@@ -5775,7 +5822,7 @@ def outline_findings(data, pieces, open_chains, returns=()):
             f"The green/red/yellow lines form {len(open_chains)} open chain{'s' if len(open_chains) != 1 else ''} and no closed shape. "
             "Either pieces are drawn touching each other (T-joints), or the outline has gaps."] + outline_gap_lines(data),
             at=open_chains[0][0].p0 if open_chains else None,
-            email=mail("Drawing", "no closed outline: the drawing cannot be checked", label=False)))
+            email=mail("Drawing", "no closed outline: the drawing cannot be checked")))
     asked = set().union(*(r["_handles"] for r in returns if r["black"])) if returns else set()
     greened = {s.handle for path in data.get("greened", []) for s in path}
     green_lines = []
@@ -5792,7 +5839,7 @@ def outline_findings(data, pieces, open_chains, returns=()):
         # a WARNING since Task 60 (the shop, 2026-12-16), like R5's black return: the question to the templater stays
         out.append(Finding("R0", "WARNING", "drawing", "part of the outline has no finish colour (drawn black)", [
             f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"], at=a,
-            email=mail("Polish", "part of the outline is drawn black: polished?", label=False,
+            email=mail("Polish", "part of the outline is drawn black: polished?",
                        many="{n} parts of the outline are drawn black: polished?")))
     if green_lines:
         out.append(Finding("R0", "INFO", "drawing", "drawn black between two green edges: read as green", [
@@ -6096,19 +6143,24 @@ def seam_groups(res):
     return out
 
 
+def splash_shown(height):
+    """Whether a splash's height is shown on the pictures, in the email and in the post (SPLASH_SHOWN, as it is written)."""
+    return SPLASH_SHOWN[0] <= round16(height) <= SPLASH_SHOWN[1]
+
+
 def checklist(res):
     """The ✓ rows of the email to the templater: each item that is as it should be, with its values, each once. Rows with
-    a problem come from the findings (Finding.email); the email shows a ✓ row only where no finding has the item."""
+    a problem come from the findings (Finding.email); the email shows a ✓ row only where no finding has the item, or beside
+    it (email_rows.BOTH). No row has the size of a piece but a splash's height (splash_shown)."""
     out, job = [], res["job"]
 
     def row(name, value):
         if value:
             out.append(dict(row=name, value=value))
     fine = [r for r in res["rows"] if r.get("verdict") in ("ok", "bar") and r["cab"]]
-    row("Size", "; ".join(t["size_long"] for t in res.get("talls", [])))
     row("Seams", "; ".join(x["words"] for x in seam_groups(res)))                       # Task 71
-    row("Front overhang", once(span(r["cab"][1], r["cab"][2]) for r in fine if r["role"] == "front"))
-    row("Exposed end", once(span(r["cab"][1], r["cab"][2]) for r in fine if r["role"] == "side"))
+    row("Front overhang", once(overhang_shown(r) for r in fine if r["role"] == "front"))
+    row("Exposed end", once(overhang_shown(r) for r in fine if r["role"] == "side"))
     row("Seating", once(span(r["cab"][1], r["cab"][2]) for r in res["rows"] if r.get("verdict") == "seating"))
     row("Island overhang", once(span(sd["min"], sd["max"]) for i in res["islands"] for sd in i["sides"] if sd["min"] is not None))
     row("Raised bar", once((f"{inch(b['wall']['thickness'])} knee wall" if b["how"] == "knee wall beside" else
@@ -6131,14 +6183,15 @@ def checklist(res):
         sizes = [outlet_size(p, lp) for p in res["pieces"] for lp in p.outlets]
         row("Outlets", ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes)))
     row("Range opening", once(f"{span(min(r['values']), max(r['values']))} at 3 points" for r in res.get("ranges", []) if not r["narrow"]))
-    if res.get("talls"):                                         # R9 (Task 45): where each gap is, and where to polish
-        row("Wall gap", "; ".join(of_part(t, t["gap_fine"]) for t in res["talls"] if t["gap_fine"]))
+    if res.get("talls"):                                         # R9 (Task 45): where each one is, and where to polish
+        row("Installation gap", "; ".join(of_part(t, t["gap_fine"]) for t in res["talls"] if t["gap_fine"]))
     else:
-        row("Wall gap", once(inch(g["fine"]) for g in res.get("gaps", []) if g.get("fine")).replace(", ", " and "))
+        fine = [g["fine"] for g in res.get("gaps", []) if g.get("fine")]
+        row("Installation gap", sizes_text(fine) if fine else "")
     row("Polish", "; ".join([of_part(t, t["polish_words"]) for t in res.get("talls", []) if t["polish_words"] != "none"]
                             + [("eased " if fe["hearth"] else "") + inch(fe["polish"])                  # a hearth: eased (Task 47)
                                for fe in res.get("fireplace", []) if fe["polish"] > 1e-6]))
-    heights = [inch(x["height"]) for x in res.get("splashes", [])]
+    heights = [inch(x["height"]) for x in res.get("splashes", []) if splash_shown(x["height"])]
     row("Splashes", ", ".join(f"{heights.count(h)} × {h}" for h in dict.fromkeys(heights)))
     fp = res.get("fireplace", [])
     flats = [inch(f["length"]) for fe in fp for f in fe["flats"]]
@@ -6146,7 +6199,7 @@ def checklist(res):
     row("Edge profile", "; ".join(f"{profile_text(fe['profile'], short=True)} {inch(fe['profiled'])} "            # only one the templater
                                   f"({profile_text(fe['profile'], whose='your').split(' (', 1)[1]}"       # names (Task 47)
                                   for fe in fp if fe["profiled"] > 1e-6 and not fe["profile"].get("open")))
-    row("Mitered edges", mitered_words(res["pieces"]))                                  # drawn purple: 45° (Task 53)
+    row("Mitered edges", mitered_words(res["pieces"], sizes=False))                     # drawn purple: 45° (Task 53)
     return out
 
 
@@ -6175,10 +6228,10 @@ def mitered_sides_words(p, sides, lengths: bool = False) -> str:
     return _and([sd.name + (f" ({inch(sd.length)})" if lengths else "") for sd in sides])
 
 
-def mitered_words(pieces) -> str:
+def mitered_words(pieces, sizes: bool = True) -> str:
     """'74 5/8" top: all 4 edges; 4 aprons 2 7/8": one long edge and both ends (45°)', or ''. Aprons mitered alike are
     named together (the shop's words for the same, Task 53: "the island, all 4 edges (45°); 4 aprons 2 7/8": the edge to
-    the island and both ends")."""
+    the island and both ends"). Without `sizes`, for the email: 'top: all 4 edges; 4 aprons: ...'."""
     parts, aprons = [], {}
     for p in pieces:
         sides = mitered(p)
@@ -6186,20 +6239,20 @@ def mitered_words(pieces) -> str:
             continue
         words = mitered_sides_words(p, sides)
         if getattr(p, "apron", False):
-            narrow = inch(min(sd.length for sd in p.sides))
+            narrow = " " + inch(min(sd.length for sd in p.sides)) if sizes else ""
             if (narrow, words) not in aprons:
                 aprons[(narrow, words)] = []
                 parts.append((narrow, words))
             aprons[(narrow, words)].append(p)
         else:
-            parts.append(f"{p.label}: {words}")
+            parts.append(f"{p.label if sizes else 'island' if is_island(p) else p.shown}: {words}")
     out = []
     for part in parts:
         if isinstance(part, str):
             out.append(part)
             continue
         group = aprons[part]
-        out.append(f"{group[0].label}: {part[1]}" if len(group) == 1 else f"{len(group)} aprons {part[0]}: {part[1]}")
+        out.append(f"{group[0].label if sizes else 'apron'}: {part[1]}" if len(group) == 1 else f"{len(group)} aprons{part[0]}: {part[1]}")
     return "; ".join(out) + (" (45°)" if out else "")
 
 
@@ -6217,6 +6270,13 @@ def ordered_findings(res):
     return sorted(res["findings"], key=lambda f: order.get(f.severity, 9))
 
 
+def piece_number(res, f):
+    """Which of the JSON's `pieces` a finding is about, from 0: two pieces can have one size, so one name; then the nearer to its place.
+    None for the drawing as a whole."""
+    same = [(q.poly.distance(Point(f.at)) if f.at is not None else 0.0, k) for k, q in enumerate(res["pieces"]) if q.label == f.piece]
+    return min(same)[1] if same else None
+
+
 def to_dict(res):
     """The result as plain JSON-ready data. 'report' is exactly the text report."""
     fs = ordered_findings(res)
@@ -6230,8 +6290,8 @@ def to_dict(res):
                  type_from=job.get("found")),
         pieces=[dict(label=p.label, kind=p.shown) for p in res["pieces"]],
         outline_gaps=[gap_json(g) for g in res["data"].get("gaps", [])],
-        findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, title=f.title, lines=[str(x) for x in f.lines],
-                       at=[round(f.at[0], 3), round(f.at[1], 3)] if f.at is not None else None, email=f.email)
+        findings=[dict(id=f"F{i}", rule=f.rule, severity=f.severity, piece=f.piece, piece_no=piece_number(res, f), title=f.title,
+                       lines=[str(x) for x in f.lines], at=[round(f.at[0], 3), round(f.at[1], 3)] if f.at is not None else None, email=f.email)
                   for i, f in enumerate(fs, 1)],
         counts=counts,
         polish_returns=[returns_json(r) for r in res["returns"]],
@@ -6263,14 +6323,14 @@ def to_dict(res):
 
 
 def install_gaps_json(gaps):
-    """The fine gaps (1/16" or 1/8"), one entry per top and size: '1/8" on the 55 3/16" top (left and bottom edges)'."""
+    """The fine installation gaps, one entry per top and size: '1/8" on the 55 3/16" top (left and bottom edges)'."""
     out = []
     for p in {id(g["piece"]): g["piece"] for g in gaps}.values():
         mine = [g for g in gaps if g["piece"] is p and g.get("fine")]
         for z in sorted({g["fine"] for g in mine}):
             names = [g["side"].name for g in mine if g["fine"] == z]
-            out.append(dict(piece=p.label, gap=round(z, 3), size=inch(z), edges=names,
-                            short=f"{inch(z)} on the {p.label} ({join_names(names)})"))
+            out.append(dict(piece=p.label, gap=round(z, 3), size=gap_text(z), edges=names,
+                            short=f"{gap_text(z)} on the {p.label} ({join_names(names)})"))
     return out
 
 

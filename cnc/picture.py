@@ -19,11 +19,11 @@
     on the right: what the pieces are, those findings in words (and, in grey, a left-over that a slot runs into and that stays
     nearly whole: a NOTE, Task 74), what the operator does, and the key
 
-The same canvas and the same care as the template sheets (26 x 15 in at 150 dpi): never cropped, the frame takes
-every line drawn; no text on a line or on another text. The layout of the texts is the template sheets' own
-(`Layout`, `put` and `f_marker` of checker/markup.py): every line goes down first, then every text goes where its box
-covers no line and no other text, near what it labels, else further out with a thin leader. The tinted areas (slab,
-pieces, cut-outs) sit on their own axes underneath, so a text may stand on a tint but never on a line.
+As big as the template sheets, and with the same care (26 x 15 in at 150 dpi): never cropped, the frame takes every line
+drawn; no text on a line or on another text. The layout of the texts is in cnc/placing.py (`Layout`, `put`, `f_marker`):
+every line goes down first, then every text goes where its box covers no line and no other text, near what it labels, else
+further out with a thin leader. The tinted areas (slab, pieces, cut-outs) sit on their own axes underneath, so a text may
+stand on a tint but never on a line.
 """
 from __future__ import annotations
 
@@ -36,9 +36,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for _p in (ROOT, os.path.join(ROOT, "checker")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 import matplotlib
 
@@ -53,9 +52,8 @@ from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
-import markup as mk                                  # the template sheets: Layout, put, f_marker, text_clashes, cut_count
-
 from cnc import joints, layout, limits, link
+from cnc import placing as mk                        # where its texts go: Layout, put, f_marker, text_clashes, cut_count
 from cnc.checks import FREE, _day
 from cnc.report import operator_lines, step_counts
 from cnc.template import seg_points
@@ -82,7 +80,7 @@ RADIUS_NEAR = 2.0                                # in on the slab: a corner's ra
 #                                                  on the sheet, so a little more room than a step's number)
 KEEP_PT = 6.0                                    # pt round the place a finding's mark points at: no text there (10 before
 #                                                  Task 64; the close-ups' own)
-EDGE_BAND = ("green", "red", "yellow")           # the templater's edge colours, as on the template sheets (mk.EDGE)
+EDGE_BAND = ("green", "red", "yellow")           # the templater's edge colours (mk.EDGE)
 BAND_PT, BAND_IN_PT = 4.4, 3.6                   # the band of an edge's colour: this wide, its middle this far inside the outline
 OK_C, TPL_C = mk.OH, "#4a5a6a"                   # a corner with its radius; the template piece under a letter
 TPL_FS, DIM_FS, MARK_FS = (11.5, 10, 9), 10, 9.5

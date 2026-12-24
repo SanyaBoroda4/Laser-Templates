@@ -28,9 +28,10 @@ def _save(d, folder, name):
     return path
 
 
-def vanity(folder, front=1.5, side=0.75, cabinet_lines=True, black_corner=False, name="demo - vanity"):
+def vanity(folder, front=1.5, side=0.75, cabinet_lines=True, black_corner=False, name="demo - vanity", gap=None):
     """48" x 22" vanity: wall at the back and on the left, polished front and right end, 1/4" radius front-right corner.
-    front, side: the overhang past the cabinet line on each (the standard: 1 1/2" and 3/4" to 1")."""
+    front, side: the overhang past the cabinet line on each (the standard: 1 1/2" and 3/4" to 1"). gap: the black wall lines
+    that far outside the back and the left end (none without it: two walls with only a red line)."""
     d, m = _doc()
     L, D, r = 48.0, 22.0, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)                                        # front
@@ -41,11 +42,15 @@ def vanity(folder, front=1.5, side=0.75, cabinet_lines=True, black_corner=False,
     if cabinet_lines:
         m.add_line((0, front), (L - side, front), dxfattribs=K)
         m.add_line((L - side, front), (L - side, D), dxfattribs=K)
+    if gap is not None:
+        m.add_line((0, D + gap), (L, D + gap), dxfattribs=K)
+        m.add_line((-gap, 0), (-gap, D), dxfattribs=K)
     return _save(d, folder, name)
 
 
-def kitchen_run(folder, length=60.0, depth=25.5, front=1.5, side=1.0, name="demo - kitchen"):
-    """A straight run: walls at the back and on the left, exposed end on the right, 1/4" radius front-right corner."""
+def kitchen_run(folder, length=60.0, depth=25.5, front=1.5, side=1.0, tilt=0.0, name="demo - kitchen"):
+    """A straight run: walls at the back and on the left, exposed end on the right, 1/4" radius front-right corner. tilt: how much
+    further in the exposed end's cabinet line is at the wall than at the front."""
     d, m = _doc()
     L, D, r = length, depth, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)
@@ -54,7 +59,7 @@ def kitchen_run(folder, length=60.0, depth=25.5, front=1.5, side=1.0, name="demo
     m.add_line((L, D), (0, D), dxfattribs=R)
     m.add_line((0, D), (0, 0), dxfattribs=R)
     m.add_line((0, front), (L - side, front), dxfattribs=K)
-    m.add_line((L - side, front), (L - side, D), dxfattribs=K)
+    m.add_line((L - side, front), (L - side - tilt, D), dxfattribs=K)
     return _save(d, folder, name)
 
 
@@ -478,8 +483,8 @@ def island_sink(folder, name="demo - island sink"):
     return _save(d, folder, name)
 
 
-def kitchen_splash(folder, name="demo - kitchen splash"):
-    """kitchen_run's 60" x 25 1/2" top, with a 60" x 4" backsplash drawn above it (red at the bottom and ends, green
+def kitchen_splash(folder, name="demo - kitchen splash", h=4.0):
+    """kitchen_run's 60" x 25 1/2" top, with a 60" x 4" backsplash (`h` tall) drawn above it (red at the bottom and ends, green
     along the top), as the templater draws a plain rectangle."""
     d, m = _doc()
     L, D, r = 60.0, 25.5, 0.25
@@ -490,7 +495,7 @@ def kitchen_splash(folder, name="demo - kitchen splash"):
     m.add_line((0, D), (0, 0), dxfattribs=R)
     m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
     m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
-    y0, y1 = D + 3.0, D + 7.0
+    y0, y1 = D + 3.0, D + 3.0 + h
     m.add_line((0, y0), (L, y0), dxfattribs=R)
     m.add_line((L, y0), (L, y1), dxfattribs=R)
     m.add_line((L, y1), (0, y1), dxfattribs=G)
@@ -684,6 +689,35 @@ def rounded_l(folder, name="demo - kitchen l"):
     return _save(d, folder, name)
 
 
+def post_notch(folder, name="demo - kitchen post"):
+    """kitchen_run's 60" x 25 1/2" top with a 5" notch in its back edge, round a post, the wall drawn 1/16" outside all of it: the notch's
+    two inside corners have a 3/4" radius, and in the notch is no room for a word."""
+    d, m = _doc()
+    L, D, r, x0, x1, y, k, g = 60.0, 25.5, 0.25, 27.5, 32.5, 20.5, 0.75, 1 / 16
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G); m.add_arc((L - r, r), r, 270, 0, dxfattribs=G); m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (x1, D), dxfattribs=R); m.add_line((x1, D), (x1, y + k), dxfattribs=R)
+    m.add_arc((x1 - k, y + k), k, 270, 0, dxfattribs=R); m.add_line((x1 - k, y), (x0 + k, y), dxfattribs=R)
+    m.add_arc((x0 + k, y + k), k, 180, 270, dxfattribs=R); m.add_line((x0, y + k), (x0, D), dxfattribs=R)
+    m.add_line((x0, D), (0, D), dxfattribs=R); m.add_line((0, D), (0, 0), dxfattribs=R)
+    wall = [(0, D + g), (x0 + g, D + g), (x0 + g, y + g), (x1 - g, y + g), (x1 - g, D + g), (L, D + g)]
+    for a, b in [*zip(wall, wall[1:]), ((-g, 0), (-g, D)), ((0, 1.5), (L - 1, 1.5)), ((L - 1, 1.5), (L - 1, D))]:
+        m.add_line(a, b, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def long_top(folder, length=160.0, cut=(22.0, 15.0), front=3.0, name="demo - kitchen long top"):
+    """A 160" x 25 1/2" run, so everything on it is small on a picture: the walls 1/8" outside the back and the left end, and a green
+    cut-out 22" x 15" with 1" radius corners, 3" behind the front edge."""
+    d, m = _doc()
+    L, D, r, x = length, 25.5, 0.25, length * 0.6
+    m.add_line((0, 0), (L - r, 0), dxfattribs=G); m.add_arc((L - r, r), r, 270, 0, dxfattribs=G); m.add_line((L, r), (L, D), dxfattribs=G)
+    m.add_line((L, D), (0, D), dxfattribs=R); m.add_line((0, D), (0, 0), dxfattribs=R)
+    for a, b in (((0, 1.5), (L - 1, 1.5)), ((L - 1, 1.5), (L - 1, D)), ((0, D + 0.125), (L, D + 0.125)), ((-0.125, 0), (-0.125, D))):
+        m.add_line(a, b, dxfattribs=K)
+    _rounded(m, x - cut[0] / 2, front, x + cut[0] / 2, front + cut[1], 1.0, G)
+    return _save(d, folder, name)
+
+
 def narrow_bar(folder, name="demo - kitchen"):
     """A 12" x 60" bar top drawn upright (its long sides left and right, green), red at the bottom (the wall), green at
     the top, with its 6" knee wall drawn as an outline beside it: a piece narrower than its label."""
@@ -797,6 +831,22 @@ def named_sink(folder, text="large rect", at=(24.0, 11.0), cut=True, name="demo 
     if text is not None:
         d.layers.add("Text", color=7)
         m.add_text(text, height=1.0, dxfattribs=dict(layer="Text", insert=at))
+    d.saveas(path)
+    return path
+
+
+def library_sink(folder, name="demo - vanity library sink"):
+    """vanity()'s 48" x 22" top with a sink placed from the shop's library, on a layer of its own: the green cut-out, 14" x 12" with 1"
+    radius corners, the sink's rim round it and its centre lines, in a 20" x 17" blue cabinet box."""
+    path = vanity(folder, name=name, gap=1 / 16)
+    d = ezdxf.readfile(path)
+    m = d.modelspace()
+    d.layers.add("Large_Rectangle", color=7)
+    _box(m, 14.0, 2.5, 34.0, 19.5, B)
+    _rounded(m, 17.0, 5.0, 31.0, 17.0, 1.0, dict(layer="Large_Rectangle", color=3))
+    _rounded(m, 16.0, 4.0, 32.0, 18.0, 1.5, dict(layer="Large_Rectangle"))
+    for a, b in (((24.0, 4.0), (24.0, 18.0)), ((16.0, 11.0), (32.0, 11.0))):
+        m.add_line(a, b, dxfattribs=dict(layer="Large_Rectangle"))
     d.saveas(path)
     return path
 

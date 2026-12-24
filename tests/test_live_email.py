@@ -22,7 +22,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "checker"))
 sys.path.insert(0, HERE)
 
+import canvas  # noqa: E402
 import markup  # noqa: E402
+import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from service import app as svc  # noqa: E402
@@ -175,7 +177,7 @@ def test_a_live_email_has_the_short_line_and_a_test_email_the_whole_one(crm, liv
 
 # ---------------------------------------------------------------------------- the sink lip on top
 def lip(n, label=None, at=(0, 0)):
-    x = finding(n, "CHECK", "Sink", "Pat, please advise the sink lip: customer's sink", label=False, many="Pat, please advise the sink lips: {n} customer's sinks")
+    x = finding(n, "CHECK", "Sink", "Pat, please advise the sink lip: customer's sink", many="Pat, please advise the sink lips: {n} customer's sinks")
     return dict(x, label=label, at=list(at) if at else None, email=dict(x["email"], asks="lip"))
 
 
@@ -238,18 +240,13 @@ def test_the_review_never_lowers_the_question_on_the_lip(tmp_path):
 
 
 # ---------------------------------------------------------------------------- the list and the pictures say the same
-def marks(monkeypatch, res, folder, **kw):
-    """The markers on the email's pictures, {label: F number}, and the pictures. (A picture drawn and then thrown away, a
-    group that was too crowded, has the same markers.)"""
-    seen, real = {}, markup.f_marker
-
-    def spy(ax, lay, i, f, *a, **k):
-        assert seen.setdefault(k["txt"], i) == i                              # one label, one finding, on every picture
-        return real(ax, lay, i, f, *a, **k)
-    with monkeypatch.context() as mp:
-        mp.setattr(markup, "f_marker", spy)
-        pics = markup.email_pictures(res, str(folder), **kw)
-    return seen, pics
+def marks(res, folder, **kw):
+    """The pins on the email's pictures, {label: F number}, the pictures, and what each one shows."""
+    pics, seen = painted.email(res, folder, **kw)
+    on = {}
+    for label, it in (x for p in seen for x in p.pins.items()):
+        assert on.setdefault(label, it.tag[1]) == it.tag[1]                    # one label, one finding, on every picture
+    return on, pics, seen
 
 
 def told(f, labels, pics, levels=None):
@@ -266,10 +263,10 @@ def wall_kitchen(folder):
 
 @pytest.mark.parametrize("make", [synthetic.three_levels, synthetic.crowded_l, synthetic.two_groups, synthetic.standing_bar, synthetic.gappy_kitchen,
                                   synthetic.black_corner, synthetic.no_area, synthetic.green_box], ids=lambda f: f.__name__)
-def test_every_label_in_the_list_is_on_a_picture_and_the_other_way(tmp_path, monkeypatch, make):
+def test_every_label_in_the_list_is_on_a_picture_and_the_other_way(tmp_path, make):
     path = make(str(tmp_path))
     res = tc.run(path)
-    first, pics = marks(monkeypatch, res, tmp_path / "e")
+    first, pics, _ = marks(res, tmp_path / "e")
     by_number = {i: f for i, f in markup.numbered(res)}
     assert first and listed(told(entry(path), res["labels"], pics)) == set(first) == captioned(told(entry(path), res["labels"], pics))
     assert all(res["labels"][i] == lab for lab, i in first.items())
@@ -278,51 +275,68 @@ def test_every_label_in_the_list_is_on_a_picture_and_the_other_way(tmp_path, mon
     for i in list(first.values())[:2]:
         if by_number[i].severity == "CRITICAL":
             continue
-        again, pics2 = marks(monkeypatch, res, tmp_path / f"l{i}", levels={i: "NOTE"}, split=split)
+        again, pics2, _ = marks(res, tmp_path / f"l{i}", levels={i: "NOTE"}, split=split)
         text = told(entry(path), res["labels"], pics2, {i: "NOTE"})
         assert again == {lab: n for lab, n in first.items() if n != i} and listed(text) == set(again) == captioned(text)
 
 
-def test_a_finding_with_no_place_has_no_label_in_the_list(tmp_path, monkeypatch):
-    """Task 75: "Job type not known" was A8 in the list and nowhere else."""
+def test_a_finding_with_no_place_has_no_label_anywhere(tmp_path):
+    """Task 75: "Job type not known" was A8 in the list and nowhere else. The sheet's card says it with no pin (Task 76)."""
     path = synthetic.no_area(str(tmp_path), depth=22.0)
     res = tc.run(path)
-    first, pics = marks(monkeypatch, res, tmp_path / "e")
+    first, pics, _ = marks(res, tmp_path / "e")
     (i,) = [i for i, f in markup.numbered(res) if f.title.startswith("job type not known")]
-    assert res["labels"][i] not in first                                               # the chat's post still has it
+    assert res["labels"][i] not in first
     text = told(entry(path), res["labels"], pics)
     (row,) = [ln for ln in text.splitlines() if "ob type not known" in ln]
     assert res["labels"][i] not in row and res["labels"][i] not in listed(text)
+    sheet = painted.sheet(res, tmp_path)
+    assert "Job type not known: which area is it?" in sheet.notes and res["labels"][i] not in dict(sheet.card_pins)
 
 
-def test_a_warning_lowered_to_a_question_keeps_its_mark_in_the_questions_colour(tmp_path, monkeypatch):
+def test_a_warning_lowered_to_a_question_keeps_its_mark_in_the_questions_colour(tmp_path):
     res = tc.run(synthetic.three_levels(str(tmp_path)))
-    first, _ = marks(monkeypatch, res, tmp_path / "e")
-    seen, real = {}, markup.f_marker
-    monkeypatch.setattr(markup, "f_marker", lambda ax, lay, i, f, *a, **k: seen.setdefault(k["txt"], f.severity) and real(ax, lay, i, f, *a, **k))
-    markup.email_pictures(res, str(tmp_path / "f"), levels={first["A2"]: "CHECK"}, split=[])
-    assert seen == {"A1": "CRITICAL", "A2": "CHECK", "A3": "CHECK"}
+    first, *_ = marks(res, tmp_path / "e")
+    _, _, (pic,) = marks(res, tmp_path / "f", levels={first["A2"]: "CHECK"}, split=[])
+    level = {canvas.SEV[lv]: lv for lv in canvas.SEV}
+    assert {label: level[it.pill] for label, it in pic.pins.items()} == dict(A1="CRITICAL", A2="CHECK", A3="WARNING", A4="WARNING", A5="WARNING")
+    assert {label: level[col] for label, col in pic.card_pins} == {label: level[it.pill] for label, it in pic.pins.items()}
     assert [f.severity for f in res["findings"] if f.rule == "R6" and f.at and f.severity != "INFO"] == ["WARNING"]     # the result is not touched
     assert markup.focus_items(res, {first["A2"]: "CHECK"}) == markup.focus_items(res)[:1]                         # and no close-up
 
 
-def test_a_lowered_finding_leaves_no_ring_no_exclamation_mark_and_no_yellow_number(tmp_path, monkeypatch):
-    rings, texts, real_ring, real_label = [], [], markup.Circle, markup.label
-    monkeypatch.setattr(markup, "Circle", lambda xy, r, **k: rings.append((xy, k.get("ec"))) or real_ring(xy, r, **k))
-    monkeypatch.setattr(markup, "label", lambda ax, lay, x, y, text, color, fs, **k: texts.append((text, k.get("fc"))) or
-                        real_label(ax, lay, x, y, text, color, fs, **k))
+def test_a_lowered_finding_leaves_no_ring_no_exclamation_mark_and_no_amber_number(tmp_path):
+    def picture(res, levels):
+        return marks(res, tmp_path / "p", levels=levels, split=None if levels is None else [])[2][0]
     square = tc.run(synthetic.square_corners(str(tmp_path)))
     (corner,) = [i for i, f in markup.numbered(square) if f.rule == "R6" and f.severity == "WARNING"]
     for levels, n in ((None, 1), ({corner: "CHECK"}, 1), ({corner: "NOTE"}, 0)):
-        rings.clear()
-        markup.email_pictures(square, str(tmp_path / "s"), levels=levels, split=None if levels is None else [])
-        assert len({xy for xy, ec in rings if ec == markup.SEV["CRITICAL"]}) == n, levels
+        pic = picture(square, levels)
+        assert sum(g.startswith("m:ring") for g in pic.gids) == n and ("no radius" in pic.key) is (n > 0), levels
     short = tc.run(synthetic.vanity(str(tmp_path), front=0.75))
     (over,) = [i for i, f in markup.numbered(short) if f.rule == "R1" and f.severity in ("WARNING", "CRITICAL")]
-    for levels, box in ((None, markup.OFF_BOX), ({over: "NOTE"}, "white")):
-        texts.clear()
-        markup.email_pictures(short, str(tmp_path / "v"), levels=levels, split=None if levels is None else [])
-        assert {fc or "white" for t, fc in texts if t == '3/4"'} >= {box} and ({fc for t, fc in texts} & {markup.OFF_BOX} != set()) is (levels is None)
+    for levels, col in ((None, canvas.OFF), ({over: "NOTE"}, canvas.OK)):
+        pic = picture(short, levels)
+        (front,) = [it for it in pic.tagged("overhang") if it.tag[1].name == "front"]
+        assert painted.said(front) == '3/4"' and front.color == col and ("overhang off" in pic.key) is (levels is None)
+    wide = tc.run(synthetic.vanity(str(tmp_path), gap=3 / 16))
+    walls = [i for i, f in markup.numbered(wide) if f.rule == "R4" and f.severity == "WARNING"]
+    for levels, number in ((None, '3/16" !'), ({i: "NOTE" for i in walls}, '3/16"')):
+        assert [n for _, n, _ in painted.walls(picture(wide, levels))] == [number] * 2
+
+
+def test_a_wall_the_templaters_note_explains_loses_its_dashes_and_words(tmp_path):
+    """Task 76: the review may lower a wall with only a red line only when the templater's own note speaks of the installation gap; then its dashes
+    and its words go too, and the other wall keeps its own."""
+    res = tc.run(synthetic.vanity(str(tmp_path)))
+    asked = {f.email["edge"]: i for i, f in markup.numbered(res) if (f.email or {}).get("asks") == "gap"}
+    first, _, (pic,) = marks(res, tmp_path / "e")
+    assert [d for *_, d in painted.walls(pic)] == [True, True] and pic.texts.count("installation gap ?") == 2
+    _, _, (one,) = marks(res, tmp_path / "f", levels={asked["back"]: "NOTE"}, split=[])
+    assert {g["side"].name: d for g, _, d in painted.walls(one)} == {"back": False, "left end": True} and one.texts.count("installation gap ?") == 1
+    assert "Back" not in one.notes and "Left end: no black line." in one.notes
+    _, _, (none,) = marks(res, tmp_path / "g", levels={i: "NOTE" for i in asked.values()}, split=[])
+    assert not none.pins and "no black line" not in none.key and "Nothing to fix here" in none.notes
 
 
 # ---------------------------------------------------------------------------- the same, through the service
@@ -352,14 +366,14 @@ def images(body):
 def test_the_pictures_follow_the_review_and_the_chat_stays(tmp_path, client, monkeypatch):
     path = synthetic.three_levels(str(tmp_path))
     plain = ask(client, path)
-    assert listed(plain["email"]["text"]) == {"A1", "A2", "A3"} == captioned(plain["email"]["text"])
+    assert listed(plain["email"]["text"]) == {"A1", "A2", "A3", "A4", "A5"} == captioned(plain["email"]["text"])
     ids = {x["label"]: x["id"] for x in plain["files"][0]["findings"] if x.get("label")}
     runs = watch(monkeypatch)
     lowering(monkeypatch, (f"D1-{ids['A2']}", "NOTE"))
     body = ask(client, path)
     text = body["email"]["text"]
     assert [r[0] for r in runs] == ["pictures", "pictures-final"] and "--email-only" in runs[1][1]
-    assert listed(text) == {"A1", "A3"} == captioned(text) and "close-up of A2" not in text and "close-up of A1" in text
+    assert listed(text) == {"A1", "A3", "A4", "A5"} == captioned(text) and "close-up of A2" not in text and "close-up of A1" in text
     assert len(images(body)) == 2 and len(images(plain)) == 3 and images(body)[0] != images(plain)[0]
     assert [p["png_base64"] for p in body["pictures"]] == [p["png_base64"] for p in plain["pictures"]]                # the chat's pictures
     assert {x["label"]: x["id"] for x in body["files"][0]["findings"] if x.get("label")} == ids                              # and labels
@@ -410,7 +424,9 @@ def test_moraware_changes_the_marks_as_it_changes_the_list(tmp_path, client, mon
             x["label"] for x in b["files"][0]["findings"] if x["severity"] in ("CRITICAL", "WARNING", "CHECK") and x["at"]}
     warned = [sum(1 for x in b["files"][0]["findings"] if "(R3w)" in x["title"]) for b in (plain, body)]
     assert warned == [1, 0] and len(listed(body["email"]["text"])) == len(listed(plain["email"]["text"])) - 1
-    assert len(images(plain)) == len(images(body)) + 1                                       # its close-up too
+    (gone,) = [x["label"] for x in plain["files"][0]["findings"] if "(R3w)" in x["title"]]
+    assert f"close-up of {gone}" in plain["email"]["text"] and "close-up of A1" in body["email"]["text"]      # its close-up too
+    assert len(images(plain)) > len(images(body)) == body["email"]["text"].count("\n[")
 
 
 def test_a_red_cross_and_a_lowered_finding_together(tmp_path, client, monkeypatch):
@@ -452,7 +468,7 @@ def test_the_preview_shows_the_live_answer(tmp_path, capsys):
     assert email_preview.main([path, "--subject", "Jane Doe", "--live", "--crm", str(tmp_path / "crm.json"), "--lower", "A2=NOTE", "--out", str(out)]) == 0
     text = (out.parent / "live.txt").read_text(encoding="utf-8")
     assert "Moraware: Jane Doe, backsplash Tile, sink Customer's Sink (Jobsite) https://crm.example/sys/job/1" in text.splitlines()
-    assert listed(text) == {"A1", "A3"} == captioned(text) and "AI (test)" not in text
+    assert listed(text) == {"A1", "A3", "A4", "A5"} == captioned(text) and "AI (test)" not in text
     msg = email.message_from_bytes((out.parent / "live.eml").read_bytes(), policy=email.policy.default)
     assert msg["Subject"] == "Re: Jane Doe" and msg["To"].endswith(".invalid") and msg["In-Reply-To"].endswith(".invalid>")
     assert "2 picture(s)" in capsys.readouterr().out

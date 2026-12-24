@@ -10,7 +10,6 @@ import os
 import sys
 from datetime import datetime, timezone
 
-import matplotlib
 import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -19,9 +18,10 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "checker"))
 
-matplotlib.use("Agg")
-
+import canvas  # noqa: E402
 import markup  # noqa: E402
+import marks  # noqa: E402
+import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from checker import email_rows  # noqa: E402
@@ -171,25 +171,18 @@ def test_a_drawn_outlet_not_to_cut_is_named_and_crossed(tmp_path):
                                                            action="do not cut", where="", quote="Leave the left outlet out.", photo=None)]
 
 
-def test_the_red_cross_and_its_words_on_the_sheet(tmp_path, monkeypatch):
+def test_the_red_cross_and_its_words_on_the_sheet(tmp_path):
     os.makedirs(tmp_path / "t", exist_ok=True)
     path = synthetic.shaped(str(tmp_path / "t"), [SPLASH], (), "demo - sink splash")
     res = tc.run(path)
     first = next(c for c in tc.cutout_list(res) if c["name"] == "outlet 1")
     res["do_not_cut"] = [first["id"]]
-    assert len(markup.crossed_cutouts(res)) == 1
-    seen, save = {}, matplotlib.figure.Figure.savefig
-
-    def spy(self, fname, *a, **k):
-        ax = self.axes[0]
-        seen.update(texts=[t.get_text() for t in ax.texts], clashes=[(t.get_text(), kind) for t, kind, _ in markup.text_clashes(ax)],
-                    red=sum(1 for ln in ax.lines if ln.get_color() == markup.SEV["CRITICAL"]))
-        return save(self, fname, *a, **k)
-    monkeypatch.setattr(matplotlib.figure.Figure, "savefig", spy)
-    markup.markup_sheet(res, str(tmp_path / "sheet.png"))
-    assert "do not cut (the templater)" in seen["texts"] and seen["clashes"] == [] and seen["red"] >= 2
+    assert len(marks.crossed_cutouts(res)) == 1
+    pics = [painted.sheet(res, tmp_path, "sheet"), *painted.email(res, tmp_path / "e")[1]]            # the chat's and the email's
+    for pic in pics:
+        assert pic.text("do not cut (the templater)").color == canvas.SEV["CRITICAL"] and painted.problems(res, pic) == []
+        assert sum(ln.get_color() == canvas.SEV["CRITICAL"] for ln in pic.lines) >= 2
     (tmp_path / "cross.json").write_text(json.dumps({path: [first["id"]]}), encoding="utf-8")
-    monkeypatch.undo()
     assert markup.main([str(tmp_path / "out"), "--cross", str(tmp_path / "cross.json"), path]) == 0
 
 

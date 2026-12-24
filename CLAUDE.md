@@ -25,12 +25,12 @@ The scan knows names, not every number: invent house, slab and job numbers too. 
 
 | Part | What it does | Its note |
 |---|---|---|
-| `checker/` | The template check: `template_check.py` (the rules, the report, the facts for the CNC check), `markup.py` (the pictures), `email_rows.py` (the email's rows), `legend.py` (another program's drawing in the shop's legend) | `docs/notes/checker.md` |
-| `cnc/` | The CNC check: the program and the layout sent to the saw, against the stored templates. No AI | `docs/notes/cnc.md` |
+| `checker/` | The template check: `template_check.py` (the rules, the report, the facts for the CNC check), `markup.py` (the pictures), `marks.py` (what is drawn on them), `canvas.py` (where every pin and text goes, the painting), `fonts/`, `email_rows.py` (the email's rows), `legend.py` (another program's drawing in the shop's legend) | `docs/notes/checker.md` |
+| `cnc/` | The CNC check: the program and the layout sent to the saw, against the stored templates. No AI. Its pictures have a layout code of their own (`placing.py`) | `docs/notes/cnc.md` |
 | `service/` | The web service: `app.py` (routes), `review.py` and `reader.py` (AI review), `store.py` (the job record), `inbox.py` (files from the saw, the messages), `whatsapp.py`, `orchestrator.py`, `moraware.py`, `others.py`, `email_note.py`, `cutouts.py`, `sink_wall.py` | `docs/notes/service.md` |
 | `courier/` | The file courier on the saw's PC. Not part of the deployed service | `docs/notes/courier.md` |
 | `docs/` | `RULEBOOK.md` and `CNC-RULEBOOK.md` (the rules, redacted), `ARCHITECTURE.md` (routes, records, every setting), the README's pictures. Not deployed | `docs/notes/docs-and-tests.md` |
-| `tests/` | Made-up drawings (`synthetic.py`), made-up programs (`cnc_synthetic.py`) and the tests. Not deployed | the same |
+| `tests/` | Made-up drawings (`synthetic.py`), made-up programs (`cnc_synthetic.py`), what is wrong on a drawn picture (`painted.py`) and the tests. Not deployed | the same |
 
 ```
 python checker/template_check.py <dxf> [email.txt] [--json | --facts]
@@ -50,7 +50,8 @@ python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] [
 - `VERSION` goes up when a finding changes, and the docstring's line with it. `FACTS_VERSION` goes up when a field of the facts changes its meaning.
 - Which corners need a radius is decided in one place, `corner_asks()`.
 - A new CRITICAL, WARNING or CHECK needs its `email=mail(...)` form (a test checks).
-- On a picture no text lies on a line: draw the lines first, then every text through `label()`, `put()` or `draw_dims()`. A new point field of the result goes into `TURN_POINTS`.
+- **On a picture** no two lines of the check's cross, no text lies on a line, a finding's pin stands on the very line it is about, and no piece has its size, but a splash 2" to 6" tall its height; the words don't have one either (`email_rows.named`). A new mark is a method of `marks.Plan` that gives the canvas its spots; it paints nothing itself. A new point field of the result goes into `TURN_POINTS`.
+- It is the "installation gap", never just "gap" or "wall gap" (R4), with one number everywhere (`gap_text`).
 
 **CNC check**
 - Code measures every finding, no AI. `CNC_VERSION` and the docstring's line go up together.

@@ -318,19 +318,20 @@ def _final_file(out_dir: Path, dxfs: list[tuple[str, Path]], levels: dict[int, d
 
 def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path, phone: bool = False, crosses: dict | None = None,
                     crms: dict | None = None, levels: dict[int, dict] | None = None, first: Path | None = None
-                    ) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]], dict[int, dict]]:
+                    ) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]], dict[int, dict], dict[int, list]]:
     """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
     close (_markup).
     Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); with
     phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings, letter,
     labels, and for the close-up of a CRITICAL or WARNING (Task 60) focus (its F number), level and more (on the last
-    one: how many have none)}]; and the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}.
+    one: how many have none)}]; the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}; and
+    what the words call its pieces, in the order of the check's JSON: ["left top A", ...] (Task 76).
     crosses: {file name: [cut-out id]}, the drawn cut-outs the templater said not to cut (Task 46): a red cross on them.
     levels, first: the email's pictures at the levels after the AI review, as in final_pictures (Task 75); the sheets, which
     the chat gets, keep every mark."""
-    drawn, phones, labels = [], {}, {}
+    drawn, phones, labels, names = [], {}, {}, {}
     if not dxfs:
-        return [], drawn, phones, labels
+        return [], drawn, phones, labels, names
     options = ["--email-pictures"] if phone else []
     out_dir.mkdir(parents=True, exist_ok=True)
     if crosses:
@@ -340,12 +341,14 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
         options += _final_file(out_dir, dxfs, levels, first)
     result = _markup(dxfs, email, out_dir, options, crms, MARKUP_TIMEOUT_S + (35 if phone else 20) * len(dxfs))
     if result is None:
-        return [], drawn, phones, labels
+        return [], drawn, phones, labels, names
     phones = _phones(result, dxfs)
     out = []
     for k, ((name, _), m) in enumerate(zip(dxfs, result.get("markups", []))):
         if isinstance(m.get("labels"), dict):
             labels[k] = {str(a): str(b) for a, b in m["labels"].items()}
+        if isinstance(m.get("names"), list):
+            names[k] = [str(n) if n else None for n in m["names"]]
         if not m.get("png"):
             log.warning("markup not drawn: %s", (m.get("error") or "")[:120])
             continue
@@ -359,7 +362,7 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
                         for_file=dxfs[0][0] if len(dxfs) == 1 else None, kind="detail",
                         caption=_short(f"{which}: close-ups of what needs a look, tap to open full size", 1000),
                         png_base64=base64.b64encode(Path(result["detail"]).read_bytes()).decode("ascii")))
-    return out, drawn, phones, labels
+    return out, drawn, phones, labels, names
 
 
 def final_levels(files: list[dict], review: dict | None) -> dict[int, dict]:
@@ -398,14 +401,18 @@ def final_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Pa
     return out
 
 
-def give_labels(files: list[dict], labels: dict[int, dict]) -> None:
+def give_labels(files: list[dict], labels: dict[int, dict], names: dict[int, list] | None = None) -> None:
     """Each finding's label (Task 27: the letter of its email picture and its number there, "C1"), from the markup, as
-    `label` beside its `id` (the F number per drawing stays). labels: per index among the checked drawings."""
+    `label` beside its `id` (the F number per drawing stays), and each piece's `name` beside its `label`, which has its size:
+    "left top A", the only one the post and the AI's words use (Task 76). labels, names: per index among the checked drawings."""
     checked = [f for f in files if f.get("ok")]
     for k, f in enumerate(checked):
         mine = labels.get(k) or {}
         for x in f.get("findings") or []:
             x["label"] = mine.get(x["id"])
+        pieces, called = f.get("pieces") or [], (names or {}).get(k) or []
+        for p, name in zip(pieces, called if len(called) == len(pieces) else [None] * len(pieces)):
+            p["name"] = name
 
 
 def templater_email(subject: str | None, files: list[dict], review: dict, pictures: dict[int, list[dict]], block,
@@ -619,8 +626,8 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
                     continue
                 checked.append((name, path))
             block = fields.get("email")               # the email to the templater, when the caller sends it on
-            pictures, drawn, phones, labels = markup_pictures(checked, email, tmp / "pictures", phone=block is not None, crms=crms)
-            give_labels(files, labels)
+            pictures, drawn, phones, labels, names = markup_pictures(checked, email, tmp / "pictures", phone=block is not None, crms=crms)
+            give_labels(files, labels, names)
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]      # the D number of each checked drawing
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
                         time_left=REQUEST_BUDGET_S - (time.monotonic() - t0),
@@ -707,24 +714,48 @@ class _Keep(str):
 INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
 
 
-def _return_line(r: dict) -> str:
+def _return_line(f: dict, r: dict) -> str:
     where = f"{r['side']}, at the {r['onto']}" if r.get("onto") else r["side"]
-    return _e(_short(f"• {r['piece']}, {where}: {r['short']}", 200))
+    return _e(_short(f"• {email_rows.named(f, r['piece'])}, {where}: {r['short']}", 200))
+
+
+def _finding_lines(f: dict, i: int, notes: dict) -> list[tuple[list[str], int]]:
+    """The findings of drawing i as the post lists them (its CRITICALs, WARNINGs and CHECKs), worst first, in the words of the
+    email and of the pictures' card (Task 76): '• A2, A3 [R4 WARNING] Installation gap: No black line on ...', the same thing at
+    several places in one line, each AI note under it. The label says which piece it is; with no pictures its size does.
+    [(lines, how many findings they are)]."""
+    marked, plain = [], []
+    for x in (x for x in f["findings"] if x["severity"] in LISTED):
+        note = _note(notes, i, x)
+        mark = (x["rule"], x["severity"] + (f"→{note['new_severity']}" if _lowered(note) else ""))
+        (marked if x.get("email") else plain).append((x, mark))
+    rows = [(mark, f"{row}: {text.replace('**', '')}", xs) for row, mark, text, xs in email_rows.grouped(marked)]
+    rows += [(mark, email_rows.named(f, x["title"]), [x]) for x, mark in plain]
+    first = {id(x): k for k, x in enumerate(f["findings"])}
+    out = []
+    for (rule, lv), text, xs in sorted(rows, key=lambda r: first[id(r[2][0])]):
+        refs = email_rows.refs_of(xs)
+        size = "" if any(x.get("label") for x in xs) or xs[0]["piece"] in ("drawing", "job") else f"{', '.join(dict.fromkeys(x['piece'] for x in xs))}, "
+        lines = [_e(_short(f"• {refs + ' ' if refs else ''}[{rule} {lv}] {size}{text}", 250))]
+        lines += [f"   ↳ AI{' on ' + _e(x['label'] or x['id']) if len(xs) > 1 else ''}: " + _e(_note(notes, i, x)["note"]) for x in xs if _note(notes, i, x)]
+        out.append((lines, len(xs)))
+    return out
 
 
 def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) -> list[str]:
     """The drawings, findings and AI blocks. The higher the level, the less is shown: 1 drops the AI photo notes,
     2 also the AI reading of the note, 3 lists only the first findings across the whole message. The seam, setback,
     overhang over 8", range opening, installation gap, splash and polish-where-the-wall-ends lines are always shown
-    and do not count as findings."""
+    and do not count as findings. No line has the length or width of a piece (Task 76): it is called as on the pictures,
+    'left top A' (email_rows.named), and of a splash only its height is told, from 2" to 6"."""
     body = []
     jr = (review or {}).get("job_reading") if review and review.get("ok") else None
     if jr and jr.get("layout") and level < 2:                # the AI's reading of the whole job first (2026-12-10)
         body.append("<b>AI read the job:</b> " + _e(jr["layout"]))
-    if jr and jr.get("pieces") and level < 1:
-        many = len(files) > 1
-        body += [_e(_short(f"• {(p['drawing'] + ' ') if many else ''}{p['piece']}: {p['is']}"
-                           + (f" ({p['photo']})" if p.get("photo") else ""), 250)) for p in jr["pieces"]]
+    for p in (jr or {}).get("pieces") or [] if level < 1 else []:
+        name = email_rows.named(files[int(p["drawing"][1:]) - 1], p["piece"])
+        body.append(_e(_short(f"• {p['drawing'] + ' ' if len(files) > 1 and name == p['piece'] else ''}{name}: {p['is']}"
+                              + (f" ({p['photo']})" if p.get("photo") else ""), 250)))
     if not files:
         body.append("No DXF drawing in this email, so nothing was checked.")
     budget = TELEGRAM_FINDINGS if level >= 3 else None
@@ -743,60 +774,59 @@ def _post_body(files: list[dict], notes: dict, review: dict | None, level: int) 
         for line in cutouts.post_lines(f, ai.settings()["templater"]):     # his words about a cut-out (Task 46)
             row, _, rest = line.partition(": ")
             body.append(_Keep(f"<b>{_e(row)}:</b> {_e(_short(rest, 400))}"))
+        fine = {c["row"]: c["value"] for c in f.get("checklist") or []}      # the email's ✓ rows
+
+        def say(text, n):
+            return _e(_short(email_rows.named(f, text), n))
         for fe in f.get("fireplace_edges") or []:           # R8: one line per fireplace piece; a profile only where the
             what = fe.get("heading") or "Polish"             # templater names one (Task 47)
-            body.append(_Keep(f"<b>{what}:</b> {_e(_short(fe['short'], 300))}"))
+            body.append(_Keep(f"<b>{what}:</b> {say(fe['piece'] + ': ' + fe['post'], 300)}"))
         groups = f.get("seam_groups") or []                 # Task 71: the seams, and the pieces they make ("left end | strip")
         for g in groups:
-            of = f" ({_e(g['piece'])})" if len(groups) > 1 or not f.get("tall_splashes") else ""
+            of = f", {say(g['piece'], 100)}" if len(groups) > 1 or not f.get("tall_splashes") else ""
             body.append(_Keep(f"<b>Seams{of}:</b> {_e(_short(g['words'], 300))}"))
             if not f.get("tall_splashes"):                  # (each piece of a full-height splash has its own block, next)
-                body += [_Keep(_e(_short(f"• {q['short']}", 300))) for q in g["pieces"]]
-        for t in f.get("tall_splashes") or []:              # R9: one block per full-height splash (Task 45): its size, the gaps
-            block = t.get("block") or [t["short"]]          # to the wall, the polish, its outlets
-            body.append(_Keep(f"<b>Full-height splash:</b> {_e(_short(block[0], 200))}"))
-            body += [_Keep(_e(_short(f"• {line}", 300))) for line in block[1:]]
+                body += [_Keep(_e(_short(f"• {q['name']}{q['short'].removeprefix(q['label'])}", 300))) for q in g["pieces"]]
+        for t in f.get("tall_splashes") or []:              # R9: one block per full-height splash (Task 45): the installation
+            name = say(t["piece"], 200)                     # gaps, the polish, its outlets; 'splash A', or 'left end A' of one
+            body.append(_Keep(f"<b>Full-height {'' if ' splash' in f' {name}' else 'splash, '}{name}</b>"))
+            body += [_Keep(_e(_short(f"• {line}", 300))) for line in t["block"][1:]]
         for b in f.get("raised_bars") or []:                # R1r: one line per raised bar (a shape-only one is a CHECK)
             if b.get("how") != "shape only":
-                body.append(_Keep(f"<b>Raised bar:</b> {_e(_short(b['short'], 300))}"))
-        islands = f.get("islands") or []
+                body.append(_Keep(f"<b>Raised bar:</b> {say(b['short'], 300)}"))
+        islands = [isl for isl in f.get("islands") or [] if isl["sides"]]
         for isl in islands:
-            label = f" ({_e(isl['piece'])})" if len(islands) > 1 else ""
+            label = f", {say(isl['piece'], 100)}" if len(islands) > 1 else ""
             body.append(_Keep(f"<b>Island overhang{label}:</b> " + " · ".join(_e(s["short"]) for s in isl["sides"])))
         for cab in f.get("sink_cabinets") or []:
-            body.append(_Keep(f"<b>Sink cabinet:</b> {_e(_short(cab['short'], 200))}"))
+            body.append(_Keep(f"<b>Sink cabinet:</b> {say(cab['short'], 200)}"))
             if (cab.get("fit") or {}).get("installers"):
                 body.append(_Keep(INSTALLERS))
         for sm in f.get("seams") or []:
             if not sm.get("between"):                       # (told above, with the pieces it makes)
-                body.append(_Keep(f"<b>Seam:</b> {_e(_short(sm['text'], 200))}"))
+                body.append(_Keep(f"<b>Seam:</b> {say(sm['post'], 200)}"))
         if f.get("setbacks"):
             body.append(_Keep("<b>Setbacks</b> (cut-out to the front edge and to the wall):"))
-            body += [_Keep(_e(_short(f"• {r['short']}", 200))) for r in f["setbacks"]]
+            body += [_Keep(say(f"• {r['short']}", 200)) for r in f["setbacks"]]
         if f.get("polish_returns"):
             body.append(_Keep("<b>Polish where the wall ends:</b>"))
-            body += [_Keep(_return_line(r)) for r in f["polish_returns"]]
+            body += [_Keep(_return_line(f, r)) for r in f["polish_returns"]]
         if f.get("big_overhangs"):
-            body.append(_Keep("<b>Overhang over 8\":</b> " + _e(_short("; ".join(b["short"] for b in f["big_overhangs"]), 300))))
+            body.append(_Keep("<b>Overhang over 8\":</b> " + say("; ".join(b["short"] for b in f["big_overhangs"]), 300)))
         for r in f.get("range_openings") or []:
-            body.append(_Keep(f"<b>Range opening:</b> {_e(_short(r['short'], 200))}"))
-        if f.get("install_gaps"):
-            body.append(_Keep("<b>Installation gap:</b> " + _e(_short("; ".join(g["short"] for g in f["install_gaps"]), 300))))
-        splashes = f.get("splashes") or []
-        if splashes or (f.get("job") or {}).get("type") not in ("fireplace", "splash"):     # no splash line on R8 and R9 jobs
-            body.append(_Keep("<b>Splashes:</b> " + (_e(_short(", ".join(x["short"] for x in splashes), 300)) if splashes else "none in the drawing")))
-        listed = [x for x in f["findings"] if x["severity"] in LISTED]      # already CRITICAL, WARNING, CHECK
+            body.append(_Keep(f"<b>Range opening:</b> {say(r['short'], 200)}"))
+        if fine.get("Installation gap") and not f.get("tall_splashes"):      # each size once, as in the email's list
+            body.append(_Keep(f"<b>Installation gap:</b> {_e(_short(fine['Installation gap'], 300))}"))
+        if fine.get("Splashes"):                            # '2 × 4"': how tall, from 2" to 6"; of a taller one nothing
+            body.append(_Keep(f"<b>Splashes:</b> {_e(_short(fine['Splashes'], 300))}"))
+        elif not f.get("splashes") and (f.get("job") or {}).get("type") not in ("fireplace", "splash"):     # (R8 and R9 jobs have none)
+            body.append(_Keep("<b>Splashes:</b> none in the drawing"))
+        listed = _finding_lines(f, i, notes)
         cap = TELEGRAM_FINDINGS if budget is None else max(0, min(TELEGRAM_FINDINGS, budget - shown))
-        for x in listed[:cap]:
-            note = _note(notes, i, x)
-            level_txt = x["severity"] + (f"→{note['new_severity']}" if _lowered(note) else "")
-            num = f"{x.get('label') or x['id']} " if x.get("id") else ""     # the label on the pictures (Task 27), else its F number
-            body.append(_e(_short(f"• {num}[{x['rule']} {level_txt}] {x['piece']}: {x['title']}", 250)))
-            if note:
-                body.append("   ↳ AI: " + _e(note["note"]))
+        body += [line for lines, _ in listed[:cap] for line in lines]
         shown += min(cap, len(listed))
         if len(listed) > cap:
-            body.append(f"… and {len(listed) - cap} more in the full report")
+            body.append(f"… and {sum(n for _, n in listed[cap:])} more in the full report")
     if review and review.get("ok"):
         if review["photo_notes"] and level < 1:
             body.append("<b>AI read the photos:</b>")
@@ -879,6 +909,9 @@ def _review_txt(review: dict, files: list[dict]) -> str:
                "check or note with its reason; it may not lower a critical one. What it says about the photos and "
                "the note is its own reading.")
     out.append("Drawings: " + "; ".join(f"D{i} = {f['name']}" for i, f in enumerate(files, 1)))
+    called = [f"{p['name']} = {p['label']}" for f in files for p in f.get("pieces") or [] if p.get("name")]
+    if called:                                       # the AI calls a piece as the pictures do, this file by its size (Task 76)
+        out.append("Pieces on the pictures: " + "; ".join(called) + ".")
     out.append("Summary: " + (review["summary"] or "(none)"))
     jr = review.get("job_reading")
     if jr:

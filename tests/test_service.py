@@ -15,6 +15,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "checker"))
 sys.path.insert(0, HERE)
 
+import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from service import app as svc  # noqa: E402
@@ -173,7 +174,7 @@ def test_sink_cabinet_line_in_the_post(client, tmp_path):
     assert cab["short"] == '20" wide × 23 1/2" deep (60" top, EMG sink, cut-out added by the shop)'
     lines = body["telegram_html"].splitlines()
     i = next(k for k, ln in enumerate(lines) if ln.startswith("<b>demo &amp; co_Exploded View.dxf</b>:"))
-    assert lines[i + 1] == '<b>Sink cabinet:</b> 20" wide × 23 1/2" deep (60" top, EMG sink, cut-out added by the shop)'
+    assert lines[i + 1] == '<b>Sink cabinet:</b> 20" wide × 23 1/2" deep (top A, EMG sink, cut-out added by the shop)'      # called as on the picture
     assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
     many = [dict(f, sink_cabinets=[dict(short="<b>" + "x" * 150)] * 3, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 4
     msg = svc.telegram_html("s", many)
@@ -205,25 +206,26 @@ def test_seam_and_setback_lines_in_the_post(client, tmp_path):
     assert [s["text"] for s in f["seams"]] == ['96" top: 24 13/16" across the cooktop cut-out and the cooktop box, stops 11/16" short of the front']
     assert [r["short"] for r in f["setbacks"]] == ['96" top, cooktop cut-out: front 3", back 2 1/2"']
     lines = body["telegram_html"].splitlines()
-    i = lines.index('<b>Seams (96" top):</b> 1: left piece | right piece')      # Task 71: the pieces after the seam, each on its own
-    assert lines[i + 1].startswith('• 48" × 25 1/2" left piece: overhang 1 1/2"') and lines[i + 2].startswith('• 48" × 25 1/2" right piece: ')
+    i = lines.index("<b>Seams, top A:</b> 1: left piece | right piece")         # Task 71: the pieces after the seam, each on its own
+    assert lines[i + 1] == '• left piece: overhang 1 1/2"; no black line at the wall; polish 48"' and lines[i + 2].startswith("• right piece: ")
     assert lines[i + 3] == "<b>Setbacks</b> (cut-out to the front edge and to the wall):"
-    assert lines[i + 4] == '• 96" top, cooktop cut-out: front 3", back 2 1/2"'
-    assert any("seam stops 11/16\" short of the front" in ln for ln in lines)
+    assert lines[i + 4] == '• top A, cooktop cut-out: front 3", back 2 1/2"'
+    assert any("Seam stops 11/16\" short of the front" in ln for ln in lines)
     assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
     many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 3
     msg = svc.telegram_html("s", many)
-    assert len(msg) <= 3500 and msg.count("<b>Seams (96\" top):</b>") == 3 and msg.count("• 96\" top, cooktop cut-out") == 3   # kept when cut
+    assert len(msg) <= 3500 and msg.count("<b>Seams, top A:</b>") == 3 and msg.count("• top A, cooktop cut-out") == 3   # kept when cut
 
 
 def test_a_splash_cut_at_its_seams_in_the_post(client, tmp_path):
-    """Task 71: one line for the seams, then each piece with its own size, gaps, polish and outlets."""
+    """Task 71: one line for the seams, then each piece with its own gaps, polish and outlets; no size of its own (Task 76)."""
     body = post(client, upload(synthetic.seam_splash(str(tmp_path)))).json()
     lines = body["telegram_html"].splitlines()
     i = lines.index("<b>Seams:</b> 2: left end | strip, strip | right end")
-    heads = [ln for ln in lines[i + 1:] if ln.startswith("<b>Full-height splash:</b>")]
-    assert heads == ['<b>Full-height splash:</b> left end 12" × 17"', '<b>Full-height splash:</b> strip 80" × 3 1/2"',
-                     '<b>Full-height splash:</b> right end 10" × 17"']
+    heads = [ln for ln in lines[i + 1:] if ln.startswith("<b>Full-height splash")]
+    assert heads == [f"<b>Full-height splash, {part} A</b>" for part in ("left end", "strip", "right end")]
+    assert lines[lines.index(heads[1]) + 1] == "• Installation gap: top edge: no black line (!)"
+    assert any('No black line on 2 walls of 2 pieces. Installation gap added: 1/16", 1/8" or none?' in ln for ln in lines)
     assert '• Outlets: 1, 1 × 4" × 4"; 9" to 13" above the counter; centres from its left side: 5"' in lines
     assert not any("No closed outline" in ln for ln in lines) and body["files"][0]["counts"]["CRITICAL"] == 0
     assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
@@ -235,16 +237,17 @@ def test_splashes_range_gap_and_big_overhang_lines_in_the_post(client, tmp_path)
     msg = body["telegram_html"]
     lines = msg.splitlines()
     assert lines.count("<b>Splashes:</b> none in the drawing") == 3
-    assert '<b>Splashes:</b> 60" × 4"' in lines
+    assert '<b>Splashes:</b> 1 × 4"' in lines                                      # how many, how tall (Task 76)
     assert '<b>Range opening:</b> 30" at the back, 30" in the middle, 30" at the front (a 30" range)' in lines
-    assert '<b>Installation gap:</b> 1/8" on the 60" top (back)' in lines
-    assert '<b>Overhang over 8":</b> 12" on the 60" top (front)' in lines
+    assert '<b>Installation gap:</b> 1/8"' in lines
+    assert '<b>Overhang over 8":</b> 12" on top D (front)' in lines
+    assert not painted.piece_sizes(msg, ['60" top', '40" top', '60" x 4" splash']) and not painted.bare_gaps(msg)
     assert tags(msg) <= {"<b>", "</b>", "<i>", "</i>"}
     many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])
             for f in body["files"]]
     cut = svc.telegram_html("s", many)
     assert len(cut) <= 3500 and "more in the full report" in cut                       # findings are cut, these lines stay
-    for line in ('<b>Splashes:</b> 60" × 4"', "<b>Range opening:</b>", "<b>Installation gap:</b>", "<b>Overhang over 8\":</b>"):
+    for line in ('<b>Splashes:</b> 1 × 4"', "<b>Range opening:</b>", "<b>Installation gap:</b>", "<b>Overhang over 8\":</b>"):
         assert line in cut
 
 
@@ -313,14 +316,15 @@ def test_telegram_message_stays_short_and_lists_the_worst_first():
                 + [dict(rule="R0", severity="CRITICAL", piece="drawing", title="critical <x>")])
     order = {s: i for i, s in enumerate(tc.SEVERITIES)}
     findings.sort(key=lambda x: order[x["severity"]])                     # as the checker returns them
+    findings = [dict(x, id=f"F{n}") for n, x in enumerate(findings, 1)]
     counts = {s: sum(1 for x in findings if x["severity"] == s) for s in tc.SEVERITIES}
     one = dict(name="demo - kitchen_Exploded View.dxf", ok=True, error=None, counts=counts, findings=findings)
     msg = svc.telegram_html("subject", [one])
     lines = msg.splitlines()
     listed = [ln for ln in lines if ln.startswith("•")]
     assert len(listed) == 8
-    assert listed[0] == "• [R0 CRITICAL] drawing: critical &lt;x&gt;"
-    assert [ln.split()[2].rstrip("]") for ln in listed] == ["CRITICAL"] + ["WARNING"] * 5 + ["CHECK"] * 2
+    assert listed[0] == "• F1 [R0 CRITICAL] critical &lt;x&gt;"
+    assert [ln.split()[3].rstrip("]") for ln in listed] == ["CRITICAL"] + ["WARNING"] * 5 + ["CHECK"] * 2
     assert "… and 3 more in the full report" in lines
     assert "1 critical, 5 warnings, 5 checks" in msg
     many = svc.telegram_html("s" * 5000, [dict(one, name=f"{i} " + "n" * 300) for i in range(40)])
@@ -336,10 +340,10 @@ def test_polish_where_the_wall_ends_is_in_the_post(client, tmp_path):
     lines = body["telegram_html"].splitlines()
     i = next(k for k, ln in enumerate(lines) if ln.startswith(f"<b>{os.path.basename(f['name'])}</b>:"))
     assert lines[i + 1] == "<b>Polish where the wall ends:</b>"
-    assert lines[i + 2:i + 6] == ['• 60" top, left edge, at the top edge: 3"',
-                                  '• 60" top, left edge, at the bottom edge: drawn black, 1" if polished?',
-                                  '• 60" top, right edge, at the bottom edge: 1"',
-                                  '• 60" top, right edge, at the top edge: 3"']
+    assert lines[i + 2:i + 6] == ['• top A, left edge, at the top edge: 3"',
+                                  '• top A, left edge, at the bottom edge: drawn black, 1" if polished?',
+                                  '• top A, right edge, at the bottom edge: 1"',
+                                  '• top A, right edge, at the top edge: 3"']
     assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
     assert "POLISH WHERE THE WALL ENDS" in body["report_txt"]
     plain = post(client, upload(synthetic.vanity(str(tmp_path)))).json()
@@ -358,7 +362,7 @@ def test_island_overhang_is_in_the_post(client, tmp_path):
     assert "ISLAND OVERHANG" in body["report_txt"]
     two = dict(f, name="two islands - kitchen_Exploded View.dxf", islands=[dict(piece='70" <top>', sides=[dict(short="left 1\" & more")])] * 2)
     msg = svc.telegram_html("s", [two])
-    assert msg.count('<b>Island overhang (70" &lt;top&gt;):</b> left 1" &amp; more') == 2
+    assert msg.count('<b>Island overhang, 70" &lt;top&gt;:</b> left 1" &amp; more') == 2      # no name for it: its size tells the two apart
 
 
 def test_polish_lines_stay_when_the_post_is_cut(tmp_path):
@@ -498,10 +502,10 @@ def test_a_fireplace_post_has_the_flat_edge_and_the_eased_polish_and_no_splash_l
     assert f["counts"]["CRITICAL"] == f["counts"]["WARNING"] == f["counts"]["CHECK"] == 0, f["findings"]
     assert f["fireplace_edges"][0]["flat"] == 3.0 and f["fireplace_edges"][0]["eased"] == 84.0
     lines = body["telegram_html"].splitlines()
-    assert ('<b>Flat edge and polish:</b> Hearth 60": flat 1 1/2" at the back of each end; '
-            'polish (eased) 84" (left end 12", front 60", right end 12")') in lines
+    assert ('<b>Flat edge and polish:</b> hearth A: flat 1 1/2" at the back of each end; '
+            'polish (eased) 84" (left end, front and right end)') in lines
     surround = post(client, upload(synthetic.surround(str(tmp_path))), subject="Demo - surround").json()
-    assert ('<b>Polish:</b> Surround 50": polish 224" (130" outside, 94" round the opening)'
+    assert ('<b>Polish:</b> surround A: polish 224" (130" outside, 94" round the opening)'
             in surround["telegram_html"].splitlines())
     assert not [ln for ln in lines if ln.startswith("<b>Splashes:</b>")]
     assert "cabinet line" not in body["telegram_html"] and "cabinet line" not in body["report_txt"]
@@ -515,14 +519,14 @@ def test_a_raised_bar_gets_one_post_line_and_a_suspected_one_only_its_check(clie
     bar = synthetic.raised_bar(str(tmp_path), name="demo - kitchen")
     body = post(client, upload(bar)).json()
     (f,) = body["files"]
-    assert [b["how"] for b in f["raised_bars"]] == ["knee wall beside"] and f["pieces"] == [{"label": '60" top', "kind": "top"}]
+    assert [b["how"] for b in f["raised_bars"]] == ["knee wall beside"] and f["pieces"] == [{"label": '60" top', "kind": "top", "name": "top A"}]
     lines = body["telegram_html"].splitlines()
-    assert '<b>Raised bar:</b> 60" top, on a 6" knee wall drawn beside it; no cabinet line needed' in lines
+    assert '<b>Raised bar:</b> top A, on a 6" knee wall drawn beside it; no cabinet line needed' in lines
     assert f["counts"]["CRITICAL"] == 0 and [x["severity"] for x in f["findings"] if x["rule"] == "R1r"] == ["INFO"]
     plain = synthetic.raised_bar(str(tmp_path), beside=False, name="demo - kitchen plain")
     body = post(client, upload(plain)).json()
     assert not [ln for ln in body["telegram_html"].splitlines() if ln.startswith("<b>Raised bar:</b>")]
-    assert any("[R1r CHECK]" in ln and "looks like a raised bar" in ln for ln in body["telegram_html"].splitlines())
+    assert any("[R1r CHECK]" in ln and "Looks like a raised bar: is it?" in ln for ln in body["telegram_html"].splitlines())
 
 
 def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):
@@ -530,23 +534,23 @@ def test_drop_in_sink_and_reveal_on_the_sink_cabinet_lines(client, tmp_path):
     b = synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None, name="demo - kitchen reveal")
     body = post(client, upload(a, b), email_text="Customer's sink, lip 3/4 inch.").json()
     lines = body["telegram_html"].splitlines()
-    assert '<b>Sink cabinet:</b> 30" wide × 21 3/4" deep (72" top, drop-in sink, cut-out 18" × 16")' in lines
-    assert ('<b>Sink cabinet:</b> 34" wide × 21 3/4" deep (72" top, customer\'s sink), sink 28 3/4" '
+    assert '<b>Sink cabinet:</b> 30" wide × 21 3/4" deep (top A, drop-in sink, cut-out 18" × 16")' in lines
+    assert ('<b>Sink cabinet:</b> 34" wide × 21 3/4" deep (top B, customer\'s sink), sink 28 3/4" '
             '(cut-out + 1/8" reveal + 3/4" lip each side; 5 1/4" spare)') in lines
     fits = [c["fit"] for f in body["files"] for c in f["sink_cabinets"]]
     assert [(x["how"], x["reveal"]) for x in fits] == [("drop-in", 0.0), ("lip in the email", 0.125)]
 
 
 def test_a_full_height_splash_has_its_own_line_and_no_splashes_line(tmp_path, client):
-    """R9 (2026-12-10; Task 45, 2026-12-15: one block per full-height splash: its size, the gaps to the wall, the
-    polish, its outlets)."""
+    """R9 (2026-12-10; Task 45, 2026-12-15: one block per full-height splash: its installation gaps, its polish, its outlets; no size since
+    Task 76)."""
     msg = post(client, upload(synthetic.full_height(str(tmp_path)))).json()["telegram_html"]
-    assert ('<b>Full-height splash:</b> 34" × 25"\n• Gaps to the wall: 1/16" at the sides and along the top; right end 6": no wall '
-            'line (!); left end 6": no wall line (!)\n• Polish: 12" each end; 2" ledges') in msg
+    assert ('<b>Full-height splash A</b>\n• Installation gap: 1/16" at the sides and along the top; right end: no black line (!); left end: '
+            'no black line (!)\n• Polish: 12" each end; 2" ledges') in msg
     assert "Splashes:" not in msg
 
 
 def test_a_customers_sink_with_no_lip_is_asked_by_name_in_the_post(tmp_path, client, monkeypatch):
     monkeypatch.setenv("TEMPLATER_NAME", "Pat")                          # the checker runs in its own process and reads it
     msg = post(client, upload(synthetic.named_sink(str(tmp_path), text=None))).json()["telegram_html"]
-    assert "[R3 CHECK] 48\" top: Pat, please advise the sink lip: customer's sink, cut-out drawn on site" in msg
+    assert "• A1 [R3 CHECK] Sink: Pat, please advise the sink lip: customer's sink" in msg.splitlines()

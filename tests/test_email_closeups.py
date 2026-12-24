@@ -10,7 +10,6 @@ import os
 import re
 import sys
 
-import matplotlib
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -21,7 +20,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "checker"))
 sys.path.insert(0, HERE)
 
+import canvas  # noqa: E402
 import markup  # noqa: E402
+import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from service import app as svc  # noqa: E402
@@ -66,15 +67,20 @@ def test_drawn_black_is_a_warning_and_still_asks_the_templater(tmp_path, make, r
 def test_drawn_black_is_yellow_in_the_email_and_counts_to_look_at(tmp_path, client):
     body = emailed(client, synthetic.black_corner(str(tmp_path)))
     text = body["email"]["text"]
-    assert "! Polish (A2): Part of the outline is drawn black: polished?" in text
-    assert "1 drawing  ·  1 to look at  ·  1 question" in text                 # the CHECK of the wall gap is the question
+    assert "! Polish (A3): Part of the outline is drawn black: polished?" in text
+    assert "1 drawing  ·  2 to look at\n" in text                              # and the walls with no black line
     assert "#fff8c5" in body["email"]["html"]                                    # the yellow row
     assert "[R0 WARNING]" in body["telegram_html"] and "R0 CHECK" not in body["telegram_html"]
 
 
-def test_drawn_black_is_drawn_in_the_warning_colour():
-    assert markup.BLK == markup.SEV["WARNING"]
-    assert ("black", markup.SEV["WARNING"], "drawn black: polished or not?") in markup.EMAIL_KEY
+def test_drawn_black_is_drawn_in_the_warning_colour(tmp_path):
+    res = tc.run(synthetic.black_corner(str(tmp_path)))
+    out, (pic, close) = painted.email(res, tmp_path / "e", focus={i for i, _ in markup.focus_items(res)})
+    for p, words in ((pic, None), (close, "drawn black")):
+        band = [ln for ln in p.lines if ln.get_color() == canvas.SEV["WARNING"] and ln.get_alpha() not in (None, 1)]
+        assert band and all(ln.get_linewidth() > 10 for ln in band)               # a wide band under the stretch
+        assert words is None or p.text(words).color == canvas.SEV["WARNING"]
+    assert "drawn black" in pic.key
 
 
 def test_the_review_never_lowers_a_stretch_drawn_black():
@@ -93,66 +99,53 @@ def test_a_close_up_of_each_critical_and_warning_follows_its_group_and_none_for_
     body = emailed(client, synthetic.three_levels(str(tmp_path)))
     labels = {x["label"]: x for x in body["files"][0]["findings"] if x.get("label")}
     assert {k: (v["severity"], v["rule"]) for k, v in labels.items()} == {
-        "A1": ("CRITICAL", "R1"), "A2": ("WARNING", "R6"), "A3": ("CHECK", "R4")}
-    assert captions(body) == ['A · Kitchen Three Levels · 60" top · A1–A3', "A · Kitchen Three Levels · close-up of A1",
-                              "A · Kitchen Three Levels · close-up of A2"]          # the CHECK (A3) has none
+        "A1": ("CRITICAL", "R1"), "A2": ("WARNING", "R6"), "A3": ("WARNING", "R4"), "A4": ("WARNING", "R4"), "A5": ("WARNING", "R4")}
+    assert captions(body) == ["A · Kitchen Three Levels · A1–A5", "A · Kitchen Three Levels · close-up of A1",
+                              "A · Kitchen Three Levels · close-up of A2"]          # a wall with only a red line has none (Task 76)
     html_ = body["email"]["html"]
     assert len(re.findall(r'<img src="cid:', html_)) == 3 and "more warning" not in body["email"]["text"]
 
 
-def test_a_close_up_says_what_it_is_about_on_the_picture(tmp_path, monkeypatch):
-    """Its label, level and the email's words go on top, in the level's colour; the finding's own lines thick and
-    bright, the rest faded; no text on a line."""
-    seen, real = [], matplotlib.figure.Figure.savefig
-
-    def spy(self, *a, **k):
-        if abs(self.get_figwidth() - markup.FOCUS_W) < 0.01:
-            ax = self.axes[0]
-            seen.append(dict(title=" ".join(t.get_text() for t in self.texts), colours={t.get_color() for t in self.texts},
-                             bright=[ln for ln in ax.lines if ln.get_alpha() in (None, 1) and ln.get_linewidth() >= markup.FOCUS_LW * 0.6],
-                             faded=[ln for ln in ax.lines if ln.get_alpha() == markup.FOCUS_FADE],
-                             clashes=[(t.get_text(), kind) for t, kind, _ in markup.text_clashes(ax, rel=1 / 3)]))
-        return real(self, *a, **k)
+def test_a_close_up_says_what_it_is_about_on_the_picture(tmp_path):
+    """Its pin, the row's name in bold and the email's words in grey go on top (Task 76: the pin's colour is the level); the finding's
+    own lines thick and bright, the rest faded, its pin on the line in the drawing."""
     res = tc.run(synthetic.three_levels(str(tmp_path)))
-    with monkeypatch.context() as mp:
-        mp.setattr(matplotlib.figure.Figure, "savefig", spy)
-        pics = markup.email_pictures(res, str(tmp_path / "e"), focus={i for i, _ in markup.focus_items(res)})
-    assert [(p["closeup"], p.get("focus"), p.get("level")) for p in pics] == [
-        (False, None, None), ("close-up of A1", 1, "CRITICAL"), ("close-up of A2", 2, "WARNING")]
-    assert seen[0]["title"] == "A1 · CRITICAL · Exposed end: no overhang added at the right edge"
-    assert seen[1]["title"] == "A2 · WARNING · Corners: square outside corner, no radius: bottom edge and right edge"
-    assert seen[0]["colours"] == {markup.SEV["CRITICAL"]} and seen[1]["colours"] == {markup.SEV["WARNING"]}
-    for s in seen:
-        assert s["bright"] and s["faded"] and s["clashes"] == []
-    for p in pics[1:]:
+    pics, (_, *seen) = painted.email(res, tmp_path / "e", focus={i for i, _ in markup.focus_items(res)})
+    found = dict(markup.numbered(res))
+    assert [(p["closeup"], p.get("level")) for p in pics] == [(False, None), ("close-up of A1", "CRITICAL"), ("close-up of A2", "WARNING")]
+    for p, pic, label, name, words in zip(pics[1:], seen, ("A1", "A2"), ("Exposed end", "Corners"),
+                                          ("No overhang added at the right edge", "Square outside corner, no radius: bottom edge and right edge")):
+        pin, bold, *lines = pic.head
+        assert pin[0] == label and bold[0] == name and " ".join(t for t, *_ in lines) == words
+        assert {col for _, col, _ in lines} == {canvas.GREY} and "CRITICAL" not in words
+        assert {label: it.pill for label, it in pic.pins.items()} == {label: canvas.SEV[p["level"]]}
+        assert found[p["focus"]].severity == p["level"] and painted.untouched_pins(pic) == []
+        assert [ln for ln in pic.lines if ln.get_alpha() in (None, 1) and ln.get_linewidth() >= markup.FOCUS_LW * 0.6]
+        assert [ln for ln in pic.lines if ln.get_alpha() == markup.FOCUS_FADE]
         with Image.open(p["png"]) as img:
             assert img.size == (1200, 900) == tuple(p["size"])
+
+
+WALLS_ONLY = (synthetic.vanity_return, synthetic.full_height)      # their only warnings are walls with no black line: no close-up
 
 
 @pytest.mark.parametrize("make", [synthetic.black_corner, synthetic.bar_knee_wall, synthetic.sink_fit, synthetic.cutout,
                                   synthetic.island_open_side, synthetic.gappy_kitchen, synthetic.vanity_return,
                                   synthetic.full_height, synthetic.crowded_l], ids=lambda f: f.__name__)
-def test_every_close_up_has_no_text_on_a_line(tmp_path, monkeypatch, make):
-    found, real = [], matplotlib.figure.Figure.savefig
-
-    def spy(self, *a, **k):
-        if abs(self.get_figwidth() - markup.FOCUS_W) < 0.01:
-            found.append([(t.get_text(), kind) for t, kind, _ in markup.text_clashes(self.axes[0], rel=1 / 3)])
-        return real(self, *a, **k)
+def test_every_close_up_follows_the_rules(tmp_path, make):
     res = tc.run(make(str(tmp_path)))
     focus = {i for i, _ in markup.focus_items(res)}
-    with monkeypatch.context() as mp:
-        mp.setattr(matplotlib.figure.Figure, "savefig", spy)
-        pics = markup.email_pictures(res, str(tmp_path / "e"), focus=focus)
-    assert len(found) == len(focus) == sum(1 for p in pics if p.get("focus")) > 0
-    assert found == [[]] * len(found)
+    pics, seen = painted.email(res, tmp_path / "e", focus=focus)
+    close = [pic for e, pic in zip(pics, seen) if e.get("focus")]
+    assert len(close) == len(focus) and (focus or make in WALLS_ONLY)
+    assert [painted.problems(res, pic) for pic in close] == [[]] * len(close) and all(pic.left == [] for pic in close)
 
 
 def test_ten_close_ups_at_most_criticals_first():
     class F:
-        def __init__(self, level):
-            self.severity, self.at = level, (0, 0)
-    one = dict(findings=[F("WARNING") for _ in range(8)])
+        def __init__(self, level, asks=None):
+            self.severity, self.at, self.email = level, (0, 0), dict(asks=asks)
+    one = dict(findings=[F("WARNING") for _ in range(8)] + [F("WARNING", asks="gap")])      # that one is not counted (Task 76)
     two = dict(findings=[F("WARNING") for _ in range(4)] + [F("CRITICAL")])
     real = markup.numbered
     try:

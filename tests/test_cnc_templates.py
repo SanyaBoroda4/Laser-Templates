@@ -1321,7 +1321,7 @@ def test_the_template_check_reads_purple_as_a_mitered_edge(tmp_path):
     (r10,) = [f for f in res["findings"] if f.rule == "R10"]
     assert r10.title == 'mitered edges (drawn purple): 60" top: all 4 edges; 60" x 2 7/8" apron: one long edge and both ends (45°)'
     rows = {c["row"]: c["value"] for c in tc.to_dict(res)["checklist"]}
-    assert rows["Mitered edges"].startswith('60" top: all 4 edges')
+    assert rows["Mitered edges"] == "top: all 4 edges; apron: one long edge and both ends (45°)"        # no sizes in the email (Task 76)
     f = tc.facts(res)
     assert [p["kind"] for p in f["pieces"]] == ["top", "apron"]
     assert not [x for x in res["findings"] if x.rule == "LEGEND"]                # purple is in the legend now

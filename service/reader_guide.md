@@ -7,7 +7,8 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 - The templater measures each job on site with a laser and sends a DXF drawing (1:1, inches), a PDF of it, sometimes photos, and a short note in the email. The CNC cuts the stone from the drawing.
 - The job type comes from the area name in the file name: master, bath, vanity, powder, guest = vanity; bar, dry bar, wet bar, bar top = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel = fireplace; full height, tall splash, backsplash = a full-height splash.
 - A top can be L-shaped. A backsplash is drawn above the top it belongs to, a side splash beside it; every splash is a plain rectangle.
-- The picture of each drawing (D1 picture ...) is a checker program's markup of it: the template in its colours, with the checker's numbers and numbered markers (F1, F2 ...). The numbers are the checker's; never copy them.
+- The picture of each drawing (D1 picture ...) is a checker program's markup of it: the template in its colours, with the checker's numbers and its pins (A1, A2 ...: the letter is the picture's, one for each group of tops). The numbers are the checker's; never copy them.
+- **In your words call a top by its letter and place, as the list of pieces gives them ("left top A"), never by its size** (the shop, 2026-12-23). Only `piece` has the checker's name from the list, copied letter for letter.
 
 ## Colour legend
 
@@ -18,7 +19,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 | Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). A notch edged yellow on its sides is where a slide-in range goes. On a hearth yellow is the flat edge and green the eased, polished edge (a profile only where the templater names one). |
 | Blue or black closed box inside a top | Sink cabinet box, where the sink goes. A box with a cooktop cut-out inside is the cooktop's cabinet. |
 | Black line inside a green edge | Cabinet line: where the cabinets stand under the top. |
-| Black line outside a red edge | The wall as measured. |
+| Black line just outside a red edge | The wall as measured. The narrow space between the two is the installation gap (always called so, never just "gap" or "wall gap"). |
 | Closed black outline outside every piece | Not stone: a knee wall drawn beside a raised bar, or, behind a run of tops, the approximate area of a tall (full-height) splash, templated later. |
 | Black cross on the front | Centre of the sink cabinet. |
 
@@ -38,6 +39,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 - **A yellow edge** has an appliance against it and gets a flat polish (the shop, 2026-12-12). Never ask about it.
 - **A red edge runs to its end:** the wall or panel runs the full depth (the shop, 2026-12-12). Never ask whether it stops short.
 - **Black lines left open** (wall or cabinet lines that do not meet) are how the templater draws: he copies them with an offset for the final lines. They are not a question. Where the outline itself is open at an overhang, the list of pieces says so.
+- **A wall with only a red line, no black one** (orange dashes on the picture): the checker asks the templater itself whether an installation gap was added there (the shop, 2026-12-23), so never list it as unclear. What his note says of the installation gap goes in note_points.
 - **A full-height splash** (tall splash instead of tile) is a job of its own: tall pieces standing on the counter.
 - **An outline open at the end of a front** (the shop, 2026-12-12): the list of pieces says where an outline is open, as a fact of the drawing ("open 1 1/2" at the left end of the bottom edge, from the front edge to the cabinet line"). There the templater drew no line where the top runs past the cabinet's end panel, and the shop asks him whether that end is polished. Look in the photos for that end of the run and say in photo_notes what stands there (an end panel or a tall cabinet stopping at the cabinet face, a wall, an appliance), naming the photo. Never say whether it is polished: that is his to answer.
 - **Notes written on a drawing** (text that is not a dimension or a piece name) are the templater's notes to the shop, like "Put the sink in the cabinet before countertops".

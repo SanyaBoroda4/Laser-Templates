@@ -22,9 +22,14 @@ def titles(fs):
     return " | ".join(f.title for f in fs)
 
 
+def asks_the_gap(f):
+    """R4's warning at a wall with only a red line (Task 76): most made-up drawings have no black wall lines."""
+    return (f.email or {}).get("asks") == "gap"
+
+
 def test_correct_vanity_passes(tmp_path):
-    path = synthetic.vanity(str(tmp_path))
-    bad = [f for f in findings(path) if f.severity in ("CRITICAL", "WARNING")]
+    path = synthetic.vanity(str(tmp_path), gap=1 / 16)
+    bad = [f for f in findings(path) if f.severity in ("CRITICAL", "WARNING", "CHECK")]
     assert not bad, titles(bad)
 
 
@@ -43,7 +48,7 @@ def r1(path):
     (1.5, 0.75, []),                                                                     # the standard (the shop, 2026-12-10)
     (0.75, 1.0, [("WARNING", 'front overhang is 3/4", standard 1 1/2"')]),                # short: a warning, not critical
     (2.0, 0.75, [("NOTE", 'front overhang is 2"')]),                                      # customers sometimes ask for more
-    (1.5, 1.5, [("WARNING", 'right end overhang is 1 1/2" on an exposed side, more than 1"')]),
+    (1.5, 1.5, [("WARNING", 'right end overhang is 1 1/2" on an exposed side, more than 1 1/8"')]),
     (1.5, 0.5, [("NOTE", 'right end overhang is 1/2" on an exposed side, under 3/4"')]),
 ])
 def test_vanity_standards_are_the_kitchens(tmp_path, front, side, want):
@@ -51,6 +56,29 @@ def test_vanity_standards_are_the_kitchens(tmp_path, front, side, want):
     standard is 3/4 to 1"": a vanity front was 3/4", its sides 3/4"."""
     got = [x for x in r1(synthetic.vanity(str(tmp_path), front=front, side=side)) if x[0] != "INFO"]
     assert got == want
+
+
+@pytest.mark.parametrize("side,written,outlined", [
+    (1.0, '1"', False), (1.03, '1"', False),                                             # its standard, as it is written
+    (1.0625, '1 1/16"', True), (1.125, '1 1/8"', True), (1.15, '1 1/8"', True),          # fine, and its pill has an outline
+])
+def test_an_exposed_end_of_1_1_8_is_fine_and_outlined(tmp_path, side, written, outlined):
+    """The shop, 2026-12-23: "And for the exposed end on the side overhang can be 1 but also 1 1/8 is fine - I would outline
+    it". The number as it is written, to 1/16", counts: '1 1/8" · max 1 1/8"' can never come."""
+    res = tc.run(synthetic.vanity(str(tmp_path), side=side, gap=1 / 16))
+    assert not [f for f in res["findings"] if f.severity != "INFO"], titles(res["findings"])
+    assert {"row": "Exposed end", "value": written} in tc.checklist(res)
+    assert [tc.side_outlined(r) for r in res["rows"] if r["role"] == "side"] == [outlined]
+    assert not [r for r in res["rows"] if r["role"] == "front" and tc.side_outlined(r)]
+
+
+@pytest.mark.parametrize("side,written", [(1.16, '1 3/16"'), (1.375, '1 3/8"')])
+def test_an_exposed_end_past_1_1_8_is_the_warning(tmp_path, side, written):
+    res = tc.run(synthetic.vanity(str(tmp_path), side=side, gap=1 / 16))
+    (w,) = [f for f in res["findings"] if f.severity == "WARNING"]
+    assert w.title == f'right end overhang is {written} on an exposed side, more than 1 1/8"'
+    assert w.email["note"] == f'**{written}** · max 1 1/8"'
+    assert not [r for r in tc.checklist(res) if r["row"] == "Exposed end"] and not any(tc.side_outlined(r) for r in res["rows"])
 
 
 def test_kitchen_sides_under_three_quarters_are_a_note_and_fronts_as_before(tmp_path):
@@ -447,7 +475,8 @@ def test_a_red_seam_across_a_top_is_left_out_and_reported(tmp_path):
     assert info.lines[1].startswith('The pieces after the seams: 48" × 25 1/2" left piece; 48" × 25 1/2" right piece. Each is checked on its own')
     j = tc.to_dict(res)["seams"]
     assert j == [dict(piece='96" top', length=25.5, crosses=sm["crosses"], short=0.0, short_of=None, between=["left piece", "right piece"],
-                      text='96" top: 25 1/2" across the cooktop cut-out and the cooktop box')]
+                      text='96" top: 25 1/2" across the cooktop cut-out and the cooktop box',
+                      post='96" top: across the cooktop cut-out and the cooktop box')]             # no size of a piece (Task 76)
 
 
 def test_a_seam_that_stops_short_of_the_edge_is_asked_about(tmp_path):
@@ -613,19 +642,61 @@ def test_tops_far_apart_are_not_a_range_opening(tmp_path):
     assert res["ranges"] == [] and not [f for f in res["findings"] if f.rule == "R7"]
 
 
-@pytest.mark.parametrize("gap,severity", [(0.0625, "INFO"), (0.125, "INFO"), (0.2, "WARNING")])
-def test_installation_gap_of_one_sixteenth_or_one_eighth_is_fine(tmp_path, gap, severity):
+@pytest.mark.parametrize("gap,size,severity", [
+    (0.05, '1/16"', "INFO"), (0.0625, '1/16"', "INFO"), (0.08, '3/32"', "INFO"), (0.1, '3/32"', "INFO"), (0.125, '1/8"', "INFO"),
+    (0.14, '1/8"', "INFO"),                                                                          # it reads 1/8"
+    (0.035, '1/32"', "WARNING"), (0.142, '5/32"', "WARNING"), (0.2, '3/16"', "WARNING"), (0.24, '1/4"', "WARNING"),
+])
+def test_an_installation_gap_from_one_sixteenth_to_one_eighth_is_fine(tmp_path, gap, size, severity):
+    """The shop, 2026-12-23, to "any wall gap from 1/16" to 1/8" is fine": "I agree". One number everywhere, to the nearest
+    1/32": what it reads is what counts."""
     res = tc.run(synthetic.wall_gap(str(tmp_path), gap))
     (f,) = [f for f in res["findings"] if f.rule == "R4" and "back" in f.title]
     assert f.severity == severity
+    ticks = [r["value"] for r in tc.checklist(res) if r["row"] == "Installation gap"]
     if severity == "INFO":
-        size = tc.inch(gap)
-        assert f.title == f"installation gap: {size} on the back"
-        assert tc.to_dict(res)["install_gaps"] == [dict(piece='60" top', gap=round(gap, 3), size=size, edges=["back"],
-                                                        short=f'{size} on the 60" top (back)')]
+        assert f.title == f"installation gap: {size} on the back" and ticks == [size]
+        (g,) = tc.to_dict(res)["install_gaps"]
+        assert (g["piece"], g["size"], g["edges"], g["short"]) == ('60" top', size, ["back"], f'{size} on the 60" top (back)')
     else:
-        assert f.title == 'installation gap on the back is 0.200 in, should be 1/16" or 1/8"'
+        assert f.title == f'installation gap on the back is {size}, should be 1/16" to 1/8"' and ticks == []
+        assert f.email == dict(row="Installation gap", note=f'**{size}** · should be 1/16" to 1/8"', edge="back", many=None)
         assert tc.to_dict(res)["install_gaps"] == []
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.02])
+def test_a_red_line_on_the_black_line_of_a_top_has_no_installation_gap(tmp_path, gap):
+    res = tc.run(synthetic.wall_gap(str(tmp_path), gap))
+    (f,) = [f for f in res["findings"] if f.rule == "R4" and "on the back" in f.title and not asks_the_gap(f)]
+    assert (f.severity, f.title) == ("WARNING", "no installation gap on the back: the red line is on the black wall line")
+    assert f.email["note"] == '**none**: red on the black line · should be 1/16" to 1/8"'
+
+
+def test_every_wall_with_only_a_red_line_is_a_warning_of_its_own(tmp_path):
+    """The shop, 2026-12-23: "if there is no black line but only red then it must be a warning (not ctirical) asking if 1/16 or
+    1/8 or any gap was added", and "should be a separate note about installation gap for right wall". A step under 6" goes with
+    the longer wall beside it."""
+    res = tc.run(synthetic.square_corners(str(tmp_path)))                    # walls 30", a 3 1/2" step, 30", and 22" at the left
+    asked = [f for f in res["findings"] if f.rule == "R4" and f.severity != "INFO"]
+    assert [(f.severity, f.email["edge"]) for f in asked] == [("WARNING", "top edge"), ("WARNING", "top edge"), ("WARNING", "left edge")]
+    assert all(asks_the_gap(f) and f.at is not None for f in asked) and len({f.at for f in asked}) == 3
+    assert asked[2].title == 'only a red line on the left edge, no black wall line: was an installation gap added, 1/16" or 1/8"?'
+    assert asked[2].email == dict(row="Installation gap", note='no black line. Added: 1/16", 1/8" or none?', edge="left edge", asks="gap",
+                                  many='no black line on {walls}. Installation gap added: 1/16", 1/8" or none?')
+    assert 'No black wall line either, each under 6": left edge (3 1/2").' in asked[0].lines + asked[1].lines
+    assert not [r for r in tc.checklist(res) if r["row"] == "Installation gap"]                                 # nothing measured
+
+
+def test_the_sizes_of_the_installation_gaps_run_from_small_to_large_each_once():
+    assert tc.sizes_text([0.125, 0.0625, 0.09375, 0.0625]) == '1/16", 3/32" and 1/8"' and tc.sizes_text([0.125]) == '1/8"'
+    assert [tc.gap_text(g) for g in (0.0, 0.03, 0.08, 0.1, 0.156)] == ["none", "none", '3/32"', '3/32"', '5/32"']
+
+
+@pytest.mark.parametrize("height,shown", [(1.5, False), (1.9, True), (2.0, True), (4.0, True), (6.0, True), (6.125, True), (6.25, False), (8.0, False)])
+def test_only_the_height_of_a_splash_from_2_to_6_inches_is_shown(height, shown):
+    """The shop, 2026-12-23: "I only need to see how tall are splashes ( incase it is betwee 2-6 inches). If it is taller then
+    omit"."""
+    assert tc.splash_shown(height) is shown
 
 
 def test_a_top_that_narrows_on_purpose_is_not_an_uneven_wall(tmp_path):
@@ -946,9 +1017,10 @@ def test_a_full_height_splash_has_no_radius_checks_and_stands_on_the_counter(tmp
     res = tc.run(synthetic.full_height(str(tmp_path)))
     assert res["job"]["type"] == "splash" and [p.label for p in res["pieces"]] == ['34" × 25" splash']     # width x height
     judged = [(f.severity, f.rule) for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")]
-    assert judged == [("WARNING", "R4")], titles(res["findings"])                          # no R1, no R6 at the ledges
-    (gap,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING"]    # Task 39: no wall line on a splash
-    assert "bottom edge" not in gap.lines[0] and gap.lines[0].count("(6\")") == 2          # the band's two sides only
+    assert judged == [("WARNING", "R4")] * 2, titles(res["findings"])                      # no R1, no R6 at the ledges
+    gaps = [f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING"]      # Task 39: no wall line on a splash
+    assert [f.email["edge"] for f in gaps] == ["right edge", "left edge"]                  # one for each wall (Task 76):
+    assert all('(6")' in f.lines[0] and "bottom edge" not in f.lines[0] for f in gaps)     # the band's two sides only
     assert all(c["verdict"] == "not judged" for c in res["corners"])
     d = tc.to_dict(res)
     assert d["pieces"] == [dict(label='34" × 25" splash', kind="splash")]
@@ -1118,7 +1190,7 @@ def test_a_green_box_at_the_wall_with_a_cut_out_in_it_asks_both(tmp_path):
     path = synthetic.green_box(str(tmp_path), sink=True)
     assert [(s, t[:26]) for s, t in r3(path, "")] == [("CHECK", 'The green box 30" × 19 1/2'), ("CHECK", "Please advise the sink lip")]
     assert [(s, t[:26]) for s, t in r3(path, "Sink lip 1 in")] == [("CHECK", 'The green box 30" × 19 1/2'), ("INFO", "customer's sink: lip size ")]
-    assert not [f for f in tc.run(path, "")["findings"] if f.severity in ("CRITICAL", "WARNING")]
+    assert not [f for f in tc.run(path, "")["findings"] if f.severity in ("CRITICAL", "WARNING") and not asks_the_gap(f)]
 
 
 # ---------------------------------------------------------------------------- Task 21 (the shop, 2026-12-11)
@@ -1225,12 +1297,12 @@ def test_an_outline_open_by_2_inches_or_less_is_closed_checked_and_listed(tmp_pa
     (f,) = [f for f in res["findings"] if f.rule == "R0" and f.severity == "WARNING"]
     assert f.title == "outline open in 1 place: close it before the stone is cut"
     assert f.lines[0].startswith('The outline of the 30" top is open for 5/32" at the right end of the back (red, 30")')
-    assert f.email["note"] == '30" top open **5/32"** at the right end of the back: close it'
+    assert f.email["note"] == 'outline open **5/32"** at the right end of the back: close it'        # no size of a piece (Task 76)
     assert f.at == pytest.approx((130.0, 25.5 - 5 / 64))
-    # nothing judged on the closing line: no corner, wall, wall gap or overhang there
+    # nothing judged on the closing line: no corner, wall, installation gap or overhang there
     assert not [c for c in res["corners"] if tc.OPEN in c["colors"]]
     assert not [r for k in ("walls", "gaps", "rows") for r in res[k] if r["side"].color == tc.OPEN]
-    assert not [x for x in res["findings"] if x.severity in ("CRITICAL", "WARNING") and x.rule != "R0"], titles(res["findings"])
+    assert not [x for x in res["findings"] if x.severity in ("CRITICAL", "WARNING") and x.rule != "R0" and not asks_the_gap(x)], titles(res["findings"])
     assert all(c["verdict"] != "flag" for c in res["corners"])
     assert 'gaps closed for the check: 1 1/2", 5/32"' in tc.report(res)
     assert 'left end open 1 1/2"' in tc.report(res) and 'right end open 5/32"' in tc.report(res)
@@ -1241,7 +1313,7 @@ def test_one_gap_says_where_it_is_in_the_email(tmp_path):
     assert [p.label for p in res["pieces"]] == ['48" top'] and res["data"]["gaps"][0]["length"] == pytest.approx(1.0)
     (f,) = [f for f in res["findings"] if f.rule == "R0"]
     assert f.title == "outline open in 1 place: close it before the stone is cut"
-    assert f.email["note"].startswith('48" top open **1"** at the ') and f.email["note"].endswith(": close it")
+    assert f.email["note"].startswith('outline open **1"** at the ') and f.email["note"].endswith(": close it")
 
 
 def test_an_outline_open_by_more_than_2_inches_is_listed_with_its_place_and_size(tmp_path):
@@ -1305,7 +1377,7 @@ def test_a_strip_with_outlets_is_a_splash_with_outlets_not_a_top_with_sinks(tmp_
     assert (f.severity, f.title) == ("INFO", '3 outlet cut-outs, 2 1/2" × 4"')
     assert not [f for f in res["findings"] if f.piece == sp.label and f.rule in ("R1", "R2", "R4", "R6")]
     ck = {c["row"]: c["value"] for c in tc.checklist(res)}
-    assert ck["Outlets"] == '3 × 2 1/2" × 4"' and ck["Splashes"] == '1 × 8"' and "Sink" not in ck
+    assert ck["Outlets"] == '3 × 2 1/2" × 4"' and "Splashes" not in ck and "Sink" not in ck       # 8" tall: over 6" is left out
     assert 'outlet cut-outs 3: 3 × 2 1/2" × 4"' in tc.report(res)
 
 
@@ -1389,7 +1461,7 @@ def test_an_outline_open_from_the_front_to_its_cabinet_line_asks_whether_that_en
     assert f.title == 'outline open for 1 1/2" at the left end of the front, where the panel ends: polished?'
     assert f.lines == ['72" top: the outline is open for 1 1/2" at the left end of the front, from the front edge to the cabinet '
                        "line, where the panel ends. Is that end polished? Close it in green if it is, in red if not."]
-    assert f.email == dict(row="Polish", note='open **1 1/2"** past the panel: polished?', edge="left end of the front", many=None, label=True)
+    assert f.email == dict(row="Polish", note='open **1 1/2"** past the panel: polished?', edge="left end of the front", many=None)
     (pol,) = [x for x in res["findings"] if x.rule == "R5" and x.title.startswith("polish:")]
     assert pol.lines[-1] == 'Open 1 1/2" at the left end of the front: asked (R0), not counted.'
     (g,) = tc.to_dict(res)["outline_gaps"]
@@ -1426,7 +1498,7 @@ def test_a_wall_line_that_stops_short_is_not_a_warning(tmp_path):
     (info,) = [f for f in res["findings"] if f.rule == "R4"]
     assert any(ln.startswith('Left end (25 1/2"): 1/16"') and ln.endswith("The wall line runs along 50% of the edge; the rest is not "
                                                                          "flagged (the shop, 2026-12-12).") for ln in info.lines)
-    assert {"row": "Wall gap", "value": '1/16"'} in tc.checklist(res)
+    assert {"row": "Installation gap", "value": '1/16"'} in tc.checklist(res)
     res = tc.run(synthetic.open_end(str(tmp_path)))                     # an outline open at an overhang: still asked
     assert [(f.severity, f.rule) for f in res["findings"] if f.rule == "R0"] == [("CHECK", "R0")]
 
@@ -1482,7 +1554,7 @@ def test_r3w_a_kitchen_sink_with_nothing_said_about_the_wall_is_judged_with_a_st
     assert w.lines[1] == ('Nothing in the drawing or the email says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 3/4". '
                           'With tile 4 7/8" would do.')
     assert w.lines[2] == 'The faucet needs 4 1/2" clear between what is on the wall and the back of the cut-out. 1/16" more is needed.'
-    assert w.email == dict(row="Sink", note='**5 11/16"** from the wall: under **5 3/4"** (splash assumed)', edge=None, many=None, label=True)
+    assert w.email == dict(row="Sink", note='**5 11/16"** from the wall: under **5 3/4"** (splash assumed)', edge=None, many=None)
     assert setback_line_of(res).endswith('to the wall (R3w: under 5 3/4", kitchen, stone splash assumed).')
 
 
@@ -1560,40 +1632,41 @@ def test_r4_a_full_height_splash_with_every_gap_drawn_is_fine(tmp_path):
     assert info.title.startswith('installation gap: 1/16" on the')
 
 
+def only_red(edge):
+    return f'only a red line on the {edge}, no black wall line: was an installation gap added, 1/16" or 1/8"?'
+
+
 def test_r4_a_red_edge_of_a_full_height_splash_with_no_wall_line_is_a_warning_with_the_question(tmp_path, monkeypatch):
     """The shop, 2026-12-14: the installers found no gap on a full-height splash; "in case there is not black line and
-    just red then it must be a warning and question should go to [the templater] if he allowed for a gap"."""
+    just red then it must be a warning and question should go to [the templater] if he allowed for a gap". One for each wall,
+    in a top's words (Task 76)."""
     monkeypatch.setattr(tc, "TEMPLATER", "Pat")
     res = tc.run(synthetic.full_height(str(tmp_path)))                     # the band's two red sides have no wall line
-    ((sev, title),) = r4_judged(res)
-    assert (sev, title) == ("WARNING", 'full-height splash: only a red line on the right and left edges, no black wall line: '
-                                       'the installation gap cannot be measured')
-    (w,) = [f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING"]
-    assert "bottom edge" not in w.lines[0] and w.lines[0].count('(6")') == 2               # the band's sides, not the bottom
-    assert w.lines[1] == 'Ask Pat: did you allow 1/16" or 1/8" on the right and left edges?'
-    assert w.email == dict(row="Wall gap", note='**no wall line**: gap not measurable. Did you allow 1/16" or 1/8"?', edge=None,
-                           many='**no wall line** on {tops} splashes. Did you allow 1/16" or 1/8"?', label=True)
-    assert w.at is not None                                                                # the picture marks the edge
+    assert r4_judged(res) == [("WARNING", only_red("right edge")), ("WARNING", only_red("left edge"))]
+    for w, edge in zip([f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING"], ("right edge", "left edge")):
+        assert w.lines == [f'No black wall line outside the {edge} (6"). Either the installation gap was added and the black line '      # not the bottom
+                           "deleted, or the black line was turned red with no installation gap. Ask Pat which."]
+        assert asks_the_gap(w) and w.email["edge"] == edge and w.at is not None            # the picture marks the edge
 
 
 def test_r4_a_red_edge_of_a_full_height_splash_on_its_wall_line_is_a_warning(tmp_path):
     res = tc.run(synthetic.full_height(str(tmp_path), band_walls=True, gap=0.0))
     judged = r4_judged(res)
-    assert judged and all(s == "WARNING" and t.startswith("full-height splash: no installation gap on the ") for s, t in judged)
+    assert len(judged) == 5 and all(s == "WARNING" and t.startswith("no installation gap on the ") for s, t in judged)
     w = next(f for f in res["findings"] if f.rule == "R4" and f.severity == "WARNING")
-    assert w.lines[0].endswith('no room to set the splash. 1/16" or 1/8" is needed, as on a top.')
-    assert w.email["note"] == '**no gap**: red on the wall line. Did you allow 1/16" or 1/8"?'
+    assert w.lines[0].endswith('no room to set the stone. An installation gap is 1/16" to 1/8".')
+    assert w.email["note"] == '**none**: red on the black line · should be 1/16" to 1/8"'
 
 
 def test_r4_a_wrong_gap_on_a_full_height_splash_is_the_usual_warning(tmp_path):
     ((sev, title), *rest) = r4_judged(tc.run(synthetic.full_height(str(tmp_path), band_walls=True, gap=0.2)))
-    assert sev == "WARNING" and title.startswith("installation gap on the ") and title.endswith('should be 1/16" or 1/8"')
+    assert sev == "WARNING" and title.startswith("installation gap on the ") and title.endswith('is 3/16", should be 1/16" to 1/8"')
 
 
-def test_r4_a_top_with_a_red_edge_and_no_wall_line_is_asked_as_before(tmp_path):
+def test_r4_a_top_with_a_red_edge_and_no_wall_line_is_a_warning_for_each_wall(tmp_path):
+    """One CHECK for a whole top until Task 76."""
     res = tc.run(synthetic.kitchen_run(str(tmp_path)))
-    assert ("CHECK", '1/16" installation gap cannot be confirmed') in r4_judged(res)
-    assert not any(s == "WARNING" for s, _ in r4_judged(res))
+    assert r4_judged(res) == [("WARNING", only_red("back")), ("WARNING", only_red("left end"))]
 
 
 def test_r4_the_tall_splash_to_come_brings_no_gap_warning(tmp_path):
@@ -1601,7 +1674,7 @@ def test_r4_the_tall_splash_to_come_brings_no_gap_warning(tmp_path):
     res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=[(0, 0), (96, 0), (96, 25.5), (0, 25.5)], colors="gggr",
                                                        lines=[((0, 1.5), (96, 1.5))])],
                                   black=[[(0, 26.5), (96, 26.5), (96, 45), (0, 45)]], name="demo - kitchen"))
-    assert not any("full-height splash" in t for _, t in r4_judged(res))
+    assert r4_judged(res) == [("WARNING", only_red("left end"))]                           # the run's own wall alone
 
 
 # ---------------------------------------------------------------------------- Task 45: full-height splashes read right
@@ -1647,7 +1720,7 @@ def test_a_range_splash_with_outlets_is_a_full_height_splash_17_1_2_tall_not_3_4
     assert (res["job"]["type"], res["job"]["found"]) == ("splash", "area name")
     (t,) = res["talls"]
     assert (t["size"], round(t["height"], 3), t["size_long"]) == ('60" × 17 1/2"', 17.5, '60" × 17 1/2"')
-    assert t["block"][1:] == ['Gaps to the wall: 1/8" along the top; right end 3/16" (!)',
+    assert t["block"][1:] == ['Installation gap: 1/8" along the top; right end: 3/16" (!)',
                               'Polish: left end 17 1/2"; top 1 1/2" at the left end, where the wall ends',
                               'Outlets: 2, 2 × 2 1/2" × 4"; 7" to 11" above the counter; centres from the left end: 12", 48"']
     assert [(f.rule, f.severity) for f in res["findings"] if f.severity == "WARNING"] == [("R4", "WARNING")]       # the 3/16"
@@ -1753,8 +1826,9 @@ def test_a_splash_cut_at_its_seams_is_checked_piece_by_piece(tmp_path, past):
     (g,) = tc.seam_groups(res)
     assert g["words"] == "2: left end | strip, strip | right end"
     data = tc.to_dict(res)
-    assert data["checklist"][:2] == [dict(row="Size", value="; ".join(t["size_long"] for t in res["talls"])), dict(row="Seams", value=g["words"])]
-    # the edge along a seam: no polish, no radius, no wall gap
+    assert [r["row"] for r in data["checklist"]] == ["Seams", "Outlets", "Polish"]                       # no "Size" row since Task 76
+    assert data["checklist"][0]["value"] == g["words"]
+    # the edge along a seam: no polish, no radius, no installation gap
     seam_sides = [sd for p in res["pieces"] for sd in p.sides if sd.color == tc.SEAM]
     assert len(seam_sides) == 4 and {sd.role for sd in seam_sides} == {"seam"}
     assert not [g for g in res["gaps"] if g["side"].color == tc.SEAM]
@@ -1765,8 +1839,7 @@ def test_a_splash_cut_at_its_seams_is_checked_piece_by_piece(tmp_path, past):
     assert by["left end"]["outlets"] == by["strip"]["outlets"] == []
     assert _warnings(res, "R4") == [
         ('12" × 17" left end', '1 1/4" to the wall on the left: on purpose?'),
-        (strip.label, "full-height splash: only a red line on the top edge, no black wall line: the installation gap cannot be measured"),
-        ('10" × 17" right end', "full-height splash: only a red line on the right edge, no black wall line: the installation gap cannot be measured")]
+        (strip.label, only_red("top edge")), ('10" × 17" right end', only_red("right edge"))]
 
 
 @pytest.mark.parametrize("kw", [dict(past=0.2), dict(color=synthetic.Y), dict(color=synthetic.G)])
@@ -1808,14 +1881,14 @@ def test_the_facts_keep_the_splash_as_drawn_with_its_seams(tmp_path):
 
 
 def test_each_piece_of_a_seamed_top_is_checked_on_its_own(tmp_path):
-    """The whole edge's middle value hides what is wrong on one side of the seam: the wall gap and the overhang."""
+    """The whole edge's middle value hides what is wrong on one side of the seam: the installation gap and the overhang."""
     ok = tc.run(synthetic.seam_gap(str(tmp_path), right=1 / 16))
     assert _warnings(ok) == [] and [p.label for p in ok["pieces"]] == ['96" top']
     (g,) = tc.seam_groups(ok)
-    assert [q["short"] for q in g["pieces"]] == ['60" × 25 1/2" left piece: overhang 1 1/2"; gap to the wall 1/16"; polish 60"',
-                                                  '36" × 25 1/2" right piece: overhang 1 1/2"; gap to the wall 1/16"; polish 36"']
+    assert [q["short"] for q in g["pieces"]] == ['60" × 25 1/2" left piece: overhang 1 1/2"; installation gap 1/16"; polish 60"',
+                                                  '36" × 25 1/2" right piece: overhang 1 1/2"; installation gap 1/16"; polish 36"']
     gap = tc.run(synthetic.seam_gap(str(tmp_path)))
-    assert _warnings(gap) == [('36" × 25 1/2" right piece', 'installation gap on the top edge is 0.200 in, should be 1/16" or 1/8"')]
+    assert _warnings(gap) == [('36" × 25 1/2" right piece', 'installation gap on the top edge is 3/16", should be 1/16" to 1/8"')]
     over = tc.run(synthetic.seam_gap(str(tmp_path), right=1 / 16, overhangs=(1.5, 1.125)))
     assert _warnings(over) == [('36" × 25 1/2" right piece', 'bottom edge overhang is 1 1/8", standard for a kitchen is 1 1/2"')]
 
@@ -1825,7 +1898,7 @@ def test_a_seam_through_a_cut_out_makes_no_wall_of_its_edge(tmp_path):
     res = tc.run(synthetic.seam_top(str(tmp_path)))
     inner = [sd for q in res["cut"][id(res["wholes"][0])] for sd in q.sides if sd.inner]
     assert len(inner) == 6 and {sd.color for sd in inner} == {"red"} and {sd.role for sd in inner} == {"cut-out"}
-    assert _warnings(res) == [('96" top', '1/16" installation gap cannot be confirmed')]        # of the top itself, as before
+    assert _warnings(res) == [('96" top', only_red("back")), ('96" top', only_red("left end"))]        # of the top itself, as before
 
 
 # ---------------------------------------------------------------------------- Task 71: a wall line further out than 1/4"
@@ -1849,8 +1922,7 @@ def test_a_wall_line_drawn_partly_as_an_arc_and_further_out_is_found(tmp_path):
 def test_a_line_too_far_leaning_or_too_short_is_no_wall_line(tmp_path, kw):
     res = tc.run(synthetic.far_wall(str(tmp_path), **kw))
     assert not [g for g in res["gaps"] if g.get("far")]
-    assert _warnings(res) == [('60" × 17 1/2" splash', "full-height splash: only a red line on the right end, no black wall line: the installation gap "
-                               "cannot be measured")]
+    assert _warnings(res) == [('60" × 17 1/2" splash', only_red("right end"))]
 
 
 def test_an_arc_that_bows_is_not_read_as_a_straight_wall(tmp_path):

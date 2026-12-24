@@ -30,8 +30,8 @@ sys.path.insert(0, os.path.join(ROOT, "checker"))
 sys.path.insert(0, HERE)
 
 import cnc_synthetic as syn  # noqa: E402
-import markup as mk  # noqa: E402
 from cnc import closeups, cnc_check, layout, limits, picture, report  # noqa: E402
+from cnc import placing as mk  # noqa: E402
 from cnc.words import inch  # noqa: E402
 from test_cnc import blade, dxf, found, jets, lengthen, run, sheet_texts_ok, square  # noqa: E402
 

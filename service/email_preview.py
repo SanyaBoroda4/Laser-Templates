@@ -66,8 +66,8 @@ def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path
                 checked.append((dxf.name, dxf.resolve()))
                 if given:
                     crms[dxf.resolve()] = given
-        _, _, phones, labels = app.markup_pictures(checked, mail, work / "pictures", phone=True, crms=crms)
-        app.give_labels(files, labels)
+        _, _, phones, labels, names = app.markup_pictures(checked, mail, work / "pictures", phone=True, crms=crms)
+        app.give_labels(files, labels, names)
         review = lowered(files, lower) if lower else None
         levels, took = app.final_levels(files, review), time.monotonic()
         if levels:

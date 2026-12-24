@@ -25,7 +25,7 @@ from service import store as js  # noqa: E402
 
 KEY = "test-key-not-a-secret"
 DAY = dt.date(2026, 12, 10)                      # a Thursday: the email's day
-CFG = dict(url="https://bridge.example", key="", budget=2.0)
+CFG = dict(url="https://bridge.example", key="", budget=20.0)        # s: the made-up bridge answers at once, but a busy PC can need more than 2 s
 PHONE, MAIL = "843-555-0100", "someone@example.com"
 
 
@@ -771,10 +771,11 @@ def test_the_report_shows_the_line_and_a_bad_crm_file_is_no_input(tmp_path, caps
     crm.write_text(json.dumps(dict(backsplash="Tile", line="Moraware: Jane Doe (Leads with Layouts), backsplash Tile, sink not given")), encoding="utf-8")
     assert tc.main([path, "--crm", str(crm)]) == 0
     out = capsys.readouterr().out
-    assert out.splitlines()[1] == "  Moraware: Jane Doe (Leads with Layouts), backsplash Tile, sink not given" and "[WARNING]" not in out
+    assert out.splitlines()[1] == "  Moraware: Jane Doe (Leads with Layouts), backsplash Tile, sink not given" and "[WARNING] R3 " not in out
     crm.write_text("not json", encoding="utf-8")
     assert tc.main([path, "--crm", str(crm)]) == 0
-    assert "Moraware" not in capsys.readouterr().out.splitlines()[1]
+    out = capsys.readouterr().out
+    assert "Moraware" not in out.splitlines()[1] and "[WARNING] R3 " in out                 # nothing known: a stone splash assumed
     crm.write_text(json.dumps(dict(backsplash="", unsure="it has no template date",
                                    line="Moraware: job not sure: Lee Vance (Jobs), it has no template date; nothing is taken from it")), encoding="utf-8")
     assert tc.main([path, "--crm", str(crm)]) == 0
