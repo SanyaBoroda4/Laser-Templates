@@ -328,12 +328,13 @@ def test_an_aprons_end_left_long_is_a_note(tmp_path):
     job = syn.apron()
     res = run(tmp_path, job, long_end(job))
     (n,) = found(res, "S6")
-    assert n.level == "NOTE" and n.topic == "Apron end" and n.piece == "A" and n.numbers["kind"] == "long"
+    assert n.level == "NOTE" and n.topic == "Miter end" and n.piece == "A" and n.numbers["kind"] == "long"
     (end,) = n.numbers["ends"]
     assert end["side"] == "right" and end["extra"] == pytest.approx(3.05, abs=0.05)          # to the slab's edge
-    assert n.title == f"A comes off {inch(end['extra'])} long at its right end: cut to length by hand (the shop cuts apron ends to fit)."
+    assert n.title == f"A comes off {inch(end['extra'])} long at its right end: cut to length by hand (the shop cuts miter ends to fit)."
     assert not [f for f in res["findings"] if f.level in ("CRITICAL", "WARNING", "CHECK")]
     text = report.text(res)
+    assert "A (47\" × 2 7/8\") is a miter: a strip no wider than 3\" with a mitered long edge." in " ".join(n.lines) and "apron" not in text.lower()
     assert f"A   47\" × 2 7/8\"  comes off {inch(end['extra'])} long at its right end (that end is not cut)" in text
     assert data_of(res)["pieces"][0]["long"][0]["side"] == "right"
 

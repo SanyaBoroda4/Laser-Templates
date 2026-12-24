@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.46, beta).
+Laser-Templates: countertop template checker (v0.47, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -77,8 +77,8 @@ Rules
       closed red loop in a sink box or inside an outline that does not close is a cut-out, never a piece.
       A closed black outline outside every piece is listed with its size (information), and keeps its own labels.
   R10 Mitered edges (purple, 45°): there are always two sides, joined on site (2026-12-24). Each is matched with the one it is joined to:
-      drawn facing each other, the ends of two aprons at one corner, the same length, or in another drawing of the email. No other
-      side, or two that differ by more than 1/16": warning. What hangs from a top there is an apron (up to 10" at its ends) or a waterfall:
+      drawn facing each other, the ends of two miters at one corner, the same length, or in another drawing of the email. No other
+      side, or two that differ by more than 1/16": warning. What hangs from a top there is a miter (up to 10" at its ends) or a waterfall:
       no splash and no top, no overhang, no cabinet line; a waterfall's red edge stands on the floor. A corner at a mitered edge needs no radius.
   Splashes: the height of a splash 2" to 6" tall is shown (picture, email and post). It is the only size of a piece shown
       there (2026-12-23); the report has them all.
@@ -90,7 +90,7 @@ Colour legend (shop standard)
   purple mitered edge, 45°: one of two sides that are joined on site (R10)
   yellow flat polish, appliance edge: a range or other appliance sits against it (no radius needed at its corners)
          on a fireplace job: yellow = flat edge, green = bevel (R8)
-  blue or black closed box = sink cabinet box
+  blue or black closed box = sink cabinet box; with a side longer than 48" the cabinet under the top: its lines are cabinet lines (2026-12-24)
   black  line inside a green edge = cabinet line; outside a red edge = wall as measured
   black  cross = centre of the sink cabinet (on the front edge); a line through its box, square to the front = the centre of the sink
   black  outline all round a sink cut-out, further out than the sink edge line = the sink's outer edge, for the sink fit
@@ -111,7 +111,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.46"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.47"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -230,6 +230,9 @@ RUN_DEPTH_MAX = 36.0       # in, a front edge shorter than this could itself be 
 RETURN_MAX = 2.0           # in, a green stretch shorter than this is a polish return, not an edge of its own
 CONNECT_MAX = 6.0          # in, a polished stretch shorter than this (clipped corner, return) only connects two edges
 CABINET_OUTLINE_SHARE = 0.5   # a closed black box covering this share of a top is the cabinet outline, not a sink cabinet (ASSUMED, no island seen yet)
+SINK_CABINET_MOST = 48.25  # in: a closed box with a longer side is the cabinet under the top, blue or black, no sink's (the shop, 2026-12-24,
+                           # on an island's box drawn blue: "the biggest sink cabinet I saw was mauybe 48" so bigger than thant it is
+                           # definitely a cabinet line"); 1/4" over his 48" still counts as a sink cabinet; the widest on record: 43 5/8"
 JOIN_TOL = 0.02            # in, endpoints closer than this are the same corner
 TEE_MAX = 1 / 8            # in, R0 (Task 45): a line drawn this far past the corner, where another edge ends on it, is read
                            # up to that edge (the templater's bottom line of a splash runs 1/16" past its side edges)
@@ -597,7 +600,7 @@ class Piece:
     @property
     def shown(self):
         """What the report calls it: 'splash' for a full-height splash, what it hangs as from a mitered edge, else its kind."""
-        return "splash" if self.tall else self.hangs or self.kind
+        return "splash" if self.tall else SAID.get(self.hangs, self.hangs) or self.kind
     label: str = ""
     rect: bool = True              # a plain four-sided piece
     dims: list = field(default_factory=list)          # dimension labels that belong to this piece
@@ -818,7 +821,7 @@ def tee_note(data, pieces):
         for t in sorted(ts, key=lambda t: (t["at"][0], t["at"][1])):          # left to right
             nb = p.sides[(k - 1) % n] if dist(t["at"], sd.p0) <= dist(t["at"], sd.p1) else p.sides[(k + 1) % n]
             meet.append(nb.name)
-        what = p.hangs or ("splash" if p.kind == "splash" or p.tall else "top")
+        what = SAID.get(p.hangs, p.hangs) or ("splash" if p.kind == "splash" or p.tall else "top")
         lines.append(f"The {sd.name} runs {_and(list(dict.fromkeys(inch(t['beyond']) for t in ts)))} past the {join_names(meet)} "
                      f"({inch(drawn)} as drawn): the {what} is read between its edges, {inch(read)}.")
     if not lines:
@@ -1367,6 +1370,12 @@ def loose_outline(chain, poly):
                 rect=poly.area >= 0.97 * mrr.area, what=None, dims=[])
 
 
+def longest_side(poly) -> float:
+    """The longer side of a box, however it is turned."""
+    q = list(poly.minimum_rotated_rectangle.exterior.coords)
+    return max(dist(q[0], q[1]), dist(q[1], q[2]))
+
+
 def build_pieces(data):
     ext = [s for s in data["segs"] if s.layer == OUTLINE_LAYER]
     outline = [s for s in ext if s.color in OUTLINE_COLORS and s.kind != "CIRCLE"]
@@ -1404,12 +1413,13 @@ def build_pieces(data):
         if i in parent or {s.color for s in chain} != {"red"}:
             continue
         pt = poly.representative_point()
-        boxed = any(b.area > poly.area and b.buffer(0.5).contains(poly) for b in boxes)
+        around = [b for b in boxes if b.area > poly.area and b.buffer(0.5).contains(poly)]
         size = loop_size(poly, chain, (1.0, 0.0))
-        if boxed or any(h.area > poly.area and h.contains(pt) for h in hulls):
+        if around or any(h.area > poly.area and h.contains(pt) for h in hulls):
             kind = cutout_kind(["red"], size)
+            sink = any(longest_side(b) <= SINK_CABINET_MOST for b in around)
             data["orphans"].append(dict(segs=chain, poly=poly, colors=["red"], size=size,
-                                        kind="drop-in" if boxed and kind == "cooktop" else kind))
+                                        kind="drop-in" if sink and kind == "cooktop" else kind))
         elif max(size) <= OUTLET_MAX:            # an outlet is never a piece (Task 45), also with no piece round it
             data["orphans"].append(dict(segs=chain, poly=poly, colors=["red"], size=size, kind="outlet", alone=True))
     orphans = {id(o["segs"]) for o in data["orphans"]}
@@ -1454,8 +1464,8 @@ def build_pieces(data):
         if ok and len(chain) >= 3:
             box = chain_polygon(chain)
             p = owner(box.representative_point().coords[0])
-            if p and box.area >= CABINET_OUTLINE_SHARE * p.poly.area:
-                continue                            # fills most of the top: the cabinet outline (island), so plain cabinet lines
+            if p and (box.area >= CABINET_OUTLINE_SHARE * p.poly.area or longest_side(box) > SINK_CABINET_MOST):
+                continue                            # fills most of the top, or too long for a sink's: the cabinet outline, so plain cabinet lines
             box_handles |= {s.handle for s in chain}
             if p:
                 p.black_boxes.append(chain)
@@ -1501,7 +1511,12 @@ def build_pieces(data):
         if ok and len(chain) >= 3:
             poly = chain_polygon(chain)
             p = owner(poly.representative_point().coords[0])
-            if p:
+            if p and longest_side(poly) > SINK_CABINET_MOST:             # the cabinet's outline, drawn blue instead of black (Task 81)
+                for s in chain:
+                    q = owner(s.mid) or p                                # each line counts for the top it lies in
+                    q.sink_boxes = [x for x in q.sink_boxes if x is not s]
+                    q.cabinet_lines.append(s)
+            elif p:
                 p.sink_cabinets.append(dict(color="blue", poly=poly))
     for p in pieces:
         # a closed black loop lying mostly inside a bigger box is the sink's outline (the other templater draws one; it
@@ -1720,7 +1735,7 @@ def name_pieces(pieces):
                 h = top
             p.label = f"{size(w, 'x')} × {size(h, 'y')} {p.part or 'splash'}"
         elif p.hangs and p.kind == "top":                # R10: a waterfall, or an apron with a deeper part: along the top x down from it
-            p.label = f"{inch(p.hung.length)} x {inch(p.drop)} {p.hangs}"
+            p.label = f"{inch(p.hung.length)} x {inch(p.drop)} {SAID.get(p.hangs, p.hangs)}"
         elif p.kind == "top":
             dx = [d for d in p.dims if d.measured and abs(d.measured - long_) < 0.5]
             p.label = f"{dx[0].text.strip() + chr(34) if dx else inch(long_)} {p.fp or 'top'}"      # R8: '58" surround'
@@ -1745,6 +1760,8 @@ APRON_MOST = 10.0           # in: what goes down this far or less from a mitered
 LEG_TALL, LEG_WIDE = (28.0, 44.0), 8.0      # in: a waterfall is as tall as a table to a bar, and at least this wide: how one drawn alone is told ...
 LEG_AREA = re.compile(r"\b(?:water ?falls?|wf|legs?)\b")      # ... or by its drawing's name ("wf left")
 HANGING = ("apron", "waterfall")            # what hangs from a top at a mitered edge (Piece.hangs)
+SAID = {"apron": "miter"}                   # what people read (the shop, 2026-12-24: "dont call it apron. Just Miter"); the code and the facts
+#                                             keep their name for it: the CNC check's history of what has been cut goes by it
 FLOOR, UPPER = "floor", "upper edge"        # what a waterfall stands on; the mitered edge that it, or an apron, hangs from
 
 
@@ -1990,23 +2007,23 @@ def joint_groups(joints):
 
 
 def joined_words(ends):
-    """The pieces of a group of joints: 'island and 4 aprons 2 15/16"', 'island and 2 waterfalls', 'island, and 2 waterfalls in "wf left" and
-    "wf right"'. What hangs from nothing comes first, what is in another drawing of the email last, with that drawing's name; of an apron
+    """The pieces of a group of joints: 'island and 4 miters 2 15/16"', 'island and 2 waterfalls', 'island, and 2 waterfalls in "wf left" and
+    "wf right"'. What hangs from nothing comes first, what is in another drawing of the email last, with that drawing's name; of a miter
     its height, as of a splash (splash_shown)."""
     def said(some, one):
-        names, rows = [e.piece.fp or ("island" if is_island(e.piece) else e.piece.shown) for e in some], []
+        names, rows = [e.piece.fp or ("island" if is_island(e.piece) else e.piece.hangs or e.piece.shown) for e in some], []
         for name in sorted(dict.fromkeys(names), key=HANGING.count):
             n = names.count(name)
             high = list(dict.fromkeys(inch(e.piece.drop) for e in some if e.piece.hangs == name == "apron" and splash_shown(e.piece.drop)))
             rows.append(" ".join(filter(None, [str(n) if n > 1 else one or "1" * HANGING.count(name),
-                                               name + ("" if n == 1 else "es" if name.endswith("sh") else "s"), _and(high) if high else ""])))
+                                               SAID.get(name, name) + ("" if n == 1 else "es" if name.endswith("sh") else "s"), _and(high) if high else ""])))
         return _and(rows)
     here, there = [e for e in ends if not e.area], [e for e in ends if e.area]
     return said(here, "") + (f", and {said(there, 'the')} in " + _and([f'"{a}"' for a in dict.fromkeys(e.area for e in there)]) if there else "")
 
 
 def mitered_words(joints):
-    """The email's ✓ row: 'island and 4 aprons 2 15/16": both sides of all 8 joints match, 45°', for each group of joints that is right."""
+    """The email's ✓ row: 'island and 4 miters 2 15/16": both sides of all 8 joints match, 45°', for each group of joints that is right."""
     out = []
     for g in joint_groups(joints):
         n = len(g["joints"])
@@ -2572,7 +2589,7 @@ def splash_followups(pieces, fixes, findings):
             findings.append(Finding("R1", "CRITICAL", top.label, f"{sp.shown} must grow with the corrected edge",
                                     [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."],
                                     at=centre(sp), email=mail("Mitered edges" if sp.hangs else "Splashes",
-                                                              f"{'apron ' if sp.hangs else ''}length {inch(length)} → **{inch(length + grow)}**")))
+                                                              f"{sp.shown + ' ' if sp.hangs else ''}length {inch(length)} → **{inch(length + grow)}**")))
 
 
 def cut_lines(data, piece):
@@ -6096,7 +6113,7 @@ def rule_corners(data, pieces, findings, fireplace=False, tall=False):
         miters = [x for x in mine if x["verdict"] == "mitered"]
         if miters:
             lines.append(f"Corner at a mitered (purple) edge, no radius: {len(miters)} ({', '.join(f'{x['angle']:.1f} deg' for x in miters)} as drawn). "
-                         "An apron or a panel joins there: none needed.")
+                         "Its other side joins there: none needed.")
         for c in (x for x in mine if x["verdict"] == "appliance edge"):
             lines.append(f"Square at an appliance edge (yellow), no radius needed: {corner_place(c)}, {c['angle']:.1f} deg.")
         nr = sum(1 for x in mine if x["verdict"] == "radius")

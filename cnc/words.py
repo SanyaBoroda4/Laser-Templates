@@ -11,9 +11,26 @@ TEMPLATER = os.environ.get("TEMPLATER_NAME", "the templater")
 PROGRAMMER = os.environ.get("CNC_PROGRAMMER_NAME", "the CNC programmer")
 SHOP = os.environ.get("SHOP_NAME", "the shop")       # whose jobs the check is for: the one the templater emails
 
+# The strip that hangs from a top at a mitered edge is a miter in all that people read (Task 81; the shop, 2026-12-24: "dont call it apron.
+# Just Miter"). The facts' `kind`, and with it the history of what has been cut, keep the word they had.
+SAID = {"apron": "miter"}
+APRON = re.compile(r"\b(?:(a)n )?(a)pron(s?)\b(?![- ](?:front|sink))", re.I)
+MITRE = re.compile(r"\b(mit)r(e|es|ed|ing)\b", re.I)
+QUOTED = re.compile(r'(“[^”]*”|(?<![\w/])"(?=[^\W\d])[^"]*")')            # not an inch mark: that one stands after a number
+
 
 def cap(text: str) -> str:
     return text[:1].upper() + text[1:]
+
+
+def just_miter(text: str) -> str:
+    """A text that was not written here, an older record's or the AI's, with the shop's word for it: 'an apron' is 'a miter', 'mitred' is
+    'mitered'. A quote is somebody's own words and stays; an apron-front sink is a kind of sink and keeps its name."""
+    def swap(m) -> str:
+        return (m[1] + " " if m[1] else "") + ("M" if m[2] == "A" else "m") + "iter" + m[3]
+    ends = {"e": "er", "es": "ers", "ed": "ered", "ing": "ering"}
+    return "".join(part if QUOTED.fullmatch(part) else MITRE.sub(lambda m: m[1] + ends[m[2].lower()], APRON.sub(swap, part))
+                   for part in QUOTED.split(text))
 
 
 def poss(name: str) -> str:

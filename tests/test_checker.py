@@ -164,6 +164,55 @@ def test_island_side_with_no_cabinet_line_is_still_critical(tmp_path):
     assert island_sides(path)["top"]["min"] is None and island_sides(path)["top"]["short"] == "top: no cabinet line"
 
 
+# ---------------------------------------------------------------------------- Task 81: a closed box longer than 48" is the cabinet
+def asked_of(res):
+    return [f"{f.severity} {f.rule} {f.title}" for f in res["findings"] if f.severity in ("CRITICAL", "WARNING", "CHECK")]
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize("color", ["blue", "black"])
+def test_a_box_longer_than_48_inches_is_the_cabinet_under_the_top(tmp_path, color, turned):
+    """The shop, 2026-12-24: "the biggest sink cabinet I saw was mauybe 48" so bigger than thant it is definitely a cabinet line". 1/4" over his
+    48" still counts as a sink's. No EMG sink is read into a longer one, and with it the drawing says what it says with no box."""
+    bare = tc.run(synthetic.boxed_run(str(tmp_path), color=None, turned=turned))
+    assert "Sink" not in {r["row"] for r in tc.checklist(bare)}
+    for wide, sink in ((47.0, 'EMG sink · box 47"'), (48.125, 'EMG sink · box 48 1/8"'), (49.0, None)):
+        res = tc.run(synthetic.boxed_run(str(tmp_path), wide, color, turned))
+        (p,) = res["pieces"]
+        rest = {r["row"]: r["value"] for r in tc.checklist(res)}
+        assert rest.pop("Sink", None) == sink and rest == {r["row"]: r["value"] for r in tc.checklist(bare)}
+        assert [cab["color"] for cab in p.sink_cabinets] == [color] * bool(sink) and len(p.cabinet_lines) == (2 if sink else 6)
+        assert bool(p.sink_boxes) == (color == "blue" and bool(sink)) and asked_of(res) == asked_of(bare)
+        assert len(tc.facts(res)["pieces"][0]["sink_boxes"]) == bool(sink)                       # nor does the CNC check get one
+
+
+def test_a_cabinet_drawn_blue_is_read_as_one_drawn_black(tmp_path):
+    """An island with nothing cut out of it (the shop: "[the templater] just confused the colors ... There should be no warning"): its overhang
+    is measured from the blue box, and nothing is said of the color."""
+    blue, black = (tc.run(synthetic.island_cabinet(folder, color)) for color in ("blue", "black") for folder in [str(tmp_path / color)] if not os.makedirs(folder))
+    assert {r["row"]: r["value"] for r in tc.checklist(blue)} == {"Island overhang": '1 1/2"', "Corners": "radius where needed"}
+    assert asked_of(blue) == [] and not tc.sink_cabinets(blue["survey"]) and [s["short"] for s in blue["islands"][0]["sides"]] == \
+        ['bottom 1 1/2"', 'right 1 1/2"', 'top 1 1/2"', 'left 1 1/2"']
+    assert tc.report(blue) == tc.report(black) and tc.checklist(blue) == tc.checklist(black)
+
+
+def test_the_outline_of_a_cabinet_round_two_sinks_is_no_sinks_cabinet(tmp_path):
+    """A vanity's cabinet, 58" long, drawn as one blue box round both cut-outs: no sink is judged against its panels or its middle."""
+    top = dict(pts=[(0, 0), (60, 0), (60, 22), (0, 22)], colors="ggrg", radius={0: 0.25, 1: 0.25}, boxes=[(1, 1.5, 58, 19)],
+               sinks=[(6, 4, 17, 12.5, 1.75), (37, 4, 17, 12.5, 1.75)])
+    res = tc.run(synthetic.shaped(str(tmp_path), [top], name="demo - vanity"))
+    assert {r["row"]: r["value"] for r in tc.checklist(res)} == {"Front overhang": '1 1/2"', "Exposed end": '1"', "Corners": "radius where needed"}
+    assert res["centers"] == [] and [x.split(":")[0] for x in asked_of(res) if " R4 " not in x] == ["CHECK R3 Please advise the sink lip"] * 2
+
+
+def test_a_line_of_the_cabinets_box_counts_for_the_top_it_lies_in(tmp_path):
+    """One box from a top into the next one, 1/2" beside it: neither has a sink's box."""
+    tops = [dict(pts=[(0, 0), (120, 0), (120, 25.5), (0, 25.5)], colors="ggrr", boxes=[(1, 1.5, 168, 23)]),
+            dict(pts=[(120.5, 0), (170, 0), (170, 25.5), (120.5, 25.5)], colors="ggrr")]
+    first, second = tc.run(synthetic.shaped(str(tmp_path), tops))["pieces"]
+    assert (len(first.cabinet_lines), len(second.cabinet_lines)) == (3, 1) and not first.sink_boxes + second.sink_boxes + first.sink_cabinets
+
+
 def test_no_area_name_with_a_sink_and_kitchen_depth_is_a_kitchen(tmp_path):
     res = tc.run(synthetic.no_area(str(tmp_path)))
     assert res["job"]["area"] == "" and res["job"]["type"] == "kitchen" and res["job"]["guessed"]
@@ -1340,6 +1389,8 @@ def test_a_red_cut_out_in_the_sink_box_of_an_open_outline_is_the_drop_in_sink_ne
     assert res["pieces"] == [] and [o["kind"] for o in res["data"]["orphans"]] == ["drop-in"]
     (f,) = [f for f in res["findings"] if f.rule == "R0"]
     assert 'a drop-in sink cut-out 31 1/2" × 20 1/2" (red), a cut-out of that outline, not a piece' in " ".join(f.lines)
+    res = tc.run(synthetic.open_sink(str(tmp_path), gap=4.0, box=60.0, name="demo - kitchen open sink 3"))      # the cabinet's outline (Task 81)
+    assert res["pieces"] == [] and [o["kind"] for o in res["data"]["orphans"]] == ["cooktop"]                    # told by its size alone
 
 
 # ---------------------------------------------------------------------------- R3: drop-in sinks and outlets (Task 22)
@@ -1357,6 +1408,8 @@ def test_a_red_cut_out_in_a_blue_box_is_still_the_cooktop_when_the_sink_is_elsew
     assert sorted(lp["kind"] for lp in res["pieces"][0].inner_loops) == ["cooktop", "sink"] and len(res["cooktops"]) == 1
     res = tc.run(synthetic.cutout(str(tmp_path), "cooktop"))
     assert [lp["kind"] for lp in res["pieces"][0].inner_loops] == ["cooktop"]
+    res = tc.run(synthetic.cutout(str(tmp_path), "dropin", dropin=(31.5, 20.0), box=56.0, name="demo - kitchen cabinet box"))      # the cabinet's outline (Task 81)
+    assert [(lp["kind"], lp["how"]) for lp in res["pieces"][0].inner_loops] == [("cooktop", "size")]
 
 
 def test_an_outlet_sized_red_cut_out_is_an_outlet_even_in_a_sink_box(tmp_path):

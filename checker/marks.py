@@ -13,7 +13,7 @@ inches). If it is taller then omit." So:
     exposed side), off its standard amber, with the number its note says; a large overhang and a range opening on their arrow;
   - the installation gap (R4) stands in grey at its own wall; with no black line, orange dashes where that line would be, the
     pin on them, and "installation gap ?" where the words fit;
-  - no size of a piece, but a splash's height from 2" to 6", inside it, and an apron's (R10);
+  - no size of a piece, but a splash's height from 2" to 6", inside it, and a miter's (R10; `Piece.hangs` calls it an apron);
   - a sink off the middle of its cabinet (R3c): its center line lit up, the middle dashed beside it, how far apart they are.
 
 On the photo of an area in the email (Task 79) a value inside a sink stands where it has room, with its own arrow; without room neither is
@@ -723,7 +723,7 @@ class Plan:
         tall = {id(x["piece"]): x["height"] for x in self.res.get("splashes", [])}
         for p in self.pieces:
             if p.hangs == "apron":
-                cv.text(f"{tc.inch(p.drop)} apron" if tc.splash_shown(p.drop) else "apron", lambda _, w, h, gap, p=p: self.in_strip(p, w, h, self.strip(p)),
+                cv.text(f"{tc.inch(p.drop)} {p.shown}" if tc.splash_shown(p.drop) else p.shown, lambda _, w, h, gap, p=p: self.in_strip(p, w, h, self.strip(p)),
                         sty["splash"], TEXT, order=10, gap=2.0 * self.pt, worth=2 * WANTED, home=id(p), tag=("splash", p))
                 continue
             if p.kind == "splash":

@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-2%2C146-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-2%2C173-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **19** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **2,146** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **2,173** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -128,7 +128,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 2,146 tests; the courier's need Windows
+python -m pytest tests                                                  # 2,173 tests; the courier's need Windows
 python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
@@ -167,7 +167,7 @@ The answer holds the findings per drawing, the chat summary, the email to the te
 
 ## The rules
 
-The colours of a template: green is a polished edge, red an unfinished edge against a wall (the CNC's cut line), yellow a flat polish or an appliance edge, a blue or black box a sink cabinet, a black line inside a top the cabinet line, a black line outside a red edge the wall as measured.
+The colours of a template: green is a polished edge, red an unfinished edge against a wall (the CNC's cut line), yellow a flat polish or an appliance edge, a blue or black box a sink cabinet (or, longer than 48", the cabinet under the top), a black line inside a top the cabinet line, a black line outside a red edge the wall as measured.
 
 <details>
 <summary><b>The template check: 19 rules, R0 to R10</b></summary>
@@ -186,7 +186,7 @@ The colours of a template: green is a polished edge, red an unfinished edge agai
 | R7 Range opening | Two yellow (appliance) edges facing each other 20–60" apart: the opening measured at the back, the middle and the front, with the standard range width it is for; asked about when they differ by 1/8" or more. |
 | R8 Fireplace jobs | A hearth, surround or mantel, told from the area name, the email or the shape of a surround. No radius checks, no cabinet lines, no installation gap. On the hearth yellow is the flat edge and green the eased polish: an edge profile (a bevel) only where the templater names one, shown with his own words, and a question when his words leave it open. |
 | R9 Full-height splashes | A tall splash instead of tile, told from the area name, the email subject or its shape (outlets, 8" or more tall). No radius checks, no cabinet line or sink; its bottom edge stands on the counter. A bottom line drawn a little past the corners is read between the edges, an outlet is never a piece, and the height is the one over most of its length. Every other red edge has its installation gap checked as on a top (R4). The post and the email give every installation gap, every polish and each outlet's place; the pictures show the templater's black lines just outside the edges. |
-| R10 Mitered edges | A purple edge is cut at 45° and is one of two sides that are joined on site. Each is matched with its other side: the edge drawn facing it, the ends of two aprons at a corner, an edge as long as it, or one in another drawing of the email. No other side, or two sides of different length, is a warning. What hangs from a top there is an apron or a waterfall, never a splash or a top with a missing overhang. |
+| R10 Mitered edges | A purple edge is cut at 45° and is one of two sides that are joined on site. Each is matched with its other side: the edge drawn facing it, the ends of two miters at a corner, an edge as long as it, or one in another drawing of the email. No other side, or two sides of different length, is a warning. What hangs from a top there is a miter or a waterfall, never a splash or a top with a missing overhang. |
 
 <img src="docs/img/corner-check-demo.png" alt="The corner check on a made-up drawing" width="70%">
 
@@ -241,7 +241,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater: area by area its photo and its checklist; the message for the Gmail API
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        2,146 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        2,173 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

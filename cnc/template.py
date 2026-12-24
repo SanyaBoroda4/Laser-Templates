@@ -25,7 +25,7 @@ from shapely.ops import nearest_points, polygonize, unary_union
 from shapely.ops import split as shapely_split
 
 from cnc import limits
-from cnc.words import clean, size
+from cnc.words import SAID, clean, size
 
 FACTS_VERSIONS = (1,)       # the versions of the facts this reader knows
 HANGING = ("apron", "waterfall")         # the kinds of what hangs from a top at a mitered edge (the template check's R10)
@@ -225,10 +225,15 @@ class Piece(Shape):
         self.boxes = list(fact.get("sink_boxes") or [])
 
     @property
+    def shown(self) -> str:
+        """Its kind as people read it: 'miter' where the facts say "apron" (Task 81)."""
+        return SAID.get(self.kind, self.kind)
+
+    @property
     def name(self) -> str:
-        """'top 110 5/8" × 65 5/8"', 'black outline 65 3/8" × 6" (knee wall)'."""
+        """'top 110 5/8" × 65 5/8"', 'miter 40 9/16" × 2 7/8"', 'black outline 65 3/8" × 6" (knee wall)'."""
         what = self.fact.get("what")
-        return f"{self.kind} {size(*self.long_short)}" + (f" ({clean(what, 40)})" if what and (self.black or self.kind == "fireplace piece") else "")
+        return f"{self.shown} {size(*self.long_short)}" + (f" ({clean(what, 40)})" if what and (self.black or self.kind == "fireplace piece") else "")
 
     @property
     def by_shape(self) -> str:

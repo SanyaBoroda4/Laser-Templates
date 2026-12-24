@@ -1,6 +1,6 @@
 # Template check rulebook
 
-What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-24 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" installation gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8); and from the shop's notes of 2026-12-10 (checker 0.18): the cabinet line that drops (R1), raised bars (R1r), black outlines that are not pieces (R0) and the AI review's reading of the whole job; and (checker 0.20) no text on a line, and pictures for the email to the templater; and (checker 0.21) the overhang standards (R1, Q5), full-height splashes (R9), the sink lip asked by name and the shop's sinks named on the drawing (R3), and the email to the templater; and from the shop's notes of 2026-12-11 (checker 0.25): the dishwasher line (R1), seating on a peninsula (R1), the tall splash to come (R0), the templater's shorthand, polish and not bevel on a surround (R8), and the email pictures showing what the sheet shows; and from the shop's words of 2026-12-23 (checker 0.43): the sink lip always asked when it is not written, read room by room and never from the drawing (R3), a green box at the wall (R3), and the email that answers the templater; and, the same day (checker 0.44), an installation gap for every wall, always called so (R4), an exposed side of up to 1 1/8" (R1), and one calm look for every picture: no two lines cross, and no piece has its size on it but a splash 2" to 6" tall; and from 2026-12-24 (checker 0.45): each area in one big photo, then zoomed photos of its CRITICALs only, then its checklist, in the email; and the big photos first in the chat; and, the same day (checker 0.46): a purple edge is one of two mitered sides, matched with the other one, and what hangs from a top there is an apron or a waterfall, no splash and no top (R10); and a sink that is not in the middle of its cabinet (R3c)). Developed on 15 real template emails (kept private); job names below are replaced by letters.
+What the agent checks when the templater emails template files after a template. Built case by case from the shop's instructions. Last updated 2026-12-24 (rules R0 to R8; the wall limits, R2, are set; seams, cooktops and the cut-out setbacks, R3s, from 2026-12-04; from the shop's notes of 2026-12-07: room for the sink anchors (R3f), the 1/8" installation gap (R4), no radius where two red edges meet (R6), the range opening (R7), black between green edges (R0), overhangs over 8" (R1b), splash heights and the angled wall (R2); from the shop's answers of 2026-12-09 (checker 0.16): no radius on red cut-outs (R6), cooktop or drop-in sink by size (R3), the ends of an overhang (R1), the standard appliance sizes (R7, "Standard sizes"), short red steps at a wall end (R4) and the 1/8" reveal over the sink (R3f, Q19); and fireplace jobs (checker 0.17): told from the email and the shape, no radius, nothing about cabinet lines, no installation gap, flat edge and bevel (R8); and from the shop's notes of 2026-12-10 (checker 0.18): the cabinet line that drops (R1), raised bars (R1r), black outlines that are not pieces (R0) and the AI review's reading of the whole job; and (checker 0.20) no text on a line, and pictures for the email to the templater; and (checker 0.21) the overhang standards (R1, Q5), full-height splashes (R9), the sink lip asked by name and the shop's sinks named on the drawing (R3), and the email to the templater; and from the shop's notes of 2026-12-11 (checker 0.25): the dishwasher line (R1), seating on a peninsula (R1), the tall splash to come (R0), the templater's shorthand, polish and not bevel on a surround (R8), and the email pictures showing what the sheet shows; and from the shop's words of 2026-12-23 (checker 0.43): the sink lip always asked when it is not written, read room by room and never from the drawing (R3), a green box at the wall (R3), and the email that answers the templater; and, the same day (checker 0.44), an installation gap for every wall, always called so (R4), an exposed side of up to 1 1/8" (R1), and one calm look for every picture: no two lines cross, and no piece has its size on it but a splash 2" to 6" tall; and from 2026-12-24 (checker 0.45): each area in one big photo, then zoomed photos of its CRITICALs only, then its checklist, in the email; and the big photos first in the chat; and, the same day (checker 0.46): a purple edge is one of two mitered sides, matched with the other one, and what hangs from a top there is a miter or a waterfall, no splash and no top (R10); and a sink that is not in the middle of its cabinet (R3c); and, the same day (checker 0.47): "miter", never "apron" (R10), and a closed box longer than 48" is the cabinet under the top, not a sink's (R1)). Developed on 15 real template emails (kept private); job names below are replaced by letters.
 
 ## How the agent works
 
@@ -40,8 +40,8 @@ What the agent checks when the templater emails template files after a template.
 | Red | Unfinished edge against a wall or panel (whatever the top butts to). This is the line the CNC cuts. A red cut-out is unpolished: a cooktop, a drop-in sink or an outlet (R3). |
 | Yellow | Flat polish, appliance edge: a range or other appliance sits against it (either side of a range, against a fridge). On a hearth: the flat edge, and green the eased, polished edge unless the templater names a profile; on a surround or a mantel green is the plain polished edge (R8) |
 | Purple (magenta) | A mitered edge, 45°: one of two sides that are joined to each other on site (R10). The shop, 2026-12-16: "the miter edge 45 degree is always purple line"; 2026-12-24: "purple line is mitered edge. So it is always 2 sides and they connect to each other during the install - cut under 45 degree." It is an edge of the piece, not a color outside the legend. A corner where a purple edge meets needs no radius: another piece joins there (R6: "at a mitered edge"); a mitered island with no green edge has no overhang to measure. The other templater's program has the layer ORCHID_MITER for the same. |
-| Blue box | Sink cabinet box, where the sink is installed |
-| Black box | Also a sink cabinet box. The templater sometimes draws it black; the agent treats a closed box inside a top as the sink cabinet either way. |
+| Blue box | Sink cabinet box, where the sink is installed. With a side longer than 48" it is the outline of the cabinet under the top, and its lines are cabinet lines (2026-12-24, R1) |
+| Black box | The same as a blue one: a sink cabinet box, or the outline of the cabinet under the top (longer than 48", or half the top or more). The templater sometimes draws one in the other's color; the agent reads both alike and says nothing about it. |
 | Black line inside a green edge | Cabinet line |
 | Black line outside a red edge | The wall as measured |
 | Short black line touching the outline | A mark, e.g. where a wall or panel ends and polish stops |
@@ -176,7 +176,14 @@ A file whose area name has a bar word (bar, drybar, dry bar, wet bar, bar top) i
 - A small piece whose front is shorter than 36": the front could itself be the end of the run. If an edge is right for one reading and wrong for the other, the agent says so and asks which it is.
 - A top with no wall edge at all (an island): the 1" limit has not been confirmed for islands, so an end over 1" is raised as a question.
 
-**Islands (assumed, none seen yet):** a closed black box that covers half or more of a top is read as the cabinet outline, not as a sink cabinet box.
+**A closed box longer than 48" is the cabinet under the top** (2026-12-24, checker 0.47). The shop, on an island with nothing cut out of it whose cabinet was drawn blue: "Clearly there is no sink cut out or any cut out at all, we can see it. [The templater] just confused the colors - he was supposed to mark black line. Insead he did it blue and agent considered it is a sink cabinet. It is not. It is a cabinet line. SO for future I need agent not to confuse it with sink cabinets. There should be no warning. I mean the biggest sink cabinet I saw was mauybe 48" so bigger than thant it is definitely a cabinet line."
+
+- Blue or black, wherever it lies in the top: with a side longer than 48" its lines are cabinet lines, and the overhang is measured from them. It is no sink cabinet, and no EMG sink is read into it. Up to 1/4" over 48" it still counts as a sink cabinet.
+- Nothing is said about its color: in no list, picture, report or question.
+- Each of its lines counts for the top it lies in, when it runs from one top into the next.
+- A red cut-out in it is told by its size (R3): from 21" a cooktop, as where there is no box.
+- By its length, not by its share of the top: on six stored vanities the real sink cabinet covers 52% to 79% of its top. By length nothing is in doubt: the widest sink cabinet on record is 43 5/8", then comes that island's 96" × 59 1/8".
+- **A black box also by its share** (assumed): one that covers half or more of a top is read as the cabinet outline, however long it is.
 
 **No rule on the sink cabinet box.** Its distance to the cabinet line floats, so it is not used as a test (shop rule).
 
@@ -340,7 +347,7 @@ An area name the agent does not know (a mud room) is still asked about edge by e
 
 **The drawing says whose sink it is** (the shop, 2026-12-12: "It is customer sink he template on job site not ours. Sometime it is ours but in that case in the dxf you will find a remark what kind of our sink is that"): ours when the cut-out is on a library layer (`Large_Rectangle` …) or has our sink's name typed by it ("large rect" …), or when the box is empty (the shop adds the cut-out); the customer's for any other cut-out, templated on site, whose lip is asked. **Never ask the templater which of our sinks goes in a box**: the AI's review drops such a question.
 
-**How the agent decides,** for every sink cabinet box (blue or black):
+**How the agent decides,** for every sink cabinet box (blue or black, no side longer than 48": a longer one is the cabinet's outline, R1):
 
 1. **Box is empty:** EMG sink, cutout to be added by the shop. Nothing to check.
 2. **Cutout placed from the EMG library on its own layer:** EMG sink, no lip check. The library has four: oval large, oval small, rectangular large, rectangular small. They are for vanities only, so a library cutout on a kitchen or bar is flagged.
@@ -774,31 +781,31 @@ On the earlier templates four more openings, each 30" (30.000) at all three poin
 
 **The shop:** "I have already told you before - purple line is mitered edge. So it is always 2 sides and they connect to each other during the install - cut under 45 degree."
 
-Until then the agent only listed the purple edges, and to every other rule a piece that goes down from one was a splash or a top: an island's two waterfalls had "overhang not added" at the CRITICAL level, its aprons a row under Splashes.
+Until then the agent only listed the purple edges, and to every other rule a piece that goes down from one was a splash or a top: an island's two waterfalls had "overhang not added" at the CRITICAL level, its miters a row under Splashes.
 
 **Every purple edge is matched with the one it is joined to,** in this order:
 
 1. The edge drawn facing it. An exploded view draws a mitered piece beside its edge, 7 7/8" to 8" away; the agent looks up to 15". One long edge can have two pieces along it.
-2. The ends of two aprons that meet at one corner of their top.
-3. A purple edge as long as it (to 1/4") elsewhere in the drawing. Never two legs or two aprons with each other: both are joined to the top.
+2. The ends of two miters that meet at one corner of their top.
+3. A purple edge as long as it (to 1/4") elsewhere in the drawing. Never two legs or two miters with each other: both are joined to the top.
 4. The same in the other drawings of the email: a waterfall is often a drawing of its own ("wf left").
 
-**What hangs from a top at a purple edge** is an **apron**, when it goes down 10" or less at its ends (a deeper part in its middle, in front of a sink, changes nothing), or a **waterfall**, when it goes further.
+**What hangs from a top at a purple edge** is a **miter**, when it goes down 10" or less at its ends (a deeper part in its middle, in front of a sink, changes nothing), or a **waterfall**, when it goes further. Checker 0.46 called the first an apron; the shop, the same day: "dont call it apron. Just Miter". So nothing that people read says "apron", nor does the AI (what still comes in its texts is put right); the names in the code and in the stored facts are the old ones. An apron-front sink is a kind of sink and keeps its name.
 
 - It is no splash and no top: no overhang, no cabinet line, no row under Splashes, no stone splash behind a sink (R3w).
-- It is called what it is, on the photo and in every list: `2 15/16" apron`, `waterfall`. An apron 2" to 6" tall has its height, as a splash has.
+- It is called what it is, on the photo and in every list: `2 15/16" miter`, `waterfall`. A miter 2" to 6" tall has its height, as a splash has.
 - Its edges are named as it hangs. The mitered one is its upper edge. A waterfall's red edge stands on the floor: what is asked about the wall (R2) and the installation gap (R4) there says "at the floor".
-- The corners stay as they were (R6): two green edges that meet need a radius, on a waterfall and on an apron with a deeper part; a corner at a purple edge needs none. An apron drawn as a plain strip is not looked at, as a splash is not.
+- The corners stay as they were (R6): two green edges that meet need a radius, on a waterfall and on a miter with a deeper part; a corner at a purple edge needs none. A miter drawn as a plain strip is not looked at, as a splash is not.
 - Alone in its drawing, a piece is a waterfall when the drawing's name says it ("waterfall", "wf", "leg"), when two of them are alike, or when it is 28" to 44" tall, at least 8" wide, red where it stands on the floor, with nothing of a top's drawn in it.
 - A splash mitered to the next one round a corner stays a splash: the purple edge is its short end. The pieces of a fireplace (R8) and of a full-height splash (R9) keep their names.
 
 **What the agent says:**
 
-- **Both sides are there:** one row in the checklist, "✓ Mitered edges: island and 4 aprons 2 15/16": both sides of all 8 joints match, 45°". The report lists every joint.
-- **One side is missing:** a WARNING with its pin on the edge: "53 1/8" · its other side is not in this drawing: where is it?" An apron that is missing is asked for once, not at the ends of its neighbors too.
+- **Both sides are there:** one row in the checklist, "✓ Mitered edges: island and 4 miters 2 15/16": both sides of all 8 joints match, 45°". The report lists every joint.
+- **One side is missing:** a WARNING with its pin on the edge: "53 1/8" · its other side is not in this drawing: where is it?" A miter that is missing is asked for once, not at the ends of its neighbors too.
 - **Two sides more than 1/16" apart in length:** a WARNING: "53 1/8" and 53 11/16": the two sides must be the same".
 
-**On the stored drawings:** six have purple edges. Two islands with four aprons each (8 joints each), an island with two waterfalls (2 joints) and a bench with two aprons (3 joints): every one of the 21 has its two sides, as long as each other. Two drawings of one waterfall each: the other side is in no drawing of their email, and the agent asks.
+**On the stored drawings:** six have purple edges. Two islands with four miters each (8 joints each), an island with two waterfalls (2 joints) and a bench with two miters (3 joints): every one of the 21 has its two sides, as long as each other. Two drawings of one waterfall each: the other side is in no drawing of their email, and the agent asks.
 
 ## What the agent posts
 
@@ -831,7 +838,7 @@ Until then the agent only listed the purple edges, and to every other rule a pie
 - **Sink fit (R3f):** at the sink, the free space to each panel as a number over its arrow, the cabinet's size in one blue line under the top ("sink cabinet 35 3/8" × 22 1/4"", no arrows for it), and in red any part of the sink past a panel line. The zoomed photo of a sink that does not fit shows the whole cabinet, with the space between its panels on an arrow of its own. On the big photo the setback to the front and the one to the wall each stand on their own where there is room; the cabinet's size, the free space, the reveal and the lip only where they have room.
 - **Setbacks (R3s):** two thin arrows at each cut-out, to the front edge and to the wall, with the distance beside them. A red cut-out is labelled "cooktop", "drop-in sink cut-out" or, small, "outlet", and a seam "seam".
 - **The center of a sink (R3c)** more than 1/4" from the middle of its cabinet: the sink's center in orange with the pin on it, the cabinet's middle dashed beside it, and "1 3/8" off center".
-- **Mitered edges (R10):** purple, with a small "45°" at the edge where there is room, and what hangs there by its name: `2 15/16" apron`, `waterfall`.
+- **Mitered edges (R10):** purple, with a small "45°" at the edge where there is room, and what hangs there by its name: `2 15/16" miter`, `waterfall`.
 - **Never cropped** (the shop, 2026-12-11: "Photo is cropped and unreadable. It should never be cropped"). The sheet and the big photo always show the whole drawing: every outline, closed or not, every outline that is not a piece, and every line. (A zoomed photo shows part of it on purpose.) On the stored templates 111 lines were cut on the markups and 122 on the email pictures with checker 0.25, on four drawings (*Job F*'s main file, *Job J*'s kitchen, *Job E*'s mil suite and *Job R*): none now.
 - **A gap in an outline** (R0): the straight line that closes it for the check, dashed, with its size ("open 1 1/2""); a wider gap gets its size only.
 - **A value by its arrow** (Task 22): a setback or a free space stands beside its arrow, never far off; when there is no room for it on a photo, the post and the report have it. Ranges read low to high ("32 1/16"–32 3/16"").
@@ -879,7 +886,7 @@ The service builds the whole email after the AI review, and n8n hands it to Gmai
 | Polish | R5, R9 | `12 3/16" each side, 2" ledges` (a full-height splash) | ! drawn black: polished? (a WARNING since 2026-12-16) |
 | Splashes | splashes | `3 × 4"`, only those 2" to 6" tall | ✕ `Length 22 1/4" → 23 3/4"` |
 | Flat edge, Edge profile | R8 | `1 1/2" each end`; a profile only as the templater names it, with his words (Task 47) | none |
-| Mitered edges | R10 | `island and 4 aprons 2 15/16": both sides of all 8 joints match, 45°` | ! `53 1/8" · its other side is not in this drawing: where is it?`; ! `53 1/8" and 53 11/16": the two sides must be the same` |
+| Mitered edges | R10 | `island and 4 miters 2 15/16": both sides of all 8 joints match, 45°` | ! `53 1/8" · its other side is not in this drawing: where is it?`; ! `53 1/8" and 53 11/16": the two sides must be the same` |
 | Drawing | R0 and the rest | no ✓ row | by level |
 
 - **Marks:** ✓ green; ! amber; ✕ red; ? blue. A problem row has a light background in its colour and its labels after the item, in grey (the letter of the area, the number of the mark on its photo). The same finding on several tops is one row with all its labels ("A2, B1, C2, C3"; a run within one letter "C1–C3"). Notes and information get no row: they only give the ✓ values. The two overhang rows show the good values beside a problem; any other item has either its ✓ row or its problem rows.

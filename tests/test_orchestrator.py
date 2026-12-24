@@ -359,6 +359,22 @@ def test_for_another_managers_job_the_templater_is_the_one_who_drew_it(monkeypat
     assert orchestrator.misaddressed("Chris, is the wall finished?", "templater", event) == "Chris"
 
 
+def test_an_answer_says_miter_as_the_shop_does(agent, tmp_path):
+    """Task 81: the prompt asks for it, the tools hand the kind over by that word, and the gate puts right what still comes."""
+    script = agent.use(Script([("answer", dict(whose="programmer", why="F1: the apron A lies on the slab's edge, and its end is mitred.", urgency="before cutting",
+                                               findings=["F1"], question="Can you move apron A in from the slab's edge?"))]))
+    saved(agent, b"v1", [EDGE_1])
+    text = agent.sent[0]["text"]
+    assert "“Can you move miter A in from the slab's edge?”" in text and "<b>Why:</b> F1: the miter A lies on the slab's edge, and its end is mitered." in text
+    assert 'never "apron"' in script.calls[0]["system"]
+    os.makedirs(str(tmp_path / "t"))
+    path = synthetic.mitered_island(str(tmp_path / "t"), name="demo - island")
+    agent.store.store_templates([dict(name=os.path.basename(path), data=open(path, "rb").read(), result=tc.to_dict(tc.run(path)))],
+                                dict(subject="demo"), by="template-check", route="check", mark=True)
+    got = orchestrator.Tools(agent.store, "", {"demo/island": ("demo", "island")}, {}).template("demo/island")
+    assert [p["kind"] for p in got["pieces"]] == ["top"] + ["miter"] * 4 and "apron" not in json.dumps(got)
+
+
 def test_the_prompt_says_both_rules_and_the_message_shows_the_fractions(agent):
     script = agent.use(Script([("answer", dict(whose="programmer", why='F1: piece A is 5/64" from the slab\'s edge.', urgency="before cutting", findings=["F1"],
                                                question="Can you move piece A 0.5\" in from the slab's edge?"))]))

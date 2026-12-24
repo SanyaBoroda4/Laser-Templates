@@ -295,7 +295,7 @@ def seamed(p, row, rec) -> dict:
 
 
 def _grouped(items) -> list:
-    """The same piece named twice once, counted: '2 × kitchen apron 40 9/16" × 2 7/8"'."""
+    """The same piece named twice once, counted: '2 × kitchen miter 40 9/16" × 2 7/8"'."""
     seen = {}
     for x in items:
         seen[x] = seen.get(x, 0) + 1
@@ -317,7 +317,7 @@ def shape_word(p) -> str:
     long edge to the next is the sum of the turns between them: a rounded inside corner turns in several short steps,
     and a step of the wall (a turn in and one back out) is no corner at all."""
     if p.kind != "top" or p.poly.is_empty:
-        return p.kind
+        return p.shown
     g = p.poly.simplify(0.25)
     pts = list(g.exterior.coords)[:-1]
     n = len(pts)
@@ -354,7 +354,7 @@ def job_name(t, p, several: bool) -> str:
     lead = area if not several or word == "top" else f"{area} {word}"
     if p.kind not in ("top",) and word != "L-top":
         bare = lambda s: "".join(ch for ch in s.lower() if ch.isalnum())          # noqa: E731
-        lead = p.kind if bare(area) and bare(area) in bare(p.kind) else f"{area} {p.kind}"     # "full height": the kind says it
+        lead = p.shown if bare(area) and bare(area) in bare(p.shown) else f"{area} {p.shown}"     # "full height": the kind says it
     return f"{lead} {size(*p.long_short)}"
 
 
@@ -466,7 +466,7 @@ def job_block(store, so_far, rec, templater: str = "the templater", customer_in=
                 p = row["piece"]
                 if p.black:
                     continue
-                count[p.kind] = count.get(p.kind, 0) + 1
+                count[p.shown] = count.get(p.shown, 0) + 1
                 name = job_name(t, p, len(pieces) > 1)
                 if p.parts and row["parts"]:
                     st_ = seamed(p, row, rec)
@@ -477,7 +477,7 @@ def job_block(store, so_far, rec, templater: str = "the templater", customer_in=
                     n = len(p.parts)
                     if st_["here"]:
                         seamed_here.append(dict(word=shape_word(p), pieces=len(st_["mine"]), of=n))
-                        here_kinds[p.kind] = here_kinds.get(p.kind, 0) + 1
+                        here_kinds[p.shown] = here_kinds.get(p.shown, 0) + 1
                         whole = len(st_["mine"]) == n
                         here.append((min(st_["here"], key=lambda x: (len(x), x)),
                                      f"{name} in {n} pieces, {_and(st_['here'])} (at {templater}'s seams)" if whole
@@ -492,7 +492,7 @@ def job_block(store, so_far, rec, templater: str = "the templater", customer_in=
                 cut = [(h, e) for h, e in row["cuts"] + row["again"]]
                 mine_ = [e for h, e in cut if h is rec]
                 if mine_:
-                    here_kinds[p.kind] = here_kinds.get(p.kind, 0) + 1
+                    here_kinds[p.shown] = here_kinds.get(p.shown, 0) + 1
                     here.append((mine_[0].get("label") or "", f"{mine_[0].get('label') or ''} {name}".strip()))
                     for e in mine_:
                         if e.get("label"):

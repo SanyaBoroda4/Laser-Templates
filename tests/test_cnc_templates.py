@@ -23,6 +23,7 @@ import cnc_synthetic as syn  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 from cnc import areas, cnc_check, layout, link, report, template  # noqa: E402
+from cnc.words import just_miter  # noqa: E402
 from test_markup import CROWDED, DRAWINGS  # noqa: E402
 from test_cnc import sheet_texts_ok  # noqa: E402
 
@@ -1318,7 +1319,7 @@ def test_the_template_check_reads_purple_as_a_mitered_edge(tmp_path):
                                                   dict(pts=syn.rect(0, 45, 60, 2.875), colors="gmmm")], (), "demo - kitchen")
     res = tc.run(path)
     labels = sorted(p.label for p in res["pieces"])
-    assert labels == ['60" top', '60" x 2 7/8" apron']
+    assert labels == ['60" top', '60" x 2 7/8" miter']
     *asked, r10 = [f for f in res["findings"] if f.rule == "R10"]
     assert r10.title == "mitered edges (drawn purple): 5 with no other side here"
     assert [f.email["note"] for f in asked] == [f'**{size}"** · its other side is not in this drawing: where is it?' for size in (40, 60, 40)]
@@ -1353,7 +1354,7 @@ def test_an_apron_and_a_waterfall_have_their_own_kind_and_the_history_its_old_wo
     was = [dict({k: v for k, v in p.items() if k != "strip"}, kind=kind) for p, kind in zip(f["pieces"], ("top", "apron", "top", "top", "top", "top"))]
     now, was = (template.from_data(x).pieces for x in (f, dict(f, pieces=was)))
     assert [p.key for p in now] == [p.key for p in was] and [p.by_shape for p in now] == ["top", "apron", "top", "top", "top", "top"]
-    assert [p.name for p in now[:4]] == ['top 90" × 40"', 'apron 90" × 3"', 'waterfall 40" × 36"', 'waterfall 40" × 36"']
+    assert [p.name for p in now[:4]] == ['top 90" × 40"', 'miter 90" × 3"', 'waterfall 40" × 36"', 'waterfall 40" × 36"']      # as people read it (Task 81)
 
 
 def test_a_program_that_cuts_the_island_and_leaves_its_apron_and_a_waterfall(tmp_path):
@@ -1362,10 +1363,30 @@ def test_a_program_that_cuts_the_island_and_leaves_its_apron_and_a_waterfall(tmp
     later = [laid(APRON, at=(10.0, 60.0), cut=False), laid(LEGS[0], at=(110.0, 10.0), cut=False)]
     res = check(tmp_path, [laid(ISLAND, miter_edges=(0, 1, 3)), *later], [f], slab=(170, 90))
     said = " ".join(x.title for x in found(res, "S7"))
-    assert "an apron by its template" in said and "a waterfall by its template" in said and not flagged(res, "S7", "T2", "T3")
+    assert "a miter by its template" in said and "a waterfall by its template" in said and not flagged(res, "S7", "T2", "T3")
+    left = res["job"].record
     res = check(tmp_path, [laid(ISLAND, miter_edges=(0, 1, 3)), laid(APRON, at=(10.0, 60.0), miter_edges=(2,))], [f], slab=(170, 90))
     assert "Piece B: none of its 4 corners needs a radius." in [x.title for x in found(res, "A9")]
     assert not flagged(res, *OURS, "A12")
+    # what a program left for later is told in the words used now, also from a record of before Task 81
+    for o in left["later"]:
+        o["why"] = str(o["why"]).replace("a miter by", "an apron by")
+    assert any("an apron by its template" in o["why"] for o in left["later"])
+    res = check(tmp_path, [laid(APRON, at=(10.0, 60.0), miter_edges=(2,))], [f], slab=(170, 90), so_far=[left], name="3001 Demo miter")
+    (a,) = found(res, "A13", "INFO")
+    assert "(a miter by its template" in a.lines[0] and "apron" not in report.text(res).lower()
+
+
+@pytest.mark.parametrize("text, said", [
+    ("An apron hangs there; the aprons' ends are mitred.", "A miter hangs there; the miters' ends are mitered."),
+    ('kitchen apron 40 9/16" × 2 7/8", 3" deep apron', 'kitchen miter 40 9/16" × 2 7/8", 3" deep miter'),
+    ('He wrote "left apron comes later", so the apron waits.', 'He wrote "left apron comes later", so the miter waits.'),
+    ("“No aprons here” is his answer. Aprons, mitring, a mitre.", "“No aprons here” is his answer. Miters, mitering, a miter."),
+    ("The apron-front sink, an apron sink and an apron front stay.", "The apron-front sink, an apron sink and an apron front stay."),
+    ("a counter, a top of its template", "a counter, a top of its template"), ("", "")])
+def test_the_shops_word_in_a_text_from_elsewhere(text, said):
+    """An older record's or the AI's (the shop, 2026-12-24: "dont call it apron. Just Miter"). A quote stays, an apron-front sink keeps its name."""
+    assert just_miter(text) == said
 
 
 def test_a_waterfall_is_told_by_the_drawing_whatever_its_name(tmp_path):

@@ -39,7 +39,7 @@ EVERY = CROWDED + DRAWINGS + [synthetic.narrow_bar, synthetic.standing_bar, synt
                               synthetic.range_splash, synthetic.peninsula, synthetic.peninsula_sink, synthetic.kitchen_tall, synthetic.three_levels,
                               synthetic.post_notch, synthetic.library_sink, synthetic.long_top, synthetic.mitered_island, synthetic.waterfalls,
                               synthetic.bench, synthetic.apron_missing, synthetic.line_off_center, synthetic.cut_off_center,
-                              synthetic.two_sinks_off_center]
+                              synthetic.two_sinks_off_center, synthetic.boxed_run, synthetic.island_cabinet]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 

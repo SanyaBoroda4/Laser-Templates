@@ -51,7 +51,7 @@ python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] [
 - Which corners need a radius is decided in one place, `corner_asks()`; which purple edges are joined, and what hangs from a top there, in `miter_joints()`. A rule about tops on cabinets asks `p.hangs` first.
 - A new CRITICAL, WARNING or CHECK needs its `email=mail(...)` form (a test checks).
 - **On a picture** no two lines of the check's cross, no text lies on a line, a finding's pin stands on the very line it is about, and no piece has its size, but a splash 2" to 6" tall its height; the words don't have one either (`email_rows.named`). A new mark is a method of `marks.Plan` that gives the canvas its spots; it paints nothing itself. On an area's photo no text is under 18 px where the email is 1,000 px wide. A new field of the result that holds a place goes into `closer.py`'s lists.
-- It is the "installation gap", never just "gap" or "wall gap" (R4), with one number everywhere (`gap_text`).
+- It is the "installation gap", never just "gap" or "wall gap" (R4), with one number everywhere (`gap_text`). What hangs from a top at a mitered edge is a "miter" in all that people read, never an "apron" (`SAID`; the code and the facts keep that name).
 
 **CNC check**
 - Code measures every finding, no AI. `CNC_VERSION` and the docstring's line go up together, with every change that people can see, as `VERSION` does.

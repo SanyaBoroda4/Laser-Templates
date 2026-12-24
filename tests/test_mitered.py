@@ -3,6 +3,7 @@ they connect to each other during the install - cut under 45 degree"; and of a l
 the sink and it is clearly shifted as you can see ... it is not center of the cabinet itselft. This must a warning but not critical".
 Made-up drawings only."""
 import itertools
+import json
 import math
 import os
 import sys
@@ -45,11 +46,11 @@ def folder(tmp_path, name):
 def test_an_island_and_its_four_aprons_are_eight_joints(tmp_path):
     """No splash, no top, no overhang that is missing, no backsplash: "The latest case ... it is island with miters"."""
     res = tc.run(synthetic.mitered_island(str(tmp_path)))
-    assert names(res) == ["top"] + ["apron"] * 4
-    assert [p.label for p in res["pieces"]] == ['96" top'] + ['96" x 2 15/16" apron', '42" x 2 15/16" apron'] * 2
+    assert names(res) == ["top"] + ["miter"] * 4
+    assert [p.label for p in res["pieces"]] == ['96" top'] + ['96" x 2 15/16" miter', '42" x 2 15/16" miter'] * 2
     assert [j["how"] for j in res["joints"]] == ["facing"] * 4 + ["corner"] * 4 and all(tc.joint_fits(j) for j in res["joints"])
     assert asked(res) == [] and rows(res) == {"Corners": "radius where needed",
-                                              "Mitered edges": 'island and 4 aprons 2 15/16": both sides of all 8 joints match, 45°'}
+                                              "Mitered edges": 'island and 4 miters 2 15/16": both sides of all 8 joints match, 45°'}
     assert [p["kind"] for p in tc.facts(res)["pieces"]] == ["top"] + ["apron"] * 4
     assert not [f for f in res["findings"] if f.rule == "LEGEND"]                                # purple is a colour the check knows
 
@@ -59,8 +60,8 @@ def test_an_apron_with_a_deeper_part_is_as_tall_as_at_its_ends(tmp_path):
     purple edge need none."""
     res = tc.run(synthetic.mitered_island(str(tmp_path), deep=(30.0, 60.0, 11.0)))
     (deep,) = [p for p in res["pieces"] if len(p.sides) > 4]
-    assert (deep.label, deep.hangs, deep.drop) == ('96" x 2 15/16" apron', "apron", pytest.approx(2.9375))
-    assert rows(res)["Mitered edges"] == 'island and 4 aprons 2 15/16": both sides of all 8 joints match, 45°' and "Splashes" not in rows(res)
+    assert (deep.label, deep.hangs, deep.drop) == ('96" x 2 15/16" miter', "apron", pytest.approx(2.9375))
+    assert rows(res)["Mitered edges"] == 'island and 4 miters 2 15/16": both sides of all 8 joints match, 45°' and "Splashes" not in rows(res)
     assert [(s, r) for s, r, _ in asked(res)] == [("WARNING", "R6")] * 4
     corners = [(c["verdict"], c["colors"]) for c in res["corners"] if c["piece"] is deep]
     assert sorted(v for v, _ in corners) == ["flag"] * 4 + ["mitered"] * 4
@@ -79,7 +80,7 @@ def test_two_waterfalls_are_no_tops(tmp_path):
     assert "at the floor" in told and not [w for w in ("front", "back", "wall", "end") if f" {w} " in told]
 
 
-@pytest.mark.parametrize("high, kind", [(4.0, "apron"), (10.0, "apron"), (10.25, "waterfall")])
+@pytest.mark.parametrize("high, kind", [(4.0, "miter"), (10.0, "miter"), (10.25, "waterfall")])
 def test_a_bench_with_two_aprons_and_how_far_down_an_apron_goes(tmp_path, high, kind):
     res = tc.run(synthetic.bench(str(tmp_path), high=high))
     assert names(res) == ["top", kind, kind] and "Splashes" not in rows(res)
@@ -117,6 +118,28 @@ def test_a_fireplaces_pieces_keep_their_names(tmp_path):
     assert not [p for p in res["pieces"] if p.hangs] and [j["how"] for j in res["joints"]] == ["facing"] and asked(res, "R10") == []
 
 
+@pytest.mark.parametrize("make, more", [(synthetic.mitered_island, {}), (synthetic.mitered_island, dict(deep=(30.0, 60.0, 11.0), longer=2.0)),
+                                        (synthetic.apron_missing, {}), (synthetic.bench, {}), (synthetic.waterfalls, {})])
+def test_no_text_calls_a_miter_an_apron(tmp_path, make, more):
+    """Task 81 (the shop, 2026-12-24: "dont call it apron. Just Miter"): the report, every finding and row, the names of the pieces and what the AI
+    gets. The facts keep their kinds: the CNC check's history of what has been cut goes by them."""
+    res = tc.run(make(str(tmp_path), **more))
+    tc_facts, data = tc.facts(res), tc.to_dict(res)
+    hung = [p for p in res["pieces"] if p.hangs == "apron"]
+    assert painted.not_our_words(data["report"]) == [] == painted.not_our_words(json.dumps({k: v for k, v in data.items() if k != "facts"}, ensure_ascii=False))
+    assert [p["kind"] for p in data["pieces"]] == names(res) and names(res).count("miter") == len(hung) == sum(p["kind"] == "apron" for p in tc_facts["pieces"])
+    assert not painted.not_our_words(" ".join(p["label"] for p in tc_facts["pieces"]))
+
+
+def test_a_line_drawn_past_the_corner_of_a_miter_names_it_so(tmp_path):
+    """R0: the templater's bottom line runs 1/16" past the side edge."""
+    res = tc.run(synthetic.mitered_island(str(tmp_path)))
+    strip = next(p for p in res["pieces"] if p.hangs)
+    low = max((sd for sd in strip.sides if sd.color == "green"), key=lambda sd: sd.length)
+    note = tc.tee_note(dict(tees=[dict(handle=low.segs[0].handle, drawn=low.length + 1 / 16, beyond=1 / 16, at=low.p1)]), res["pieces"])
+    assert f"the miter is read between its edges, {tc.inch(low.length)}." in note.title
+
+
 # ---------------------------------------------------------------------------- one side missing, two sides that differ
 @pytest.mark.parametrize("out, size", [("back", '96"'), ("left", '42"')])
 def test_an_apron_that_is_missing_is_asked_for_once(tmp_path, out, size):
@@ -147,8 +170,8 @@ def test_two_pieces_along_one_long_edge_are_its_other_side_together(tmp_path):
     """A long front apron in two parts: 60" and 36" along the island's 96"."""
     aprons = [dict(pts=rect(0, -11, 60, 3), colors="ggmg"), dict(pts=rect(60.5, -11, 36, 3), colors="ggmg")]
     res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 96, 42), colors="mggg", lines=[((0, 1), (96, 1))])] + aprons))
-    assert names(res) == ["top", "apron", "apron"] and asked(res, "R10") == []
-    assert rows(res)["Mitered edges"] == 'island and 2 aprons 3": both sides of both joints match, 45°'
+    assert names(res) == ["top", "miter", "miter"] and asked(res, "R10") == []
+    assert rows(res)["Mitered edges"] == 'island and 2 miters 3": both sides of both joints match, 45°'
     aprons[1]["pts"] = rect(60.5, -11, 34, 3)
     res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 96, 42), colors="mggg", lines=[((0, 1), (96, 1))])] + aprons))
     assert asked(res, "R10") == [("WARNING", "R10", '96" and 94" (2 pieces): the two sides must be the same')]
@@ -237,9 +260,9 @@ def test_the_middle_of_the_whole_cabinet_is_said_with_it(tmp_path):
 
 def test_two_sinks_in_one_cabinet_are_not_judged(tmp_path):
     """The middle of a cabinet for two sinks is the center of neither: two cut-outs, or two lines."""
-    top = dict(pts=rect(0, 0, 90, 22), colors="grrr", boxes=[(15, 2.5, 60, 18)], lines=[((1, 1.5), (89, 1.5))])
-    two = tc.run(synthetic.shaped(str(tmp_path), [dict(top, sinks=[(20, 5, 15, 12, 0.5), (52, 5, 15, 12, 0.5)])], name="demo - vanity"))
-    lines = tc.run(synthetic.shaped(str(tmp_path), [dict(top, lines=top["lines"] + [((x, 1.5), (x, 19)) for x in (30, 58)])], name="demo - vanity"))
+    top = dict(pts=rect(0, 0, 90, 22), colors="grrr", boxes=[(22, 2.5, 46, 18)], lines=[((1, 1.5), (89, 1.5))])
+    two = tc.run(synthetic.shaped(str(tmp_path), [dict(top, sinks=[(25, 5, 15, 12, 0.5), (50, 5, 15, 12, 0.5)])], name="demo - vanity"))
+    lines = tc.run(synthetic.shaped(str(tmp_path), [dict(top, lines=top["lines"] + [((x, 1.5), (x, 19)) for x in (34, 56)])], name="demo - vanity"))
     assert two["centers"] == lines["centers"] == []
     assert [len(p.cabinet_lines) for p in lines["pieces"]] == [1]                                 # they are no cabinet lines of the top either
 
@@ -301,14 +324,14 @@ def painted_labels(res, pic):
 
 
 def test_what_hangs_from_a_top_has_its_name_and_the_joints_their_angle(tmp_path):
-    """"2 15/16" apron" or "waterfall", never "splash"; "45°" where there is room, and purple in the key."""
-    for make, words in ((synthetic.mitered_island, ['2 15/16" apron'] * 4 + ["island"]), (synthetic.waterfalls, ["island", "waterfall", "waterfall"]),
-                        (synthetic.bench, ['4" apron'] * 2)):
+    """"2 15/16" miter" or "waterfall", never "splash"; "45°" where there is room, and purple in the key."""
+    for make, words in ((synthetic.mitered_island, ['2 15/16" miter'] * 4 + ["island"]), (synthetic.waterfalls, ["island", "waterfall", "waterfall"]),
+                        (synthetic.bench, ['4" miter'] * 2)):
         res = tc.run(make(str(tmp_path)))
         sheet, (_, (photo,)) = painted.sheet(res, tmp_path), painted.email(res, tmp_path / make.__name__)
         for pic in (sheet, photo):
             assert painted.problems(res, pic) == [], make.__name__
-            texts = sorted(t for t in map(painted.said, pic.items) if "apron" in t or t in ("island", "waterfall") or "splash" in t)
+            texts = sorted(t for t in map(painted.said, pic.items) if "miter" in t or t in ("island", "waterfall") or "splash" in t)
             assert texts == sorted(words), (make.__name__, pic.name)
         assert "mitered edge" in sheet.key and ("45°" in map(painted.said, sheet.items) or make is synthetic.waterfalls)      # too small there
 

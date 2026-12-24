@@ -938,7 +938,7 @@ def miter_for(r, sides: list) -> str | None:
     if h < limits.MITER_STRIP and along_long:
         return "a mitered edge strip"
     if len(set(sides)) >= 4:
-        return "mitered all round (to its aprons)"
+        return "mitered all round (to its miters)"
     if h >= limits.MITER_PANEL_MIN and w <= limits.MITER_PANEL_MAX and len(set(sides)) == 1:
         return "a waterfall or panel"
     if h >= limits.MITER_COUNTER and len(along_long) < len(sides):

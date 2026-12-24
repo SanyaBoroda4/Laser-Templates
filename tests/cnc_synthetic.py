@@ -731,7 +731,7 @@ def surround(words=("FPL Surround", "Layout Only"), name="made-up surround"):
     return job
 
 
-def apron(wide=2.875, mitered=True, name="made-up apron"):
+def apron(wide=2.875, mitered=True, name="made-up mitered strip"):
     """Task 65: a strip `wide` deep and 47" long whose top edge is a miter (or, mitered=False, a plain blade cut), laid 3"
     from the slab's right edge. A test leaves its right end uncut and runs its two long cuts out to the slab's edge."""
     return Job(name=name, slab=scan(60, 30), pieces=[Piece(rect(10, 10, 47, wide), miter_edges=(2,) if mitered else ())])

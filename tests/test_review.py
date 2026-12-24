@@ -1073,6 +1073,28 @@ def test_the_ai_calls_a_piece_by_its_letter_and_place():
         assert "by its letter and place" in words and "never by its size" in words
 
 
+def test_the_ai_says_miter_as_the_shop_does(tmp_path):
+    """Task 81 (the shop, 2026-12-24: "dont call it apron. Just Miter"): the prompts and the guides ask for it, and the service puts right what still
+    comes; the templater's own words in quotes stay."""
+    f = entry_of(synthetic.mitered_island, tmp_path)
+    front = next(p for p in f["pieces"] if p["kind"] == "miter")
+    out = review.check(answer(summary=f"The apron {front['label']} is mitred to the island.", email_points=['He writes "left apron comes later".'],
+                              questions_for_templater=["Does the apron-front sink stand proud of the doors?"],
+                              job_reading=dict(layout="An island with aprons all round.", pieces=[piece("D1", front["label"], "front apron")])), [f], [])
+    assert out["summary"].startswith("The miter ") and "mitered to the island" in out["summary"] and out["rejected"] == []
+    assert out["email_points"] == ['He writes "left apron comes later".'] and out["questions"] == ["Does the apron-front sink stand proud of the doors?"]
+    assert out["job_reading"]["layout"] == "An island with miters all round." and [p["is"] for p in out["job_reading"]["pieces"]] == ["front miter"]
+    for words in (review.SYSTEM, review.REVIEWER_SYSTEM, reader.SYSTEM, review.RULES_FILE.read_text(encoding="utf-8"), reader.GUIDE_FILE.read_text(encoding="utf-8")):
+        assert 'never "apron", "mitre" or "mitred"' in words
+
+
+def test_the_guides_say_what_a_big_box_is():
+    """Task 81: a closed box longer than 48" is the cabinet under the top, whatever its color, and nothing is said of the color."""
+    for guide in (review.RULES_FILE, reader.GUIDE_FILE):
+        (row,) = [ln for ln in guide.read_text(encoding="utf-8").splitlines() if ln.startswith("| Blue or black closed box inside a top |")]
+        assert 'longer than 48"' in row and "cabinet lines" in row and "Never mention its color" in row
+
+
 def test_a_question_that_repeats_a_row_is_dropped_even_without_an_f_number(tmp_path):
     """The 12-11 [TEST] emails: most questions said again what a checklist row already says or asks."""
     f = entry_of(synthetic.square_corners, tmp_path)          # ✓ Front overhang, ✓ Exposed end, ! Corners, ! Installation gap

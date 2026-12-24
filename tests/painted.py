@@ -23,7 +23,7 @@ import markup
 import template_check as tc
 
 SIZE = r'\d+(?: \d+/\d+)?(?:/\d+)?"'                     # 4", 25 1/2", 3/4"
-PIECE = r"(?:top|splash|apron|waterfall|surround|hearth|mantel|island|raised bar|bar|strip|piece|left end|right end|left side|right side|middle|bottom)"
+PIECE = r"(?:top|splash|miter|waterfall|surround|hearth|mantel|island|raised bar|bar|strip|piece|left end|right end|left side|right side|middle|bottom)"
 SIZED = re.compile(rf"{SIZE}(?: ?[x×] ?{SIZE})* {PIECE}\b", re.I)
 LEAST_PX = 18                                            # the smallest text of a photo in the email, 1000 px wide (Task 79)
 
@@ -234,11 +234,16 @@ def bare_gaps(words):
 
 
 def piece_sizes(words, pieces=()):
-    """The sizes of pieces a text has: '102 1/2" top', '34" × 25" splash'. A splash's or an apron's height is no size when it is 2" to 6":
-    '4" splash', '2 15/16" apron'."""
+    """The sizes of pieces a text has: '102 1/2" top', '34" × 25" splash'. A splash's or a miter's height is no size when it is 2" to 6":
+    '4" splash', '2 15/16" miter'."""
     found = [m.group(0) for m in SIZED.finditer(words)] + [label for label in pieces if label in words]
-    fine = re.compile(rf"(?:[2-5]|1 (?:7/8|15/16)|[2-5] \d+/\d+|6(?: 1/(?:8|16))?)\" (?:splash|apron)", re.I)
+    fine = re.compile(rf"(?:[2-5]|1 (?:7/8|15/16)|[2-5] \d+/\d+|6(?: 1/(?:8|16))?)\" (?:splash|miter)", re.I)
     return [t for t in found if not fine.fullmatch(t)]
+
+
+def not_our_words(words):
+    """Words the shop does not use (Task 81; 2026-12-24: "dont call it apron. Just Miter"), nor their British spelling."""
+    return re.findall(r"\baprons?\b|\bmitr(?:e|es|ed|ing)\b", words, re.I)
 
 
 def written(mid):
@@ -255,13 +260,14 @@ def problems(res, pic):
     no line of the check's across another one, a pin or a cut-out; no text on a line, on another text or off the picture; no line of
     the drawing cut off; every pin on what it is about, with no line to it, numbered from 1 with no hole and, on the sheet, in the card with the
     same colour; every radius note at its own corner;
-    every wall with its number or its dashes; no size of a piece but a splash's height; "installation gap", never just "gap"; no text left
-    out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide."""
+    every wall with its number or its dashes; no size of a piece but a splash's height; "installation gap", never just "gap", and no "apron"; no
+    text left out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide."""
     out = [": ".join(x) for x in pic.faults]
     out += [f"pin {label} is {far} pt off: {title}" for label, title, far in untouched_pins(pic)]
     out += [f"pin {label} has a line" for label, it in pic.pins.items() if it.spot().wire is not None]
     out += [f"{words} reads as another corner's" for words in stray_radii(pic)]
     out += [f"no room for: {it.forms[0]}" for _, cv in pic.drawings for it in cv.left if it.worth >= canvas.MUST]
+    out += [f"not the shop's word: {text}" for text, _ in pic.px if not_our_words(text)]
     if pic.drawings and pic.card:
         shown, carded = {(label, it.pill) for label, it in pic.pins.items()}, set(pic.card_pins)
         if shown != carded:

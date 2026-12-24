@@ -76,6 +76,31 @@ def island(folder, name="demo - island"):
     return _save(d, folder, name)
 
 
+def boxed_run(folder, wide=49.0, color="blue", turned=False, name="demo - kitchen box"):
+    """A 130" x 25 1/2" kitchen run with its cabinet lines, 1 1/2" and 1" in, and in the middle of it a closed box `wide` long and 21 3/4" deep, blue
+    or black (None: no box), with nothing cut out in it (Task 81). turned: the whole drawing by 90 degrees."""
+    from cnc_synthetic import rect
+    at = (lambda pts: [(-y, x) for x, y in pts]) if turned else list
+    lines = [((0, 1.5), (129, 1.5)), ((129, 1.5), (129, 25.5))]
+    box = rect(65 - wide / 2, 2.25, wide, 21.75)
+    if color == "black":
+        lines += zip(box, box[1:] + box[:1])
+    x, y = map(min, zip(*at(box)))
+    top = dict(pts=at(rect(0, 0, 130, 25.5)), colors="ggrr", radius={1: 0.25}, lines=[at(ln) for ln in lines],
+               boxes=[(x, y, 21.75, wide) if turned else (x, y, wide, 21.75)] if color == "blue" else [])
+    return shaped(folder, [top], name=name)
+
+
+def island_cabinet(folder, color="blue", name="demo - kitchen island cabinet"):
+    """A 99" x 62 1/8" island with nothing cut out of it. The outline of its cabinet, 96" x 59 1/8" and 1 1/2" inside the stone all round, is
+    drawn blue instead of black (Task 81)."""
+    from cnc_synthetic import rect
+    box = rect(1.5, 1.5, 96, 59.125)
+    return shaped(folder, [dict(pts=rect(0, 0, 99, 62.125), colors="gggg", radius=dict.fromkeys(range(4), 0.25),
+                                boxes=[(1.5, 1.5, 96, 59.125)] if color == "blue" else [], lines=list(zip(box, box[1:] + box[:1])) if color == "black" else [])],
+                  name=name)
+
+
 def square_corners(folder, jog_radius=0.0, name="demo - kitchen square corners"):
     """A run with a square polished outside corner at (60, 0) and a wall jog: an inside corner at (30, 22) and an outside
     corner at (30, 25.5), both between red edges. jog_radius: the inside corner drawn as a red arc of that radius."""
@@ -984,13 +1009,13 @@ def gappy_kitchen(folder, name="demo - kitchen gaps"):
     return _save(d, folder, name)
 
 
-def open_sink(folder, gap=1.5, cut=(31.5, 20.5), name="demo - kitchen open sink"):
-    """_open_run open by `gap`, with a blue sink cabinet box 34" wide (20" to 54", 2 1/4" to 24" from the front) and in
+def open_sink(folder, gap=1.5, cut=(31.5, 20.5), box=34.0, name="demo - kitchen open sink"):
+    """_open_run open by `gap`, with a blue sink cabinet box `box` wide (round the middle, 37" along the front, 2 1/4" to 24" from it) and in
     it a red cut-out `cut` with 3/8" radius corners, 3" from the front, centred in the box: a drop-in sink's cut-out
     (the shop, 2026-12-11: "If the sink cut out is red then it is a drop sink")."""
     d, m = _doc()
     _open_run(m, gap=gap)
-    _box(m, 20.0, 2.25, 54.0, 24.0, B)
+    _box(m, 37.0 - box / 2, 2.25, 37.0 + box / 2, 24.0, B)
     w, dd = cut
     _rounded(m, 37.0 - w / 2, 3.0, 37.0 + w / 2, 3.0 + dd, 0.375, R)
     return _save(d, folder, name)
@@ -1375,7 +1400,7 @@ def sink_center(folder, off=0.0, cut=None, line=True, box=(15.0, 30.0), front=1.
     return shaped(folder, [top], name=name)
 
 
-def apron_missing(folder, name="demo - kitchen apron missing"):
+def apron_missing(folder, name="demo - kitchen one side missing"):
     """A mitered island whose back apron is not drawn, and whose front one goes further down in front of a sink."""
     return mitered_island(folder, deep=(30.0, 60.0, 11.0), leave_out=("back",), name=name)
 

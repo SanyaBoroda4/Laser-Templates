@@ -28,7 +28,7 @@ from shapely.ops import nearest_points, unary_union
 
 from cnc import limits, mpf
 from cnc.sequence import band, kerf, rect, unit, zones
-from cnc.words import PROGRAMMER, TEMPLATER, against, both, cap, clean, dec, inch, listing, plural, point, poss, size, steps_words
+from cnc.words import PROGRAMMER, TEMPLATER, against, both, cap, clean, dec, inch, just_miter, listing, plural, point, poss, size, steps_words
 
 LEVELS = ("CRITICAL", "WARNING", "CHECK", "NOTE", "INFO")
 # two words for each rule, for a short message
@@ -40,7 +40,7 @@ TOPICS = {"P1": "Thickness", "P2": "Post", "P3": "Program end", "P4": "Blade dep
           "A1": "Sink", "A6": "Tall splash", "A9": "Corner radius", "A10": "Cut-outs", "A11": "Stone gone",
           "A13": "Left for later", "M1": "Sink", "M2": "Faucet holes"}
 KIND_TOPICS = {("S6", "strip"): "Strip left",       # Task 64: a rule's finding of its own kind (numbers["kind"]), its own words
-               ("S6", "long"): "Apron end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks",        # Task 65
+               ("S6", "long"): "Miter end", ("S6", "switch"): "Switch", ("A12", "marked"): "Miter marks",        # Task 65
                ("S6", "seam"): "Seam",                                                                             # Task 70
                ("A2", "way out"): "Waterjet end",                                                                   # Task 73
                ("A12", "thickness"): "Stone thickness"}                                                            # Task 74
@@ -437,7 +437,7 @@ def part_of(job, r) -> tuple:
         if "waterfall" in name or kind == "waterfall":
             return "second", "a waterfall by its template"
         if kind == "apron":
-            return "second", "an apron by its template"
+            return "second", "a miter by its template"
         if "splash" in kind or "splash" in name:
             return "second", "a splash by its template"
     deep, long_ = _own(r)
@@ -644,7 +644,7 @@ def a13(job) -> list:
                 continue
             F.append(Finding("A13", "WARNING", f"Piece {r.label} lies over the {_left_size(o)} piece left for later"
                              f"{gone_when(dict(program=o['from'], sent=o.get('sent')))}. Was the plan changed?",
-                             [f"\"{clean(o['from'], 80)}\" left that outline uncut" + (f" ({o['why']})" if o.get("why") else "")
+                             [f"\"{clean(o['from'], 80)}\" left that outline uncut" + (f" ({just_miter(o['why'])})" if o.get("why") else "")
                               + f"; this program does not cut it, and piece {r.label} covers {_sq_in(over.area)} sq in of it."],
                              piece=r.label, numbers=dict(over=over.area, program=o["from"], sent=o.get("sent")), at=_at(over)))
     job._cache["used"] = [{**{k: o.get(k) for k in ("bbox", "area", "size", "from", "sent")}, "bbox": b}
@@ -655,14 +655,14 @@ def a13(job) -> list:
         F.append(Finding("A13", "INFO", f"Cuts {listing(labels)} from the stone left for later{gone_when(dict(program=prog, sent=sent))}: "
                          f"{_sizes([_left_size(o) for o in stones])}.",
                          [f"Piece {r.label} lies on the {_left_size(o)} outline that \"{clean(prog, 80)}\" left uncut"
-                          + (f" ({o['why']})" if o.get("why") else "") + ": the stone left for it, as laid out now." for o, r in rows],
+                          + (f" ({just_miter(o['why'])})" if o.get("why") else "") + ": the stone left for it, as laid out now." for o, r in rows],
                          piece=", ".join(labels), numbers=dict(ok=True, program=prog, sent=sent, pieces=labels, used=True)))
     for (prog, sent), rows in done.items():
         n = len(rows)
         F.append(Finding("A13", "INFO", f"Cuts {'the piece' if n == 1 else f'the {n} pieces'} left for later{gone_when(dict(program=prog, sent=sent))}: "
                          f"{_sizes([_left_size(o) for o, _ in rows])}.",
                          [f"{r.label}: the {_left_size(o)} outline that \"{clean(prog, 80)}\" left uncut"
-                          + (f" ({o['why']})" if o.get("why") else "") + "." for o, r in rows],
+                          + (f" ({just_miter(o['why'])})" if o.get("why") else "") + "." for o, r in rows],
                          piece=", ".join(r.label for _, r in rows), numbers=dict(ok=True, program=prog, sent=sent, pieces=[r.label for _, r in rows])))
     return F
 
@@ -1390,10 +1390,10 @@ def long_ends(job, r) -> list | None:
 def _long_finding(job, r, rows) -> Finding:
     """S6 of an apron whose ends are left long (Task 65): a NOTE, in the report only."""
     each = [f"{inch(d['extra'])} long at its {d['side']} end" for d in rows]
-    title = f"{r.label} comes off {listing(each)}: cut to length by hand (the shop cuts apron ends to fit)."
+    title = f"{r.label} comes off {listing(each)}: cut to length by hand (the shop cuts miter ends to fit)."
     lines = [f"{cap(d['side'])} end, around {point(d['at'])}: the end as drawn is not cut. The stone runs on {both(d['extra'])} past it, to the "
              f"next cut across the strip or the slab's edge, so {r.label} comes off the table that much longer than drawn." for d in rows]
-    lines.append(f"{name(r, True)} is an apron: a strip no wider than {inch(limits.APRON_WIDE)} with a mitered long edge. Its ends are cut to "
+    lines.append(f"{name(r, True)} is a miter: a strip no wider than {inch(limits.APRON_WIDE)} with a mitered long edge. Its ends are cut to "
                  "length by hand to fit the corner (the shop, 2026-12-17): a NOTE, a WARNING before.")
     return Finding("S6", "NOTE", title, lines, piece=r.label,
                    numbers=dict(kind="long", left=r.left, places=len(r.stretches), stretches=[[p[0], p[1], L] for p, L in r.stretches],
