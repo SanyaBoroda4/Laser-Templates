@@ -2249,3 +2249,29 @@ def test_the_cut_index_keeps_what_each_program_left_for_later(world):
     assert (got["later"], got["assumed"], got["slab"], got["outlines"]) == ([left], [taken], "9000001", [])
     (r,) = inbox.so_far(world.store, "", [], f"saw-pc/{inbox.program_key('Demo slab 2')}")
     assert (r["program"], r["later"], r["slab"], r["outlines"]) == ("Demo slab 1", [left], "9000001", [])
+
+
+def test_the_next_check_is_told_how_big_each_earlier_slab_is(world):
+    """Task 78: a slab may lie the other way round the next time, and the check turns a layout only with a slab of the same size. The cut index
+    keeps the slab's box; for an entry from before it did, the box comes from that program's stored result (the shop's own job, or one checked
+    for WhatsApp alone). Nothing there, or nothing that can be read: the check is told nothing, and goes on."""
+    cut = dict(label="A", bbox=[82.0, 4.0, 122.0, 24.0], area=800.0)
+    pks = {n: f"saw-pc/{inbox.program_key(n)}" for n in ("New slab", "Old slab", "Other's slab", "No result", "Bad result", "No slab")}
+    for name, pk in pks.items():
+        inbox._note_cuts(world.store, "", pk, "v1", dict(program=name, sent="2026-03-02 09:41:07", outlines=[cut], slab_box=[0.0, 0.0, 138.0, 79.0]))
+
+    def as_it_was(rec):
+        for name in list(pks)[1:]:
+            del rec["programs"][pks[name]]["slab_box"]
+        return rec
+    world.store.update("index/cut-saw-pc.json", as_it_was)
+    result = lambda slab: json.dumps(dict(layout=dict(slab=slab))).encode("utf-8")      # noqa: E731
+    world.store.b.write(f"results/{pks['Old slab']}/v1.json", result(dict(width=120.0, bounds=[0.0, 0.0, 120.0, 60.0])))
+    world.store.b.write(f"results/{pks["Other's slab"]}/v1-w.json", result(dict(bounds=[0.0, 0.0, 100.0, 50.0])))
+    world.store.b.write(f"results/{pks['Bad result']}/v1.json", b"{")
+    world.store.b.write(f"results/{pks['No slab']}/v1.json", result(None))
+    recs = {r["program"]: r for r in inbox.so_far(world.store, "", [], f"saw-pc/{inbox.program_key('This one')}")}
+    assert {n: r.get("slab_box") for n, r in recs.items()} == {
+        "New slab": [0.0, 0.0, 138.0, 79.0], "Old slab": [0.0, 0.0, 120.0, 60.0], "Other's slab": [0.0, 0.0, 100.0, 50.0], "No result": None,
+        "Bad result": None, "No slab": None}
+    assert all(r["outlines"] == [cut] for r in recs.values())

@@ -248,6 +248,10 @@ class Layout:
     def layout_only(self) -> list:
         return [o for o in self.outlines if o.kind == "layout only"]
 
+    def slab_box(self) -> list | None:
+        """The slab's box in the layout, left, bottom, right and top (Task 78: where its middle is, and how big it is); None with no slab."""
+        return [round(v, 4) for v in self.slab.bounds] if self.slab is not None else None
+
     def drawn_by_hand(self) -> bool:
         """A slab outline with few points and its size on a 1/4" grid was drawn by hand, not scanned."""
         if self.slab is None:

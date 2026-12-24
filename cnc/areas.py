@@ -70,8 +70,8 @@ def record(prog, st, joints=None) -> dict:
     later, assumed = [], []                          # Task 54: what this program leaves still to cut, and takes as cut before
     for r in st.no_cuts + st.layout_only:
         lt = getattr(r, "later", None) or {}
-        if lt.get("cls") not in ("still to cut", "taken as cut before"):
-            continue
+        if lt.get("cls") not in ("still to cut", "taken as cut before") or lt.get("was"):
+            continue                                 # (`was`, Task 78: on record at its old place, with the program that left it)
         b = r.poly.bounds
         o = dict(bbox=[round(v, 3) for v in b], area=round(r.poly.area, 2), size=lt.get("size"), how=lt.get("how"), why=lt.get("why"),
                  **_turn(r))
@@ -93,6 +93,28 @@ def same_box(a: dict, b: dict) -> bool:
         return all(abs(x - y) <= limits.GONE_SAME for x, y in zip(a["bbox"], b["bbox"])) and abs(aa - ab) <= limits.GONE_AREA * max(aa, 1.0)
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def turned_slab(rec: dict, slab) -> dict | None:
+    """Task 78: an earlier program's record as its slab lies when it was turned by 180 degrees on the table since: every outline the record
+    keeps (cut, left for later, used), turned about the slab's middle, the whole layout and never a single piece; `was` is its box as that
+    program had it. slab: the box of the slab in the layout that is checked. None when that program's slab has another size, or its record
+    does not say what size it has."""
+    try:
+        (a0, b0, a1, b1), (c0, d0, c1, d1) = rec["slab_box"], slab
+        if max(abs((a1 - a0) - (c1 - c0)), abs((b1 - b0) - (d1 - d0))) > limits.GONE_SAME:
+            return None
+        sx, sy = (a0 + a1 + c0 + c1) / 2, (b0 + b1 + d0 + d1) / 2          # what lay at (x, y) lies at (sx - x, sy - y) now
+
+        def lies(o):
+            x0, y0, x1, y1 = o["bbox"]
+            new = dict(o, bbox=[round(sx - x1, 3), round(sy - y1, 3), round(sx - x0, 3), round(sy - y0, 3)], was=o["bbox"])
+            if o.get("outline"):
+                new["outline"] = [[round(sx - x, 3), round(sy - y, 3)] for x, y in o["outline"]]
+            return new
+        return dict(rec, turned=True, pieces=[], **{k: [lies(o) for o in rec.get(k) or []] for k in ("outlines", "later", "used")})
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def still_to_cut(records) -> list:

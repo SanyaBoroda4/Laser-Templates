@@ -1439,10 +1439,26 @@ def so_far(store, part: str, templates: list, own: str) -> list:
             continue                                     # every outline the other programs of this PC cut (Task 49)
         r = recs.setdefault(pk, dict(program=e["program"], sent=e.get("sent"), layout=None, pieces=[]))
         r["outlines"] = e.get("outlines") or []
-        for k in ("later", "used", "slab"):              # what they left still to cut and used, by slab (Task 54)
+        for k in ("later", "used", "slab", "slab_box"):  # what they left still to cut and used, by slab (Task 54), and its box (Task 78)
             if e.get(k):
                 r[k] = e[k]
+        if "slab_box" not in e:
+            r.update(_old_slab_box(store, part, pk, e.get("version")))
     return [recs[k] for k in sorted(recs)]
+
+
+def _old_slab_box(store, part: str, pk: str, version) -> dict:
+    """Task 78: dict(slab_box) of a program whose entry in the cut index was written before the index kept that box, from its stored result (the
+    shop's own job, or one checked for WhatsApp alone); an empty dict when there is none. Never fails a check."""
+    try:
+        for tail in ("", "-w"):
+            data = store.get(f"{part}results/{pk}/{version}{tail}.json")
+            if data is not None:
+                box = ((data.get("layout") or {}).get("slab") or {}).get("bounds")
+                return dict(slab_box=box) if box else {}
+    except Exception as exc:             # noqa: BLE001  (the check goes on: that slab is then looked at as it lay)
+        log.warning("cnc cut index: a slab's size was not read (%s)", type(exc).__name__)
+    return {}
 
 
 def _read_joints(store, part: str, name: str, mpf: dict, dxf: dict | None, asd: dict | None) -> dict | None:
@@ -2490,7 +2506,7 @@ def _note_cuts(store, part: str, pk: str, version: str, record: dict):
     assumed = [o for o in record.get("assumed") or [] if isinstance(o, dict) and o.get("bbox")]       # taken as cut before
     used = [o for o in record.get("used") or [] if isinstance(o, dict) and o.get("bbox")]             # stone left for later it used
     entry = dict(program=record.get("program"), sent=record.get("sent"), version=version, outlines=outlines, later=later,
-                 assumed=assumed, used=used, slab=record.get("slab"))
+                 assumed=assumed, used=used, slab=record.get("slab"), slab_box=record.get("slab_box"))     # (its box: Task 78)
     if old_one(entry):
         outlines = later = []
     keep = bool(outlines or later or used)

@@ -282,20 +282,43 @@ def gone_words(g) -> str:
     return f"where the {g['size']} piece was cut{gone_when(g)}"
 
 
+def earlier(job) -> list:
+    """The records of the programs sent before this one (`areas.before`), each as its slab lies on the table now. All that asks what an
+    earlier program cut or left reads them here. Task 78 (2026-12-23: a left-over lay the other way round, and the seven pieces cut from it
+    two days before were taken for stone still to cut: three false CRITICALs): the slab can have been turned by 180 degrees since. So the
+    layout is also looked at turned about the slab's middle, the whole of it, never a single piece. That counts when the slab has the same
+    size, GONE_TURNED or more of the outlines this program does not cut lie on pieces that one program cut, and more of them than when it is
+    not turned; else the record stays as it is, and a slot into such stone a CRITICAL. A program that cut one piece alone never shows it."""
+    if "earlier" not in job._cache:
+        from cnc import areas
+        slab = job.lay.slab_box() if job.lay is not None else None
+        out, turned = [], []
+
+        def lie_on(rec) -> list:
+            cut = [o for o in rec.get("outlines") or [] if o.get("bbox")]
+            return [r for r in job.not_cut() if any(_same_outline(r.poly, o) for o in cut)]
+        for rec in areas.before(job.so_far, dict(program=job.prog.name, sent=job.prog.sent)):
+            other = areas.turned_slab(rec, slab)
+            fit = lie_on(other) if other is not None else []
+            if len(fit) >= limits.GONE_TURNED and len(fit) > (as_is := len(lie_on(rec))):
+                turned.append((other, fit, as_is))
+                rec = other
+            out.append(rec)
+        job._cache["earlier"], job._cache["turned"] = out, turned
+    return job._cache["earlier"]
+
+
 def gone(job) -> list:
     """Stone already cut from this slab: each outline of this layout that this program does not cut, and that an earlier
     program (sent before this one) had at the same place and cut: its box within GONE_SAME and its area within
     GONE_AREA (or, from a record of the older kind, its centre within GONE_AT and its size). Sets `r.gone` on it:
     dict(program, sent, label, size). Returns [(record, its outlines as polygons)] of the earlier programs that are
     proved to be on this slab (one of their outlines is one of this layout's), for A11. A layout moved as a whole
-    matches nothing."""
+    matches nothing; one turned with its slab does (`earlier`)."""
     if "gone" in job._cache:
         return job._cache["gone"]
-    from cnc import areas
-    st, out = job.st, []
-    me = dict(program=job.prog.name, sent=job.prog.sent)
-    mine = [r for r in st.no_cuts + st.layout_only]
-    for rec in areas.before(job.so_far, me):
+    out, mine = [], job.not_cut()
+    for rec in earlier(job):
         cut = [o for o in rec.get("outlines") or [] if o.get("bbox")]
         hit = False
         for r in mine:
@@ -347,10 +370,20 @@ def a11(job) -> list:
     """A piece of this program over stone an earlier program on this slab already cut out (by more than the blade's
     width): CRITICAL (Task 49). A piece that covers nearly the same stone as a piece that program cut (GONE_AGAIN of the
     larger of the two) is that piece programmed again at the same place: taken, as T3 takes a program posted again, for
-    one whose first cut was not made, and said in an INFO."""
+    one whose first cut was not made, and said in an INFO. And one INFO line when the slab lies the other way round than it
+    did in that program (Task 78, `earlier`)."""
     F = []
     kerf = job.machine.blade_kerf
-    for rec, polys in gone(job):
+    found = gone(job)
+    for rec, fit, as_is in job._cache.get("turned") or []:
+        b, day, n = job.lay.slab.bounds, _day(rec.get("sent")), len(fit)
+        F.append(Finding("A11", "INFO", f"The slab lies the other way round than in \"{clean(rec.get('program'), 80)}\", which cut these {n} pieces.",
+                         [f"Turned by 180° about the middle of the {size(b[2] - b[0], b[3] - b[1])} slab, {n} outlines this program does not cut lie on "
+                          "pieces that program cut" + (f" on {day}" if day else "") + f": {_sizes([size(*r.outline.own) for r in fit])}. Not turned, "
+                          f"{plural(as_is, 'outline') if as_is else 'none'} would."],
+                         numbers=dict(turned=n, not_turned=as_is, program=rec.get("program"), sent=rec.get("sent")),
+                         at=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)))
+    for rec, polys in found:
         name = clean(rec.get("program"), 80)
         when = gone_when(dict(program=rec.get("program"), sent=rec.get("sent")))
         for r in job.st.pieces:
@@ -370,7 +403,8 @@ def a11(job) -> list:
                 F.append(Finding("A11", "CRITICAL", f"Piece {r.label} lies over stone cut out" + (f" on {day}" if day else "")
                                  + f" in \"{name}\": {_sq_in(over.area)} sq in of it is missing.",
                                  [f"\"{name}\", sent {rec.get('sent') or 'at a time not known'}, cut a {old} piece (its {o.get('label') or '?'}) "
-                                  "there; that program is on this slab: one of the outlines it cut is in this layout, not cut here."],
+                                  "there; that program is on this slab: one of the outlines it cut is in this layout, not cut here."
+                                  + (" The slab lies the other way round now." if rec.get("turned") else "")],
                                  piece=r.label, numbers=dict(missing=over.area, program=rec.get("program"), sent=rec.get("sent")),
                                  at=_at(over)))
     return F
@@ -470,7 +504,7 @@ def later(job) -> None:
     the record says so); or 'from another slab' (FREE, Task 74: a note of his says so; nothing here has to stay whole for it)."""
     from cnc import areas
     st = job.st
-    left = areas.still_to_cut(areas.before(job.so_far, dict(program=job.prog.name, sent=job.prog.sent)))
+    left = areas.still_to_cut(earlier(job))
     parts = [part_of(job, r)[0] for r in st.pieces]
     first = "first" in parts
     only_second = bool(parts) and all(p == "second" for p in parts)
@@ -491,7 +525,8 @@ def later(job) -> None:
         o = next((o for o in left if _same_outline(r.poly, o)), None)
         if o is not None:
             r.later = dict(cls="still to cut", how="left before", size=sz, since=o.get("sent"),
-                           why=f"left for later{gone_when(dict(program=o['from'], sent=o.get('sent')))}", **{"from": o["from"]})
+                           why=f"left for later{gone_when(dict(program=o['from'], sent=o.get('sent')))}", **{"from": o["from"]},
+                           **({"was": o["was"]} if o.get("was") else {}))          # its place in that program's layout (Task 78)
             continue
         part, what = part_of(job, r)
         if part == "second" and first:
@@ -567,7 +602,7 @@ def a13(job) -> list:
     of this layout's, or the slab IDs are the same."""
     from cnc import areas
     st, F = job.st, []
-    recs = areas.before(job.so_far, dict(program=job.prog.name, sent=job.prog.sent))
+    recs = earlier(job)
     left = areas.still_to_cut(recs)
     if not left:
         return F
@@ -578,6 +613,8 @@ def a13(job) -> list:
         r = next((r for r in st.pieces if _same_outline(r.poly, o)), None)
         if r is not None:
             done.setdefault((o["from"], o.get("sent")), []).append((o, r))
+            if o.get("was"):
+                used.append(o)           # Task 78: cut at another place than the one on record, with the slab the other way round
         here = [x for x in job.not_cut() if _same_outline(x.poly, o)]
         if r is not None or here:
             matched.add(k)
@@ -608,7 +645,8 @@ def a13(job) -> list:
                              [f"\"{clean(o['from'], 80)}\" left that outline uncut" + (f" ({o['why']})" if o.get("why") else "")
                               + f"; this program does not cut it, and piece {r.label} covers {_sq_in(over.area)} sq in of it."],
                              piece=r.label, numbers=dict(over=over.area, program=o["from"], sent=o.get("sent")), at=_at(over)))
-    job._cache["used"] = [{k: o.get(k) for k in ("bbox", "area", "size", "from", "sent")} for o in used]
+    job._cache["used"] = [{**{k: o.get(k) for k in ("bbox", "area", "size", "from", "sent")}, "bbox": b}
+                          for o in used for b in (o["bbox"], o.get("was")) if b]           # where it lies now, and where that program had it
     for (prog, sent), rows in users.items():
         labels = sorted(dict.fromkeys(r.label for _, r in rows), key=lambda x: (len(x), x))
         stones = list({id(o): o for o, _ in rows}.values())

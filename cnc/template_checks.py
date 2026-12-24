@@ -151,6 +151,7 @@ def standing(job) -> list:
     if job.blade:                        # Task 53: the record keeps the blade the checks used, and where it was read
         job.record["blade"] = {k: job.blade.get(k) for k in ("name", "kerf", "radius", "source")}
     job.record["slab"] = getattr(job.lay, "slab_id", None)       # Task 54: what is still to cut is kept by slab
+    job.record["slab_box"] = job.lay.slab_box() if job.lay is not None else None         # Task 78: the slab may lie the other way round the next time
     job.record["used"] = job._cache.get("used", [])               # ... and the stone left for later it cut its pieces from
     if job.store is None:
         return F

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CNC check v0.21: checks the program the CNC programmer sends to the saw, before anything is cut.
+"""CNC check v0.22: checks the program the CNC programmer sends to the saw, before anything is cut.
 
     python cnc/cnc_check.py <program.mpf> [<layout.dxf>] [--json] [--picture <png>] [--machine <json>]
                             [--templates <facts.json or folder> ...] [--stored <n>] [--so-far <json>] [--named <customer>]
@@ -34,7 +34,7 @@ It reads the program (.mpf), the layout (.dxf), those two, and of the CAM's own 
 blade and the texts (cnc/asd.py). All of them are untrusted input and are only ever read as data. Every finding is a
 measurement made by code. The same input always gives the same report, byte for byte.
 """
-CNC_VERSION = "0.21"         # keep in step with the first docstring line (a test checks it)
+CNC_VERSION = "0.22"         # keep in step with the first docstring line (a test checks it)
 
 import argparse
 import json
@@ -112,7 +112,8 @@ def cut_lines(prog, kind: str | None = None) -> list:
 def shapes(program_path, layout_path=None) -> dict:
     """What a store of templates is asked with before the check: the program's name, when it was sent, and (square
     inches, long side, short side, a plain strip?) for each outline of the layout (link.shapes_of); and the box of each
-    outline (`boxes`, Task 49: which earlier programs may have cut stone at the same place)."""
+    outline and of the slab (`boxes`, Task 49, and `slab_box`, Task 78: which earlier programs may have cut stone at the same
+    place, as the slab lies or turned)."""
     from cnc import layout, link, mpf
 
     prog = mpf.read(program_path)
@@ -120,7 +121,7 @@ def shapes(program_path, layout_path=None) -> dict:
     rows = link.shapes_of(lay) if lay is not None else []
     boxes = [[round(v, 3) for v in o.poly.bounds] for o in lay.outlines] if lay is not None else []
     return dict(program=prog.name, sent=prog.sent, shapes=[[round(a, 4), round(b, 4), round(c, 4), bool(strip)] for a, b, c, strip in rows],
-                boxes=boxes)
+                boxes=boxes, slab_box=lay.slab_box() if lay is not None else None)
 
 
 def joints_of(program_path, layout_path=None, machine_file=None) -> dict:

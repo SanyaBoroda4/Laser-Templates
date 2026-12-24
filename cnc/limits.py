@@ -222,6 +222,9 @@ GONE_AREA = 0.005           # ... and its area within this share
 GONE_AT = 0.01              # in: an earlier record of the older kind (no outlines): its centre within this
 GONE_AGAIN = 0.85           # a piece over this share of the larger of itself and a piece cut before at that place is that
                             # piece programmed again (A11 INFO), not a piece over stone cut out (A11 CRITICAL)
+# Task 78 (2026-12-23: a left-over that lay the other way round on the table; the seven pieces cut from it two days before were taken for stone
+# still to cut, three false CRITICALs): the layout is also looked at turned by 180 degrees about the slab's middle, as a whole
+GONE_TURNED = 2             # this many outlines or more lie, turned, on pieces one earlier program cut, and more than do not turned
 
 # ---------------------------------------------------------------------------------------------------------------------
 # a cut-out drawn by the template program on its own layer (Task 51: an oval sink on GREEN_EASED, the shop, 2026-12-16)

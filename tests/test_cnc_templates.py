@@ -1055,7 +1055,7 @@ def test_the_command_for_a_store_with_an_index(tmp_path):
     assert asked["shapes"] == [[pytest.approx(40 * 25.5, abs=0.1), pytest.approx(40.0, abs=0.01), pytest.approx(25.5, abs=0.01), False],
                                [pytest.approx(240.0), pytest.approx(60.0), pytest.approx(4.0), True]]
     assert asked["boxes"] == [[10.0, 10.0, 50.0, 35.5], [10.0, 50.0, 70.0, 54.0]]          # where each outline lies (Task 49)
-    assert json.loads(run(prog, "--shapes").stdout) == dict(program="Demo slab 1", sent="2026-01-05 09:30:00", shapes=[], boxes=[])  # no layout
+    assert json.loads(run(prog, "--shapes").stdout) == dict(program="Demo slab 1", sent="2026-01-05 09:30:00", shapes=[], boxes=[], slab_box=None)  # no layout
     bad = run(str(tmp_path / "missing.mpf"), "--shapes")
     assert bad.returncode == 1 and bad.stdout == ""
     few = run(prog, lay, "--templates", str(store), "--stored", "38")
