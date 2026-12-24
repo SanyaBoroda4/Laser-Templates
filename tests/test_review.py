@@ -1074,6 +1074,22 @@ def test_a_floor_line_that_is_too_straight_is_lowered_only_when_his_note_speaks_
     assert out["questions"] == asks[1:] and "the Floor row covers it" in out["rejected"][0]["reason"]
 
 
+def test_the_question_about_a_missing_cabinet_line_is_lowered_only_when_his_note_speaks_of_the_overhang(tmp_path):
+    """Task 84: "no cabinet line on the front: was the overhang added?" is settled by his own words alone; the red finding of a bare top never is."""
+    f = entry_of(synthetic.vanity, tmp_path, cabinet_lines=False, depth=22.0)
+    (x,) = [x for x in f["findings"] if x["rule"] == "R1" and x["severity"] == "WARNING"]
+    assert review.asked_what(x) == "overhang" and x["email"]["note"].endswith("Overhang added?")
+    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows an overhang.")])
+    for note in (None, "", "Two people.", "New cabinets", "Thanks\n\n> no cabinet line on the front. Overhang added?"):
+        out = review.check(raw, [f], [], note)
+        assert out["findings"] == [] and len(out["rejected"]) == 1, note
+    for note in ("The overhang is already in it", "Overhangs included on both", "No cabinet lines, cabinets are not in yet"):
+        assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"], note
+    asks = ["Was the overhang added on the front?", "Which way do the veins run?"]
+    out = review.check(answer(questions_for_templater=asks), [f], [])
+    assert out["questions"] == asks[1:]
+
+
 def test_the_ai_calls_a_piece_by_its_letter_and_place():
     """Task 76 (the shop: "we dont need to write all dimensions like length and width of each piece"): the checker's names in its words become the
     pictures', its answer may use either, and the rules and prompts say so."""

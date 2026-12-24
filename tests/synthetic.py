@@ -28,12 +28,13 @@ def _save(d, folder, name):
     return path
 
 
-def vanity(folder, front=1.5, side=0.75, cabinet_lines=True, black_corner=False, name="demo - vanity", gap=None):
-    """48" x 22" vanity: wall at the back and on the left, polished front and right end, 1/4" radius front-right corner.
+def vanity(folder, front=1.5, side=0.75, cabinet_lines=True, black_corner=False, name="demo - vanity", gap=None, depth=None):
+    """48" x 22" (depth) vanity: wall at the back and on the left, polished front and right end, 1/4" radius front-right corner.
     front, side: the overhang past the cabinet line on each (the standard: 1 1/2" and 3/4" to 1"). gap: the black wall lines
-    that far outside the back and the left end (none without it: two walls with only a red line)."""
+    that far outside the back and the left end (none without it: two walls with only a red line). cabinet_lines=False: it is 21" deep, a bare
+    vanity cabinet's depth, so its overhang was not added (Task 84); with another depth that is only a question."""
     d, m = _doc()
-    L, D, r = 48.0, 22.0, 0.25
+    L, D, r = 48.0, depth or (22.0 if cabinet_lines else 21.0), 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)                                        # front
     m.add_arc((L - r, r), r, 270, 0, dxfattribs=K if black_corner else G)              # front-right corner
     m.add_line((L, r), (L, D), dxfattribs=G)                                            # right end
@@ -120,16 +121,15 @@ def square_corners(folder, jog_radius=0.0, name="demo - kitchen square corners")
 
 
 def three_levels(folder, name="demo - kitchen three levels"):
-    """Task 60: a CRITICAL, a WARNING and a CHECK on one top: square_corners' run with no cabinet line along its right
-    end (R1: overhang not added), its square polished outside corner (R6) and no wall line behind it (R4)."""
+    """Task 60: a CRITICAL and WARNINGS on one top: a run like square_corners', but as deep as a bare kitchen cabinet, 24", and with no
+    cabinet line (R1: overhang not added); its square polished outside corner (R6), and no wall line behind it (R4)."""
     d, m = _doc()
     m.add_line((0, 0), (60, 0), dxfattribs=G)
-    m.add_line((60, 0), (60, 25.5), dxfattribs=G)
-    m.add_line((60, 25.5), (30, 25.5), dxfattribs=R)
-    m.add_line((30, 25.5), (30, 22), dxfattribs=R)
-    m.add_line((30, 22), (0, 22), dxfattribs=R)
-    m.add_line((0, 22), (0, 0), dxfattribs=R)
-    m.add_line((0, 1.5), (59, 1.5), dxfattribs=K)
+    m.add_line((60, 0), (60, 24), dxfattribs=G)
+    m.add_line((60, 24), (20, 24), dxfattribs=R)
+    m.add_line((20, 24), (20, 20.5), dxfattribs=R)
+    m.add_line((20, 20.5), (0, 20.5), dxfattribs=R)
+    m.add_line((0, 20.5), (0, 0), dxfattribs=R)
     return _save(d, folder, name)
 
 
@@ -510,17 +510,17 @@ def island_sink(folder, name="demo - island sink"):
 
 def kitchen_splash(folder, name="demo - kitchen splash", h=4.0, added=True):
     """kitchen_run's 60" x 25 1/2" top, with a 60" x 4" backsplash (`h` tall) drawn above it (red at the bottom and ends, green
-    along the top), as the templater draws a plain rectangle. added=False: no cabinet line at the exposed end, so no overhang was added
-    there, and the splash that ends flush with it must grow with it."""
+    along the top), as the templater draws a plain rectangle. added=False: no cabinet line, and the top is 24" deep like a bare cabinet: no
+    overhang was added, and the splash that ends flush with the exposed end must grow with it."""
     d, m = _doc()
-    L, D, r = 60.0, 25.5, 0.25
+    L, D, r = 60.0, 25.5 if added else 24.0, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)
     m.add_arc((L - r, r), r, 270, 0, dxfattribs=G)
     m.add_line((L, r), (L, D), dxfattribs=G)
     m.add_line((L, D), (0, D), dxfattribs=R)
     m.add_line((0, D), (0, 0), dxfattribs=R)
-    m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
     if added:
+        m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
         m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
     y0, y1 = D + 3.0, D + 3.0 + h
     m.add_line((0, y0), (L, y0), dxfattribs=R)
@@ -617,19 +617,19 @@ def _dim(m, text, a, b, at, edge, vertical=False):
 
 
 def dropped_line(folder, lines=((1.5, 0.0, 72.0), (0.4375, 49.0, 72.0)), sink=None, length=72.0,
-                 name="demo - kitchen dishwasher"):
+                 name="demo - kitchen dishwasher", attrs=K, depth=25.5):
     """A `length` (72") x 25 1/2" kitchen run between two walls (red at the back and at both ends) with a green front, and black
     lines along the front, each (distance from the front, from x, to x). By default the cabinet line along the whole
     front at 1 1/2", and a 23" line at 7/16" at the right end, where the cabinet line drops. sink: (from x, to x) of a
-    sink cabinet box (blue) behind the cabinet line; a line beside it, dishwasher long, is the dishwasher (R1)."""
+    sink cabinet box (blue) behind the cabinet line; a line beside it, dishwasher long, is the dishwasher (R1). attrs: the lines' color."""
     d, m = _doc()
-    L, D = length, 25.5
+    L, D = length, depth
     m.add_line((0, 0), (L, 0), dxfattribs=G)
     m.add_line((L, 0), (L, D), dxfattribs=R)
     m.add_line((L, D), (0, D), dxfattribs=R)
     m.add_line((0, D), (0, 0), dxfattribs=R)
     for off, x0, x1 in lines:
-        m.add_line((x0, off), (x1, off), dxfattribs=K)
+        m.add_line((x0, off), (x1, off), dxfattribs=attrs)
     if sink:
         _box(m, sink[0], 3.0, sink[1], 23.0, B)
     return _save(d, folder, name)
@@ -701,18 +701,19 @@ def surround(folder, arch=0.0, name="demo - surround"):
 
 
 def rounded_l(folder, name="demo - kitchen l"):
-    """An L-shaped kitchen top, legs 25 1/2" deep, along a back wall and a left wall (red), the right end against a
-    panel (red): a 1/4" radius outside corner at the bottom end of the left leg, a 1/2" radius inside corner where the
-    two fronts meet, and square corners between the walls and where a front meets a wall."""
+    """An L-shaped kitchen top with no overhang: no cabinet line, and its legs are 24" deep like bare cabinets, along a back wall and a left
+    wall (red), the right end against a panel (red): a 1/4" radius outside corner at the bottom end of the left leg, a 1/2" radius inside
+    corner where the two fronts meet, and square corners between the walls and where a front meets a wall."""
     d, m = _doc()
-    m.add_line((0, 0), (25.25, 0), dxfattribs=G)                      # the left leg's exposed end
-    m.add_arc((25.25, 0.25), 0.25, 270, 0, dxfattribs=G)              # R 1/4"
-    m.add_line((25.5, 0.25), (25.5, 34.0), dxfattribs=G)              # the left leg's front
-    m.add_arc((26.0, 34.0), 0.5, 90, 180, dxfattribs=G)               # R 1/2", inside corner
-    m.add_line((26.0, 34.5), (60.0, 34.5), dxfattribs=G)              # the back leg's front
-    m.add_line((60.0, 34.5), (60.0, 60.0), dxfattribs=R)              # against a panel
-    m.add_line((60.0, 60.0), (0, 60.0), dxfattribs=R)                 # back wall
-    m.add_line((0, 60.0), (0, 0), dxfattribs=R)                       # left wall
+    D = 24.0
+    m.add_line((0, 0), (D - 0.25, 0), dxfattribs=G)                   # the left leg's exposed end
+    m.add_arc((D - 0.25, 0.25), 0.25, 270, 0, dxfattribs=G)           # R 1/4"
+    m.add_line((D, 0.25), (D, 34.0), dxfattribs=G)                    # the left leg's front
+    m.add_arc((D + 0.5, 34.0), 0.5, 90, 180, dxfattribs=G)            # R 1/2", inside corner
+    m.add_line((D + 0.5, 34.5), (60.0, 34.5), dxfattribs=G)           # the back leg's front
+    m.add_line((60.0, 34.5), (60.0, 34.5 + D), dxfattribs=R)          # against a panel
+    m.add_line((60.0, 34.5 + D), (0, 34.5 + D), dxfattribs=R)         # back wall
+    m.add_line((0, 34.5 + D), (0, 0), dxfattribs=R)                   # left wall
     return _save(d, folder, name)
 
 
@@ -1187,6 +1188,7 @@ def shaped(folder, pieces, black=(), name="demo - kitchen"):
         cooktops  [(x, y, w, h)]: cut-outs drawn red
         holes     [(x, y, d)]: round holes d across, centred at (x, y), drawn red (Task 63)
         boxes     [(x, y, w, h)]: sink cabinet boxes, drawn blue
+        blue      [corners]: other closed blue shapes (Task 84: a corner cabinet, a sink's own edge)
         lines     [((x, y), (x, y))]: black lines inside it (cabinet lines)
     black: closed black outlines outside the pieces (lists of corners): the rough tall splashes to come.
     The corners are rounded the same way tests/cnc_synthetic.py rounds them, so a made-up program cut from the same
@@ -1210,6 +1212,9 @@ def shaped(folder, pieces, black=(), name="demo - kitchen"):
             m.add_circle((x, y), dia / 2, dxfattribs=R)
         for x, y, w, h in p.get("boxes", ()):
             _box(m, x, y, x + w, y + h, B)
+        for pts in p.get("blue", ()):
+            for a, b in zip(pts, pts[1:] + pts[:1]):
+                m.add_line(a, b, dxfattribs=B)
         for a, b in p.get("lines", ()):
             m.add_line(a, b, dxfattribs=K)
     for pts in black:
@@ -1461,6 +1466,143 @@ def small_top(folder, bottom=1.5, left=0.75, wide=24.0, name="demo - kitchen sma
     from cnc_synthetic import rect
     return shaped(folder, [dict(pts=rect(0, 0, wide, 25.5), colors="grrg", radius={0: 0.25},
                                 lines=[((left, bottom), (wide, bottom)), ((left, bottom), (left, 25.5))])], name=name)
+
+
+def l_end(folder, leg=15.0, end=1.0, front=1.5, own="g", name="demo - kitchen l end"):
+    """An L in a corner of the walls whose short leg comes only `leg` forward, so the edge beside its 25 1/2" end is shorter than the end itself, though
+    the front behind the inside corner goes on for 74 1/2" (Task 84). The end `end` past the cabinet, the fronts `front`; own: the color of the
+    leg's own front (yellow: a range stands there)."""
+    D, L = 25.5, 100.0
+    pts = [(0, 0), (D, 0), (D, leg), (L, leg), (L, leg + D), (0, leg + D)]
+    lines = [((0, end), (D - front, end)), ((D - front, end), (D - front, leg + front)), ((D - front, leg + front), (L, leg + front))]
+    return shaped(folder, [dict(pts=pts, colors="g" + own + "grrr", radius={1: 0.25} if own == "g" else {}, lines=lines)], name=name)
+
+
+def peninsula_ends(folder, front=1.5, back=1.0, end=1.0, name="demo - kitchen peninsula ends"):
+    """A 80" x 36" peninsula, the wall at its left end: the overhang of its front, of its far end and of its back (Task 84)."""
+    from cnc_synthetic import rect
+    x, y = 80 - end, 36 - back
+    return shaped(folder, [dict(pts=rect(0, 0, 80, 36), colors="gggr", radius={1: 0.5, 2: 0.5},
+                                lines=[((0, front), (x, front)), ((x, front), (x, y)), ((x, y), (0, y))])], name=name)
+
+
+def panel_front(folder, step=3.0, wide=10.0, at=1.0, name="demo - kitchen panel"):
+    """A run between two walls whose front steps out by `step` for its last `wide` inches, round a panel, with an overhang of `at` there and 1 1/2"
+    before it (Task 84). A negative step: it steps in."""
+    end = 60 + wide
+    return shaped(folder, [dict(pts=[(0, 0), (60, 0), (60, -step), (end, -step), (end, 25.5), (0, 25.5)], colors="gggrrr",
+                                lines=[((0, 1.5), (60 + at, 1.5)), ((60 + at, 1.5), (60 + at, at - step)), ((60 + at, at - step), (end, at - step))])],
+                  name=name)
+
+
+def forward_cabinet(folder, out=8.0, front=1.5, name="demo - kitchen forward"):
+    """A run whose front stands `out` further forward for 36" in its middle, with an overhang of `front` there and 1 1/2" elsewhere (Task 84)."""
+    pts = [(0, 0), (40, 0), (40, -out), (76, -out), (76, 0), (116, 0), (116, 25.5), (0, 25.5)]
+    lines = [((0, 1.5), (38.5, 1.5)), ((41.5, front - out), (74.5, front - out)), ((77.5, 1.5), (116, 1.5)),
+             ((41.5, front - out), (41.5, 1.5)), ((74.5, front - out), (74.5, 1.5))]
+    return shaped(folder, [dict(pts=pts, colors="gggggrrr", lines=lines)], name=name)
+
+
+def curved_top(folder, line="pieces", seat=9.0, wall=False, name="demo - kitchen curve"):
+    """A 90" x 45" island whose long side at the bottom is an arc, 8" out in its middle, with `seat` of overhang all along it (Task 84): its cabinet
+    line drawn in 5" straight pieces ("pieces"), as an arc ("arc"), or not at all (None). wall: the other three sides stand at walls."""
+    d, m = _doc()
+    big = (45.0 ** 2 + 8.0 ** 2) / 16.0
+    c, half = (45.0, big - 8.0), math.degrees(math.asin(45.0 / big))
+    m.add_arc(c, big, 270 - half, 270 + half, dxfattribs=G)
+    for a, b in (((90, 0), (90, 45)), ((90, 45), (0, 45)), ((0, 45), (0, 0))):
+        m.add_line(a, b, dxfattribs=R if wall else G)
+    r, x = big - seat, 45.0 if wall else 43.5                    # the cabinet line: as far in everywhere, up to the walls or to the cabinet's sides
+    span = math.degrees(math.asin(x / r))
+    if line == "arc":
+        m.add_arc(c, r, 270 - span, 270 + span, dxfattribs=K)
+    elif line:
+        at = [math.radians(270 - span + 2 * span * k / 18) for k in range(19)]
+        for a, b in zip(at, at[1:]):
+            m.add_line((c[0] + r * math.cos(a), c[1] + r * math.sin(a)), (c[0] + r * math.cos(b), c[1] + r * math.sin(b)), dxfattribs=K)
+    if not wall:
+        y = c[1] - math.sqrt(r * r - x * x)
+        for a, b in (((88.5, y), (88.5, 43.5)), ((88.5, 43.5), (1.5, 43.5)), ((1.5, 43.5), (1.5, y))):
+            m.add_line(a, b, dxfattribs=K)
+    return _save(d, folder, name)
+
+
+def cabinet_end(folder, length=14.0, end=26.0, by="line", name="demo - kitchen cabinet end"):
+    """A 72" x 38" top from a wall on its left, its cabinet 12" in from the back, of which only the last `length` inches are drawn (Task 84). by "line":
+    the cabinet's side stands at the right end, 1" in, and stops at `end` from the front; "wall": a wall stands there up to `end`, and the
+    edge is polished from there on; None: neither."""
+    pts, colors = [(0, 0), (72, 0), (72, 38), (0, 38)], "gggr"
+    lines = [((0, 1.5), (71, 1.5)), ((71 - length, 26), (71, 26))]
+    if by == "wall":
+        pts, colors = [(0, 0), (72, 0), (72, end), (72, 38), (0, 38)], "grggr"
+    elif by:
+        lines.append(((71, 1.5), (71, end)))
+    return shaped(folder, [dict(pts=pts, colors=colors, lines=lines)], name=name)
+
+
+def turned_top(folder, line=True, name="demo - kitchen turned"):
+    """A 60" x 25 1/2" run with its wall at the bottom of the sheet and its front at the top (Task 84). line: with its cabinet line."""
+    from cnc_synthetic import rect
+    return shaped(folder, [dict(pts=rect(0, 0, 60, 25.5), colors="rggr", radius={2: 0.25}, lines=[((0, 24), (59, 24)), ((59, 24), (59, 0))] if line else [])],
+                  name=name)
+
+
+def short_splash(folder, size=(13.125, 5.0), strip=5.0, line=False, turned=0.0, colors="rrgr", name="demo - kitchen short splash"):
+    """A run, a 60" strip of splash `strip` tall, and a small piece beside it of `size`, red at the bottom and at its ends, green along its top
+    (Task 84). line: a cabinet line in the small piece. turned: the strip turned by so many degrees. colors: the small piece's edges."""
+    c, s = math.cos(math.radians(turned)), math.sin(math.radians(turned))
+
+    def quad(x, y, w, h, t=True):
+        pts = [(0, 0), (w, 0), (w, h), (0, h)]
+        return [(x + a * c - b * s, y + a * s + b * c) if t else (x + a, y + b) for a, b in pts]
+    w, h = size
+    return shaped(folder, [
+        dict(pts=[(0, 0), (60, 0), (60, 25.5), (0, 25.5)], colors="grrr", lines=[((0, 1.5), (60, 1.5))]),
+        dict(pts=quad(0, 40, 60, strip), colors="rrgr"),
+        dict(pts=quad(80, 0, w, h, False), colors=colors, lines=[((80, h - 1.5), (80 + w, h - 1.5))] if line else [])], name=name)
+
+
+def line_over(folder, length=30.0, to_edge=False, name="demo - kitchen line across"):
+    """A 96" x 40" top whose right end is drawn as two lines, and where they meet a green line starts and runs `length` into the stone, to nowhere or
+    (to_edge) on to the left wall: the half wall under it, in the wrong color (Task 84). With its sink cut-out and cabinet line."""
+    d, m = _doc()
+    for a, b, c in (((0, 0), (96, 0), G), ((96, 0), (96, 30), G), ((96, 30), (96, 40), G), ((96, 40), (0, 40), G), ((0, 40), (0, 30), R), ((0, 30), (0, 0), R)):
+        m.add_line(a, b, dxfattribs=c)
+    m.add_line((96, 30), (0 if to_edge else 96 - length, 30), dxfattribs=G)
+    m.add_line((0, 1.5), (95, 1.5), dxfattribs=K)
+    m.add_line((95, 1.5), (95, 28.5), dxfattribs=K)
+    m.add_line((0, 38.5), (95, 38.5), dxfattribs=K)
+    m.add_line((95, 38.5), (95, 31.5), dxfattribs=K)
+    _box(m, 30.0, 3.0, 63.0, 24.0, B)
+    _rounded(m, 33.0, 5.0, 60.0, 21.0, 0.5, G)
+    return _save(d, folder, name)
+
+
+def loose_line(folder, length=2.0, second=0.0, name="demo - kitchen loose line"):
+    """kitchen_run's 60" top, closed, and a green line `length` long that lies loose beside it (second: one more, that long; Task 84)."""
+    path = kitchen_run(folder, name=name)
+    d = ezdxf.readfile(path)
+    for x, ln in ((70, length), (90, second)):
+        if ln:
+            d.modelspace().add_line((x, 10), (x + ln, 10), dxfattribs=G)
+    d.saveas(path)
+    return path
+
+
+def blue_rim(folder, inner=True, shift=0.0, name="demo - kitchen blue rim"):
+    """A 72" run with a blue sink cabinet, 33" wide, the cut-out of its sink, and the sink's own edge 1" outside that, drawn blue as well (Task 84).
+    inner=False: without that edge."""
+    x = 24 + shift
+    return shaped(folder, [dict(pts=[(0, 0), (72, 0), (72, 25.5), (0, 25.5)], colors="grrr", lines=[((0, 1.5), (72, 1.5))], boxes=[(19.5, 2.25, 33, 21.75)],
+                                sinks=[(x, 5, 24, 16, 0.5)], blue=[[(x - 1, 4), (x + 25, 4), (x + 25, 22), (x - 1, 22)]] if inner else [])], name=name)
+
+
+def corner_box(folder, cut_off=10.0, off=1.0, name="demo - kitchen corner cabinet"):
+    """A 72" run with a blue 36" sink cabinet whose front corner is cut off at 45 degrees, `cut_off` along each side (0: a plain box), and a sink cut-out
+    `off` right of the middle of its full width (Task 84)."""
+    box = [(18, 2.25), (54 - cut_off, 2.25), (54, 2.25 + cut_off), (54, 24), (18, 24)] if cut_off else [(18, 2.25), (54, 2.25), (54, 24), (18, 24)]
+    return shaped(folder, [dict(pts=[(0, 0), (72, 0), (72, 25.5), (0, 25.5)], colors="grrr", lines=[((0, 1.5), (72, 1.5))], blue=[box],
+                                sinks=[(36 + off - 10, 6, 20, 14, 0.5)])], name=name)
 
 
 def bench(folder, high=4.0, longer=0.0, name="demo - bench"):

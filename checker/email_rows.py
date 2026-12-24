@@ -22,6 +22,7 @@ ROWS = ("Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", 
         "Drawing")                                # the checker's EMAIL_ROWS
 BOTH = ("Front overhang", "Exposed end", "Installation gap")    # these show the good values beside a problem; other rows one or the other
 TALL_BOTH = ("Polish",)                           # ... and on a full-height splash (Task 45): every polish
+SAME_NUMBER = ("Front overhang", "Exposed end")   # the same number at several edges is one entry (Task 84): '3/4" at 4 edges · standard 1 1/2"'
 WALLS_MAX = 26                                    # letters: more names of walls than this are counted (a row of 90 letters at most)
 LEVEL_MARK = {"CRITICAL": "crit", "WARNING": "warn", "CHECK": "ask"}
 
@@ -84,19 +85,23 @@ def walls_text(xs: list[dict]) -> str:
 
 def grouped(marked: list[tuple[dict, object]]) -> list[tuple[str, object, str, list[dict]]]:
     """[(finding, mark)] as the email's list has them, each with its short form (`email`): [(row, mark, note, its findings)].
-    The same thing on several tops, or at several walls, with one mark is one entry. The post groups with it too (Task 76)."""
+    The same thing on several tops, or at several walls, with one mark is one entry, and so is one number at several edges (SAME_NUMBER). The post
+    groups with it too (Task 76)."""
     groups: dict = {}
     for x, mark in marked:
         e = x["email"]
-        key = (e["row"], mark, "many", e["many"]) if e.get("many") else (e["row"], mark, "one", say(x))
+        number = e["row"] in SAME_NUMBER and e.get("edge") and re.match(r"\*\*[^*]+\*\* · ", e["note"])
+        key = (e["row"], mark, "many", e["many"]) if e.get("many") else (e["row"], mark, "same", e["note"]) if number else (e["row"], mark, "one", say(x))
         groups.setdefault(key, []).append(x)
     out = []
     for (row, mark, how, text), xs in groups.items():
         if how == "many" and (len(xs) > 1 or "{walls}" in text):
             text = text.format(n=len(xs), tops=tops_of(xs), walls=walls_text(xs))
             text = text[:1].upper() + text[1:]
-        elif how == "many":
+        elif how == "many" or how == "same" and len({say(x) for x in xs}) == 1:
             text = say(xs[0])
+        elif how == "same":
+            text = text.replace("** · ", f"** at {len(xs)} edges · ", 1)
         out.append((row, mark, text, xs))
     return out
 

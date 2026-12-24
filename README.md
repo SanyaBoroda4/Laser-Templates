@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-2%2C173-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-2%2C542-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **19** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **2,351** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **2,542** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -128,7 +128,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 2,351 tests; the courier's need Windows
+python -m pytest tests                                                  # 2,542 tests; the courier's need Windows
 python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
@@ -175,7 +175,7 @@ The colours of a template: green is a polished edge, red an unfinished edge agai
 | Rule | What it checks |
 |---|---|
 | R0 Drawing | Every piece outline closes. A closed black outline outside every piece (a knee wall drawn beside a bar, a wall area) is listed with its size and keeps its own labels. Pieces with no finish colour, and colours outside the legend, are asked about; a black piece between two green edges is read as green. A straight red line across a top is a seam: left out of the outline and listed (asked about when it stops short of the edge); a loose stub under 1/2" is left out and noted. |
-| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard (a cabinet line that drops along part of an edge, at a dishwasher, is still the cabinet line; the step is reported): 1 1/2" on a kitchen's or a vanity's front, 3/4" to 1" on an exposed end (up to 1 1/8" is fine there); a bar has no set rule, so its overhangs are reported, not judged. A polished edge with no cabinet line means the overhang was never added. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled (R1i). Any other overhang over 8" is shown as a dimension (R1b). |
+| R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard (a cabinet line that drops along part of an edge, at a dishwasher, is still the cabinet line; the step is reported): 1 1/2" on a kitchen's or a vanity's front, 3/4" to 1" on an exposed end (up to 1 1/8" is fine there); a bar has no set rule, so its overhangs are reported, not judged. A polished edge with no cabinet line: the overhang was never added where the top is only as deep as a bare cabinet; everywhere else the templater is asked. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled (R1i). Any other overhang over 8" is shown as a dimension (R1b). |
 | R1r Raised bars | A top no more than 18" deep, polished on every long side, with nothing inside but its knee wall, is a raised bar on a half wall: no cabinet line needed and nothing judged. Confirmed by the knee wall drawn inside it, a knee wall outline drawn beside it, or a word (raised, bar top, knee wall …); with only the shape it is asked about. |
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle is measured against its own straight line only. Not checked on fireplace jobs. |
 | R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip is written for that room, in the email or on the drawing (if not, the templater is always asked: no drawn line answers it), the cabinet width, the overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels. The sink's center (R3c): the middle of its cut-out, or the line the templater drew for it, against the middle of its cabinet; more than 1/4" off, and he is asked. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
@@ -241,7 +241,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater: area by area its photo and its checklist; the message for the Gmail API
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        2,351 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        2,542 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

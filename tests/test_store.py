@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from azure.core import MatchConditions
@@ -515,6 +516,34 @@ def test_a_check_writes_its_drawings_into_the_job_record(client, record, tmp_pat
                     data=dict(subject="Demo vanity", thread_id="t-1", message_id="m-1"), headers={"X-Api-Key": KEY})
     assert r.json()["store"] == dict(ok=True, files=1, new_files=0, templates=1, new=0, changed=0)
     assert client.get("/health").json()["store"] == "ok"
+
+
+def whole(folder):
+    """Every file under a folder with its bytes."""
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in Path(folder).rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_check_that_is_not_to_be_stored_leaves_the_record_as_it_is(client, record, tmp_path, known):
+    """Task 84: "store": false. An email of last summer goes through the live service as a test: the same answer, but no template, no event, nothing
+    at all in the job record, also when the drawing lies there already. Anything but true and false is refused: it is never stored by a slip."""
+    path = synthetic.vanity(str(tmp_path))
+    body = body_of(path, subject="Demo vanity", email_text="Two people.", message_id="m-1", received_at="2026-01-04T14:30:00Z")
+    if known:
+        assert post_json(client, "/check-json", body).json()["store"]["new"] == 1
+    before = whole(tmp_path / "record") if known else {}
+    r = post_json(client, "/check-json", dict(body, subject="Demo vanity again", store=False))
+    assert r.status_code == 200 and "store" not in r.json()
+    assert (whole(tmp_path / "record") if (tmp_path / "record").exists() else {}) == before and bool(before) == known
+    stored = post_json(client, "/check-json", dict(body, subject="Demo vanity again", store=True)).json()
+    assert stored.pop("store")["ok"] and json.dumps(stored, sort_keys=True) == json.dumps(r.json(), sort_keys=True)
+    now = whole(tmp_path / "record")
+    assert now != before
+    for wrong in ("false", 0, None, []):
+        r = post_json(client, "/check-json", dict(body, store=wrong))
+        assert r.status_code == 400 and r.json()["detail"] == "'store' must be true or false"
+    r = post_json(client, "/cnc/templates", dict(body, store=False))
+    assert r.status_code == 400 and whole(tmp_path / "record") == now
 
 
 def test_a_test_email_is_stored_too(client, record, tmp_path):

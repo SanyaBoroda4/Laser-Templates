@@ -17,7 +17,8 @@ The four /cnc routes below /cnc/templates are the CNC inbox: service/inbox.py.
 
 With the setting JOB_STORE, every drawing checked is also written into the job record (service/store.py): the file, its
 record and the facts of the template, for the CNC check to read. That never fails or changes a check: it gets 5 seconds,
-and the answer says in `store` how it went.
+and the answer says in `store` how it went. With "store": false in the body of /check-json nothing at all is written (Task 84: an
+email of last summer, checked as a test, must not take part in the matching of today's programs); the answer is the same.
 
 Run locally, from the repo root:
     CHECKER_API_KEY=dev-only-key uvicorn service.app:app --port 8000
@@ -660,12 +661,14 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
             shown = chat_photos(subject, files, shots)
         except Exception as exc:                  # never fails the request: the chat gets the sheets
             log.warning("no photos for the chat (%s)", type(exc).__name__)
-        drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if os.environ.get("JOB_STORE", "").strip() else []
+        keep = fields.get("store", True)          # false: nothing of this request goes into the job record (Task 84)
+        drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if keep and os.environ.get("JOB_STORE", "").strip() else []
     out = dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
                files=files, ignored=ignored, photos=shown, pictures=pictures, review=review,
                telegram_html=telegram_html(subject, files, review, crm), report_txt=report_txt(subject, files, review), email=mail,
                moraware=moraware.stored(crm))
-    stored = store_drawings(drawings, fields, route, site=site, crm=moraware.stored(crm), notes=notes)     # the answer is built: the job record cannot change it
+    # the answer is built: the job record cannot change it
+    stored = store_drawings(drawings, fields, route, site=site, crm=moraware.stored(crm), notes=notes) if keep else None
     if stored is not None:
         out["store"] = stored
         try:                                      # through the orchestrator: a plain event (its review drafts the questions)
@@ -1055,6 +1058,9 @@ async def _json_request(request: Request):
             return _error(400, f"'{k}' must be a string")
         fields[k] = v
     fields["email"] = body.get("email")              # checked when the message is built: it never fails the check
+    fields["store"] = body.get("store", True)        # Task 84: a test that must not be stored is never stored by a slip of the pen
+    if not isinstance(fields["store"], bool):
+        return _error(400, "'store' must be true or false")
     files = body.get("files")
     if not isinstance(files, list) or not files:
         return _error(400, "no files: send one or more files in 'files'")
@@ -1076,7 +1082,8 @@ async def _json_request(request: Request):
 @app.post("/check-json")
 async def check_json(request: Request):
     """{"subject", "email_text", "thread_id", "message_id", "received_at", "files": [{"name", "content_base64"}],
-    "email": {"mode", "from", "test_to", "to", "message_id_header", "thread_id"}} (email, received_at: optional)"""
+    "email": {"mode", "from", "test_to", "to", "message_id_header", "thread_id"}, "store"} (email, received_at, store: optional;
+    "store": false leaves the job record as it is)"""
     err = _gate(request)
     if err:
         return err
@@ -1100,6 +1107,8 @@ async def cnc_templates(request: Request):
     if isinstance(got, JSONResponse):
         return got
     items, fields = got
+    if not fields["store"]:
+        return _error(400, "'store' is false, and this route does nothing but store")
     for name, _, size in items:
         if _ext(name) in ACCEPTED and size > MAX_FILE_BYTES:
             return _error(413, f"{name} is over {MAX_FILE_BYTES // MB} MB")

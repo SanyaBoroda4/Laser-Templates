@@ -800,6 +800,9 @@ ASKED = {
     # are perfectly even"). "First floor" is where the install is, and says nothing about it
     "floor": (r"(?<!first )(?<!second )(?<!third )(?<!main )(?<!ground )(?<!upper )(?<!top )(?<!1st )(?<!2nd )(?<!3rd )\bfloors?\b(?! plan)",
               "a floor line that is too straight is a warning: lowered only when the templater's note speaks of the floor (the shop, 2026-12-24)"),
+    # a green edge with no cabinet line, whose depth does not prove that the overhang is missing (R1, Task 84)
+    "overhang": (r"\boverhang(?:s|ing)?\b|\bcabinet lines?\b",
+                 "a top with no cabinet line is asked about: lowered only when the templater's note speaks of its overhang"),
 }
 ASKED = {what: (re.compile(words, re.I), reason) for what, (words, reason) in ASKED.items()}
 

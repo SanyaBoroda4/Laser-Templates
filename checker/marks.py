@@ -453,7 +453,8 @@ class Plan:
                 continue
             if g.get("gap"):
                 fine = g.get("fine") or (g["gap"][1] if g["gap"][1] >= tc.NO_GAP and self.calmed("R4", sd.middle) else None)
-                words = tc.gap_text(fine) if fine else "none !" if g["gap"][1] < tc.NO_GAP else f"{tc.gap_text(g['gap'][1])} !"
+                size = tc.inch(g["gap"][1]) if g.get("far") else tc.gap_text(g["gap"][1])      # as its finding has it: a wall further out to 1/16"
+                words = tc.gap_text(fine) if fine else "none !" if g["gap"][1] < tc.NO_GAP else f"{size} !"
                 cv.kinds.add("gap")
                 ring = next(((c, r) for _, c, r, _ in self.rings if math.dist(c, sd.middle) < r), None)      # a short wall in a ring: beside it
                 step = fine and tc.short_wall(sd.length) and any(o["piece"] is p and not tc.short_wall(o["side"].length) for o in self.res["gaps"])
@@ -593,8 +594,11 @@ class Plan:
     # ---- the overhang (R1)
     def overhangs(self):
         """The overhang of every edge past its cabinet line: its number in a pill with a short tick across it; over 8" on its own arrow;
-        an island's sides like every other. A raised bar, a bar and a bench need no cabinet line."""
-        res, sty = self.res, self.sty
+        an island's sides like every other. A raised bar, a bar, a bench, a shelf and a strip need no cabinet line; where one is missing it says so, in
+        red or, when it is only asked about (Task 84), in orange."""
+        res, sty, asked = self.res, self.sty, {}
+        for r in res["rows"]:                                # a question on several edges of a top stands at the first of them
+            asked.setdefault((id(r["piece"]), r.get("verdict")), r["side"].middle)
         bigs = {id(b["side"]): b for b in res.get("bigs", [])}
         pinned = {f.at for _, f in self.marked}
         every = [(r["piece"], one) for r in res["rows"] for one in r.get("parts") or [r]]      # another one on each side of a seam
@@ -620,8 +624,9 @@ class Plan:
                 self.cv.text("DW", lambda _, w, h, gap, at=at, n=n: self.near_spots(at, w, h, gap, n, turns=(0,), steps=6), sty["name"], TEXT, order=46,
                              worth=WANTED / 2, home=id(p), kind="dw")
             if none:
-                if verdict not in ("raised bar", "bar, no cabinet line", "bench, no cabinet line") and not self.calmed("R1", m):
-                    self.beside_edge(p, sd, "no cabinet line", SEV["CRITICAL"], sty["ask"], HELPS if m in pinned else WANTED / 2)
+                if verdict != "raised bar" and not str(verdict).endswith(", no cabinet line") and not self.calmed("R1", asked.get((id(p), verdict), m)):
+                    self.beside_edge(p, sd, "no cabinet line", SEV["WARNING" if verdict == "cabinet line not drawn" else "CRITICAL"], sty["ask"],
+                                     HELPS if m in pinned else WANTED / 2)
                 continue
             lo, hi = r["cab"][1], r["cab"][2]
             mid, outlined = (lo + hi) / 2, tc.side_outlined(r)
@@ -1211,18 +1216,20 @@ class Plan:
         return unary_union(out)
 
     def off_center(self):
-        """R3c: the sinks that stand off the middle of their cabinet, but those the review took back."""
-        return [c for c in self.res.get("centers", []) if c["asked"] and self.here(c["at"]) and not self.moot(c["at"]) and not self.calmed("R3", c["at"])]
+        """R3c: the sinks that stand off the middle of their cabinet, but those the review took back; also those the templater wrote about (`told`)."""
+        return [c for c in self.res.get("centers", []) if (c["asked"] or c["told"]) and self.here(c["at"]) and not self.moot(c["at"])
+                and not self.calmed("R3", c["at"])]
 
     def centers(self):
         """R3c (Task 80): the center line of such a sink lit up, the middle of its cabinet dashed beside it, and how far apart they are: beside
         the dashed line, away from the other one; in a small sink with no room for it, outside the top with a thin line back, and there beside
-        the sink's own distances to the edges, not in their place."""
-        cv, orange, num, taken = self.cv, SEV["WARNING"], self.sty["num"], self.past_setbacks()
+        the sink's own distances to the edges, not in their place. In gray, as a fact, where the templater wrote it himself (Task 84)."""
+        cv, num, taken = self.cv, self.sty["num"], self.past_setbacks()
         for n, c in enumerate(self.off_center()):
-            key, mid, (a, b) = f"center{n}", f"middle{n}", c["ends"]
-            cv.line(c["pts"], orange, 2.0 * self.k, z=5, key=key)
-            cv.line([a, b], orange, 1.6 * self.k, z=5, dash=(3, 2.4), key=mid)
+            key, mid, (a, b), told = f"center{n}", f"middle{n}", c["ends"], c["told"]
+            line = GREY if told else SEV["WARNING"]
+            cv.line(c["pts"], line, 2.0 * self.k, z=5, key=key)
+            cv.line([a, b], line, 1.6 * self.k, z=5, dash=(3, 2.4), key=mid)
             self.lines[key], back = LineString(c["pts"]), unit((b[0] - a[0], b[1] - a[1]))
             side = (back[1] * (-1 if c["off"] > 0 else 1), -back[0] * (-1 if c["off"] > 0 else 1))      # from the center to the middle, and on
             words = f"{tc.inch(abs(c['off']))} off center"
@@ -1246,8 +1253,8 @@ class Plan:
                     there = shapely.intersects(boxes, taken) | shapely.intersects(lines_of(found), taken)
                     out += [dearer(s, 0.5 * k + 2.0 * t) for s, t in zip(found, there)]
                 return out
-            cv.text(forms, spots, num, OFF, pill=True, order=15, home=id(c["piece"]), in_cut=True, kind="center", line=orange, tag=("inside", "center"),
-                    more=outside)
+            cv.text(forms, spots, num, GREY if told else OFF, pill=not told, order=15, home=id(c["piece"]), in_cut=True, kind="" if told else "center",
+                    line=line, tag=("inside", "center"), more=outside)
 
     # ---- on a zoomed photo (Task 79)
     def zoomed_overhang(self, r):

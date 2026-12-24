@@ -262,17 +262,22 @@ def test_every_label_in_the_list_is_on_the_photo_and_the_other_way(tmp_path, mak
 
 
 def test_a_finding_with_no_place_has_no_label_anywhere(tmp_path):
-    """Task 75: "Job type not known" was A8 in the list and nowhere else. The sheet's card says it with no pin (Task 76)."""
-    path = synthetic.no_area(str(tmp_path), depth=22.0)
-    res = tc.run(path)
+    """Task 75: a question about the whole drawing was A8 in the list and nowhere else. The sheet's card says it with no pin (Task 76). (It was "job
+    type not known", which nothing asks any more since Task 84; so the question is put in here.)"""
+    path = synthetic.vanity(str(tmp_path))
+    res, checked = tc.run(path), entry(path)
+    asked = tc.Finding("R0", "CHECK", "drawing", "which way do the veins run?", ["Nothing says it."], email=tc.mail("Drawing", "which way do the veins run?"))
+    res["findings"].append(asked)
+    checked["findings"].append(dict(checked["findings"][0], id=f"F{len(res['findings'])}", rule="R0", severity="CHECK", piece="drawing", piece_no=None,
+                                    title=asked.title, lines=asked.lines, at=None, email=asked.email))
     first, pics, _ = marks(res, tmp_path / "e")
-    (i,) = [i for i, f in markup.numbered(res) if f.title.startswith("job type not known")]
-    assert res["labels"][i] not in first
-    text = told(entry(path), res["labels"], pics)
-    (row,) = [ln for ln in text.splitlines() if "ob type not known" in ln]
+    (i,) = [i for i, f in markup.numbered(res) if f is asked]
+    assert first and res["labels"][i] not in first
+    text = told(checked, res["labels"], pics)
+    (row,) = [ln for ln in text.splitlines() if "do the veins run" in ln]
     assert res["labels"][i] not in row and res["labels"][i] not in listed(text)
     sheet = painted.sheet(res, tmp_path)
-    assert "Job type not known: which area is it?" in sheet.notes and res["labels"][i] not in dict(sheet.card_pins)
+    assert "Which way do the veins run?" in sheet.notes and res["labels"][i] not in dict(sheet.card_pins)
 
 
 def test_a_warning_lowered_to_a_question_keeps_its_mark_in_the_questions_colour(tmp_path):
@@ -444,7 +449,7 @@ def test_the_chats_photos_have_the_job_and_the_area_as_their_words(tmp_path, cli
     job = {"Jane Doe": " · Jane Doe", "x" * 300: " · " + "x" * 199 + "…"}.get(subject, "")
     assert first["caption"] == f"Template check{job}\nA · Vanity" and not first["closeup"]
     assert [(p["caption"], p["closeup"]) for p in rest] == [
-        ("B · Kitchen L", False), ("B1 · Front overhang: No overhang added at the bottom and right edges", True)]
+        ("B · Kitchen L", False), ("B1 · Front overhang: No overhang added at the right and bottom edges", True)]
     assert [p["name"] for p in body["photos"]] == ["demo - vanity_Exploded View photo.png", "demo - kitchen l_Exploded View photo.png",
                                                    "demo - kitchen l_Exploded View B1.png"]
     assert [p["for_file"] for p in body["photos"]] == [body["files"][k]["name"] for k in (0, 1, 1)]

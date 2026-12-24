@@ -34,8 +34,8 @@ def test_correct_vanity_passes(tmp_path):
 
 
 def test_vanity_without_overhang_is_critical(tmp_path):
-    """The green edge was drawn on the cabinet: no black cabinet line inside it."""
-    path = synthetic.vanity(str(tmp_path), cabinet_lines=False)
+    """The green edge was drawn on the cabinet: no black cabinet line inside it, and the top is as deep as the bare cabinet (Task 84)."""
+    path = synthetic.vanity(str(tmp_path), cabinet_lines=False, depth=21.25)
     crit = findings(path, "R1", "CRITICAL")
     assert any("overhang not added" in f.title for f in crit), titles(crit)
 
@@ -90,9 +90,9 @@ def test_kitchen_sides_under_three_quarters_are_a_note_and_fronts_as_before(tmp_
 def test_a_missing_cabinet_line_on_a_vanity_is_corrected_by_its_own_standard(tmp_path):
     """The front 1 1/2", an exposed side 3/4" (the least of 3/4" to 1"); a kitchen the same (the shop, 2026-12-10: "sides for
     kitchen is normal withing 3/4 to 1" for kitchen as well"). A job of no known type: the one size, as before."""
-    (crit,) = findings(synthetic.vanity(str(tmp_path), cabinet_lines=False), "R1", "CRITICAL")
+    (crit,) = findings(synthetic.vanity(str(tmp_path), cabinet_lines=False, depth=21.0), "R1", "CRITICAL")
     assert crit.lines[-1].endswith('(vanity overhang added: 1 1/2" at a front and 3/4" at an exposed side)')
-    kitchen = synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - kitchen")
+    kitchen = synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - kitchen", depth=24.0)
     (crit,) = findings(kitchen, "R1", "CRITICAL")
     assert crit.lines[-1].endswith('(kitchen overhang added: 1 1/2" at a front and 3/4" at an exposed side)')
 
@@ -157,10 +157,11 @@ def test_island_with_a_skewed_cabinet_line_gives_a_range(tmp_path):
     assert 'Bottom side (69"): 1"–1 3/4" (1.000–1.750); the cabinet line is not parallel to this edge.' in note.lines
 
 
-def test_island_side_with_no_cabinet_line_is_still_critical(tmp_path):
+def test_an_island_side_with_no_cabinet_line_is_asked_about(tmp_path):
+    """A CRITICAL up to 0.49: an island's side has no wall behind it whose distance could prove that nothing was added (Task 84)."""
     path = synthetic.island_open_side(str(tmp_path))
-    crit = findings(path, "R1", "CRITICAL")
-    assert [f.title for f in crit] == ["overhang not added"]
+    assert [(f.severity, f.title) for f in tc.run(path)["findings"] if f.rule == "R1" and f.severity in ("CRITICAL", "WARNING", "CHECK")] == [
+        ("WARNING", "no cabinet line on the back: was the overhang added?")]
     assert island_sides(path)["top"]["min"] is None and island_sides(path)["top"]["short"] == "top: no cabinet line"
 
 
@@ -223,19 +224,14 @@ def test_no_area_name_with_a_sink_and_kitchen_depth_is_a_kitchen(tmp_path):
     assert tc.to_dict(res)["job"]["type_guessed"] is True
 
 
-def test_no_area_name_and_vanity_depth_asks_once(tmp_path):
-    res = tc.run(synthetic.no_area(str(tmp_path), depth=22.0))
-    assert res["job"]["type"] is None and not res["job"]["guessed"]
-    unknown = [f for f in res["findings"] if "not known" in f.title]
-    assert [(f.severity, f.piece, f.title) for f in unknown] == [("CHECK", "job", "job type not known: overhang standards not checked")]
-    assert unknown[0].lines[:2] == ['60" top, front (59 3/4"), front: 1 1/2" (1.500-1.500) past the cabinet line.',
-                                    '60" top, right end (21 3/4"), exposed side: 1" (1.000-1.000) past the cabinet line.']
-
-
-def test_an_unknown_area_name_still_asks_per_edge(tmp_path):
-    """Only a file with NO area name gets the one question; an area name the agent does not know is asked per edge."""
-    path = synthetic.kitchen_run(str(tmp_path), name="demo - mil suite")
-    assert len([f for f in findings(path, "R1", "CHECK") if "job type not known" in f.title]) == 2
+def test_a_job_whose_type_nothing_gives_goes_by_the_kitchens_numbers(tmp_path):
+    """No area in the file's name, or one the agent does not know: a note in the full report, no question in the email (Task 84)."""
+    for path, why in ((synthetic.no_area(str(tmp_path), depth=22.0), "no area name in the file name"),
+                      (synthetic.kitchen_run(str(tmp_path), name="demo - mil suite"), 'the area "mil suite" is not one the agent knows')):
+        res = tc.run(path)
+        assert res["job"]["type"] is None and not res["job"]["guessed"]
+        r1 = [(f.severity, f.piece, f.title) for f in res["findings"] if f.rule == "R1" and f.severity != "INFO"]
+        assert r1 == [("NOTE", "job", f"job type not known ({why})")]
 
 
 def test_islands_in_the_json_and_the_report(tmp_path):
@@ -831,10 +827,12 @@ def test_green_ends_inside_a_seating_overhang_are_not_a_missing_cabinet_line(tmp
     assert note.title == 'bottom edge overhang is 7"'
 
 
-def test_green_ends_with_no_cabinet_line_behind_the_front_stay_critical(tmp_path):
+def test_green_ends_with_no_cabinet_line_behind_the_front_are_asked_about(tmp_path):
+    """They are no end of an overhang (the front has none that is known): one question for the three."""
     res = tc.run(synthetic.seating_bar(str(tmp_path), front_line=False))
-    (crit,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
-    assert crit.title == "overhang not added" and len([l for l in crit.lines if "no black cabinet line" in l]) == 3
+    (ask,) = [f for f in res["findings"] if f.rule == "R1" and f.severity in ("CRITICAL", "WARNING", "CHECK")]
+    assert (ask.severity, ask.title) == ("WARNING", "no cabinet line on the bottom, right and left edges: was the overhang added?")
+    assert len([ln for ln in ask.lines if "no black cabinet line" in ln]) == 3
 
 
 def test_a_short_red_step_at_a_wall_end_is_not_judged(tmp_path):
@@ -984,8 +982,8 @@ def test_when_no_line_runs_along_half_the_edge_the_lines_together_decide(tmp_pat
     (row,) = res["rows"]
     assert row["cab"][0] == pytest.approx(1.5) and len(row["steps"]) == 1 and row["steps"][0]["drops"]
     res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((2.5, 0.0, 20.0), (0.4375, 50.0, 64.0))))   # 47% in all, no piece of it at 5/8" to 2"
-    (crit,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
-    assert crit.title == "overhang not added" and res["rows"][0]["steps"] == []
+    (ask,) = [f for f in res["findings"] if f.rule == "R1" and f.severity in ("CRITICAL", "WARNING")]
+    assert ask.title == "no cabinet line on the front: was the overhang added?" and res["rows"][0]["steps"] == []
 
 
 @pytest.mark.parametrize("lines, cab", [
@@ -997,11 +995,12 @@ def test_when_no_line_runs_along_half_the_edge_the_lines_together_decide(tmp_pat
     (((1.5, 1.0, 3.5),), None), (((1.5, 1.0, 2.5), (1.0, 69.5, 71.0)), None), (((1.5, 20.0, 21.5), (1.5, 50.0, 51.5)), None)])
 def test_a_piece_of_the_cabinet_line_is_enough(tmp_path, lines, cab):
     """Task 83 (2026-12-24): the overhang was added there, however little of the line was drawn. Never "no overhang added" on it; what was added is
-    judged as ever (5/8" is short on a front)."""
+    judged as ever (5/8" is short on a front). With less than that it is asked about."""
     res = tc.run(synthetic.dropped_line(str(tmp_path), lines=lines))
     crit = [f.title for f in res["findings"] if f.severity == "CRITICAL"]
     (row,) = res["rows"]
-    assert crit == (["overhang not added"] if cab is None else ['front overhang is 5/8", standard for a kitchen is 1 1/2"'] if cab < 1 else [])
+    assert crit == (['front overhang is 5/8", standard for a kitchen is 1 1/2"'] if cab and cab < 1 else [])
+    assert ("no cabinet line on the front: was the overhang added?" in titles(res["findings"])) == (cab is None)
     assert tc.on_cabinet(row) == bool(cab)
     if cab:
         assert row["cab"][0] == pytest.approx(cab) and row["partly"] and "drawn along a part of it only" in tc.report(res)
@@ -1014,11 +1013,11 @@ def test_a_short_bit_of_line_counts_only_where_no_longer_one_stands(tmp_path):
     assert [r["cab"] for r in whole["rows"]] == [r["cab"] for r in stubs["rows"]] and titles(whole["findings"]) == titles(stubs["findings"])
 
 
-@pytest.mark.parametrize("bottom, left, front, asked", [(1.5, 0.75, "front", False), (0.75, 1.5, "left end", False), (1.75, 1.125, "front", False),
+@pytest.mark.parametrize("bottom, left, front, asked", [(1.5, 0.75, "front", False), (0.75, 1.5, "left edge", False), (1.75, 1.125, "front", False),
                                                         (1.5, 1.5, None, True), (1.5, 1.25, None, True)])
 def test_the_two_open_edges_of_a_small_top(tmp_path, bottom, left, front, asked):
     """Task 83 (2026-12-24): one at 1 1/2" to 1 3/4", the other at 3/4" to 1 1/8": the first is the front, the second the exposed end, both ways
-    round, and nothing is asked."""
+    round, and nothing is asked. An edge at the bottom of the sheet that is no front is not called "front" (Task 84)."""
     res = tc.run(synthetic.small_top(str(tmp_path), bottom, left))
     assert any(f.severity == "CHECK" and f.title.endswith("front or exposed side?") for f in res["findings"]) == asked
     if front:
@@ -1088,7 +1087,7 @@ def test_a_bar_on_a_knee_wall_drawn_inside_gets_the_overhang_past_it_not_judged(
 def test_a_deep_top_or_one_against_a_wall_is_not_a_raised_bar(tmp_path, kw):
     res = tc.run(synthetic.raised_bar(str(tmp_path), **kw))
     assert res["bars"] == []
-    assert "overhang not added" in [f.title for f in res["findings"] if f.severity == "CRITICAL"]
+    assert len([f for f in res["findings"] if f.severity == "WARNING" and f.title.startswith("no cabinet line on the front")]) == 1
 
 
 def test_an_l_shaped_bar_on_a_knee_wall(tmp_path):
@@ -1121,7 +1120,7 @@ def test_a_full_height_splash_from_the_email_subject(tmp_path):
     path = synthetic.full_height(str(tmp_path), name="jane doe")                             # no area in the file name
     res = tc.run(path, None, "Jane Doe full height splash")
     assert res["job"]["type"] == "splash" and res["job"]["found"] == "email subject"
-    assert tc.run(path, None, "Jane Doe kitchen and splash")["job"]["type"] is None          # another area in the subject
+    assert tc.run(path, None, "Jane Doe kitchen and splash")["job"]["type"] == "kitchen"     # another area in the subject
     cabinet = synthetic.kitchen_run(str(tmp_path), name="jane doe")                          # it shows a cabinet: no splash
     assert tc.run(cabinet, None, "Jane Doe full height splash")["job"]["type"] != "splash"
 

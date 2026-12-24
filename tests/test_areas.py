@@ -25,7 +25,12 @@ def overhang(res):
 
 
 def judged(res):
-    return [x for x in overhang(res) if x[0] != "INFO"]
+    return [x for x in overhang(res) if x[0] != "INFO" and not x[1].startswith("job type ")]
+
+
+def type_note(res):
+    """What the full report says of the job's type, where the name does not give it."""
+    return [x for x in overhang(res) if x[1].startswith("job type ")]
 
 
 def green(res):
@@ -57,10 +62,11 @@ def test_a_customers_name_is_no_area(customer):
 
 # ---------------------------------------------------------------------------- a bench
 def test_a_bench_with_no_cabinet_line_is_not_asked_for_one(tmp_path):
-    """Its right end is green with nothing under it: "overhang not added", a CRITICAL, was false. Under a name nobody knows it still comes."""
+    """Its right end is green with nothing under it: "overhang not added", a CRITICAL, was false. Under a name nobody knows it is asked about."""
     res = tc.run(synthetic.bench(str(tmp_path)))
     assert overhang(res) == [NO_CABINET] and res["fixes"] == []
-    assert overhang(tc.run(synthetic.bench(str(tmp_path), name="demo - foyer"))) == [("CRITICAL", "overhang not added")]
+    assert judged(tc.run(synthetic.bench(str(tmp_path), name="demo - foyer"))) == [
+        ("WARNING", "no cabinet line on the right end: was the overhang added?")]
 
 
 def test_a_benchs_overhang_is_shown_and_not_judged(tmp_path):
@@ -86,7 +92,7 @@ def test_a_benchs_miters_corners_and_walls_are_checked_as_ever(tmp_path, make, m
 def test_a_shallow_bench_is_not_asked_about_a_raised_bar(tmp_path):
     """12" deep and green on both long sides, as a raised bar is: the name has said what it is."""
     assert overhang(tc.run(synthetic.raised_bar(str(tmp_path), beside=False, name="demo - bench"))) == [NO_CABINET]
-    asked = overhang(tc.run(synthetic.raised_bar(str(tmp_path), beside=False, name="demo - foyer")))
+    asked = judged(tc.run(synthetic.raised_bar(str(tmp_path), beside=False, name="demo - foyer")))
     assert asked == [("CHECK", "looks like a raised bar: no cabinet line expected")]
 
 
@@ -113,14 +119,17 @@ def test_these_areas_have_the_kitchens_overhang(tmp_path, area):
                [(f.severity, f.title, f.lines, f.email) for f in run("kitchen", **more)["findings"] if f.rule == "R1"]
 
 
-def test_every_other_name_is_still_asked_about(tmp_path):
+def test_every_other_name_has_the_kitchens_numbers_too(tmp_path):
+    """Nothing is asked (up to 0.49: "job type not known", at each edge). A short front there is a WARNING: the agent does not know the room (Task 84)."""
     for area in ("mil suite", "foyer", "arrange"):
-        assert judged(tc.run(synthetic.kitchen_run(str(tmp_path), name=f"demo - {area}"))) == [
-            ("CHECK", 'front overhang is 1 1/2", job type not known'), ("CHECK", 'right end overhang is 1", job type not known')]
+        res = tc.run(synthetic.kitchen_run(str(tmp_path), name=f"demo - {area}"))
+        assert judged(res) == [] and type_note(res) == [("NOTE", f'job type not known (the area "{area}" is not one the agent knows)')]
+        assert judged(tc.run(synthetic.kitchen_run(str(tmp_path), front=0.75, name=f"demo - {area}"))) == [("WARNING", 'front overhang is 3/4", standard 1 1/2"')]
 
 
 def test_a_laundry_with_no_cabinet_line_gets_the_kitchens_corrected_sizes(tmp_path):
-    (crit,) = [f for f in tc.run(synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - laundry"))["findings"] if f.severity == "CRITICAL"]
+    res = tc.run(synthetic.vanity(str(tmp_path), cabinet_lines=False, name="demo - laundry", depth=24.0))
+    (crit,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
     assert crit.title == "overhang not added" and crit.lines[-1].endswith('(kitchen overhang added: 1 1/2" at a front and 3/4" at an exposed side)')
 
 

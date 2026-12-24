@@ -88,7 +88,7 @@ def test_the_review_never_lowers_a_stretch_drawn_black():
 # ---------------------------------------------------------------------------- one zoomed photo per CRITICAL, right after its area's
 KINDS = {                                                        # what a zoomed photo shows, and a drawing with one
     "overhang": lambda d: synthetic.vanity(d, front=0.75, name="demo - kitchen"), "none": synthetic.rounded_l,
-    "splash": lambda d: synthetic.kitchen_splash(d, added=False), "sink": lambda d: synthetic.sink_fit(d, box=30, cut=29, lip=1),
+    "splash": lambda d: synthetic.kitchen_splash(d, name="demo - kitchen", added=False), "sink": lambda d: synthetic.sink_fit(d, box=30, cut=29, lip=1),
     "open": synthetic.open_outline}
 
 
@@ -109,7 +109,7 @@ def test_a_zoomed_photo_of_each_critical_follows_its_areas_photo_and_none_of_a_w
     assert page.rindex("Corners") > page.rindex("<img") and "up close" not in body["email"]["text"]      # then the area's list
     assert [(p["closeup"], p["caption"]) for p in body["photos"]] == [                                     # the chat gets the same photos
         (False, "Template check · Demo\nA · Vanity"), (False, "B · Kitchen Three Levels"),
-        (True, "B1 · Exposed end: No overhang added at the right edge")]
+        (True, "B1 · Front overhang: No overhang added at the bottom and right edges")]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -145,7 +145,7 @@ def test_an_overhang_too_short_has_its_size_on_an_arrow_between_the_two_lines(tm
     assert (lo, hi) == (0, 0.75) and pic.text('3/4"').color == canvas.OFF
 
 
-@pytest.mark.parametrize("closer,in_sight", [(markup.FOCUS_CLOSER, 3), (2.0, 2)])
+@pytest.mark.parametrize("closer,in_sight", [(markup.FOCUS_CLOSER, 3), (2.0, 1)])
 def test_every_edge_in_sight_with_no_overhang_says_no_cabinet_line(tmp_path, monkeypatch, closer, in_sight):
     """One finding for all of them; the words stand at each that is in the photo, once. From nearer, an L's long front begins past the photo's rim."""
     monkeypatch.setattr(markup, "FOCUS_CLOSER", closer)
@@ -153,7 +153,7 @@ def test_every_edge_in_sight_with_no_overhang_says_no_cabinet_line(tmp_path, mon
     ((e, pic),), _ = zoomed(res, tmp_path / "e")
     edges = [r["side"] for r in res["rows"] if r.get("verdict") == "no cabinet line"]
     words = [it for it in pic.items if painted.said(it) == "no cabinet line"]
-    assert pic.head[2][0] == "No overhang added at the bottom and right edges"
+    assert pic.head[2][0] == "No overhang added at the right and bottom edges"                   # the front first
     assert len(edges) == 3 and len(words) == in_sight == len({id(it.tag[1]) for it in words} & {id(sd) for sd in edges})
     for it in words:
         assert painted.shape(it).distance(it.tag[1].line) * pic.drawings[0][1].ppu < 30 and it.color == canvas.SEV["CRITICAL"]
@@ -162,11 +162,11 @@ def test_every_edge_in_sight_with_no_overhang_says_no_cabinet_line(tmp_path, mon
 def test_a_splash_that_must_grow_shows_where_its_end_has_to_be_and_how_much_further(tmp_path):
     res = tc.run(KINDS["splash"](str(tmp_path)))
     close, _ = zoomed(res, tmp_path / "e")
-    assert [pic.head[1][0] for _, pic in close] == ["Exposed end", "Splashes"]
+    assert [pic.head[1][0] for _, pic in close] == ["Front overhang", "Splashes"]
     pic = close[1][1]
     (a, b, more), = markup.splash_ends(res["fixes"][0]["splashes"][0])
     assert " ".join(x for x, *_ in pic.head[2:]).replace("\u00a0", " ") == 'Length 60" → 60 3/4"'
-    assert (a, b, more) == ((60.0, 30.5), (60.75, 30.5), 0.75) and '+3/4"' in pic.texts and {"m:more0", "m:grow0"} <= set(pic.gids)
+    assert (a, b, more) == ((60.0, 29.0), (60.75, 29.0), 0.75) and '+3/4"' in pic.texts and {"m:more0", "m:grow0"} <= set(pic.gids)
 
 
 def test_a_sink_too_big_shows_the_space_between_the_panels(tmp_path):
