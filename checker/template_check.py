@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.50, beta).
+Laser-Templates: countertop template checker (v0.51, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -76,6 +76,7 @@ Rules
       A red cut-out (cooktop, drop-in sink or outlet) has no radius either: its corners are listed; a rounded cooktop is
       asked. Splash strips are plain rectangles and are not checked. Nothing is judged where a gap was closed (R0).
       A square corner where a yellow edge meets is never flagged, inside or outside: a slide-in range goes there.
+      A black step under 1/16" is a line that missed its corner by a hair: no radius fits on it, none is asked for.
   R7  Range opening: two yellow edges facing each other 20-60" apart, measured at the back, middle and front, with the
       nearest standard range width; narrower than that width by 1/16" or more: warning. Between two tops, or a notch
       in one top edged yellow on its sides (2026-12-11).
@@ -136,7 +137,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.50"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.51"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -171,6 +172,7 @@ SPLASH_SHOWN = (1.875, 6.125)   # in, a splash 2" to 6" tall, 1/8" either way: i
 CORNER_MIN_TURN = 20.0     # deg, the edge changing direction this much at one spot is a corner (walls wiggle by 1-2 deg)
 CORNER_MAX_RADIUS = 12.0   # in, an arc bigger than this is a curved edge, not a corner radius
 MIN_RADIUS = 1 / 32        # in, an arc smaller than this is a square corner for all practical purposes
+HAIR_STEP = 2 * MIN_RADIUS # in, a step drawn black that is shorter has no room for the smallest radius at its two corners: none is asked
 JOB_WORDS = {
     "vanity": ("master", "bath", "vanity", "vanities", "powder", "guest", "hall", "primary", "ensuite", "jack"),
     "kitchen": ("kitchen", "island", "pantry", "butler", "perimeter"),
@@ -6712,7 +6714,7 @@ def corner_asks(c):
     if c["stone"] == "inside" or c["where"] == "cut-out":
         # an inside corner cannot be square, whatever the finish; but where a yellow edge meets, a slide-in range goes
         # and square is right (the shop, 2026-12-11: "Never radiuses in the corners where yellow lines are")
-        return "appliance edge" if "yellow" in (a, b) else "flag"
+        return "appliance edge" if "yellow" in (a, b) else "hair step" if c.get("hair") else "flag"
     if "yellow" in (a, b) and a in POLISHED and b in POLISHED:
         return "appliance edge"              # shop rule (2026-11-30): yellow is an appliance edge, the range sits against it
     if a in POLISHED and b in POLISHED:
@@ -6724,6 +6726,16 @@ def corner_asks(c):
     return "meets wall"                      # a polished edge running square into a wall or panel (agent's reading: not flagged)
 
 
+def hair_steps(ring):
+    """Marks the two corners of a step drawn black that is under HAIR_STEP (Task 84, 2026-12-24): a black bit that closes the outline missed the line
+    beside it by 1/32". R0 asks about the bit ("drawn black: polished?"); "no radius" at the same place was a second question, and none fits there."""
+    for a, b in zip(ring, ring[1:] + ring[:1]):
+        s = a["after"]
+        if s is b["before"] and s.color == "black" and s.length < HAIR_STEP and a["convex"] != b["convex"]:
+            a["hair"] = b["hair"] = s.length
+    return ring
+
+
 def corner_survey(data, pieces, fireplace=False, tall=False):
     """One row per corner: on the outline of every piece, and on every cut-out (drawn on site or from the library).
     On a fireplace job (R8) and on a full-height splash (R9) every corner's verdict is 'not judged'."""
@@ -6732,7 +6744,7 @@ def corner_survey(data, pieces, fireplace=False, tall=False):
         if p.kind == "splash":
             continue                 # shop rule: splashes are not templated, only drawn as plain rectangles. Their corners are not checked.
         side_of = {s.handle: sd for sd in p.sides for s in sd.segs}
-        for c in loop_corners(p.segs, chain_ccw(p.segs)):
+        for c in hair_steps(loop_corners(p.segs, chain_ccw(p.segs))):
             if OPEN in (c["before"].color, c["after"].color) or SEAM in (c["before"].color, c["after"].color):
                 continue             # R0: at a gap closed for the check, and where a seam ends, nothing is judged
             c.update(piece=p, where="outline", cutout=None, stone="outside" if c["convex"] else "inside",
@@ -6845,17 +6857,21 @@ def rule_corners(data, pieces, findings, fireplace=False, tall=False):
                          "Its other side joins there: none needed.")
         for c in (x for x in mine if x["verdict"] == "appliance edge"):
             lines.append(f"Square at an appliance edge (yellow), no radius needed: {corner_place(c)}, {c['angle']:.1f} deg.")
+        for c in (x for x in mine if x["verdict"] == "hair step"):
+            lines.append(f"At a black step of {inch(c['hair'], 32)}, no radius asked (none fits there): {corner_place(c)}, {c['angle']:.1f} deg.")
         nr = sum(1 for x in mine if x["verdict"] == "radius")
         nf = sum(1 for x in mine if x["verdict"] == "flag")
         nw = sum(1 for x in mine if x["verdict"] in ("wall", "meets wall"))
         nm = sum(1 for x in mine if x["verdict"] == "mitered")
         na = sum(1 for x in mine if x["verdict"] == "appliance edge")
+        nh = sum(1 for x in mine if x["verdict"] == "hair step")
         nq = sum(1 for x in mine if x["verdict"] in ("red radius", "cooktop radius"))
         nc = sum(1 for x in mine if x["verdict"] == "red cut-out")
         findings.append(Finding("R6", "INFO", p.label, f"corners: {nr} with a radius, {nw} square at a wall, "
                                 + (f"{nm} at a mitered edge, " if nm else "")
                                 + (f"{nc} square on a red cut-out, " if nc else "")
-                                + (f"{na} at an appliance edge, " if na else "") + f"{nf} flagged" + (f", {nq} asked" if nq else ""),
+                                + (f"{na} at an appliance edge, " if na else "") + (f"{nh} at a black step under 1/16\", " if nh else "")
+                                + f"{nf} flagged" + (f", {nq} asked" if nq else ""),
                                 lines, at=centre(p)))
     return rows
 

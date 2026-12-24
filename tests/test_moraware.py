@@ -354,6 +354,23 @@ def test_each_drawing_gets_the_details_form_of_its_room(bridge):
                                           "backsplash 4\", sink Shop's sink Undermount")
 
 
+@pytest.mark.parametrize("area", [None, "laundry"])
+def test_with_a_form_for_each_room_and_no_room_told_the_line_names_them(bridge, area):
+    """An email with three drawings said "backsplash not given" while the kitchen's own row counted with the "Tall" of its form (Task 84)."""
+    said = moraware.line(look("Two Rooms"), area)
+    assert said.endswith("backsplash Tile (Kitchen), 4\" (Master Bath), sink Customer's Sink (Jobsite) Undermount (Kitchen), "
+                         "Shop's sink Undermount (Master Bath)") and "not given" not in said
+
+
+@pytest.mark.parametrize("splashes, said", [
+    (("Tile", "Tile", "Tile"), "backsplash Tile, "), (("Tall", "", None), "backsplash Tall (Kitchen), "), ((None, "", None), "backsplash not given, "),
+    (("Tall", '4"', '4"'), 'backsplash Tall (Kitchen), 4" (Bath, Bar), '), (("Tall", None, "Tall"), "backsplash Tall (Kitchen, Bar), ")])
+def test_a_value_stands_once_and_is_called_not_given_only_when_no_form_has_it(bridge, splashes, said):
+    forms = [dict(room=r, backsplash=b, sink_type="N/A", sink_installed="") for r, b in zip(("Kitchen", "Bath", "Bar"), splashes)]
+    assert f"{said}sink N/A" in moraware.line(dict(look("Two Rooms"), forms=forms))
+    assert "(" not in moraware.by_room([dict(f, room="") for f in forms], lambda f: f["backsplash"] or "Tall")     # a form with no room on it
+
+
 def test_moraware_down_or_slow_never_holds_up_a_check(monkeypatch):
     monkeypatch.setattr(moraware, "make_bridge", lambda cfg: FakeBridge(down=True))
     r = look("Jane Doe")

@@ -1194,8 +1194,21 @@ def unsure(result: dict | None) -> str | None:
     return "it has no template date" if result.get("template_read") else "its template date was not read"
 
 
+def by_room(forms: list, said) -> str | None:
+    """What a job's Details forms say of one thing: once when they all say the same, else each value with its rooms: 'Tall (Kitchen), 4" (Bath)'.
+    None when no form says anything of it."""
+    values = {}
+    for f in forms:
+        if said(f):
+            values.setdefault(said(f), []).append(f.get("room"))
+    if len(values) == 1 and len(next(iter(values.values()))) == len(forms):
+        return next(iter(values))
+    return ", ".join(v + (f" ({', '.join(dict.fromkeys(r for r in rooms if r))})" if any(rooms) else "") for v, rooms in values.items()) or None
+
+
 def line(result: dict | None, area: str | None = None) -> str | None:
-    """The one line for the report, the email and the chat (plain text; the link is beside it, see `link`)."""
+    """The one line for the report, the email and the chat (plain text; the link is beside it, see `link`). With a Details form for each room and
+    no room told by `area`, it names each one's value: it said "backsplash not given" of a kitchen whose form had it (Task 84, 2026-12-24)."""
     if result is None:
         return None
     if result["status"] == "not reached":
@@ -1215,7 +1228,8 @@ def line(result: dict | None, area: str | None = None) -> str | None:
     if unsure(result):
         return (f"Moraware: job not sure: {result['name']} ({result['list'] or 'no list'}), {unsure(result)}; "
                 "nothing is taken from it")
-    form = form_for(result, area) or {}
+    form = form_for(result, area)
+    forms = [form] if form else result.get("forms") or []
     bits = [f"Moraware: {result['name']} ({result['list'] or 'no list'})"]
     if result.get("note"):
         bits[0] += f", {result['note']}"
@@ -1224,9 +1238,8 @@ def line(result: dict | None, area: str | None = None) -> str | None:
         bits.append(f'found by {how} (the email says "{result["said"]}")')
     if result.get("template"):
         bits.append(f"template {_day_words(result['template'], result.get('email_day'))}")
-    bits.append(f"backsplash {form.get('backsplash') or 'not given'}")
-    sink = " ".join(x for x in (form.get("sink_type"), form.get("sink_installed")) if x)
-    bits.append(f"sink {sink or 'not given'}")
+    bits.append(f"backsplash {by_room(forms, lambda f: f.get('backsplash')) or 'not given'}")
+    bits.append(f"sink {by_room(forms, lambda f: ' '.join(x for x in (f.get('sink_type'), f.get('sink_installed')) if x)) or 'not given'}")
     return ", ".join(bits)
 
 

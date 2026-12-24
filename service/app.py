@@ -428,7 +428,7 @@ def templater_email(subject: str | None, files: list[dict], review: dict, pictur
                 out["error"] = str(exc)
         mode = mail["mode"] if mail is not None else None
         area = name_parts(files[0]["name"])[1] if len(files) == 1 else None
-        said = moraware.short_line(crm, area) if mode == "live" else moraware.line(crm)
+        said = moraware.short_line(crm, area) if mode == "live" else moraware.line(crm, area)
         note = email_note.build(subject, files, review, pictures if mail is not None else {}, ai.settings()["templater"],      # they are in `raw`
                                 # a test email ends with what the AI's calls took (Task 26), and who would get it live
                                 test_line=[ai.footer_line(review), mail["would"]] if mode == "test" else None,

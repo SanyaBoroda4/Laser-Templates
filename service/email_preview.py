@@ -92,7 +92,8 @@ def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path
         took = time.monotonic() - took
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]
         pictures = {numbers[k]: v for k, v in photos.items()}
-        said = (moraware.short_line(crm, app.name_parts(dxfs[0].name)[1] if len(dxfs) == 1 else None) if live else moraware.line(crm))
+        area = app.name_parts(dxfs[0].name)[1] if len(dxfs) == 1 else None
+        said = moraware.short_line(crm, area) if live else moraware.line(crm, area)
         note = email_note.build(subject or read_subject(email), files, review, pictures, ai.settings()["templater"], test_line=last,
                                 crm=(said, moraware.link(crm)) if said else None)
         note = under(first, note) if first else note

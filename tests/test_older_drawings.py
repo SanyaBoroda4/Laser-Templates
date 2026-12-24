@@ -455,6 +455,22 @@ def test_a_lip_in_the_words_and_no_cut_out_drawn(tmp_path, words, row):
     assert rows(typed, "Sink") and all(r.startswith("EMG sink (") for r in rows(typed, "Sink"))
 
 
+# ---------------------------------------------------------------------------- corners
+@pytest.mark.parametrize("step, colors, asked", [(0.037, "gkkrrr", 0), (0.06, "gkkrrr", 0), (0.07, "gkkrrr", 1), (0.037, "gggrrr", 1), (0.037, "gkrrrr", 1)])
+def test_no_radius_is_asked_at_a_black_step_of_a_hair(tmp_path, step, colors, asked):
+    """The end is drawn red, and black for the last 3/4" to the front; the black bit misses the red line by 1/32". Its inside corner was "no radius"
+    beside the question on the bit itself. Not for a longer step, and not when the step is drawn in a color: that is an edge like any other."""
+    pts = [(0, 0), (60 - step, 0), (60 - step, 0.75), (60, 0.75), (60, 25.5), (0, 25.5)]
+    res = tc.run(drawn(tmp_path, dict(pts=pts, colors=colors, lines=[((0, 1.5), (59, 1.5))])))
+    corners = [t for _, t in said(res, "R6")]
+    assert corners.count("square inside corner, no radius") == asked
+    if asked == 0:
+        assert corners == [] and [c["asks"] for c in res["corners"] if c.get("hair") and c["stone"] == "inside"] == ["hair step"]
+        assert not any(c["needs_radius"] for c in tc.facts(res)["pieces"][0]["corners"])
+        assert any(t.startswith("part of the outline has no finish colour") for _, t in said(res, "R0"))           # the bit is still asked about
+        assert "none fits there" in tc.report(res)
+
+
 # ---------------------------------------------------------------------------- the list
 def test_the_same_number_at_several_edges_is_one_row(tmp_path):
     """Three fronts at 3/4" are one row with every pin in it, and each pin stands on the photo at its own edge; another number is a row of its own."""

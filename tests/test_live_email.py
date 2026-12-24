@@ -170,6 +170,20 @@ def test_a_live_email_has_the_short_line_and_a_test_email_the_whole_one(crm, liv
     assert ("https://crm.example/sys/job/1" in say["live"]) is bool(live)
 
 
+def test_the_line_with_a_details_form_for_each_room():
+    """One drawing: the form of its room, in the test email as in the live one. Several: the test email names each room's value, the live one none."""
+    crm = dict(SURE, forms=[dict(room="Kitchen", backsplash="Tall", sink_type="Customer's Sink (Jobsite)", sink_installed="Undermount"),
+                            dict(room="Bath", backsplash='4"', sink_type="N/A", sink_installed="")])
+
+    def said(mode, *areas):
+        text = svc.templater_email("Jane Doe", [room(a) for a in areas], None, {}, mode, crm)["text"]
+        return [ln.split(" https://")[0] for ln in text.splitlines() if ln.startswith("Moraware")][0]
+    assert said(TEST, "kitchen").endswith("backsplash Tall, sink Customer's Sink (Jobsite) Undermount")
+    assert said(LIVE, "kitchen") == "Moraware: Jane Doe, backsplash Tall, sink Customer's Sink (Jobsite)"
+    assert said(TEST, "kitchen", "bath").endswith("backsplash Tall (Kitchen), 4\" (Bath), sink Customer's Sink (Jobsite) Undermount (Kitchen), N/A (Bath)")
+    assert said(LIVE, "kitchen", "bath") == "Moraware: Jane Doe"
+
+
 # ---------------------------------------------------------------------------- the sink lip
 def lip(n, label=None, at=(0, 0)):
     x = finding(n, "CHECK", "Sink", "Pat, please advise the sink lip: customer's sink", many="Pat, please advise the sink lips: {n} customer's sinks")
