@@ -51,7 +51,7 @@ def test_more_than_three_warnings_of_one_rule_are_one_line_with_the_worst_place(
                                                                                "4/4 🟠 *Sink*"]
     assert "4 places" in wa.gw.calls[0]["media"][3]["caption"] and wa.asked_photos[-1]["show"][:5] and "F5" in wa.asked_photos[-1]["show"]
     # Telegram says the same in its own words; the report has every place
-    assert "! <b>Pieces too close</b> · 4 places, the worst P3 | Q3, 0.375\" apart" in tg.splitlines() and "P1 and Q1" not in tg
+    assert "! <b>F5 Pieces too close</b> · 4 places, the worst P3 | Q3, 0.375\" apart" in tg.splitlines() and "P1 and Q1" not in tg
     assert tg.splitlines()[1].startswith("2 CRITICAL and 5 WARNINGs in the cuts.")
 
 

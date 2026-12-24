@@ -236,13 +236,14 @@ def test_a_repost_leaves_the_record_as_it_is(every, name, own):  # noqa: F811
     put(every, name, b"v1", BOTH[1:], False, own=own)
     put(every, name, b"v2", BOTH, False, own=own)
 
-
     def record():                                                        # but for the log, the heartbeats and the sweep's own claim
         return {p: every.store.b.read(p)[0] for p in every.store.b.names("") if not p.startswith(("events/", "courier/", "state/sweep"))}
     before = record()
     (row,) = repost(every, name)["posted"]
     after = record()
-    assert set(before) <= set(after) and {p for p in after if after[p] != before.get(p)} == {
+    slab = {f"files/{x['sha256']}" for x in json.loads(after[f"outbox/{row['message']}.json"])["files"] if x["kind"] == "slab"}
+    assert len(slab) == 1 and bool(slab - set(before)) is not own        # Telegram's photo of the slab: new where only WhatsApp was told
+    assert set(before) <= set(after) and {p for p in after if after[p] != before.get(p)} - slab == {
         inbox.REPOST_REQUEST, f"outbox/{row['message']}.json", f"results/{row['program']}/{row['version']}-again.json"}
     # so the next save speaks of what each chat was told before the test, in both chats
     put(every, name, b"v3", BOTH[:1], False, own=own)

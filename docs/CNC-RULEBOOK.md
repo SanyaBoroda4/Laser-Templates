@@ -539,9 +539,12 @@ Task 59, 2026-12-16; the shop: "I dont want to fractions in 64. Better in 1/32."
 
 ## The pictures for the chat
 
-**Since Task 59** (2026-12-16; the shop: "first these 2 files attached like main reports. Then all warnings separate pics zoomed in and lines highlighted even better for clarity"), a message comes in this order:
-1. **The sheet first,** as a file, full size, with the message's text as its caption. A text too long for a caption is posted right above it.
-2. **Then one picture per CRITICAL and WARNING,** ten at most, CRITICAL first; past ten, the last caption says how many more are on the sheet. In WhatsApp only those of the lines in the text, six at most (Task 73).
+**Since Task 79** (2026-12-24; the shop, 2026-12-23: "The only one thing I hate that both telegrams and test emails dont provide in the very beginning the general big photo with all the areas. … first I want to see general pics of the whole area (kitchen, etc) and then zoomed in if it is necessary"), a message comes in Telegram in this order:
+1. **The whole slab as a big photo,** with the message's text as its caption; a text too long for a caption (1,024 characters) comes right after it.
+   - It is made for the chat: the slab fills it. The pieces with their letters, every cut, what is left uncut, why a shape is not cut here, and a mark at every CRITICAL, WARNING and CHECK with a place.
+   - The findings stand in the text, not beside the slab. Each line begins with the number of its mark: "! F1 Sink · …".
+   - No step numbers: they stand on the full-size sheet. Nothing on it is smaller than 18 px as the chat shows it.
+2. **Then one picture per CRITICAL and WARNING,** ten at most, CRITICAL first (Task 59, 2026-12-16; the shop: "all warnings separate pics zoomed in and lines highlighted even better for clarity"); past ten, the last caption says how many more are on the sheet.
    - Each picture is zoomed to its finding. The finding's own cuts are drawn bright, as wide as their slots, with big step numbers; everything else is thin and faded.
    - Each caption starts with the level and the number: "WARNING F2 · Pieces too close: …".
    - The labels are big enough to read on a phone; a long one with no room on one line goes on two.
@@ -552,9 +555,11 @@ Task 59, 2026-12-16; the shop: "I dont want to fractions in 64. Better in 1/32."
    - **Two pieces too close (A3) get two panels:**
      - above, the whole run: both pieces' facing edges along the close stretch, both passes with their step numbers, the stretch's length, the gap at its narrow and at its wide end;
      - below, a section across the gap at its narrow end, magnified: each piece's edge, each pass's slot (the blade's width), and the strip of stone left between the two slots, each width written on it ("stone left between the two slots: under 1/32" (0.022") to 1/16" (0.077")"). That strip is the point of the warning.
-3. **Then the full report.**
+3. **Then the full-size sheet and the full report,** as files.
 
-The overview of Task 44 is gone: the sheet replaces it.
+**WhatsApp** keeps its order: the short text, the sheet as a big picture, then the close-ups of the lines in the text, six at most (Task 73).
+
+**From Task 59 to Task 79** the sheet came first, as a file, with the text as its caption ("first these 2 files attached like main reports. Then all warnings separate pics zoomed in").
 
 **Before Task 59:**
 

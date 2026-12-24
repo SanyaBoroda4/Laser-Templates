@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.44, beta).
+Laser-Templates: countertop template checker (v0.45, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -104,7 +104,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.44"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.45"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -662,8 +662,8 @@ def mail(row, note, edge=None, many=None, asks=None):
     tops ({tops}), several times ({n}) or at several walls ({walls}). No note names a piece: its size is in the report, and
     the number on the picture shows it (the shop, 2026-12-23). Findings at CRITICAL, WARNING and CHECK get a row by their
     level; a NOTE or INFO with a form is an overhang off its standard, a yellow row.
-    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75; the email repeats
-    it on top). "gap": a wall with only a red line, was an installation gap added (Task 76)."""
+    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75). "gap": a wall
+    with only a red line, was an installation gap added (Task 76)."""
     assert row in EMAIL_ROWS
     return dict(row=row, note=note, edge=edge, many=many, **({"asks": asks} if asks else {}))
 
@@ -2231,7 +2231,7 @@ def splash_followups(pieces, fixes, findings):
         fx = next((f for f in fixes if f["piece"] is top), None)
         if not fx:
             continue
-        grow, why = 0.0, []
+        grow, why, ends = 0.0, [], []
         for sd in fx["sides"]:
             runs_x = abs(sd.normal[0]) > abs(sd.normal[1])              # an end side (left/right) vs front/back
             if sp.horizontal != runs_x:
@@ -2240,10 +2240,11 @@ def splash_followups(pieces, fixes, findings):
             end_s, end_t = (hi, thi) if at_hi else (lo, tlo)
             if abs(end_s - end_t) <= FLUSH_TOL:
                 grow += fx["adds"][id(sd)]
+                ends.append((sd.normal, fx["adds"][id(sd)]))
                 why.append(f"its end is flush with the top's {sd.name} ({abs(end_s - end_t):.3f} in apart)")
         if grow:
             length = max(s.length for s in sp.sides)
-            fx["splashes"].append((sp, length, length + grow))
+            fx["splashes"].append(dict(piece=sp, ends=ends))          # for the zoomed photo: which end, and how much further
             findings.append(Finding("R1", "CRITICAL", top.label, "splash must grow with the corrected edge",
                                     [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."],
                                     at=centre(sp), email=mail("Splashes", f"length {inch(length)} → **{inch(length + grow)}**")))

@@ -1,5 +1,6 @@
-"""Tests for the pictures (checker/markup.py, marks.py, canvas.py), the finding anchors and the appliance-edge rule. Made-up drawings
-only. What a picture shows is read with tests/painted.py; what no picture may have is in painted.problems()."""
+"""Tests for the pictures (checker/markup.py, marks.py, canvas.py, closer.py), the finding anchors and the appliance-edge rule. Made-up drawings
+only. What a picture shows is read with tests/painted.py; what no picture may have is in painted.problems(). The zoomed photos have a file of
+their own, test_email_closeups.py."""
 import json
 import math
 import os
@@ -84,93 +85,73 @@ def test_anchors_point_at_the_right_place(tmp_path):
     assert r3.at == pytest.approx((30.0, 13.25))                           # R3: the middle of the sink cabinet box
 
 
-# ---------------------------------------------------------------------------- the detail sheet, the command line
-@pytest.mark.parametrize("make,kinds", [
-    (synthetic.square_corners, ["corner"]),                 # R6 warning (the wall jog's corners are not flagged)
-    (synthetic.bar_knee_wall, ["black"]),                   # a stretch drawn black
-    (synthetic.vanity, []), (synthetic.island_offset, []), (synthetic.range_end, []), (synthetic.vanity_return, []),
-    (synthetic.kitchen_run, []), (synthetic.no_area, []), (synthetic.sink_fit, []),
-    (synthetic.hearth, []), (synthetic.surround, []),       # fireplace pieces: square corners are not judged (R8)
-])
-def test_detail_only_for_real_problems(tmp_path, make, kinds):
-    assert [it["kind"] for it in markup.detail_items(tc.run(make(str(tmp_path))))] == kinds
+def photo(res, folder, **kw):
+    """(what email_pictures says of the area's big photo, the photo itself)."""
+    (e, *_), (pic, *_) = painted.email(res, folder, **kw)
+    return e, pic
 
 
-def test_detail_sheet_renders_and_keeps_black_stretches_first(tmp_path):
-    sq, bar = tc.run(synthetic.square_corners(str(tmp_path))), tc.run(synthetic.bar_knee_wall(str(tmp_path)))
-    entries = [("square", sq, it) for it in markup.detail_items(sq)] * 8 + [("bar", bar, it) for it in markup.detail_items(bar)]
-    assert len(entries) == 9
-    out = tmp_path / "detail.png"
-    markup.detail_sheet(entries, str(out))
-    with Image.open(out) as img:
-        assert img.size == (3900, 2250)
+# ---------------------------------------------------------------------------- the command line
+def by_command(*args):
+    done = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py"), *map(str, args)], capture_output=True, text=True, check=True)
+    return json.loads(done.stdout)
 
 
 def test_the_command_line(tmp_path):
-    dxfs = [synthetic.square_corners(str(tmp_path)), synthetic.vanity(str(tmp_path))]
+    """One big photo per drawing, a zoomed one of each CRITICAL after it, and the sheet; the k-th drawing has the k-th letter."""
+    dxfs = [synthetic.square_corners(str(tmp_path)), synthetic.rounded_l(str(tmp_path)), synthetic.two_groups(str(tmp_path))]
     (tmp_path / "email.txt").write_text("lip 1 inch", encoding="utf-8")
-    done = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py"), str(tmp_path / "out"),
-                           "--email", str(tmp_path / "email.txt")] + dxfs, capture_output=True, text=True, check=True)
-    result = json.loads(done.stdout)
-    assert [os.path.basename(m["png"]) for m in result["markups"]] == ["markup-0.png", "markup-1.png"]
-    assert result["detail"].endswith("detail.png") and result["panels"] == 1
-    bad = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py"), str(tmp_path / "out2"),
-                          str(tmp_path / "missing_Exploded View.dxf"), dxfs[1]], capture_output=True, text=True, check=True)
-    result = json.loads(bad.stdout)
-    assert result["markups"][0]["png"] is None and result["markups"][0]["error"]
-    assert result["markups"][1]["png"] and result["detail"] is None and "email" not in result
-    pics = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "checker", "markup.py"), str(tmp_path / "out3"),
-                           "--email-pictures", synthetic.two_groups(str(tmp_path))], capture_output=True, text=True, check=True)
-    email = json.loads(pics.stdout)["email"]                 # the pictures for the email, one per group of tops
-    assert [os.path.basename(e["png"]) for e in email] == ["email-0-1.png", "email-0-2.png"]
-    assert all(os.path.exists(e["png"]) and e["error"] is None for e in email)
+    got = by_command(tmp_path / "out", "--email", tmp_path / "email.txt", *dxfs)
+    assert set(got) == {"markups", "photos"} and [os.path.basename(m["png"]) for m in got["markups"]] == [f"markup-{k}.png" for k in range(3)]
+    assert [(os.path.basename(p["png"]), p["letter"], p["focus"], p["level"]) for p in got["photos"]] == [
+        ("photo-0.png", "A", None, None), ("photo-1.png", "B", None, None), ("photo-1-zoom-1.png", "B", 1, "CRITICAL"), ("photo-2.png", "C", None, None)]
+    assert all(os.path.exists(p["png"]) and p["error"] is None for p in got["photos"]) and [p["dxf"] for p in got["photos"]] == [dxfs[k] for k in (0, 1, 1, 2)]
 
 
-def test_a_sink_that_does_not_fit_gets_a_close_up_with_the_free_space(tmp_path):
-    res = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45))
-    (item,) = markup.detail_items(res)
-    assert item["kind"] == "sink" and item["fit"]["level"] == "WARNING"
-    fr = item["fit"]["_frame"]
-    assert round(fr["s1"] - fr["sR"], 3) == 0.906 and round(fr["s0"] - fr["sL"], 3) == 1.031      # 29/32" past, 1 1/32" free
-    markup.markup_sheet(res, str(tmp_path / "m.png"))
-    markup.detail_sheet([(None, res, item)], str(tmp_path / "d.png"))
-    for name in ("m.png", "d.png"):
-        with Image.open(tmp_path / name) as img:
-            assert img.size == (3900, 2250)
-    ok = tc.run(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1))                # fits with room: no close-up
-    assert markup.detail_items(ok) == []
+def test_a_drawing_that_fails_keeps_its_letter_and_the_others_are_drawn(tmp_path):
+    good = synthetic.vanity(str(tmp_path))
+    got = by_command(tmp_path / "out", tmp_path / "missing_Exploded View.dxf", good)
+    assert got["markups"][0]["png"] is None and got["markups"][0]["error"] and got["markups"][1]["png"]
+    assert [(p["letter"], p["error"]) for p in got["photos"]] == [("B", None)]
+
+
+def test_after_the_review_only_the_photos_it_changed_are_drawn_again(tmp_path):
+    """Task 75: a finding the review lowered leaves the photo, or keeps its mark in the lower level's colour; a CRITICAL lowered has no zoomed one."""
+    dxfs = [synthetic.rounded_l(str(tmp_path)), synthetic.square_corners(str(tmp_path))]
+    (tmp_path / "final.json").write_text(json.dumps({dxfs[0]: {"F1": "WARNING"}}), encoding="utf-8")
+    got = by_command(tmp_path / "out", "--photos-only", "--final", tmp_path / "final.json", *dxfs)
+    assert got["markups"] == [] and [(os.path.basename(p["png"]), p["focus"]) for p in got["photos"]] == [("photo-0.png", None)]
 
 
 # ---------------------------------------------------------------------------- what every picture must be (Task 76)
 @pytest.mark.parametrize("make", EVERY, ids=lambda f: f.__name__)
 def test_every_picture_follows_the_rules(tmp_path, make):
     """The shop, 2026-12-23, to a picture full of arrows: "I see 2 lines are intersecting - I dont like it ... I need modern
-    visually comfortable vision". The email's pictures with their close-ups, and the sheet: painted.problems() has the rules."""
+    visually comfortable vision"; "general photo must be big enough to see evrything in the email". The big photo of the area, the zoomed
+    photo of each CRITICAL, and the sheet: painted.problems() has the rules."""
     res = tc.run(make(str(tmp_path)), "Customer's sink, lip 1 inch.")
-    out, seen = painted.email(res, tmp_path / "e", focus=markup.pick_focus([res])[0].get(0))
+    out, seen = painted.email(res, tmp_path / "e", focus=markup.pick_focus([res]).get(0, ()))
     sheet = painted.sheet(res, tmp_path)
     assert {p.name: painted.problems(res, p) for p in [*seen, sheet]} == {p.name: [] for p in [*seen, sheet]}
-    groups = [p for e, p in zip(out, seen) if not e["closeup"] and not e.get("focus")]
-    assert painted.row_problems(res, groups) == [] and painted.row_problems(res, [sheet]) == []
-    assert all(len({x for _, x in pic.key_places}) == 2 for pic in [*groups, sheet] if len(pic.key) > 3)       # the key, in two columns
-    for e in out:                                                        # landscape (the shop, 2026-12-10), and the size it says
+    assert painted.row_problems(res, seen[:1]) == [] and painted.row_problems(res, [sheet]) == []
+    assert len({x for _, x in sheet.key_places}) == 2 or len(sheet.key) <= 3                        # the key, in two columns
+    assert [bool(e["focus"]) for e in out] == [False] + [True] * (len(out) - 1) and out[0]["size"][0] == 1800      # one photo of the area, never two
+    for e in out:
         with Image.open(e["png"]) as img:
-            assert img.size == tuple(e["size"]) and img.size[1] < img.size[0], (e["pieces"], img.size)
+            assert img.size == tuple(e["size"])
 
 
 @pytest.mark.parametrize("make", EVERY, ids=lambda f: f.__name__)
-def test_what_the_sheet_shows_inside_a_sink_is_on_the_email_too(tmp_path, make):
-    """The shop (2026-12-11): "in email what i get some info is missing and in telegram it was more info". Every value the sheet
-    has inside a sink or a cut-out (the cabinet's size, the free space, the reveal and lip, the setbacks, the cut-out's radius)
-    is on the email picture or on the close-up after it."""
+def test_a_value_inside_a_sink_is_on_the_photo_as_on_the_sheet_or_not_at_all(tmp_path, make):
+    """Task 79: the distances of a sink to the front and to the wall, the reveal and the lip, the cabinet, the free space stand on the photo where
+    they have room, each with its own arrow. Without room neither is there; the sheet has every one."""
     res = tc.run(make(str(tmp_path)), "Customer's sink, lip 1 inch.")
-    out = markup.email_pictures(res, str(tmp_path / "e"))
-    on_sheet = {it.forms[0] for it in painted.sheet(res, tmp_path).tagged("inside")}
-    on_email = {s for e in out for s in e["inner"]}
-    assert on_sheet <= on_email, on_sheet - on_email
-    for e in out:
-        if e["closeup"]:
-            assert e["closeup"].split()[0] in ("sink", "cooktop", "cut-out") and e["size"][1] < e["size"][0]
+    e, pic = photo(res, tmp_path / "e")
+    on_sheet, on_photo = ({it.forms[0] for it in p.tagged("inside")} for p in (painted.sheet(res, tmp_path), pic))
+    assert on_photo <= on_sheet and on_photo == set(e["inner"])
+    assert len(on_sheet - on_photo) <= (make is synthetic.sink_and_cooktop)      # what these drawings lack: one lip on a crowded top
+    arrows = {g for g in pic.gids if g.startswith("m:in")}
+    assert all(it.spot().wire is None or it.spot().how in ("arrow", "tick", "lead") for it in pic.tagged("inside")), arrows
 
 
 @pytest.fixture
@@ -351,12 +332,14 @@ def test_a_cut_outs_radius_never_stands_past_the_front_edge(tmp_path):
 
 
 def test_a_radius_with_no_room_off_the_stone_stands_on_it_right_at_its_corner(tmp_path):
-    """A notch round a post, too small for a word: its radius is written on the stone beside it, with no line to it."""
+    """A notch round a post, too small for a word: its two radii are written on the stone beside it, with no line to them."""
     res = tc.run(synthetic.post_notch(str(tmp_path)))
-    _, (pic,) = painted.email(res, tmp_path)
-    (it,) = [it for it in notes(pic) if painted.said(it) == 'R 3/4"']
-    assert it.spot().wire is None and not off_stone(pic, it, res) and painted.problems(res, pic) == []
-    assert min(painted.shape(it).distance(Point(c["at"])) for c in res["corners"] if c["r"] == 0.75) < 2.5
+    _, pic = photo(res, tmp_path)
+    its = [it for it in notes(pic) if painted.said(it) == 'R 3/4"']
+    assert len(its) == 2 and painted.problems(res, pic) == []
+    for it in its:
+        assert it.spot().wire is None and not off_stone(pic, it, res)
+        assert min(painted.shape(it).distance(Point(c["at"])) for c in res["corners"] if c["r"] == 0.75) * pic.drawings[0][1].ppu < 1.2 * it.fs
 
 
 def test_a_sink_of_the_shops_library_is_an_opening_like_any_other(tmp_path):
@@ -373,7 +356,7 @@ def test_a_sink_of_the_shops_library_is_an_opening_like_any_other(tmp_path):
 
 def test_the_name_of_a_standing_strip_is_upright_in_it(tmp_path):
     """Between two windows is no room for "middle" lying down."""
-    _, (pic, *_) = painted.email(tc.run(synthetic.window_splash(str(tmp_path))), tmp_path)
+    _, pic = photo(tc.run(synthetic.window_splash(str(tmp_path))), tmp_path)
     it = pic.text("middle")
     assert it.spot().rot == 90 and shapely.box(45, 5, 55, 45).contains(painted.shape(it))
 
@@ -459,13 +442,13 @@ def test_a_customers_sink_shows_the_reveal_and_the_lip_used(tmp_path):
 @pytest.mark.parametrize("make", [synthetic.sink_fit, synthetic.cutout, synthetic.crowded_l, synthetic.crowded_vanity, synthetic.sink_and_cooktop,
                                   synthetic.island_sink, synthetic.outlet_splash, synthetic.window_splash, synthetic.range_splash], ids=lambda f: f.__name__)
 def test_a_cut_out_not_to_be_cut_has_its_cross_and_words_and_nothing_else(tmp_path, make):
-    """Task 46, in the look of Task 76: a red cross and "do not cut (the templater)", in the cut-out or right at it, on the sheet and on the email's
-    picture. In it stands nothing else but its finding's pin; the cross gives way to both."""
+    """Task 46, in the look of Task 76: a red cross and "do not cut (the templater)", in the cut-out or right at it, on the sheet and on the area's
+    photo. In it stands nothing else but its finding's pin; the cross gives way to both."""
     res = tc.run(make(str(tmp_path)))
     cuts = tc.cutout_list(res)
     for c in cuts[:1] + cuts[1:][-1:]:
         res["do_not_cut"], crossed = [c["id"]], 0
-        for pic in [*painted.email(res, tmp_path / "e")[1], painted.sheet(res, tmp_path, "s")]:
+        for pic in (photo(res, tmp_path / "e")[1], painted.sheet(res, tmp_path, "s")):
             assert painted.problems(res, pic) == []
             words, cross = [it for it in pic.items if "do not cut" in painted.said(it)], [g for g in pic.gids if g == "m:cross0"]
             assert len(words) == bool(cross), pic.name
@@ -473,11 +456,11 @@ def test_a_cut_out_not_to_be_cut_has_its_cross_and_words_and_nothing_else(tmp_pa
                 inside = [it for it in pic.items if painted.shape(it).intersects(poly.buffer(-0.05))]
                 assert all(it.tag and it.tag[0] == "pin" or it in words for it in inside), [painted.said(it) for it in inside]
             crossed += bool(cross)
-        assert crossed >= 2, c["name"]
+        assert crossed == 2, c["name"]
     assert cuts
 
 
-def test_a_sinks_close_up_has_the_free_space_as_a_number_over_its_arrow(tmp_path):
+def test_a_sinks_free_space_is_a_number_over_its_arrow(tmp_path):
     """Task 76: the cabinet's size in one blue line, no arrows for its width and depth; each free space on its own arrow."""
     res = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45))
     pic = painted.sheet(res, tmp_path)
@@ -491,7 +474,7 @@ def test_a_sinks_close_up_has_the_free_space_as_a_number_over_its_arrow(tmp_path
 # ---------------------------------------------------------------------------- the installation gap (R4, Task 76)
 def at_wall(pic, name):
     """What is written at a wall, its colour and whether it is dashed."""
-    (g, number, dashed), = [w for w in painted.walls(pic) if w[0]["side"].name == name]
+    (g, number, dashed, _), = [w for w in painted.walls(pic) if w[0]["side"].name == name]
     it = next((it for it in pic.tagged("gap") if it.tag[1] is g["side"]), None)
     return number, it and it.color, dashed
 
@@ -502,23 +485,24 @@ def test_every_wall_has_its_installation_gap_right_at_it(tmp_path, gap, number, 
     """The shop, 2026-12-23: "gaps must indicated by agent". One number everywhere, to the nearest 1/32": grey when it is one of 1/16" to
     1/8", else orange with "!" and a finding's number on that edge."""
     res = tc.run(synthetic.vanity(str(tmp_path), gap=gap))
-    out, (pic, *_) = painted.email(res, tmp_path / "e")
+    (_, pic), sheet = photo(res, tmp_path / "e"), painted.sheet(res, tmp_path)
     for wall in ("back", "left end"):
         assert at_wall(pic, wall) == (number, canvas.GREY if fine else canvas.SEV["WARNING"], False)
         g = next(g for g in res["gaps"] if g["side"].name == wall)
         it = next(it for it in pic.tagged("gap") if it.tag[1] is g["side"])
-        assert painted.shape(it).distance(g["side"].line) * pic.drawings[0][1].ppu < 15       # right at its own wall
+        pin = 0 if fine else marks.BIG["pin"]                             # right at its own wall, or right over the pin on it
+        assert painted.shape(it).distance(g["side"].line) * pic.drawings[0][1].ppu < pin + 0.7 * it.fs
     found = [res["labels"][i] for i, f in markup.numbered(res) if f.rule == "R4" and f.severity != "INFO"]
     assert sorted(pic.pins) == sorted(found) and len(found) == (0 if fine else 2)
     said = number.removesuffix(" !")
-    assert ("Installation gap" in pic.notes) is not fine and (fine or f"Back: {said}" in pic.notes)
-    assert "installation gap" in pic.key and "no black line" not in pic.key
+    assert ("Installation gap" in sheet.notes) is not fine and (fine or f"Back: {said}" in sheet.notes)
+    assert "installation gap" in sheet.key and "no black line" not in sheet.key
 
 
 def test_a_wall_with_only_a_red_line_is_dashed_with_its_own_number_and_note(tmp_path):
     """The shop, 2026-12-23: "should be a separate note about installation gap for right wall"."""
     res = tc.run(synthetic.vanity(str(tmp_path)))
-    out, (pic,) = painted.email(res, tmp_path / "e")
+    (_, pic), sheet = photo(res, tmp_path / "e"), painted.sheet(res, tmp_path)
     walls = {f.at: res["labels"][i] for i, f in markup.numbered(res) if (f.email or {}).get("asks") == "gap"}
     assert len(walls) == 2 and {f.severity for f in res["findings"] if f.at in walls} == {"WARNING"}
     for g in res["gaps"]:
@@ -529,33 +513,26 @@ def test_a_wall_with_only_a_red_line_is_dashed_with_its_own_number_and_note(tmp_
         assert pin.intersects(dash) and pin.intersects(sd.line)                                  # its number on them
         words = next(it for it in pic.tagged("ask") if it.tag[1] is sd)
         assert painted.said(words) == "installation gap ?" and painted.shape(words).distance(pin) * pic.drawings[0][1].ppu < 12      # beside its number
-        assert f'Installation gap {sd.name.capitalize()}: no black line. Added: 1/16", 1/8" or none?' in pic.notes
+        assert f'Installation gap {sd.name.capitalize()}: no black line. Added: 1/16", 1/8" or none?' in sheet.notes
     assert len({it.get_color() for it in pic.lines if (it.get_gid() or "").startswith("m:dash")}) == 1
-    assert "no black line" in pic.key and "installation gap" not in pic.key
+    assert "no black line" in sheet.key and "installation gap" not in sheet.key
 
 
-def test_from_five_walls_on_one_picture_the_card_has_one_note(tmp_path):
+def test_from_five_walls_on_the_sheet_its_card_has_one_note(tmp_path):
     res = tc.run(synthetic.two_groups(str(tmp_path)))
     sheet = painted.sheet(res, tmp_path)
     assert sheet.notes.count("Installation gap") == 1 and 'No black line on 6 walls. Added: 1/16", 1/8" or none?' in sheet.notes
     assert len(sheet.card_pins) == len(sheet.pins) == 6                  # with all their numbers
-    _, (two, four) = painted.email(res, tmp_path / "e")
-    assert [p.notes.count("no black line. Added:") for p in (two, four)] == [2, 4]      # up to four: a note each
-
-
-def test_a_wall_with_only_a_red_line_has_no_close_up(tmp_path):
-    """A zoom shows a plain red line: nothing to see (Task 76). A size that is wrong has one."""
-    none, wrong = tc.run(synthetic.vanity(str(tmp_path))), tc.run(synthetic.vanity(str(tmp_path), gap=3 / 16))
-    assert markup.pick_focus([none]) == ({}, 0)
-    chosen, more = markup.pick_focus([wrong])
-    assert len(chosen[0]) == 2 and more == 0
+    four = painted.sheet(tc.run(synthetic.full_height(str(tmp_path))), tmp_path)
+    asked = [f for f in tc.run(synthetic.full_height(str(tmp_path)))["findings"] if (f.email or {}).get("asks") == "gap"]
+    assert 1 < len(asked) <= markup.WALLS_APART and four.notes.count("no black line. Added:") == len(asked)      # up to four: a note each
 
 
 def test_each_side_of_a_seam_has_its_own_number(tmp_path):
     """Task 71 checks the pieces a seam makes on their own; Task 76: where one of them is wrong, the picture has each piece's number, not the
     whole edge's: no number beside a note that says another one."""
     res = tc.run(synthetic.seam_gap(str(tmp_path), overhangs=(1.5, 0.75)))
-    _, (pic,) = painted.email(res, tmp_path / "e")
+    _, pic = photo(res, tmp_path / "e")
     cut = 60.0                                                           # the seam's x
     back = {painted.said(it): it.spot().x for it in pic.tagged("gap") if abs(it.tag[1].normal[1]) > 0.9}
     assert set(back) == {'1/16"', '3/16" !'} and back['1/16"'] < cut < back['3/16" !']
@@ -568,38 +545,36 @@ def test_each_side_of_a_seam_has_its_own_number(tmp_path):
 # ---------------------------------------------------------------------------- the pins, the names, the card
 @pytest.mark.parametrize("make", [synthetic.two_groups, synthetic.crowded_l, synthetic.standing_bar, synthetic.cutout,
                                   synthetic.raised_bar, synthetic.island], ids=lambda f: f.__name__)
-def test_every_number_on_a_picture_is_in_its_card_and_only_those(tmp_path, make):
-    """The shop (2026-12-10): "I think we need to see all notes as well on the right in the email". Each number on the picture once, in its
-    level's colour, with the checklist's words for its row; none from the other pictures; from 1 with no hole (Task 76)."""
+def test_photo_and_sheet_have_every_finding_once_under_the_areas_letter(tmp_path, make):
+    """Task 79: one letter per area, on its photo, in its checklist and on its sheet alike; each number once, in its level's colour, from 1 with no
+    hole; the sheet's card has the checklist's words for each (the shop, 2026-12-10: "I think we need to see all notes as well on the right")."""
     res = tc.run(make(str(tmp_path)))
-    out, seen = painted.email(res, tmp_path / "e")
+    e, pic = photo(res, tmp_path / "e", first=2)
     level = {res["labels"][i]: f.severity for i, f in markup.numbered(res) if i in res["labels"]}
     placed = [i for i, f in markup.numbered(res) if f.severity in MARKED and f.at is not None]
-    assert sorted(i for e in out if not e["closeup"] for i in e["findings"]) == placed      # each finding on one picture, once
-    rows = markup.email_rows.drawing_rows(tc.to_dict(res), 1, {})
-    for e, p in zip(out, seen):
-        assert sorted(p.pins) == sorted(res["labels"][i] for i in e["findings"]) == sorted(e["labels"])
-        assert all(s[0] == e["letter"] and it.pill == canvas.SEV[level[s]] for s, it in p.pins.items())
-        if not e["closeup"]:
-            assert sorted(p.pins, key=markup.label_key) == [f"{e['letter']}{n}" for n in range(1, len(p.pins) + 1)]
-        for r in rows:
-            if set(r.get("ids", ())) & set(e["findings"]):
-                assert r["row"] in p.notes and r["note"].replace("**", "").split()[-1] in p.notes
-        if not e["findings"]:
-            assert "Nothing to fix here" in p.notes
+    assert e["findings"] == placed and e["letter"] == res["letter"] == "C"
+    sheet, rows = painted.sheet(res, tmp_path), markup.email_rows.drawing_rows(tc.to_dict(res), 1, {})
+    for p in (pic, sheet):
+        assert sorted(p.pins, key=markup.label_key) == e["labels"] == [f"C{n}" for n in range(1, len(placed) + 1)]
+        assert all(it.pill == canvas.SEV[level[s]] for s, it in p.pins.items())
+        assert any(words.startswith("C · ") for words, *_ in p.head)      # letter and area on top
+    assert dict(sheet.card_pins) == {s: canvas.SEV[level[s]] for s in e["labels"]}
+    assert all(r["row"] in sheet.notes and r["note"].replace("**", "").split()[-1] in sheet.notes for r in rows if set(r.get("ids", ())) & set(placed))
+    assert placed or "Nothing to fix here" in sheet.notes
 
 
-def test_a_pin_has_no_line_and_no_text_is_smaller_than_can_be_read(tmp_path):
-    """A PNG 1800 px wide: the drawing on the left, its card on the right. Gmail on a computer shows it 1000 px wide: every text 15 pt or more
-    on the drawing (17 px there), 13 pt or more in the card."""
-    for make in (synthetic.crowded_vanity, synthetic.crowded_l, synthetic.two_groups, synthetic.sink_fit, synthetic.hearth):
-        out, seen = painted.email(tc.run(make(str(tmp_path)), "Customer's sink, lip 1 inch."), tmp_path / make.__name__)
-        for e, p in zip(out, seen):
-            assert p.size[0] == markup.EMAIL_W_PX and p.items and min(it.fs for it in p.items) >= 15
-            assert all(it.spot().wire is None for it in p.pins.values())
-            sizes = {words: fs for words, _, fs in p.head}
-            title = next(words for words in sizes if words.startswith(f"{e['letter']} · "))      # letter and area on top (Task 76)
-            assert min(sizes.values()) >= 13 and sizes[title] == max(sizes.values())
+def test_a_pin_has_no_line_and_the_photos_texts_are_as_big_as_in_the_approved_example(tmp_path):
+    """Shown 1000 px wide: numbers 30 px and small texts 24 px where the drawing has room for them (as in the shop's example), a full one 27 and 21, then
+    23 and 18, never less."""
+    seen = set()
+    for make in EVERY:
+        _, p = photo(tc.run(make(str(tmp_path)), "Customer's sink, lip 1 inch."), tmp_path / make.__name__)
+        assert all(it.spot().wire is None for it in p.pins.values())
+        sizes = {round(it.fs * 1000 / 12 / 72) for it in p.tagged("overhang")}
+        assert len(sizes) <= 1 and sizes <= {30, 27, 23}, (make.__name__, sizes)
+        seen |= {(make.__name__, max(sizes))} if sizes else set()
+        assert round(next(px for words, px in p.px if words.startswith("A · "))) == 30             # its name on top
+    assert {name for name, px in seen if px < 30} == {"long_top"}                                 # a 15' top; the crowded kitchen has them in full
 
 
 def boxes(*xs):
@@ -623,119 +598,109 @@ def test_the_names_of_a_drawings_pieces(tmp_path):
     res = tc.run(synthetic.two_groups(str(tmp_path)))
     markup.email_pictures(res, str(tmp_path / "e"))
     names = dict(zip([p.label for p in res["pieces"]], res["names"]))
-    assert names['60" top'] == "top A" and names['60" x 4" splash'] == "splash A"
-    assert {n for p, n in zip(res["pieces"], res["names"]) if p.label == '40" top'} == {"left top B", "right top B"}
+    assert names['60" top'] == "upper left top A" and names['60" x 4" splash'] == "splash A"
+    assert {n for p, n in zip(res["pieces"], res["names"]) if p.label == '40" top'} == {"lower left top A", "lower right top A"}
     assert len(set(res["names"])) == len(res["names"])                   # no name twice in one email
     with_no_pictures = tc.run(synthetic.two_groups(str(tmp_path)))
     markup.markup_sheet(with_no_pictures, str(tmp_path / "m.png"))
     assert with_no_pictures["names"] == res["names"] and with_no_pictures["labels"] == res["labels"]
 
 
-def test_notes_that_do_not_fit_end_with_and_n_more(tmp_path):
-    """A made-up group with many findings: the card's type comes down to 13 pt, then the last notes give way to
-    "... and N more in the list above". The picture stays landscape and its key stays."""
-    res = tc.run(synthetic.vanity(str(tmp_path)))
-    g = markup.groups(res)[0]
-    many = [([(f"A{i}", canvas.SEV["WARNING"])], "Wall", f'Back: a 1/4" bump in 6", not straight by 3/8" ({i})') for i in range(1, 25)]
-    with painted.watching() as seen:
-        size = markup.email_picture(res, g, [], str(tmp_path / "m.png"), letter_="A", notes=[many])["size"]
-    (pic,) = seen
-    kept = [label for label, _ in pic.card_pins]
-    assert 0 < len(kept) < 24 and f"… and {24 - len(kept)} more in the list above" in pic.notes
-    assert pic.key and min(fs for _, _, fs in pic.head) >= 13 and size[1] < size[0]
+def test_notes_that_do_not_fit_the_sheets_card_end_with_and_n_more():
+    """Its type comes down to the least size, then the last notes give way to "… and N more in the full report"; the key stays."""
+    many = [([(f"A{i}", canvas.SEV["WARNING"])], "Wall", f'Back: a 1/4" bump in 6", not straight by 3/8" ({i})') for i in range(1, 60)]
+    ops, tall = markup.card("A · Kitchen", [many], {"radius", "wall"}, 400, 900, marks.SHEET)
+    words = " ".join(op[3] for op in ops if op[0] == "text")
+    kept = [op[3] for op in ops if op[0] == "pin"]
+    assert tall <= 900 and 0 < len(kept) < 59 and f"… and {59 - len(kept)} more in the full report" in words and "R = radius" in words
+    assert min(op[4] for op in ops if op[0] == "text") == markup.SHEET_FS[-1]
 
 
-def test_the_key_lists_only_what_is_drawn_on_the_picture(tmp_path):
-    """The key of each picture, in short words: what is drawn on that picture, not what the sheet might show."""
-    _, (top, pair) = painted.email(tc.run(synthetic.two_groups(str(tmp_path))), tmp_path / "g")
-    assert "range opening" in pair.key and "range opening" not in top.key      # in the second only
-    assert all("no radius" not in p.key and "polish" not in p.key for p in (top, pair))
-    _, (vanity,) = painted.email(tc.run(synthetic.crowded_vanity(str(tmp_path))), tmp_path / "v")
+def test_the_key_lists_only_what_is_drawn_on_the_sheet(tmp_path):
+    """In short words: what is drawn on that sheet, not what one might show."""
+    pair = painted.sheet(tc.run(synthetic.two_groups(str(tmp_path))), tmp_path)
+    assert "range opening" in pair.key and "no radius" not in pair.key and "polish" not in pair.key
+    vanity = painted.sheet(tc.run(synthetic.crowded_vanity(str(tmp_path))), tmp_path)
     assert {"installation gap", "R = radius", "setback", "wall line"} <= set(vanity.key) and "no black line" not in vanity.key
-    _, (island,) = painted.email(tc.run(synthetic.island(str(tmp_path))), tmp_path / "i")
+    island = painted.sheet(tc.run(synthetic.island(str(tmp_path))), tmp_path)
     assert island.key == ["R = radius", "overhang"] and "Nothing to fix here" in island.notes
-    _, (splash, *_) = painted.email(tc.run(synthetic.range_splash(str(tmp_path))), tmp_path / "s")
+    splash = painted.sheet(tc.run(synthetic.range_splash(str(tmp_path))), tmp_path)
     assert len(set(splash.key)) == len(splash.key)                       # two marks never have the same words
 
 
-# ---------------------------------------------------------------------------- one picture per group, landscape
-def test_one_email_picture_per_group_of_tops(tmp_path):
-    """A top with its splashes and what is drawn beside it; tops that face each other across a range stay together."""
-    out, (top, pair) = painted.email(tc.run(synthetic.two_groups(str(tmp_path))), tmp_path / "e")
-    assert [e["pieces"] for e in out] == [['60" top'], ['40" top', '40" top']]          # in reading order
-    assert '4" splash' in top.texts and '4" splash' not in pair.texts                    # a splash goes with its top
-    assert '30" range' in pair.texts and not any("range" in t for t in top.texts)
-    out, (bar,) = painted.email(tc.run(synthetic.raised_bar(str(tmp_path))), tmp_path / "b")
-    assert len(out) == 1 and "knee wall" in bar.texts                                    # the knee wall with its bar
-    out, _ = painted.email(tc.run(synthetic.open_outline(str(tmp_path))), tmp_path / "o")
-    assert len(out) == 1 and out[0]["findings"]                                          # no closed piece: all of it, once
+# ---------------------------------------------------------------------------- one big photo per area (Task 79)
+def test_everything_drawn_of_an_area_is_on_one_photo_where_it_was_drawn(tmp_path):
+    """The shop, 2026-12-23: "in the very beginning the general big photo with all the areas". Two tops, a pair with a range between them, a
+    splash, a knee wall: one photo, nothing split off, turned or cropped, no card beside it."""
+    res = tc.run(synthetic.two_groups(str(tmp_path)))
+    e, pic = photo(res, tmp_path / "e")
+    assert '4" splash' in pic.texts and '30" range' in pic.texts and pic.card == [] and e["cut"] == 0
+    assert pic.head[-1][0] == e["letter"] + " · " + e["area"]
+    (_, cv), = pic.drawings
+    assert cv.plan.res["pieces"] is res["pieces"] and len(cv.plan.pieces) == len(res["pieces"])      # the drawing itself, whole
+    _, bar = photo(tc.run(synthetic.raised_bar(str(tmp_path))), tmp_path / "b")
+    assert "knee wall" in bar.texts
+    e, _ = photo(tc.run(synthetic.open_outline(str(tmp_path))), tmp_path / "o")
+    assert e["findings"]                                                 # no closed piece: what there is
+
+
+def test_a_standing_top_stays_standing(tmp_path):
+    """Task 27 turned a tall group; the shop now wants the area as the templater drew it."""
+    for wall in ("right", "left"):
+        res = tc.run(synthetic.standing_bar(str(tmp_path), wall=wall))
+        e, pic = photo(res, tmp_path / wall)
+        (_, cv), = pic.drawings
+        assert cv.plan.pieces[0].poly.equals(res["pieces"][0].poly) and all(it.spot().rot % 360 in (0, 90) for it in pic.items)
+        assert all(it.spot().rot == 0 for it in pic.items if it.pill)                    # a number in a pill is level
+
+
+def test_a_small_piece_is_not_blown_up(tmp_path):
+    """A photo shows how big an area is: a 48" vanity takes less than half the width, a 15' top most of it; it is as tall as it needs, no
+    taller."""
+    share, tall = {}, {}
+    for make in (synthetic.vanity, synthetic.kitchen_run, synthetic.long_top):
+        res = tc.run(make(str(tmp_path)))
+        e, _ = photo(res, tmp_path / make.__name__)
+        x0, x1, *_ = markup.extent(res)
+        share[make.__name__], tall[make.__name__] = (x1 - x0) * e["scale"] / markup.PHOTO_IN, e["size"][1]
+    assert share["vanity"] < 0.45 < share["kitchen_run"] < 0.56 and share["long_top"] == pytest.approx(markup.PHOTO_FILL, abs=0.01)
+    assert max(tall.values()) < 800
+
+
+def test_a_photo_too_full_grows_taller_then_its_empty_bands_shorten(monkeypatch, tmp_path):
+    """Task 79, point 3: "still too full: taller; then empty bands get shorter (never a measured opening); only then the usual radii may go". Which
+    drawing is planned, in which height, is read off the planner itself."""
+    res = tc.run(synthetic.crowded_l(str(tmp_path)))
+    asked, real = [], markup.best_plan
+
+    def planned(drawing, frame, paper, looks, least, last, **kw):
+        asked.append(("whole" if drawing["pieces"] is res["pieces"] else "shorter", paper[1] > paper[0], kw["tight"]))
+        cv, *rest = real(drawing, frame, paper, looks, least, last, **kw)
+        cv.left = [it for it in cv.items if not it.radius][:1]               # a text it needs, with no room
+        monkeypatch.setattr(cv.left[0], "worth", canvas.MUST)
+        return cv, *rest
+    monkeypatch.setattr(markup, "best_plan", planned)
+    markup.photo_plan(res, [], {})
+    near = markup.closer(dict(res, marked=[])) is not None
+    assert asked[0] == ("whole", False, False) and asked[1:] == [q for q in (
+        ("whole", True, False) if markup.photo_scale(res, 1.5) > markup.photo_scale(res, 1.0) else None, ("shorter", True, False) if near else None,
+        ("shorter" if near else "whole", True, True)) if q]
 
 
 def test_a_crowded_sheet_still_shows_every_value(tmp_path):
     """The small vanity with its sink, setbacks, both installation gaps and every radius: nothing is left out to keep the lines clear."""
     res = tc.run(synthetic.crowded_vanity(str(tmp_path)))
     pic = painted.sheet(res, tmp_path)
-    assert pic.left == [] and [number for _, number, _ in painted.walls(pic)] == ['1/16"'] * 2 and len(notes(pic)) >= 2
+    assert pic.left == [] and [number for _, number, *_ in painted.walls(pic)] == ['1/16"'] * 2 and len(notes(pic)) >= 2
     for v in (res["setbacks"][0]["front"], res["setbacks"][0]["back"]):
         assert tc.setback_short(v) in pic.texts
     assert any(t.startswith("sink cabinet") for t in pic.texts) and '4" splash' in pic.texts
 
 
-def test_a_crowded_sink_gets_a_close_up_after_its_group(tmp_path):
-    """The crowded L cannot hold its sink's values: its picture is drawn without them and a close-up of the sink follows it, with its own
-    card; the email's caption says so."""
-    res = tc.run(synthetic.crowded_l(str(tmp_path)), "Customer's sink, lip 1 inch.")
-    out, seen = painted.email(res, tmp_path / "e")
-    kinds = [e["closeup"] for e in out]
-    assert kinds[0] is False and all(k and "close-up" in k for k in kinds[1:]) and len(kinds) > 1 and {e["group"] for e in out} == {1}
-    main, *close = seen
-    assert not main.tagged("inside") and any(p.tagged("inside") for p in close)
-    assert all(e["letter"] == "A" for e in out)                          # a close-up takes its picture's letter
-    assert all("Close-up of the" in p.notes for p in close)
-    sys.path.insert(0, ROOT)
-    from service import email_note
-    assert email_note.caption("Kitchen", 1, 1, dict(out[1], labels=[])) == f"A · Kitchen · {out[1]['closeup']}"
-    assert email_note.caption("Kitchen", 1, 3, dict(out[1], labels=["A3"])) == f"A · Kitchen 1/3 · {out[1]['closeup']} · A3"
-
-
-@pytest.mark.parametrize("wall,deg", [("right", 90), ("left", -90)])
-def test_a_tall_group_is_turned_with_its_wall_at_the_top(tmp_path, wall, deg):
-    """The shop (2026-12-10): "do in landscape mode so it does seem so long down below". A 12" x 60" top drawn standing up is turned a
-    quarter turn before it is drawn: the way that puts its wall at the top. Every text stays upright."""
-    res = tc.run(synthetic.standing_bar(str(tmp_path), wall=wall))
-    before = [p.poly.wkt for p in res["pieces"]] + [f.at for f in res["findings"]]
-    (e,), (pic,) = painted.email(res, tmp_path / "e")
-    assert e["turned"] == deg and e["size"][0] > 1.8 * e["size"][1]
-    assert pic.texts and all(it.spot().rot % 360 in (0, 90) for it in pic.items) and pic.faults == []
-    assert all(it.spot().rot == 0 for it in pic.items if it.pill)                       # a number in a pill is level
-    assert [p.poly.wkt for p in res["pieces"]] + [f.at for f in res["findings"]] == before    # the check's result is not touched
-    wall_side = next(sd for sd in res["pieces"][0].sides if sd.color == "red")
-    assert markup.turn(wall_side.normal, deg)[1] > 0.99                                  # turned that way, the wall faces up
-
-
-def test_a_turned_picture_keeps_its_words_and_numbers(tmp_path, monkeypatch):
-    """The 12" x 60" bar standing up with its knee wall beside it: turned, the same words and numbers as drawn as it stands."""
-    res = tc.run(synthetic.narrow_bar(str(tmp_path)))
-    (e,), (turned,) = painted.email(res, tmp_path / "t")
-    monkeypatch.setattr(markup, "TURN_MIN", 1e9)
-    (u,), (upright,) = painted.email(res, tmp_path / "u")
-    assert e["turned"] and not u["turned"] and sorted(turned.pins) == sorted(upright.pins) and turned.notes == upright.notes
-    needed = {"raised bar", "knee wall"}
-    assert needed <= set(turned.texts) and needed <= set(upright.texts)
-
-
-def test_a_nearly_square_group_stays_as_drawn(tmp_path):
-    """An L-shaped kitchen a little taller than wide is not turned: on its side it would be no shorter."""
-    g = dict(extent=(0.0, 100.0, 0.0, 120.0), pieces=[])
-    assert markup.quarter_turn(g) == 0 and markup.quarter_turn(dict(g, extent=(0.0, 100.0, 0.0, 126.0))) == 90
-
-
 # ---------------------------------------------------------------------------- single marks
 def test_a_seam_is_drawn_dashed_with_its_word_and_the_key_names_it(tmp_path):
-    """Task 71: a seam is no edge: a dashed red line, "seam" beside it where there is room, the key says it; the pieces it makes stay on
-    one picture."""
+    """Task 71: a seam is no edge: a dashed red line, "seam" beside it where there is room, the key says it."""
     res = tc.run(synthetic.seam_splash(str(tmp_path)))
-    assert len(markup.groups(res)) == 1                                  # three pieces, one splash, one picture
     pic = painted.sheet(res, tmp_path)
     dashed = {round(float(x), 2) for ln in pic.lines if ln.get_color() == canvas.EDGE["red"] and ln.is_dashed() for x in ln.get_xdata()}
     assert dashed == {12.0, 92.0} and "seam" in pic.key                  # the two seams, at x 12 and x 92
@@ -745,16 +710,18 @@ def test_a_seam_is_drawn_dashed_with_its_word_and_the_key_names_it(tmp_path):
 
 def test_the_dishwasher_is_labelled_dw_not_a_drop(tmp_path):
     res = tc.run(synthetic.dropped_line(str(tmp_path), lines=((1.5, 0.0, 72.0), (0.4375, 47.0, 71.0)), sink=(16.0, 46.0)))
-    _, (pic, *_) = painted.email(res, tmp_path / "e")
-    for p in (pic, painted.sheet(res, tmp_path)):
-        assert "DW" in p.texts and "DW = dishwasher" in p.key and not any(t.startswith("drops to") for t in p.texts)
+    sheet = painted.sheet(res, tmp_path)
+    for p in (photo(res, tmp_path / "e")[1], sheet):
+        assert "DW" in p.texts and not any(t.startswith("drops to") for t in p.texts)
+    assert "DW = dishwasher" in sheet.key
 
 
 def test_the_tall_splash_to_come_is_labelled_light_grey(tmp_path):
     res = tc.run(synthetic.kitchen_tall(str(tmp_path)))
-    _, (pic,) = painted.email(res, tmp_path / "e")
-    for p in (pic, painted.sheet(res, tmp_path)):
-        assert p.text("tall splash to come").color == canvas.LOOSE and "splash to come" in p.key and "not a piece" not in p.key
+    sheet = painted.sheet(res, tmp_path)
+    for p in (photo(res, tmp_path / "e")[1], sheet):
+        assert p.text("tall splash to come").color == canvas.LOOSE
+    assert "splash to come" in sheet.key and "not a piece" not in sheet.key
 
 
 def test_seating_is_green_on_its_own_arrow(tmp_path):
@@ -783,29 +750,27 @@ def test_a_range_opening_with_one_size_is_one_arrow(tmp_path):
 
 
 def test_a_surround_has_no_flat_or_bevel_ticks(tmp_path):
-    _, (pic,) = painted.email(tc.run(synthetic.surround(str(tmp_path))), tmp_path / "e")
-    assert not any(t.startswith("flat ") for t in pic.texts) and "flat edge" not in pic.key
+    res = tc.run(synthetic.surround(str(tmp_path)))
+    for pic in (photo(res, tmp_path / "e")[1], painted.sheet(res, tmp_path)):
+        assert not any(t.startswith("flat ") for t in pic.texts) and "flat edge" not in pic.key
 
 
-def test_a_line_past_the_tops_is_drawn_whole_and_a_line_into_another_group_joins_them(tmp_path):
+def test_a_line_past_the_tops_is_drawn_whole(tmp_path):
     """The shop (2026-12-11): "Photo is cropped and unreadable. It should never be cropped"."""
     res = tc.run(synthetic.long_line(str(tmp_path)))
     x0, x1, y0, y1 = markup.extent(res)
-    assert x1 == pytest.approx(101.0) and y1 == pytest.approx(30.0)            # the sheet frames the line, not only the top
+    assert x1 == pytest.approx(101.0) and y1 == pytest.approx(30.0)            # a picture frames the line, not only the top
     (e,) = markup.email_pictures(res, str(tmp_path / "a"))
     assert e["cut"] == 0
-    res = tc.run(synthetic.lines_join(str(tmp_path)))
-    assert len(markup.groups(res, pairs=False)) == 1                            # the line runs into the second top: one picture
-    (e,) = markup.email_pictures(res, str(tmp_path / "b"))
-    assert e["pieces"] == ['60" top', '60" top'] and e["cut"] == 0
 
 
 def test_a_gap_in_the_outline_is_drawn_dashed_with_its_size(tmp_path):
     res = tc.run(synthetic.gappy_kitchen(str(tmp_path)))
-    _, seen = painted.email(res, tmp_path / "e")
-    for on in (painted.sheet(res, tmp_path).texts, [t for p in seen for t in p.texts]):
-        assert any(t.startswith('open 1 1/2"') and t.endswith("polished?") for t in on) and 'open 5/32"' in on      # the end of an overhang asks (Task 27)
-    assert any("outline open" in p.key for p in seen)
+    sheet = painted.sheet(res, tmp_path)
+    for p in (sheet, photo(res, tmp_path / "e")[1]):
+        assert 'open 5/32"' in p.texts
+        assert any(t.startswith('open 1 1/2"') and t.endswith("polished?") for t in p.texts)      # the end of an overhang asks (Task 27)
+    assert "outline open" in sheet.key
 
 
 def test_the_number_of_an_outline_too_wide_to_close_stands_between_its_ends(tmp_path):
@@ -816,11 +781,9 @@ def test_the_number_of_an_outline_too_wide_to_close_stands_between_its_ends(tmp_
     assert painted.shape(pin).intersects(shapely.LineString([a, b])) and 'open 3"' in pic.texts
 
 
-def test_outlets_are_labelled_small_and_get_no_close_up(tmp_path):
+def test_outlets_are_labelled_small(tmp_path):
     res = tc.run(synthetic.outlet_splash(str(tmp_path)))
-    out, seen = painted.email(res, tmp_path / "e")
-    assert not [e for e in out if e["closeup"]]
-    for p in (*seen, painted.sheet(res, tmp_path)):
+    for p in (photo(res, tmp_path / "e")[1], painted.sheet(res, tmp_path)):
         assert p.texts.count("outlet") == 3 and p.text("1\"").fs > next(it.fs for it in p.items if painted.said(it) == "outlet")
         assert not any("drop-in" in t for t in p.texts)
 
@@ -843,7 +806,7 @@ def test_a_sink_boxs_overhang_side_is_drawn_as_an_overhang(tmp_path):
 # ---------------------------------------------------------------------------- Task 45: what a full-height splash shows
 def test_every_gap_every_polish_and_the_outlets_of_a_full_height_splash_are_drawn(tmp_path):
     pic = painted.sheet(tc.run(synthetic.range_splash(str(tmp_path))), tmp_path)
-    assert sorted(number for _, number, _ in painted.walls(pic)) == ['1/8"', '1/8"', '1/8"', '3/16" !']      # another size in orange, with "!"
+    assert sorted(number for _, number, *_ in painted.walls(pic)) == ['1/8"', '1/8"', '1/8"', '3/16" !']      # another size in orange, with "!"
     assert 'polish 17 1/2"' in pic.texts and 'polish 1 1/2"' in pic.texts                 # the end, and the return
     assert "on the counter" in pic.texts and '2 outlets 2 1/2" × 4"' in pic.texts and '↔ 12"' in pic.texts
     assert not any("splash" in t for t in pic.texts)                                      # taller than 6": no height (Task 76)

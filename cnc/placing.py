@@ -439,7 +439,11 @@ def crossings(a, spot, rad, rings, tip=0.0):
     return sum(1 for r in rings if seg.intersects(r))
 
 
-def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False, txt=None):
+NEAR = (55, 85, 120, 165, 220, 280, 350)               # pt: how far from its place a marker is looked for, and in which directions (degrees off the
+TURNS = (0, 25, -25, 50, -50, 80, -80, 115, -115, 150, -150, 180)           # way out of its piece); the slab's photo has a finer fan (cnc/closeups.py)
+
+
+def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False, txt=None, fan=(NEAR, TURNS)):
     """The numbered marker (F1 ...) of a finding: off the stone if there is room, else anywhere free, never on a line,
     with an arrow from it to the place the finding is about; the arrow keeps clear of every text. With cross=False (an
     email picture, Task 21: "Its arrow crosses no other piece when a free spot exists") a spot whose arrow crosses no
@@ -464,8 +468,8 @@ def f_marker(ax, lay, i, f, fs, pieces, home, loose=(), cross=False, txt=None):
     spot = None
     for straight in ((True, False) if rings else (False,)):      # an arrow that crosses no outline first
         for outside in (True, False):               # off the stone if there is room, else anywhere free
-            for dist_pt in (55, 85, 120, 165, 220) if straight else (55, 85, 120, 165, 220, 280, 350):   # near, either way
-                for da in (0, 25, -25, 50, -50, 80, -80, 115, -115, 150, -150, 180):
+            for dist_pt in [d for d in fan[0] if d <= 220 or not straight]:      # near, either way
+                for da in fan[1]:
                     ang = base + math.radians(da)
                     x, y = a[0] + math.cos(ang) * dist_pt * pt, a[1] + math.sin(ang) * dist_pt * pt
                     if outside and any(s.contains(Point(x, y)) for s in stone):

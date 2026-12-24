@@ -7,7 +7,7 @@ For the job reader (`service/reader.py`), the first of the AI review's two calls
 - The templater measures each job on site with a laser and sends a DXF drawing (1:1, inches), a PDF of it, sometimes photos, and a short note in the email. The CNC cuts the stone from the drawing.
 - The job type comes from the area name in the file name: master, bath, vanity, powder, guest = vanity; bar, dry bar, wet bar, bar top = bar; kitchen, perimeter, island, pantry = kitchen; surround, hearth, fireplace, mantel = fireplace; full height, tall splash, backsplash = a full-height splash.
 - A top can be L-shaped. A backsplash is drawn above the top it belongs to, a side splash beside it; every splash is a plain rectangle.
-- The picture of each drawing (D1 picture ...) is a checker program's markup of it: the template in its colours, with the checker's numbers and its pins (A1, A2 ...: the letter is the picture's, one for each group of tops). The numbers are the checker's; never copy them.
+- The picture of each drawing (D1 picture ...) is a checker program's markup of it: the template in its colours, with the checker's numbers and its pins (A1, A2 ...: the letter is the area's, one for each drawing). The numbers are the checker's; never copy them.
 - **In your words call a top by its letter and place, as the list of pieces gives them ("left top A"), never by its size** (the shop, 2026-12-23). Only `piece` has the checker's name from the list, copied letter for letter.
 
 ## Colour legend

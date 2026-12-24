@@ -54,10 +54,9 @@ from shapely.ops import unary_union
 
 from cnc import joints, layout, limits, link
 from cnc import placing as mk                        # where its texts go: Layout, put, f_marker, text_clashes, cut_count
-from cnc.checks import FREE, _day
 from cnc.report import operator_lines, step_counts
 from cnc.template import seg_points
-from cnc.template_checks import tall_what
+from cnc.template_checks import kept_words
 from cnc.words import PROGRAMMER, TEMPLATER, cap, clean, dec, inch, listing, plural, poss, size, sent_words, steps_words
 
 W_IN, H_IN, DPI = mk.W_IN, mk.H_IN, mk.DPI
@@ -932,13 +931,7 @@ def draw(res):
     lay.left_cutouts, lay.left_corners = _cutout_labels(ax, lay, st), []  # Task 64: inside, else right beside; a row of the same size, one label
     for r in st.no_cuts + st.layout_only:
         w, h = r.outline.own
-        gone = getattr(r, "gone", None)              # stone an earlier program on this slab cut (Task 49)
-        cls = (getattr(r, "later", None) or {}).get("cls")             # Task 54's class; Task 58: "later" and its size
-        words = (getattr(r, "marked", None) or {}).get("words")        # Task 65: the CNC programmer's own words for it
-        what = (clean(words or "For Layout Only", 24) if r.kind == "layout only" else f"{tall_what(r)}, not cut" if r.tall else
-                f"cut {_day(gone['sent'])}".strip() if gone else "later" if cls == "still to cut" else
-                "taken as cut" if cls == "taken as cut before" else cls if cls == FREE else "no cuts")
-        _label(ax, lay, r.poly, r.outline.at, f"{what}  ·  {size(w, h)}", KEPT, (12, 10), weight="normal", tall=h > 1.4 * w)
+        _label(ax, lay, r.poly, r.outline.at, f"{kept_words(r)}  ·  {size(w, h)}", KEPT, (12, 10), weight="normal", tall=h > 1.4 * w)
     for f in leftovers:
         n = f.numbers
         at = (n["x"] + n["width"] / 2, n["y"] + n["height"] / 2)

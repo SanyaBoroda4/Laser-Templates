@@ -288,61 +288,47 @@ def _markup(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path, opt
         return None
 
 
-def _phones(result: dict, dxfs: list[tuple[str, Path]]) -> dict[int, list[dict]]:
-    """The pictures for the email to the templater in the markup's answer, per index in dxfs (see markup_pictures)."""
-    phones: dict[int, list[dict]] = {}
+def _photos(result: dict, dxfs: list[tuple[str, Path]]) -> dict[int, list[dict]]:
+    """The photos in the markup's answer, per index in dxfs (see markup_pictures)."""
+    photos: dict[int, list[dict]] = {}
     index = {str(p): k for k, (_, p) in enumerate(dxfs)}
-    for e in result.get("email", []):
+    for e in result.get("photos") or []:
         if e.get("png") and e.get("dxf") in index:
-            phones.setdefault(index[e["dxf"]], []).append(dict(png=e["png"], pieces=e["pieces"], findings=e["findings"],
-                                                                turned=e.get("turned", 0), group=e.get("group"),
-                                                                closeup=e.get("closeup", False), letter=e.get("letter"),
-                                                                labels=e.get("labels") or [], focus=e.get("focus"),
-                                                                level=e.get("level"), more=e.get("more") or 0))
+            photos.setdefault(index[e["dxf"]], []).append({k: e.get(k) for k in ("png", "letter", "area", "findings", "labels", "focus", "level")})
         elif e.get("error"):
-            log.warning("email picture not drawn: %s", e["error"][:120])
-    return phones
+            log.warning("photo not drawn: %s", e["error"][:120])
+    return photos
 
 
-def _final_file(out_dir: Path, dxfs: list[tuple[str, Path]], levels: dict[int, dict], first: Path) -> list[str]:
-    """The markup's options for the pictures after the AI review (Task 75): the levels it lowered, and the first
-    pictures' letters (their layout.json), so that every other mark keeps its label."""
-    try:
-        layout = json.loads((first / "layout.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        layout = {}
+def _final_file(out_dir: Path, dxfs: list[tuple[str, Path]], levels: dict[int, dict]) -> list[str]:
+    """The markup's option for the photos after the AI review (Task 75): the levels it lowered."""
     path = out_dir.parent / f"{out_dir.name}-final.json"
-    path.write_text(json.dumps(dict(levels={str(dxfs[k][1]): v for k, v in levels.items()}, layout=layout)), encoding="utf-8")
+    path.write_text(json.dumps({str(dxfs[k][1]): v for k, v in levels.items()}), encoding="utf-8")
     return ["--final", str(path)]
 
 
-def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path, phone: bool = False, crosses: dict | None = None,
-                    crms: dict | None = None, levels: dict[int, dict] | None = None, first: Path | None = None
+def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path, crosses: dict | None = None, crms: dict | None = None,
+                    levels: dict[int, dict] | None = None
                     ) -> tuple[list[dict], list[tuple[int, str, Path]], dict[int, list[dict]], dict[int, dict], dict[int, list]]:
-    """One markup sheet per checked drawing, plus one detail sheet for the email when there is something to see up
-    close (_markup).
-    Also returns (index in dxfs, name, png) for each markup drawn: the AI review reads them (not the close-ups); with
-    phone=True the pictures for the email to the templater, per index in dxfs: [{png (path), pieces, findings, letter,
-    labels, and for the close-up of a CRITICAL or WARNING (Task 60) focus (its F number), level and more (on the last
-    one: how many have none)}]; the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}; and
-    what the words call its pieces, in the order of the check's JSON: ["left top A", ...] (Task 76).
-    crosses: {file name: [cut-out id]}, the drawn cut-outs the templater said not to cut (Task 46): a red cross on them.
-    levels, first: the email's pictures at the levels after the AI review, as in final_pictures (Task 75); the sheets, which
-    the chat gets, keep every mark."""
-    drawn, phones, labels, names = [], {}, {}, {}
+    """Of each checked drawing its markup sheet and its photos (_markup). Returns the sheets as the answer has them; (index in dxfs,
+    name, png) for each sheet drawn: the AI review reads them; the photos, for the email and the chat (Task 79), per index in dxfs:
+    [{png (path), letter, area, findings, labels}], the area's big photo first, then a zoomed photo of each CRITICAL, which has its F
+    number as `focus` and its level; the labels of each drawing's findings (Task 27), per index in dxfs: {"F1": "C1", ...}; and what the
+    words call its pieces, in the order of the check's JSON: ["left top A", ...] (Task 76).
+    crosses: {file name: [cut-out id]}, the drawn cut-outs the templater said not to cut (Task 46): a red cross on them. levels: the
+    photos at the levels after the AI review, as in final_photos (Task 75); the sheets, which the chat gets, keep every mark."""
+    drawn, labels, names, options = [], {}, {}, []
     if not dxfs:
-        return [], drawn, phones, labels, names
-    options = ["--email-pictures"] if phone else []
+        return [], drawn, {}, labels, names
     out_dir.mkdir(parents=True, exist_ok=True)
     if crosses:
         (out_dir.parent / "crosses.json").write_text(json.dumps({str(p): crosses[n] for n, p in dxfs if n in crosses}), encoding="utf-8")
         options += ["--cross", str(out_dir.parent / "crosses.json")]
-    if levels and first:
-        options += _final_file(out_dir, dxfs, levels, first)
-    result = _markup(dxfs, email, out_dir, options, crms, MARKUP_TIMEOUT_S + (35 if phone else 20) * len(dxfs))
+    if levels:
+        options += _final_file(out_dir, dxfs, levels)
+    result = _markup(dxfs, email, out_dir, options, crms, MARKUP_TIMEOUT_S + 35 * len(dxfs))
     if result is None:
-        return [], drawn, phones, labels, names
-    phones = _phones(result, dxfs)
+        return [], drawn, {}, labels, names
     out = []
     for k, ((name, _), m) in enumerate(zip(dxfs, result.get("markups", []))):
         if isinstance(m.get("labels"), dict):
@@ -356,13 +342,7 @@ def markup_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: P
         out.append(dict(name=safe_name(f"{os.path.splitext(name)[0]} markup") + ".png", for_file=name, kind="markup",
                         caption=_short(f"{name}: markup, tap to open full size", 1000),
                         png_base64=base64.b64encode(Path(m["png"]).read_bytes()).decode("ascii")))
-    if result.get("detail"):
-        which = dxfs[0][0] if len(dxfs) == 1 else "close-ups"
-        out.append(dict(name="details.png" if len(dxfs) > 1 else safe_name(f"{os.path.splitext(which)[0]} details") + ".png",
-                        for_file=dxfs[0][0] if len(dxfs) == 1 else None, kind="detail",
-                        caption=_short(f"{which}: close-ups of what needs a look, tap to open full size", 1000),
-                        png_base64=base64.b64encode(Path(result["detail"]).read_bytes()).decode("ascii")))
-    return out, drawn, phones, labels, names
+    return out, drawn, _photos(result, dxfs), labels, names
 
 
 def final_levels(files: list[dict], review: dict | None) -> dict[int, dict]:
@@ -378,26 +358,38 @@ def final_levels(files: list[dict], review: dict | None) -> dict[int, dict]:
     return out
 
 
-def final_pictures(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path, phones: dict[int, list[dict]], levels: dict[int, dict],
-                   first: Path, crms: dict | None, left: float) -> dict[int, list[dict]]:
-    """The email's pictures again, at the levels after the AI review (Task 75): the list has no row for a finding the review
-    lowered to a note, so the pictures have no mark for it either. Only the drawings that change are drawn again; the other
-    marks keep their labels, and the chat's pictures stay as they are. first: the folder of the first pictures. When it
-    fails, or fewer than FINAL_MIN_S seconds are left, the first pictures stay."""
+def final_photos(dxfs: list[tuple[str, Path]], email: Path | None, out_dir: Path, photos: dict[int, list[dict]], levels: dict[int, dict],
+                 crms: dict | None, left: float) -> dict[int, list[dict]]:
+    """The photos again, at the levels after the AI review (Task 75): the list has no row for a finding the review lowered to a
+    note, so the photo has no mark for it either. Only the drawings that change are drawn again; the other marks keep their
+    labels, and the sheets stay as they are. When it fails, or fewer than FINAL_MIN_S seconds are left, the first photos stay."""
     if left < FINAL_MIN_S:
-        log.warning("email pictures not drawn again after the review: %.0f s left", left)
-        return phones
+        log.warning("photos not drawn again after the review: %.0f s left", left)
+        return photos
     out_dir.mkdir(parents=True, exist_ok=True)
-    result = _markup(dxfs, email, out_dir, ["--email-only"] + _final_file(out_dir, dxfs, levels, first), crms,
+    result = _markup(dxfs, email, out_dir, ["--photos-only"] + _final_file(out_dir, dxfs, levels), crms,
                      min(left, MARKUP_TIMEOUT_S + 35 * len(dxfs)))
-    if result is None:
-        return phones
-    again = _phones(result, dxfs)
-    out = {k: [dict(p, more=0) for p in again.get(k) or v] for k, v in phones.items()}
-    shown = [p for k in sorted(out) for p in out[k] if p.get("focus")]
-    if shown:                                        # how many CRITICALs and WARNINGs of the whole email have no close-up
-        shown[-1]["more"] = result.get("focus_more") or 0
-    log.info("email pictures drawn again after the review: %d of %d drawing(s)", len(again), len(phones))
+    again = _photos(result, dxfs) if result else {}
+    log.info("photos drawn again after the review: %d of %d drawing(s)", len(again), len(photos))
+    return photos | again
+
+
+def chat_photos(subject: str | None, files: list[dict], photos: dict[int, list[dict]]) -> list[dict]:
+    """The email's photos for the chat, in the email's order (Task 79; the shop, 2026-12-23: "first I want to see general pics of the whole
+    area (kitchen, etc) and then zoomed in if it is necessary"): [{name, for_file, caption, closeup, png_base64}]. photos: by the
+    drawing's number. The caption is the area, of the first one also the job; of a zoomed photo what is wrong there."""
+    out = []
+    for i, f in enumerate(files, 1):
+        for p in photos.get(i, []):
+            x = next((x for x in f["findings"] if p["focus"] and x["id"] == f"F{p['focus']}"), None)
+            said, name = f"{p['letter']} · {p['area']}", "photo"
+            if x:
+                name = x.get("label") or x["id"]
+                said = f"{name} · " + (f"{x['email']['row']}: {email_rows.say(x)}".replace("**", "") if x.get("email") else x["title"])
+            if not out:
+                said = " · ".join(t for t in ("Template check", _short(subject or "", 200)) if t) + "\n" + said
+            out.append(dict(name=safe_name(f"{os.path.splitext(f['name'])[0]} {name}") + ".png", for_file=f["name"], caption=said, closeup=bool(x),
+                            png_base64=base64.b64encode(Path(p["png"]).read_bytes()).decode("ascii")))
     return out
 
 
@@ -433,7 +425,7 @@ def templater_email(subject: str | None, files: list[dict], review: dict, pictur
         mode = mail["mode"] if mail is not None else None
         area = name_parts(files[0]["name"])[1] if len(files) == 1 else None
         said = moraware.short_line(crm, area) if mode == "live" else moraware.line(crm)
-        note = email_note.build(subject, files, review, pictures, ai.settings()["templater"],
+        note = email_note.build(subject, files, review, pictures if mail is not None else {}, ai.settings()["templater"],      # they are in `raw`
                                 # a test email ends with what the AI's calls took (Task 26), and who would get it live
                                 test_line=[ai.footer_line(review), mail["would"]] if mode == "test" else None,
                                 crm=(said, moraware.link(crm)) if crm and said else None,
@@ -625,8 +617,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
                 if err:
                     continue
                 checked.append((name, path))
-            block = fields.get("email")               # the email to the templater, when the caller sends it on
-            pictures, drawn, phones, labels, names = markup_pictures(checked, email, tmp / "pictures", phone=block is not None, crms=crms)
+            pictures, drawn, shots, labels, names = markup_pictures(checked, email, tmp / "pictures", crms=crms)
             give_labels(files, labels, names)
         numbers = [i for i, f in enumerate(files, 1) if f["ok"]]      # the D number of each checked drawing
         review = ai.run(files, fields["email_text"], photos, tmp / "review",
@@ -639,15 +630,14 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
         except Exception as exc:                  # never fails the request
             log.warning("sink wall: not applied (%s)", type(exc).__name__)
         site = sink_wall.site(review)
-        lowered = final_levels(files, review) if phones else {}      # Task 75: the email's pictures say what its list says
+        lowered = final_levels(files, review) if shots else {}       # Task 75: the photos say what the email's list says
         try:                                      # the templater's words about cut-outs (Task 46), in code
             said = cutouts.apply(files, review, ai.settings()["templater"])
             marked = cutouts.crosses(files)
             if marked:                            # a drawn cut-out he said not to cut: the pictures again, with its cross
-                again = markup_pictures(checked, email, tmp / "pictures-crossed", phone=block is not None, crosses=marked, crms=crms,
-                                        levels=lowered, first=tmp / "pictures")
+                again = markup_pictures(checked, email, tmp / "pictures-crossed", crosses=marked, crms=crms, levels=lowered)
                 if again[0]:
-                    pictures, drawn, phones, lowered = again[0], again[1], again[2], {}
+                    pictures, drawn, shots, lowered = again[0], again[1], again[2], {}
             if said["notes"] or said["email"]:
                 log.info("cut-out notes: %d on the drawings, %d crossed out, %d of the whole email", said["notes"],
                          sum(len(v) for v in marked.values()), said["email"])
@@ -655,16 +645,19 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
             log.warning("cut-out notes: not applied (%s)", type(exc).__name__)
         if lowered:
             try:
-                phones = final_pictures(checked, email, tmp / "pictures-final", phones, lowered, tmp / "pictures", crms,
-                                        REQUEST_BUDGET_S - (time.monotonic() - t0))
-            except Exception as exc:              # never fails the request: the first pictures stay
-                log.warning("email pictures not drawn again after the review (%s)", type(exc).__name__)
+                shots = final_photos(checked, email, tmp / "pictures-final", shots, lowered, crms, REQUEST_BUDGET_S - (time.monotonic() - t0))
+            except Exception as exc:              # never fails the request: the first photos stay
+                log.warning("photos not drawn again after the review (%s)", type(exc).__name__)
         notes = cutouts.for_store(files, review)
-        subject = fields["subject"]
-        mail = templater_email(subject, files, review, {numbers[k]: v for k, v in phones.items()}, block, crm, fields["message_id"])
+        subject, shots, shown = fields["subject"], {numbers[k]: v for k, v in shots.items()}, []
+        mail = templater_email(subject, files, review, shots, fields.get("email"), crm, fields["message_id"])
+        try:
+            shown = chat_photos(subject, files, shots)
+        except Exception as exc:                  # never fails the request: the chat gets the sheets
+            log.warning("no photos for the chat (%s)", type(exc).__name__)
         drawings = [(name, path.read_bytes(), res) for name, path, res in kept] if os.environ.get("JOB_STORE", "").strip() else []
     out = dict(version=VERSION, subject=subject, thread_id=fields["thread_id"], message_id=fields["message_id"],
-               files=files, ignored=ignored, pictures=pictures, review=review,
+               files=files, ignored=ignored, photos=shown, pictures=pictures, review=review,
                telegram_html=telegram_html(subject, files, review, crm), report_txt=report_txt(subject, files, review), email=mail,
                moraware=moraware.stored(crm))
     stored = store_drawings(drawings, fields, route, site=site, crm=moraware.stored(crm), notes=notes)     # the answer is built: the job record cannot change it

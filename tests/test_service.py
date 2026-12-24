@@ -124,7 +124,7 @@ def test_one_drawing_gives_findings_and_a_clean_telegram_message(client, tmp_pat
     assert len(msg) <= 3500
     assert f["report"] in body["report_txt"]
     assert body["ignored"] == []
-    assert [p["kind"] for p in body["pictures"]] == ["markup"]              # nothing to see up close: no detail sheet
+    assert [p["kind"] for p in body["pictures"]] == ["markup"] and [p["closeup"] for p in body["photos"]] == [False, True]
 
 
 def png_size(b64):
@@ -133,33 +133,17 @@ def png_size(b64):
     return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
 
 
-def test_square_corners_give_a_markup_and_a_detail_sheet(client, tmp_path):
-    path = synthetic.square_corners(str(tmp_path))
-    body = post(client, upload(path)).json()
-    markup, detail = body["pictures"]
-    name = os.path.basename(path)
-    assert (markup["kind"], markup["for_file"], markup["caption"]) == ("markup", name, f"{name}: markup, tap to open full size")
-    assert markup["name"].endswith(".png") and png_size(markup["png_base64"]) == (3900, 2250)
-    assert detail["kind"] == "detail" and detail["caption"].endswith("close-ups of what needs a look, tap to open full size")
-    assert png_size(detail["png_base64"]) == (3900, 2250)
-
-
-def test_no_detail_sheet_without_a_real_problem(client, tmp_path):
-    """A vanity with radius corners, an island, a kitchen run: a markup each, never a detail sheet."""
-    files = upload(synthetic.vanity(str(tmp_path)), synthetic.island_offset(str(tmp_path)), synthetic.kitchen_run(str(tmp_path)))
-    body = post(client, files).json()
-    assert [p["kind"] for p in body["pictures"]] == ["markup"] * 3
-
-
-def test_a_detail_sheet_for_a_black_stretch(client, tmp_path):
-    body = post(client, upload(synthetic.bar_knee_wall(str(tmp_path)))).json()
-    assert [p["kind"] for p in body["pictures"]] == ["markup", "detail"]
-
-
-def test_one_detail_sheet_per_email(client, tmp_path):
-    body = post(client, upload(synthetic.square_corners(str(tmp_path)), synthetic.bar_knee_wall(str(tmp_path)))).json()
-    assert [p["kind"] for p in body["pictures"]] == ["markup", "markup", "detail"]
-    assert body["pictures"][2]["for_file"] is None and body["pictures"][2]["name"] == "details.png"
+def test_every_drawing_gives_its_full_size_sheet_and_its_photos(client, tmp_path):
+    """The sheet as a file for the chat; the photos (Task 79) by themselves, so an automation that does not know them goes on as before.
+    The sheet of details is gone: a zoomed photo shows a CRITICAL."""
+    paths = [synthetic.square_corners(str(tmp_path)), synthetic.bar_knee_wall(str(tmp_path)), synthetic.rounded_l(str(tmp_path))]
+    body = post(client, upload(*paths)).json()
+    names = [os.path.basename(p) for p in paths]
+    assert [(p["kind"], p["for_file"], p["caption"]) for p in body["pictures"]] == [("markup", n, f"{n}: markup, tap to open full size") for n in names]
+    assert all(p["name"].endswith(".png") and png_size(p["png_base64"]) == (3900, 2250) for p in body["pictures"])
+    assert [(p["for_file"], p["closeup"]) for p in body["photos"]] == [(names[0], False), (names[1], False), (names[2], False), (names[2], True)]
+    big, close = png_size(body["photos"][0]["png_base64"]), png_size(body["photos"][3]["png_base64"])
+    assert big[0] == 1800 and big[1] < 1.5 * big[0] and close == (1200, 900)
 
 
 def test_the_service_no_longer_makes_corner_pictures():
@@ -194,7 +178,7 @@ def test_sink_fit_installers_line_and_drawing_notes_in_the_post(client, tmp_path
     assert lines[i + 1] == '<b>Note on the drawing:</b> "Put the sink in the cabinet / Before countertops"'
     assert lines[i + 2].startswith('<b>Sink cabinet:</b> 30" wide') and lines[i + 2].endswith(', sink 29 7/8" (1/8" spare)')
     assert lines[i + 3] == svc.INSTALLERS == "<b>Installers:</b> put the sink in the cabinet before the countertop goes on."
-    assert [p["kind"] for p in body["pictures"]] == ["markup", "detail"]
+    assert [p["kind"] for p in body["pictures"]] == ["markup"]
     many = [dict(f, findings=[dict(id=f"F{k}", rule="R2", severity="WARNING", piece="p", title="w" * 240) for k in range(30)])] * 3
     msg = svc.telegram_html("s", many)
     assert len(msg) <= 3500 and msg.count(svc.INSTALLERS) == 3 and msg.count("<b>Note on the drawing:</b>") == 3   # kept when cut

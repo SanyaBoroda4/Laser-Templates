@@ -171,6 +171,11 @@ def tags(text):
     return set(re.findall(r"</?[^>]*>", text))
 
 
+def unnumbered(text):
+    """A message without the numbers of its findings (F1, F2 ...), where the real checker dealt them out."""
+    return re.sub(r"<b>F\d+ ", "<b>", text)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # an upload: every answer of the route
 # ---------------------------------------------------------------------------------------------------------------------
@@ -604,10 +609,10 @@ def test_a_program_with_a_mistake_is_one_message_with_its_picture_and_report(wor
         "<b>CNC check (beta)</b> · Demo kitchen",
         "2 CRITICAL and 1 WARNING in the cuts. Cuts 2 pieces.",          # Task 58: the headline says what happened
         "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
-        "✗ <b>Slab edge</b> · " + EDGE_1["title"],
-        "✗ <b>Slab edge</b> · " + EDGE_2["title"],
-        "! <b>Sink</b> · " + SINK_W["title"],
-        "? <b>Corner radius</b> · " + OPEN_C["title"],
+        "✗ <b>F1 Slab edge</b> · " + EDGE_1["title"],                        # Task 79: its number on the slab's photo, the sheet and the close-ups
+        "✗ <b>F2 Slab edge</b> · " + EDGE_2["title"],
+        "! <b>F3 Sink</b> · " + SINK_W["title"],
+        "? <b>F4 Corner radius</b> · " + OPEN_C["title"],
         "<i>Beta: measured by code, no AI. Only this chat gets it.</i>"]
     assert msg["kind"] == "program" and msg["test"] is False and re.fullmatch(r"p-saw-pc-demo-kitchen-[0-9a-f]{10}-[0-9a-f]{16}-1", msg["id"])
     (pic,) = msg["pictures"]
@@ -632,12 +637,12 @@ def test_a_program_saved_again(world):
         "1 CRITICAL and 2 WARNINGs in the cuts. Cuts 2 pieces.",
         "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
         "<b>Fixed:</b>",
-        "✓ <b>Slab edge</b> · " + inbox._short(EDGE_2["title"], 200),
+        "✓ <b>Slab edge</b> · " + inbox._short(EDGE_2["title"], 200),       # no number: it is on no picture any more
         "<b>Still there:</b>",
-        "✗ <b>Slab edge</b> · " + edge_moved["title"],
-        "! <b>Sink</b> · " + SINK_W["title"],
+        "✗ <b>F1 Slab edge</b> · " + edge_moved["title"],
+        "! <b>F2 Sink</b> · " + SINK_W["title"],
         "<b>New:</b>",
-        "! <b>Pieces too close</b> · " + close["title"],
+        "! <b>F3 Pieces too close</b> · " + close["title"],
         "<i>Beta: measured by code, no AI. Only this chat gets it.</i>"]
     assert len(world.sent[1]["pictures"]) == 1 and world.sent[1]["id"].endswith("-3")
     # clean: one short line, with the sheet and the report (Task 43: the report and the picture every time)
@@ -651,7 +656,7 @@ def test_a_program_saved_again(world):
     assert world.sent[3]["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Demo kitchen" and "saved again" not in world.sent[3]["text"]
     # the very first bytes again: checked before, so only what to post is decided, against the last message
     saved(world, b"v1", [EDGE_1, EDGE_2, SINK_W])
-    assert len(world.calls) == 6 and world.sent[4]["text"].splitlines()[3:6] == ["<b>Still there:</b>", "! <b>Sink</b> · " + SINK_W["title"], "<b>New:</b>"]
+    assert len(world.calls) == 6 and world.sent[4]["text"].splitlines()[3:6] == ["<b>Still there:</b>", "! <b>F3 Sink</b> · " + SINK_W["title"], "<b>New:</b>"]
 
 
 def test_what_is_fixed_what_is_still_there_and_what_is_new(monkeypatch):
@@ -694,8 +699,9 @@ def test_by_default_every_checked_program_gets_a_message_with_its_sheet_and_repo
         "<b>CNC check (beta)</b> · Demo kitchen",
         "<b>CNC check (beta)</b> · Demo kitchen",
         "<b>CNC check (beta)</b> · Demo kitchen · saved again, nothing changed"]
-    assert world.texts()[5].splitlines()[1:6] == ["1 WARNING in the cuts. Cuts 2 pieces.", "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
-                                                  "<b>Still there:</b>", "! <b>Sink</b> · " + SINK_W["title"], "? <b>Corner radius</b> · " + OPEN_C["title"]]
+    assert world.texts()[5].splitlines()[1:6] == [
+        "1 WARNING in the cuts. Cuts 2 pieces.", "Sent 03-02 09:41 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"", "<b>Still there:</b>",
+        "! <b>F1 Sink</b> · " + SINK_W["title"], "? <b>F2 Corner radius</b> · " + OPEN_C["title"]]
     assert all(len(m["pictures"]) == 1 and m["report"] for m in world.sent)
     # the areas line rides along on a clean message too
     data = answer("Demo kitchen", [])
@@ -1091,7 +1097,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     lines = first["text"].splitlines()
     assert lines[:2] == ["<b>CNC check (beta)</b> · Demo slab 1", "1 WARNING in the cuts. Cuts 1 top."]           # Task 58: the headline
     assert lines[2] == "Sent 03-02 09:41 · 1 piece, 1 cut-out · " + lines[2].split(" · ", 2)[2] and lines[2].endswith("steps · 1 1/4\"")
-    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in lines
+    assert "! <b>F1 Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in lines
     k = lines.index("<b>Chris's email of Mar 2 (demo - kitchen):</b> 3 tops.")                 # Task 58: the job block
     # the slab is far bigger than the job, and nearly all of the left-over stays: a note in the report, no line in the message (Task 74)
     assert [ln for ln in lines[3:k] if "Sink" not in ln] == [] and "Left-over" not in first["text"]
@@ -1109,7 +1115,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     assert over.endswith("[A4] Left-over 80 1/4\" × 54\": step 3 runs 3 1/2\" into it (step 6 runs 3 3/8\" into it too). 76 1/4\" × 54\" stays in one piece.")
     # the second program knows what the first one cut: read from the area's record
     assert "! <b>Area</b> · Piece A (top 96\" × 60\" of \"demo - kitchen\") was already cut in program \"Demo slab 1\", sent 2026-03-02 09:41:07." \
-        in second["text"].splitlines()
+        in unnumbered(second["text"]).splitlines()
     assert second["text"].splitlines()[-5:-1] == [
         "✓ Cut here: A kitchen L-top 96\" × 60\"; B kitchen 40\" × 25 1/2\".",
         "Programmed before in Demo slab 1 (slab 9000001, Mar 2 09:41): kitchen L-top 96\" × 60\".",
@@ -1218,7 +1224,8 @@ def test_a_program_is_the_shops_when_a_piece_fits_a_template_that_counts(sorting
     assert world.sweep() == dict(ran=True, checked=1, skipped=1, failed=0, queued=1, sent=1, not_sent=0)
     (msg,) = world.sent
     assert msg["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Slab 7"
-    assert "! <b>Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in msg["text"].splitlines()
+    said = '! <b>F1 Sink</b> · Cut-out A1 (30" × 16") is 4 7/8" from the back wall: under 5 3/4" (kitchen, a stone splash assumed).'
+    assert said in msg["text"].splitlines()
     mine, other = decided(world, "Slab 7"), decided(world, "Slab 8")
     assert (mine["mine"], mine["skipped"], mine["named"]) == ("shape", None, None) and mine["counts"]["WARNING"] >= 1
     # the skipped one: its files and its version are kept, with the reason; stopped after the first pass, so no result
@@ -1250,7 +1257,7 @@ def test_a_piece_that_no_longer_fits_is_taken_by_the_customers_name(sorting, tmp
     out = world.sweep()
     assert (out["checked"], out["skipped"], out["queued"]) == (1, 1, 1)
     (msg,) = world.sent
-    lines = msg["text"].splitlines()
+    lines = unnumbered(msg["text"]).splitlines()
     assert lines[0] == "<b>CNC check (beta)</b> · 3012 Jane_Roe kitchen 2"
     assert ("? <b>Template</b> · No piece of this program fits the templater's drawing exactly. It is taken as the shop's job by its name "
             "(customer jane roe).") in lines
@@ -1296,7 +1303,7 @@ def test_two_jobs_on_one_slab_one_of_them_the_shops(sorting, tmp_path):
     world.beat()
     assert world.sweep()["checked"] == 1
     lines = world.sent[0]["text"].splitlines()
-    assert any(ln.startswith("! <b>Pieces too close</b>") for ln in lines)       # the whole program is checked: one slab, one cut
+    assert any("Pieces too close</b>" in ln for ln in lines)                     # the whole program is checked: one slab, one cut
     assert lines[1] == "1 WARNING in the cuts. Cuts 1 top and 1 more piece (60\" × 22\")."  # Task 58: the job block, the shop's job only
     k = next(i for i, ln in enumerate(lines) if ln.endswith("(demo - kitchen):</b> 3 tops."))
     assert lines[k + 1:k + 3] == ["✓ Cut here: B kitchen 40\" × 25 1/2\".", "Still to program: kitchen L-top 96\" × 60\"; kitchen 36\" × 25 1/2\"."]
@@ -1819,8 +1826,8 @@ def test_a_critical_of_the_first_day_saved_in_the_last_14_days_is_posted_on_its_
         "<b>Saved Feb 28, 10:00 am, before the checker was watching: check it before it is cut.</b>",
         "1 CRITICAL and 1 WARNING in the cuts. Cuts 2 pieces.",
         "Sent 02-28 10:00 · 2 pieces, 1 cut-out · 12 steps · 1 1/4\"",
-        "✗ <b>Blade slot</b> · " + C1_B["advice"],                           # the cut and where the blade should stop
-        "! <b>Sink</b> · " + SINK_W["title"],
+        "✗ <b>F1 Blade slot</b> · " + C1_B["advice"],                        # the cut and where the blade should stop
+        "! <b>F2 Sink</b> · " + SINK_W["title"],
         inbox.C1_TODO,
         inbox.CLOSING]
     assert len(late["pictures"]) == 1 and late["report"]["name"] == "Recent kitchen - CNC report.txt"
@@ -1971,7 +1978,7 @@ def test_programs_asked_to_be_posted_again_are_checked_again_and_posted_as_new_o
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# the pictures for the chat (Task 44): photos after the text, before the files
+# the pictures for the chat (Tasks 44 and 79): the whole slab first, then the close-ups, then the files
 # ---------------------------------------------------------------------------------------------------------------------
 SLAB_PNG, F1_PNG = b"\x89PNG\r\n\x1a\n the slab, made up", b"\x89PNG\r\n\x1a\n a close-up, made up"
 
@@ -1981,36 +1988,50 @@ def placed(f, at=(20.0, 0.5)):
 
 
 def two_photos(data, ask):
-    return dict(photos=[dict(id=None, caption="Demo kitchen: the slab, every problem marked; 1 close-up follows (F1).", png=SLAB_PNG),
-                        dict(id="F1", caption="F1 · Slab edge: " + EDGE_1["title"], png=F1_PNG)], failed=[])
+    return dict(slab=SLAB_PNG, photos=[dict(id="F1", caption="F1 · Slab edge: " + EDGE_1["title"], png=F1_PNG)], failed=[])
 
 
-def test_a_program_message_carries_its_pictures_as_photos_before_its_files(world):
+def test_a_program_message_carries_the_slabs_photo_then_its_close_ups_then_its_files(world):
+    """Task 79 (the shop: "first I want to see general pics of the whole area (kitchen, etc) and then zoomed in"): the slab's photo in a field of
+    its own, so a workflow that does not know it posts what it posted before."""
     world.photos_back = two_photos
     saved(world.known(), b"v1", [placed(EDGE_1), SINK_W])
     (msg,) = world.sent
-    assert [p["name"] for p in msg["photos"]] == ["Demo kitchen - the slab.png", "Demo kitchen - F1.png"]
-    assert [base64.b64decode(p["content_base64"]) for p in msg["photos"]] == [SLAB_PNG, F1_PNG]
-    assert msg["photos"][1]["caption"] == "F1 · Slab edge: " + EDGE_1["title"]
-    # the sheet and the report as before: a workflow that knows no photos posts what it posted before
+    assert msg["slab"] == dict(name="Demo kitchen - the slab.png", caption="CNC check · Demo kitchen: the whole slab",
+                               content_base64=base64.b64encode(SLAB_PNG).decode("ascii"))
+    (shot,) = msg["photos"]
+    assert shot["name"] == "Demo kitchen - F1.png" and base64.b64decode(shot["content_base64"]) == F1_PNG
+    assert shot["caption"] == "F1 · Slab edge: " + EDGE_1["title"]
     assert [p["name"] for p in msg["pictures"]] == ["Demo kitchen - CNC check.png"] and msg["report"]["name"] == "Demo kitchen - CNC report.txt"
     (out,) = [m for m in world.messages() if m["kind"] == "program"]
-    assert [f["kind"] for f in out["files"]] == ["photo", "photo", "picture", "report"]
+    assert [f["kind"] for f in out["files"]] == ["slab", "photo", "picture", "report"]
     (ask,) = world.asked_photos                      # the close-ups of the problems with a place: EDGE_1 has one, SINK_W none
-    assert ask == dict(name="Demo kitchen", kind="problems", show=["F1"], more=1, fixed=[])
+    assert ask == dict(name="Demo kitchen", slab=True, show=["F1"], more=1)
+
+
+def test_a_tests_slab_photo_says_that_it_is_a_test(world):
+    """It is the first thing in the chat, so [TEST] stands on it too, not only on the text (Task 77)."""
+    world.photos_back = two_photos
+    world.findings[sha(b"v1")] = [placed(EDGE_1)]
+    world.upload("Demo kitchen.mpf", b"v1", test=True)
+    world.upload("Demo kitchen.dxf", b"layout", test=True)
+    world.beat(test=True)
+    world.sweep()
+    (msg,) = [m for m in world.sent if m["kind"] == "program"]
+    assert msg["test"] and msg["text"].startswith("[TEST] ") and msg["slab"]["caption"] == "[TEST] CNC check · Demo kitchen: the whole slab"
 
 
 def test_ten_close_ups_at_most_critical_first_and_the_rest_is_counted():
     """Task 59 (the shop: "all warnings separate pics"): every CRITICAL and WARNING, ten at most."""
     rows = [inbox._row(placed(dict(F("CRITICAL" if k in (5, 9) else "WARNING", f"Problem {k}.", step=k), id=f"F{k}"), (k, 1.0)))
             for k in range(1, 13)]
-    ask = inbox.photo_ask("Demo kitchen", ("problems", rows[:9]), None)
-    assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4", "F6", "F7", "F8"] and ask["more"] == 0 and ask["kind"] == "problems"
-    ask = inbox.photo_ask("Demo kitchen", ("problems", rows), None)
+    ask = inbox.photo_ask("Demo kitchen", ("problems", rows[:9]))
+    assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4", "F6", "F7", "F8"] and ask["more"] == 0
+    ask = inbox.photo_ask("Demo kitchen", ("problems", rows))
     assert ask["show"] == ["F5", "F9", "F1", "F2", "F3", "F4", "F6", "F7", "F8", "F10"] and ask["more"] == 2
 
 
-def test_saved_again_close_ups_of_what_is_still_there_and_new_and_a_tick_where_fixed(monkeypatch):
+def test_saved_again_close_ups_of_what_is_still_there_and_new(monkeypatch):
     monkeypatch.delenv("CNC_POST", raising=False)
     a = inbox._row(placed(dict(EDGE_1, id="F1"), (100.0, 30.0)))
     b = inbox._row(placed(dict(EDGE_2, id="F2"), (1.0, 30.0)))
@@ -2018,29 +2039,29 @@ def test_saved_again_close_ups_of_what_is_still_there_and_new_and_a_tick_where_f
     new = inbox._row(placed(dict(F("WARNING", "Pieces A and B are 3/16\" apart.", rule="A3", topic="Pieces too close", piece="A, B"), id="F2"), (50.0, 40.0)))
     post = inbox.what_to_post(dict(findings=[a, b, c]), [dict(c, id="F1"), new], False)
     assert post[0] == "again"
-    ask = inbox.photo_ask("Demo kitchen", post, dict(findings=[a, b, c]))
-    assert ask["show"] == ["F1", "F2"] and ask["more"] == 0
-    assert ask["fixed"] == [dict(at=[100.0, 30.0], topic="Slab edge"), dict(at=[1.0, 30.0], topic="Slab edge")]
-    gone = inbox.photo_ask("Demo kitchen", ("clean now", []), dict(findings=[a, c]))
-    assert gone["show"] == [] and [x["at"] for x in gone["fixed"]] == [[100.0, 30.0], [40.0, 20.0]]
-    assert inbox.photo_ask("Demo kitchen", ("clean", []), None) == dict(name="Demo kitchen", kind="clean", show=[], more=0, fixed=[])
+    assert inbox.photo_ask("Demo kitchen", post) == dict(name="Demo kitchen", show=["F1", "F2"], more=0)
+    for kind in ("clean now", "clean"):
+        assert inbox.photo_ask("Demo kitchen", (kind, [])) == dict(name="Demo kitchen", show=[], more=0)
 
 
-def test_a_clean_program_draws_no_picture_of_its_own(world, monkeypatch):
-    """Task 59: no overview any more; the sheet goes with every message, and a clean program has nothing to close in on."""
+def test_a_clean_program_has_the_slabs_photo_and_nothing_to_close_in_on(world, monkeypatch):
     monkeypatch.delenv("CNC_POST")
-    world.photos_back = lambda data, ask: dict(photos=[dict(id=None, caption="Demo kitchen: the slab.", png=SLAB_PNG)], failed=[])
+    world.photos_back = lambda data, ask: dict(slab=SLAB_PNG, photos=[], failed=[])
     saved(world.known(), b"v1", [OPEN_C])
     (msg,) = world.sent
-    assert msg["photos"] == [] and [p["name"] for p in msg["pictures"]] == ["Demo kitchen - CNC check.png"]
-    assert world.asked_photos == []                                          # not even asked
+    assert base64.b64decode(msg["slab"]["content_base64"]) == SLAB_PNG and msg["photos"] == []
+    assert [p["name"] for p in msg["pictures"]] == ["Demo kitchen - CNC check.png"]
+    assert [(a["slab"], a["show"]) for a in world.asked_photos] == [(True, [])]
 
 
-@pytest.mark.parametrize("how", ["one close-up", "all of them", "the drawer breaks"])
+@pytest.mark.parametrize("how", ["one close-up", "the slab", "all of them", "the drawer breaks"])
 def test_pictures_that_fail_are_named_in_the_report_and_the_message_still_goes_out(world, how):
     if how == "one close-up":
-        world.photos_back = lambda data, ask: dict(photos=two_photos(data, ask)["photos"][:1], failed=[dict(id="F1", why="ValueError: made up")])
+        world.photos_back = lambda data, ask: dict(slab=SLAB_PNG, photos=[], failed=[dict(id="F1", why="ValueError: made up")])
         words = "the close-up of F1 (ValueError: made up)"
+    elif how == "the slab":
+        world.photos_back = lambda data, ask: dict(two_photos(data, ask), slab=None, failed=[dict(id="slab", why="ValueError: made up")])
+        words = "the whole slab (ValueError: made up)"
     elif how == "all of them":
         world.photos_back = lambda data, ask: dict(photos=[], failed=[dict(id="all", why="took more than 60 s")])
         words = "the pictures (took more than 60 s)"
@@ -2049,7 +2070,8 @@ def test_pictures_that_fail_are_named_in_the_report_and_the_message_still_goes_o
         words = "the pictures (ZeroDivisionError)"
     saved(world.known(), b"v1", [placed(EDGE_1)])
     (msg,) = world.sent
-    assert len(msg["photos"]) == (1 if how == "one close-up" else 0) and msg["text"].startswith("<b>CNC check (beta)</b> · Demo kitchen")
+    assert ("slab" in msg) == (how == "one close-up") and len(msg["photos"]) == (1 if how == "the slab" else 0)
+    assert msg["text"].startswith("<b>CNC check (beta)</b> · Demo kitchen")
     report = base64.b64decode(msg["report"]["content_base64"]).decode("utf-8")
     assert report.startswith("CNC check v0.2\nProgram: Demo kitchen\n")
     assert report.endswith(f"\n\nPictures for the chat not drawn: {words}. The sheet shows every finding.\n")
@@ -2074,7 +2096,7 @@ def test_photos_keep_the_chat_under_eighteen_posts_a_minute(monkeypatch):
         waits.append(s)
         now[0] += s
     monkeypatch.setattr(inbox, "SLEEP", sleep)
-    eight = dict(files=[dict(kind="photo")] * 7 + [dict(kind="picture"), dict(kind="report")])           # 10 posts with its text
+    eight = dict(files=[dict(kind="slab")] + [dict(kind="photo")] * 6 + [dict(kind="picture"), dict(kind="report")])           # 10 posts with its text
     recent = []
     inbox._pace(recent, eight, lambda: beats.append(1))
     assert waits == []                                   # the first goes at once
@@ -2100,8 +2122,10 @@ def test_the_real_pictures_of_a_made_up_job_go_with_its_message(world, tmp_path,
     from PIL import Image
     import io as _io
     shots = msg["photos"]
-    assert msg["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"         # Task 59: the sheet, which n8n posts first
-    assert shots and all(p["caption"].startswith("WARNING F") for p in shots)  # no overview: a close-up of each problem
+    with Image.open(_io.BytesIO(base64.b64decode(msg["slab"]["content_base64"]))) as im:       # Task 79: the whole slab, first in the chat
+        assert max(im.size) == 2560
+    assert msg["pictures"][0]["name"] == "Demo slab 1 - CNC check.png"
+    assert shots and all(p["caption"].startswith("WARNING F") for p in shots)  # a close-up of each problem
     assert [p["name"] for p in shots] == [f"Demo slab 1 - {p['caption'].split()[1]}.png" for p in shots]
     for p in shots:
         with Image.open(_io.BytesIO(base64.b64decode(p["content_base64"]))) as im:
@@ -2131,7 +2155,7 @@ def test_the_cut_out_line_of_a_piece_with_his_notes_is_in_every_message_and_its_
                    piece="A5"), at=[3.0, 9.0])
     saved(world, b"v2", [added, bad])
     lines = world.sent[1]["text"].splitlines()
-    assert lines[3] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[4] == "✗ <b>Cut-outs</b> · " + added["title"]
+    assert lines[3] == "✗ <b>Cut-outs</b> · " + bad["title"] and lines[4] == "✗ <b>F1 Cut-outs</b> · " + added["title"]
     assert world.asked_photos[-1]["show"] == ["F2", "F1"]                    # the piece's picture, then the problem's
     assert inbox.note_lines(dict(findings=[dict(A10_LINE, numbers=dict(notes=0, ok=True))])) == []    # no note: no line
 

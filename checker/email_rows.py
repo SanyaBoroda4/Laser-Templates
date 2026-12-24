@@ -1,8 +1,9 @@
 """The rows of the email to the templater: what each drawing's checklist says, in words.
 
-Shared by the email (service/email_note.py, which lays the rows out as HTML and text) and the email pictures
-(checker/markup.py, whose panel repeats the rows with an F number on the picture), so both say the same. Plain Python
-only: the service imports it as checker.email_rows, the markup process (which runs in checker/) as email_rows.
+Shared by the email (service/email_note.py, which lays the rows out as HTML and text) and the pictures (checker/markup.py:
+the card beside the full-size sheet repeats the rows with a number on the drawing, a zoomed photo has its finding's words
+on top), so both say the same. Plain Python only: the service imports it as checker.email_rows, the markup process (which
+runs in checker/) as email_rows.
 
 drawing_rows() takes one drawing as the service has it: the checker's JSON (findings with their id, severity, piece and
 `email` form; pieces; tall_splashes; checklist). A ✓ row comes from the checklist and shows the values; a problem row
@@ -137,27 +138,6 @@ def drawing_rows(f: dict, i: int, notes: dict) -> list[dict]:
             out.append(dict(row=name, mark="ok", refs="", value=good["value"]))
         out += sorted((r for r in bad if r["row"] == row), key=lambda r: r["first"])
     return out
-
-
-def lip_row(files: list[dict], notes: dict, name: str) -> dict | None:
-    """The one blue row on top of the email when a sink's lip is asked (Task 75; the shop, 2026-12-23: "Agent must always
-    question [the templater] what are sink lips"): '<name>, please advise the sink lip (A3)', or with more drawings
-    '<name>, please advise the sink lips: Bath 2 (A1), Bath 3 (B1), Powder (C1)'. None when nothing asks for a lip. The
-    drawing's own row stays, and the summary counts only that one. name: the templater's, or "" (then "Please advise ...").
-    The automation reads "please advise the sink lip" in the email's text: it knows by it that the lip was asked."""
-    asked = []
-    for i, f in enumerate(files, 1):
-        xs = [x for x in f.get("findings") or [] if (x.get("email") or {}).get("asks") == "lip" and final_level(x, notes, i) in LEVEL_MARK]
-        if f.get("ok") and xs:
-            asked.append((heading(f), refs_text([x.get("label") or x["id"] for x in xs if on_a_picture(x)]), len(xs)))
-    if not asked:
-        return None
-    many = sum(n for *_, n in asked) > 1
-    where = ": " + ", ".join(head + (f" ({refs})" if refs else "") for head, refs, _ in asked) if len(files) > 1 \
-        else f" ({asked[0][1]})" if asked[0][1] else ""
-    note = "Customer's sinks: the cut-outs are in the DXF, the lips are not in your email." if many \
-        else "Customer's sink: the cut-out is in the DXF, the lip is not in your email."
-    return dict(row=f"{name + ', please' if name else 'Please'} advise the sink lip{'s' if many else ''}{where}", mark="ask", refs="", note=note)
 
 
 def named(files: dict | list[dict], text: str) -> str:

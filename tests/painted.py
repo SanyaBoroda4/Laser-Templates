@@ -1,4 +1,4 @@
-"""What a template check's pictures show, for the tests (Task 76).
+"""What a template check's pictures show, for the tests (Tasks 76 and 79).
 
 watching() keeps every picture that is saved inside its block, as a Picture: the plan behind it (what is drawn, where each pin
 and text went), its card, and its faults, read back from the painted artists (canvas.faults). sheet() and email() draw one
@@ -25,6 +25,7 @@ import template_check as tc
 SIZE = r'\d+(?: \d+/\d+)?(?:/\d+)?"'                     # 4", 25 1/2", 3/4"
 PIECE = r"(?:top|splash|surround|hearth|mantel|island|raised bar|bar|strip|piece|left end|right end|left side|right side|middle|bottom)"
 SIZED = re.compile(rf"{SIZE}(?: ?[x×] ?{SIZE})* {PIECE}\b", re.I)
+LEAST_PX = 18                                            # the smallest text of a photo in the email, 1000 px wide (Task 79)
 
 
 class Picture:
@@ -38,6 +39,9 @@ class Picture:
         self.cut = sum(markup.cut_count(ax) for ax, _ in self.drawings)
         on = {id(ax) for ax, _ in self.drawings}
         self.head = [(t.get_text(), t.get_color(), t.get_fontsize()) for ax in fig.axes if id(ax) not in on for t in ax.texts]     # its card too
+        self.head += [(t.get_text(), t.get_color(), t.get_fontsize()) for t in fig.texts]
+        shown = markup.COMPUTER_PX / fig.get_figwidth() / 72             # px of a point, where the email is 1000 px wide
+        self.px = [(t.get_text(), round(t.get_fontsize() * shown, 1)) for t in [*fig.texts, *(t for ax in fig.axes for t in ax.texts)] if t.get_text()]
         self.gids = [a.get_gid() or "" for ax, _ in self.drawings for a in [*ax.lines, *ax.patches]]
         self.lines = [ln for ax, _ in self.drawings for ln in ax.lines]
         self.patches = [q for ax, _ in self.drawings for q in ax.patches]
@@ -147,8 +151,7 @@ def sheet(res, folder, name="m.png", files=True):
 
 
 def email(res, folder, files=True, **kw):
-    """(what email_pictures returns, its pictures in that order). A picture drawn and thrown away again (a group that was split)
-    is not among them."""
+    """(what email_pictures returns, its pictures in that order): the area's big photo, then the zoomed ones in `focus`."""
     with watching(files) as seen:
         out = markup.email_pictures(res, str(folder), **kw)
     last = {p.name: p for p in seen}
@@ -192,15 +195,17 @@ def untouched_pins(pic):
 
 
 def walls(pic):
-    """What a picture shows at each wall: [(its gap in the check's result, the number written there or None, whether it is dashed)]."""
+    """What a picture shows at each wall: [(its gap in the drawing's result, the number written there or None, whether it is dashed, whether
+    it is a step under 6" with a longer wall of its piece beside it)]. The drawing's: a photo of one with empty bands has a shortened copy."""
     out = []
     for _, cv in pic.drawings:
         plan = cv.plan
-        if not plan.tops or plan.window is not None:             # a close-up shows a part
+        if plan.window is not None:                              # a zoomed photo shows a part
             continue
-        said_at = {id(it.tag[1]): said(it) for it in cv.items if it.at is not None and it.tag and it.tag[0] == "gap"}
-        every = [one for g in plan.res.get("gaps", []) if plan.keep(g["piece"]) and not g.get("step") for one in g.get("parts") or [g]]
-        out += [(g, said_at.get(id(g["side"])), id(g["side"]) in plan.dashes) for g in every]
+        said_at, gaps = {id(it.tag[1]): said(it) for it in cv.items if it.at is not None and it.tag and it.tag[0] == "gap"}, plan.res.get("gaps", [])
+        every = [one for g in gaps if not g.get("step") for one in g.get("parts") or [g]]
+        out += [(g, said_at.get(id(g["side"])), id(g["side"]) in plan.dashes,
+                 g["length"] < 5.97 and any(o["piece"] is g["piece"] and o["length"] >= 5.97 for o in gaps)) for g in every]
     return out
 
 
@@ -247,10 +252,10 @@ def problems(res, pic):
     """What is wrong with one picture of a drawing, in words; [] when it is as it must be (the shop, 2026-12-23: "I see 2 lines are
     intersecting - I dont like it"; "we dont need to write all dimensions like length and width of each piece"; "installation gap"):
     no line of the check's across another one, a pin or a cut-out; no text on a line, on another text or off the picture; no line of
-    the drawing cut off; every pin on what it is about, with no line to it, numbered from 1 with no hole and in the card with the same colour;
-    every radius note at its own corner;
+    the drawing cut off; every pin on what it is about, with no line to it, numbered from 1 with no hole and, on the sheet, in the card with the
+    same colour; every radius note at its own corner;
     every wall with its number or its dashes; no size of a piece but a splash's height; "installation gap", never just "gap"; no text left
-    out that the picture cannot do without (canvas.MUST)."""
+    out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide."""
     out = [": ".join(x) for x in pic.faults]
     out += [f"pin {label} is {far} pt off: {title}" for label, title, far in untouched_pins(pic)]
     out += [f"pin {label} has a line" for label, it in pic.pins.items() if it.spot().wire is not None]
@@ -260,21 +265,24 @@ def problems(res, pic):
         shown, carded = {(label, it.pill) for label, it in pic.pins.items()}, set(pic.card_pins)
         if shown != carded:
             out.append(f"on the drawing or on its card only: {sorted(shown ^ carded)}")
-        for letter in {re.sub(r"\d", "", label) for label in pic.pins} if len(pic.pins) == len(dict(pic.drawings[0][1].plan.marked)) else ():
-            nums = sorted(int(label[len(letter):]) for label in pic.pins if re.sub(r"\d", "", label) == letter)
-            if pic.drawings[0][1].plan.window is None and nums != list(range(1, len(nums) + 1)):
-                out.append(f"the numbers of {letter} have a hole: {nums}")
-        if pic.drawings[0][1].plan.window is None and pic.cut:
+    if pic.drawings and pic.drawings[0][1].plan.window is None:                          # not a zoomed photo, which shows one finding
+        nums = sorted(int(re.sub(r"\D", "", label)) for label in pic.pins)
+        if nums != list(range(1, len(nums) + 1)) and len(nums) == len(pic.drawings[0][1].plan.marked):      # else: "no room for", above
+            out.append(f"the numbers have a hole: {nums}")
+        if len({re.sub(r"\d", "", label) for label in pic.pins}) > 1:
+            out.append(f"more than one letter: {sorted(pic.pins)}")
+        if pic.cut:
             out.append(f"{pic.cut} lines cut off")
+    if not pic.card:
+        out += [f"only {px} px where the email is 1000 px wide: {words}" for words, px in pic.px if px < LEAST_PX]
     labels, name = [p.label for p in res["pieces"]], res["job"].get("name") or "-"
     every = [*pic.texts, pic.notes, *pic.key]                    # but the job's own name, whatever it says
     for words in {t.replace("\u00a0", " ").replace(name, "").replace(markup.area_of(res), "") for t in every}:
         out += [f"says '{g}'" for g in bare_gaps(words)] + [f"the size of a piece: {t}" for t in piece_sizes(words, labels)]
-    for g, number, dashed in walls(pic):
-        beside = any(o["piece"] is g["piece"] and o["length"] >= 5.97 for o in res["gaps"])      # a step under 6" beside a longer wall
-        if g["cover"] == 0 and not dashed and not (g["length"] < 5.97 and beside):
+    for g, number, dashed, step in walls(pic):
+        if g["cover"] == 0 and not dashed and not step:
             out.append(f"no dashes at the {g['side'].name}, {g['length']:.1f} in")
-        if g.get("gap") and number is None and not (written(g["gap"][1])[-1] != "!" and g["length"] < 5.97 and beside):
+        if g.get("gap") and number is None and not (written(g["gap"][1])[-1] != "!" and step):
             out.append(f"no number at the {g['side'].name}, {g['length']:.1f} in")
         if number is not None and number != written(g["gap"][1]):
             out.append(f"{number} at the {g['side'].name}, measured {g['gap'][1]:.3f}")
@@ -291,18 +299,17 @@ def row_problems(res, pics):
     rows = [r for r in every if r["row"] == "Installation gap"]
     fine, off, seen = set(), {}, 0
     for pic in pics:
-        for g, number, _ in walls(pic):
+        for g, number, *_ in walls(pic):
             if number and number.endswith(" !"):
                 off[g["side"].middle] = number
             elif number:
                 fine.add(number)
-    found = dict(markup.numbered(res))
+    found = dict(next((cv.plan.marked for pic in pics for _, cv in pic.drawings), ()))      # as the picture has them: where its drawing has them
     listed = {s for r in rows if r["mark"] == "ok" for s in re.findall(SIZE, r["value"])}
     if listed != fine and not (fine < listed and any(g.get("fine") and g["length"] < 5.97 for g in res["gaps"])):
         out.append(f"the row says {sorted(listed)}, the walls {sorted(fine)}")
     for r in rows:
-        for i in r.get("ids", []):
-            f = found[i]
+        for f in [found[i] for i in r.get("ids", []) if i in found]:
             if f.email.get("asks") == "gap":
                 continue
             seen += 1

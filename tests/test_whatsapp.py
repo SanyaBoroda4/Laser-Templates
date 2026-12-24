@@ -25,6 +25,7 @@ from test_orchestrator import ASK_PAT, WHY_PAT, Script, agent  # noqa: E402,F401
 WA_URL = "https://made-up.n8n.cloud/webhook/whatsapp"
 CRM_URL = "https://crm.example/sys/job/101"
 SHOT, SHOT_HD = b"\x89PNG\r\n\x1a\n close-up", b"\x89PNG\r\n\x1a\n close-up, twice the density"
+SLAB = b"\x89PNG\r\n\x1a\n the whole slab"
 
 
 NONE_FITS = "No template of the templater's fits: checked from the CNC programmer's program"
@@ -66,8 +67,9 @@ def wa(world, monkeypatch):
     monkeypatch.setattr(inbox, "WA_NOTIFY", world.gw)
 
     def photos(data, ask):
-        return dict(photos=[dict(id=pid, caption=f"close-up {pid}", png=SHOT + pid.encode(), **({"hd": SHOT_HD + pid.encode()} if ask.get("hd") else {}))
-                            for pid in ask["show"]], failed=[])
+        return dict(slab=SLAB if ask["slab"] else None, photos=[dict(id=pid, caption=f"close-up {pid}", png=SHOT + pid.encode(),
+                                                                     **({"hd": SHOT_HD + pid.encode()} if ask.get("hd") else {}))
+                                                                for pid in ask["show"]], failed=[])
     world.photos_back = photos
     return world
 
@@ -109,8 +111,9 @@ def test_the_text_is_short_with_the_job_its_link_and_one_line_per_problem(wa, mo
     assert base64.b64decode(call["media"][0]["content_base64"]) == PNG and call["media"][0]["name"] == "1234567 Jane Roe Kitchen_2 - CNC check.png"
     assert [base64.b64decode(m["content_base64"]) for m in call["media"][1:]] == [SHOT_HD + b"F2", SHOT_HD + b"F1"]    # twice the density
     assert all(m["mimetype"] == "image/png" for m in call["media"])
-    # Telegram's message is as it was: its own text, its pictures at their size, the report
+    # Telegram's message is as it was: its own text, its pictures at their size, the report; and the slab's photo, which WhatsApp does not get (Task 79)
     (tg,) = wa.sent
+    assert base64.b64decode(tg["slab"]["content_base64"]) == SLAB and SLAB not in [base64.b64decode(m["content_base64"]) for m in call["media"]]
     assert tg["text"].startswith("<b>CNC check (beta)</b> · 1234567 Jane Roe Kitchen_2") and tg["report"]
     assert [base64.b64decode(p["content_base64"]) for p in tg["photos"]] == [SHOT + b"F2", SHOT + b"F1"]
 

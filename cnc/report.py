@@ -9,7 +9,7 @@ from collections import Counter
 
 from cnc import known, layout, limits
 from cnc.checks import FREE, LEVELS, gone_when, in_short
-from cnc.template_checks import fit_text, marked_sides, sides_words, tall_what, turn_text
+from cnc.template_checks import fit_text, kept_words, marked_sides, sides_words, tall_what, turn_text
 from cnc.words import PROGRAMMER, TEMPLATER, both, cap, clean, dec, inch, listing, plural, point, poss, size, turned
 
 KIND_WORD = {"blade": "blade", "miter": "miter", "pierce": "pierce", "jet": "waterjet"}
@@ -342,7 +342,8 @@ def to_dict(res) -> dict:
     cutouts = [dict(label=r.label, piece=(r.parent.label if r.parent is not None else None), freed_at=r.freed_at, left=round(r.left, 4), steps=list(r.steps), **_outline(r.outline))
                for r in st.cutouts]
     others = [dict(kind=("layout only" if r.kind == "layout only" else "no cuts"), steps=list(r.steps), template=_link(r), tall=r.tall,
-                   gone=getattr(r, "gone", None), later=getattr(r, "later", None), marked=getattr(r, "marked", None), **_outline(r.outline))
+                   gone=getattr(r, "gone", None), later=getattr(r, "later", None), marked=getattr(r, "marked", None), words=kept_words(r),
+                   **_outline(r.outline))
               for r in st.no_cuts + st.layout_only]
     job = res["job"]
     templates = None if job.store is None else dict(stored=job.store.stored, given=len(job.store), not_read=[dict(source=s, why=w) for s, w in job.store.problems])

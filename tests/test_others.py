@@ -101,6 +101,7 @@ def test_another_managers_program_goes_to_whatsapp_alone(every):
     assert [m["caption"].split(" *")[0] for m in call["media"]] == ["Jane Roe Kitchen (Robin): 1 CRITICAL, 1 WARNING", "1/2 🔴", "2/2 🟠"]
     msg = every.store.get(f"outbox/{call['id']}.json")
     assert msg["channels"] == ["whatsapp"] and msg["delivered"] is None and every.store.get("state/outbox.json")["waiting"] == []
+    assert every.asked_photos[-1]["slab"] is False and "slab" not in [f["kind"] for f in msg["files"]]        # Telegram's alone (Task 79)
     # the record: skipped for Telegram, with what came of the check for WhatsApp beside it
     rec = every.program("7654321 Jane Roe Kitchen_2")
     ver = rec["versions"][rec["decided"]]

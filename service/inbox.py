@@ -547,7 +547,7 @@ def is_test(part: str, msg: dict) -> bool:
 def _queue(store, part: str, mid: str, kind: str, text: str, files=(), wa: dict | None = None, ask: tuple | None = None,
            only=None, test: bool = False) -> bool:
     """Puts a message in the outbox, once: a second call with the same id adds nothing. Returns whether it was new.
-    files: dict(kind: "picture", "photo" or "report", sha256, name, caption) each, the bytes already in the store.
+    files: dict(kind: "slab", "photo", "picture" or "report", sha256, name, caption) each, the bytes already in the store.
     Task 68: the chats it goes to are decided here, once (`channels`): Telegram when CNC_CHANNELS names it; WhatsApp
     when the message has WhatsApp parts (wa), CNC_CHANNELS names it and its address is set; `only` narrows them. Its
     WhatsApp text is written here (ask: the orchestrator's question, when it has one) and kept with its pictures.
@@ -625,21 +625,25 @@ WA_NOTIFY = send_to_whatsapp     # the tests put a stand-in here
 
 
 def _payload(store, part: str, msg: dict) -> dict:
-    """What n8n gets: the text; `photos`, the pictures for the chat (Task 44), each posted as a photo after the text;
-    then the sheet (`pictures`) and the full report as files. A workflow that knows no `photos` posts the rest as before."""
-    photos, pictures, report = [], [], None
+    """What n8n gets, in the order the chat gets it (Task 79): `slab`, the photo of the whole slab, with the text as its caption when it fits, else
+    the text right after it; `photos`, the close-ups (Task 44); then the sheet (`pictures`) and the full report as files. A workflow that knows
+    no `slab` posts the rest as before, and so does the new one for a message without it."""
+    slab, photos, pictures, report = None, [], [], None
     for f in msg.get("files") or []:
         data = store.file(f["sha256"], part)
         if data is None:
             continue
         item = dict(name=f["name"], caption=f.get("caption") or f["name"], content_base64=base64.b64encode(data).decode("ascii"))
-        if f["kind"] == "photo":
+        if f["kind"] == "slab":                      # the first thing in the chat, so a test says so here too
+            slab = dict(item, caption=("[TEST] " if msg.get("test") else "") + item["caption"])
+        elif f["kind"] == "photo":
             photos.append(item)
         elif f["kind"] == "picture":
             pictures.append(item)
         else:
             report = item
-    return dict(id=msg["id"], kind=msg["kind"], test=bool(msg.get("test")), text=msg["text"], photos=photos, pictures=pictures, report=report)
+    return dict(id=msg["id"], kind=msg["kind"], test=bool(msg.get("test")), text=msg["text"], **({"slab": slab} if slab else {}), photos=photos,
+                pictures=pictures, report=report)
 
 
 SLEEP = time.sleep               # the tests put stand-ins here
@@ -664,7 +668,7 @@ def _pace(recent: list, msg: dict, beat=None, n: int | None = None, limit: int =
     posts, under WHATSAPP_PER_MINUTE: they come from the shop's own phone. busy (Task 71): asked while it waits; it stops
     waiting when that says yes. Returns whether the message may go now."""
     if n is None:
-        if not any(f.get("kind") == "photo" for f in msg.get("files") or []):
+        if not any(f.get("kind") in ("slab", "photo") for f in msg.get("files") or []):
             return True
         n = _posts(msg)
     while True:
@@ -2099,10 +2103,12 @@ def facts_line(data: dict) -> str:
 
 
 def _line(r: dict, mark: str | None = None, limit: int = 600) -> str:
-    """One finding: its mark, its topic and the report's sentence; a finding that says what to do (C1: where the blade
-    should stop) shows that sentence instead, except when it is fixed."""
+    """One finding: its mark, its number (Task 79: the slab's photo has no words beside it, so the text says what its F1, F2 ... mean), its topic
+    and the report's sentence; a finding that says what to do (C1: where the blade should stop) shows that sentence instead. One that is fixed
+    has no number: it is on no picture any more."""
     words = r.get("advice") if r.get("advice") and mark != "✓" else bare_title(r)
-    return f"{mark or MARK.get(r['level'], '•')} <b>{_e(r['topic'])}</b> · {_e(_short(words, limit))}"
+    number = f"{r['id']} " if r.get("id") and mark != "✓" else ""
+    return f"{mark or MARK.get(r['level'], '•')} <b>{_e(number + r['topic'])}</b> · {_e(_short(words, limit))}"
 
 
 def bare_title(r: dict) -> str:
@@ -2126,34 +2132,29 @@ def program_files(name: str, data: dict, kept: dict, report: str | None = None) 
     return files
 
 
-def photo_ask(name: str, post: tuple, posted: dict | None, data: dict | None = None) -> dict:
-    """What the pictures of one message show (Task 44): a close-up of each CRITICAL and WARNING of the message that has a
+def photo_ask(name: str, post: tuple, data: dict | None = None) -> dict:
+    """The close-ups of one message (Task 44): one of each CRITICAL and WARNING of the message that has a
     place, CRITICAL first, PHOTOS_MAX at most (saved again: of those still there and new); those of WhatsApp's lines (Task 73:
     `gathered`) are among them however many there are. First of all, the picture of
-    each piece with the templater's notes about its cut-outs (Task 46: each cut-out marked ✓ or ✗). Task 59: no overview
-    any more (the sheet goes first, as the message's main picture), so what is fixed is told in the text alone."""
-    kind = post[0]
-    rows, fixed = [], []
+    each piece with the templater's notes about its cut-outs (Task 46: each cut-out marked ✓ or ✗). What is fixed is told in the text alone."""
+    kind, rows = post[0], []
     if kind == "problems":
         rows = list(post[1])
     elif kind in ("again", "same"):
-        fixed, rows = list(post[2]), list(post[3]) + list(post[4])
-    elif kind == "clean now":
-        fixed = list((posted or {}).get("findings") or [])
+        rows = list(post[3]) + list(post[4])
     rows.sort(key=lambda r: 0 if r.get("level") == "CRITICAL" else 1)
     notes = note_ids(data or {})
     placed = [r["id"] for r in rows if r.get("id") and r.get("at")]
     lines = [r["id"] for r in gathered(rows) if r.get("id") in placed]
     keep = set((lines + [x for x in placed if x not in lines])[:max(PHOTOS_MAX - len(notes), 0)])
     show = (notes + [x for x in placed if x in keep])[:PHOTOS_MAX]
-    return dict(name=name, kind=kind, show=show, more=len(rows) - len([x for x in show if x not in notes]),
-                fixed=[dict(at=r["at"], topic=r.get("topic")) for r in fixed if r.get("at")])
+    return dict(name=name, show=show, more=len(rows) - len([x for x in show if x not in notes]))
 
 
 def draw_photos(data: dict, ask: dict) -> dict:
     """The pictures for the chat (cnc/closeups.py), drawn from the check's data in a process of their own, with a time
-    limit. Returns {"photos": [{"id", "caption", "png"}], "failed": [{"id", "why"}]}; never raises: pictures that cannot
-    be drawn are named under "failed", and the message goes out without them."""
+    limit. Returns {"slab": the slab's photo or None, "photos": [{"id", "caption", "png"}], "failed": [{"id", "why"}]}; never raises:
+    pictures that cannot be drawn are named under "failed", and the message goes out without them."""
     try:
         with tempfile.TemporaryDirectory(prefix="cnc-photos-", ignore_cleanup_errors=True) as tmp:
             tmp = Path(tmp)
@@ -2169,6 +2170,7 @@ def draw_photos(data: dict, ask: dict) -> dict:
                 lines = [ln.strip() for ln in done.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
                 return dict(photos=[], failed=[dict(id="all", why=_short(lines[-1] if lines else f"exit {done.returncode}", 200))])
             got = json.loads(done.stdout)
+            slab = tmp / "out" / os.path.basename(str((got.get("slab") or {}).get("file") or "none"))
             photos = []
             for p in got.get("photos") or []:
                 f = tmp / "out" / os.path.basename(str(p.get("file") or ""))
@@ -2176,7 +2178,7 @@ def draw_photos(data: dict, ask: dict) -> dict:
                 if f.is_file():
                     photos.append(dict(id=p.get("id"), part=p.get("part"), caption=str(p.get("caption") or ""), png=f.read_bytes(),
                                        **({"hd": hd.read_bytes()} if hd is not None and hd.is_file() else {})))
-            return dict(photos=photos, failed=list(got.get("failed") or []))
+            return dict(slab=slab.read_bytes() if slab.is_file() else None, photos=photos, failed=list(got.get("failed") or []))
     except Exception as exc:                         # nothing here holds a message back
         return dict(photos=[], failed=[dict(id="all", why=type(exc).__name__)])
 
@@ -2184,22 +2186,23 @@ def draw_photos(data: dict, ask: dict) -> dict:
 PHOTOS = draw_photos             # the tests put a stand-in here
 
 
-def program_photos(store, part: str, mid: str, name: str, data: dict, post: tuple, posted: dict | None, hd: bool = False,
-                   lines_only: bool = False) -> tuple:
+def program_photos(store, part: str, mid: str, name: str, data: dict, post: tuple, hd: bool = False, lines_only: bool = False,
+                   slab: bool = True) -> tuple:
     """The pictures of one message, put in the store: ([file], [the words for each picture that failed]). Nothing when
-    the message is already in the outbox (a run done again). Each picture's file names its finding (`id`, `level`, and
-    `part` of `of` for a finding with a picture per place). hd (Task 68: the message goes to WhatsApp too): each is also
-    drawn at twice the density, kept as `hd`, for WhatsApp; Telegram's pictures stay as they were. lines_only (Task 73: for WhatsApp alone):
-    those of the lines its text can have, whatsapp.CLOSEUPS at most."""
+    the message is already in the outbox (a run done again). First the photo of the whole slab (kind "slab", Task 79), for every message to
+    Telegram, a clean program's too; slab=False: for WhatsApp alone, which has the sheet as its big picture. Then the close-ups; each one's file
+    names its finding (`id`, `level`, and `part` of `of` for a finding with a picture per place). hd (Task 68: the message goes to WhatsApp too):
+    each close-up is also drawn at twice the density, kept as `hd`, for WhatsApp; Telegram's stay as they were. lines_only (Task 73: for WhatsApp
+    alone): those of the lines its text can have, whatsapp.CLOSEUPS at most."""
     if store.get(f"{part}outbox/{mid}.json") is not None:
         return [], []
     t0 = time.monotonic()
-    ask = photo_ask(name, post, posted, data)
+    ask = dict(photo_ask(name, post, data), slab=slab)
     if lines_only and post[0] in ("problems", "again", "same"):
         rows = sorted((r for r in post[1] if r.get("level") in whatsapp.EMOJI), key=lambda r: 0 if r["level"] == "CRITICAL" else 1)
         mine = [r.get("id") for r in gathered(rows)[:whatsapp.LINES] if r.get("at")][:whatsapp.CLOSEUPS]
         ask["show"] = [x for x in mine if x]
-    if not ask["show"]:                              # Task 59: nothing to draw; the sheet is the message's picture
+    if not slab and not ask["show"]:                 # nothing to draw
         return [], []
     if hd:
         ask["hd"] = True
@@ -2213,15 +2216,18 @@ def program_photos(store, part: str, mid: str, name: str, data: dict, post: tupl
         if p.get("png") and p.get("part"):
             places[p.get("id")] = places.get(p.get("id"), 0) + 1
     files = []
+    if got.get("slab"):
+        files.append(dict(kind="slab", sha256=store.put_file(got["slab"], part)[0], name=plain_name(f"{name} - the slab", ".png"),
+                          caption=_short(f"CNC check · {name}: the whole slab", 900)))
     for p in got.get("photos") or []:
         if not p.get("png"):
             continue
-        what = "the slab" if p.get("id") is None else str(p["id"]) + (f"-{p['part']}" if p.get("part") else "")
+        what = str(p.get("id")) + (f"-{p['part']}" if p.get("part") else "")
         files.append(dict(kind="photo", sha256=store.put_file(p["png"], part)[0], name=plain_name(f"{name} - {what}", ".png"),
                           caption=_short(p.get("caption") or what, 1000), id=p.get("id"), level=levels.get(p.get("id")),
                           **({"part": p["part"], "of": places.get(p.get("id"))} if p.get("part") else {}),
                           **({"hd": store.put_file(p["hd"], part)[0]} if p.get("hd") else {})))
-    missed = [f"{'the pictures' if x.get('id') == 'all' else 'the overview' if x.get('id') == 'overview' else 'the close-up of ' + str(x.get('id'))}"
+    missed = [f"{'the pictures' if x.get('id') == 'all' else 'the whole slab' if x.get('id') == 'slab' else 'the close-up of ' + str(x.get('id'))}"
               f" ({_short(x.get('why') or 'failed', 120)})" for x in got.get("failed") or []]
     log.info("cnc photos: %d drawn, %d failed, %.1f s", len(files), len(missed), time.monotonic() - t0)
     return files, missed
@@ -2626,7 +2632,7 @@ def run_one(store, part: str, pk: str, who: str, done: dict) -> str:
             wbefore = None                                   # WhatsApp heard nothing of the save before: it was clean
         if post is not None:
             wa = wpost is not None and wpost[0] in whatsapp.KINDS and on("whatsapp") and not st["test"]    # Task 68; never a test (Task 77)
-            shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
+            shots, missed = program_photos(store, part, mid, name, data, post, hd=wa)
             files = shots + program_files(name, data, kept, noted_report(store, part, kept, missed))
             crm = program_crm(store, part, pk, name, data, st["mpf"], st["dxf"]) if wa else None    # Task 70
             queue(store, part, mid, "program", program_text(name, data, post, rows, late if quiet else None, saved_line(before, data),
@@ -2801,7 +2807,7 @@ def run_other(store, part: str, pk: str, entry: dict, who: str, done: dict) -> s
             post = None                              # a clean program stays silent
         other = _sources(got)
         if post is not None:
-            shots, missed = program_photos(store, part, mid, name, data, post, last, hd=not part, lines_only=True)
+            shots, missed = program_photos(store, part, mid, name, data, post, hd=not part, lines_only=True, slab=bool(part))
             files = shots + program_files(name, data, kept, noted_report(store, part, kept, missed))
             line, word = saved_line(before, data), fixed_word(before, data)
             queue(store, part, mid, "program", program_text(name, data, post, rows, None, line, word), files,
@@ -3053,7 +3059,7 @@ def post_late(store, part: str, row: dict, rid: str) -> str | None:
     mid = f"p-{slug_pc}-{key}-{v}-late"
     name = rec.get("name") or key
     wa = on("whatsapp") and not part                 # Task 68: a CRITICAL that came late goes to WhatsApp too
-    shots, missed = program_photos(store, part, mid, name, data, post, rec.get("posted"), hd=wa)
+    shots, missed = program_photos(store, part, mid, name, data, post, hd=wa)
     files = shots + program_files(name, data, ver, noted_report(store, part, ver, missed))
     crm = program_crm(store, part, row["pk"], name, data) if wa else None                         # Task 70
     queue(store, part, mid, "program", program_text(name, data, post, rows, row["words"]), files,
@@ -3122,7 +3128,8 @@ def look_again(store, part: str, pk: str, tag: str, group: bool = False, test: b
     """A program's newest files, checked by this build and put into words as a first message about them, another manager's
     program too: what a re-post posts (repost_one), and what the test round on the shop's own PC shows before a new build
     goes live. It leaves the program's record as it is: its results, and what each chat was told last. tag: ends the
-    message's id; group: also what WhatsApp gets (`wa`), with its larger pictures; test: a clean program too (whatsapp.spec).
+    message's id; group: also what WhatsApp gets (`wa`), with its larger pictures; test: a clean program too (whatsapp.spec), and the
+    slab's photo, because a test goes to Telegram.
     Returns dict(program, name, version, message: its id) and post, data, rows, files, text, wa, result, other; or, when
     there is no such message, the `problem`; or `queued` when it is in the outbox already."""
     rec = store.get(f"{part}programs/{pk}.json") or {}
@@ -3148,7 +3155,7 @@ def look_again(store, part: str, pk: str, tag: str, group: bool = False, test: b
     post = ("problems", problems) if problems else ("clean", [])
     before = save_before(store, rec, v, None, "whatsapp" if group or other is not None else "telegram")
     line, word = saved_line(before, data), fixed_word(before, data)
-    shots, missed = program_photos(store, part, mid, name, data, post, None, hd=group, lines_only=group)
+    shots, missed = program_photos(store, part, mid, name, data, post, hd=group, lines_only=group, slab=test or not group)
     files, wa = shots + program_files(name, data, kept, noted_report(store, part, kept, missed)), None
     if group:
         crm = got.get("crm") if other is not None else program_crm(store, part, pk, name, data, mpf, dxf)

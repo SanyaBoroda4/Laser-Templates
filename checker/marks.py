@@ -15,7 +15,10 @@ inches). If it is taller then omit." So:
     pin on them, and "installation gap ?" where the words fit;
   - no size of a piece, but a splash's height from 2" to 6", inside it.
 
-A Plan is one drawing, or a part of it, at one size.
+On the photo of an area in the email (Task 79) a value inside a sink stands where it has room, with its own arrow; without room neither is
+there. The full-size sheet has every one of them.
+
+A Plan is one drawing at one size, or what a zoomed photo shows of it.
 """
 from __future__ import annotations
 
@@ -36,6 +39,10 @@ from shapely.ops import unary_union
 # k: how much the distances and the thin lines of the marks grow with them
 EMAIL = dict(k=1.6, lw=2.8, thin=1.2, pin=16.5, pin_fs=16, num=20, gap=18, ask=15, small=16, name=20, splash=16)
 BIG = dict(k=2.1, lw=3.6, thin=1.5, pin=21.5, pin_fs=21, num=26, gap=23.5, ask=19.5, small=21, name=26, splash=21)
+# an area's big photo in the email (Task 79), the biggest first: 1000 px wide its numbers are 30, 27 and 23 px, its small texts 24, 21 and 18
+PHOTOS = [dict(BIG, ask=21), dict(k=1.8, lw=3.1, thin=1.35, pin=19, pin_fs=18.5, num=23, gap=20.5, ask=18.5, small=18.5, name=23, splash=18.5),
+          dict(EMAIL, ask=16)]
+ZOOM = dict(EMAIL, num=22, small=18, lw=3.2, thin=1.3)      # a zoomed photo of a finding, 8 in wide
 SHEET = dict(k=1.3, lw=2.6, thin=1.1, pin=15.0, pin_fs=14.5, num=18, gap=16, ask=13.5, small=14.5, name=18, splash=14.5)
 OFF_VERDICTS = ("short", "long", "side too wide", "side under 3/4 in", "front or side?")   # off the standard; bars and islands are not judged
 BLACK_SEP_PT = 3.0                   # pt of white at least between a black line and a coloured edge it lies near (Task 45)
@@ -48,6 +55,7 @@ ARROW_PT = 20.0                      # pt: a shorter overhang is a tick across i
 SHORT_EDGE = 3.0                     # in: the overhang of a shorter edge, at its standard, is written only where there is room
 ON_STONE = 4.0                       # what a radius on the stone costs: more than off it, less than a thin line (canvas.LEAD)
 TWINS = 30.0                         # pt: two corners of one radius nearer than this (a small jog) share their note
+USUAL_RADII = (0.25, 0.5)            # in: nearly every corner of an outline has one of these: the first notes to go when a drawing is too full
 CURVE_MIN_SWEEP = 15.0               # deg, a curve bigger than a corner radius gets a note when it turns this much
 RNG_TEXT, OPEN_TEXT = "#7a5c00", "#b0246f"
 
@@ -108,7 +116,7 @@ def curved_edges(res):
     return out
 
 
-def radius_spots(res, keep=None):
+def radius_spots(res):
     """Where the radius notes go, R6 on the picture (the shop, 2026-12-10: "mark all radiues in every conrner where the it
     is not squared. SMall notes next to each corner"): every corner drawn with a radius, `R 1/4"` just off it on the side
     away from the stone (outside the piece for an outline corner, inside the opening for a cut-out; fireplace pieces
@@ -117,15 +125,13 @@ def radius_spots(res, keep=None):
     [(the middle of the arc, the side away from the stone, 'R 1/4"', the piece, in a cut-out)]."""
     out = []
     for c in res["corners"]:
-        if c["square"] or c.get("arc") is None or (keep is not None and not keep(c["piece"])):
+        if c["square"] or c.get("arc") is None:
             continue
         s = c["arc"]
         o = tc.unit((s.mid[0] - s.center[0], s.mid[1] - s.center[1]))       # from the arc's centre through the arc
         out.append((s.mid, o if c["stone"] == "outside" else neg(o), radius_text(c["r"]), c["piece"],    # a concave corner's centre
                     c.get("where") == "cut-out"))                                                       # is off the stone
     for p, segs, opening in curved_edges(res):                            # big arcs too: an arched top, a curved front
-        if keep is not None and not keep(p):
-            continue
         groups = []
         for s in segs:                                                    # one note per circle, however it is split
             g = next((g for g in groups if math.dist(g[0].center, s.center) < 0.05 and abs(g[0].r - s.r) < 0.05), None)
@@ -151,16 +157,14 @@ def sink_used(fit):
     return f"{tc.inch(rev)} reveal · " + (fit.get("said") or "lip not given")
 
 
-def crossed_cutouts(res, keep=None) -> list:
+def crossed_cutouts(res) -> list:
     """The drawn cut-outs the templater said not to cut (Task 46: res["do_not_cut"], their ids as in the facts, p1c3), as
-    polygons, on the pieces `keep` takes."""
+    polygons."""
     ids = set(res.get("do_not_cut") or [])
     out = []
     if not ids:
         return out
     for k, p in enumerate(res.get("wholes") or res["pieces"], 1):
-        if keep is not None and not keep(p) and not any(q.whole is p and keep(q) for q in res["pieces"]):
-            continue
         for j, loop in enumerate(tc.cutout_loops(res["data"], p), 1):
             if f"p{k}c{j}" in ids and not loop[3].is_empty:
                 out.append(loop[3])
@@ -219,35 +223,30 @@ class Edge:
 # the plan of one picture
 # ----------------------------------------------------------------------------
 class Plan:
-    """The marks of one drawing on a canvas. pieces, loose, segs (their ids): what the picture shows (one group of an email picture;
-    None: everything); marked: [(F number, finding)] that get a pin; labels: {F number: 'A1'}. part: 'all'; 'tops', without what is
-    drawn inside the sinks and cut-outs; or 'sinks', only that (a close-up), in `window` (x0, x1, y0, y1)."""
+    """The marks of one drawing on a canvas. marked: [(F number, finding)] that get a pin; labels: {F number: 'A1'}. photo: an area's big photo
+    in the email (Task 79): a value inside a sink stands on it where it has room, else every one is on it. tight: a photo too full for all of
+    it: the rings as small as they may be, and a radius of USUAL_RADII, too, only where it has room. A zoomed photo: segs, the ids of the
+    lines it draws, and window (x0, x1, y0, y1)."""
 
-    def __init__(self, cv, res, sty=EMAIL, pieces=None, loose=None, segs=None, marked=(), labels=None, part="all", window=None):
+    def __init__(self, cv, res, sty=EMAIL, marked=(), labels=None, photo=False, tight=False, segs=None, window=None):
         self.cv, self.res, self.sty, self.data = cv, res, sty, res["data"]
         self.k, self.pt = sty["k"], cv.pt
-        self.pieces = list(res["pieces"] if pieces is None else pieces)
-        self.loose = list(self.data.get("loose", []) if loose is None else loose)
+        self.pieces, self.loose = list(res["pieces"]), list(self.data.get("loose", []))
         self.segs, self.labels, self.window = segs, labels or {}, window
         self.marked = [(i, f) for i, f in marked if f.at is not None]
-        self.tops, self.inside = part != "sinks", part != "tops"
+        self.photo, self.tight = photo, tight
         self.holes = {id(p): [lp["poly"] for lp in p.inner_loops] for p in self.pieces}      # what is cut out of each piece
         for r in res["survey"]:                          # a sink of the shop's library: its outline is its cut-out, no closed loop of the piece
             sink, holes = r.get("sink"), self.holes.get(id(r["piece"]))
             if sink and sink["source"] == "library" and holes is not None and not any(h.intersects(sink["poly"]) for h in holes):
                 holes.append(sink["poly"])
-        self.last = part == "sinks" or segs is None      # no close-up of the sinks follows: their values may stand further out, with a thin line
-        self.mine = {id(p) for p in self.pieces}
         self.calm = [(c["rule"], c["at"]) for c in res.get("calm") or []]     # Task 75: findings the AI review lowered to a note: no
         self.rings, self.dashes, self.lines, self.words = [], {}, {}, {}      # red ring, no "!", no amber number for them
-        self.crossed = [c for c in crossed_cutouts(res, self.keep) if self.here(c.centroid.coords[0])]
+        self.crossed = crossed_cutouts(res)
         self.edges = {}
 
     def calmed(self, rule, at):
         return any(rule == r and math.dist(at, q) < 1e-6 for r, q in self.calm)
-
-    def keep(self, p):
-        return id(p) in self.mine
 
     def moot(self, at):
         """Whether a place is in a cut-out that is not to be cut: no size, setback, radius or polish of it is written."""
@@ -271,16 +270,14 @@ class Plan:
         self.install_gaps()
         self.openings()
         self.drawn_black()
-        if self.inside:
-            self.sinks()
-            self.setbacks()
-        if self.tops:
-            self.overhangs()
-            self.ranges()
-            self.returns()
-            self.full_height()
-            self.flats()
-            self.names()
+        self.sinks()
+        self.setbacks()
+        self.overhangs()
+        self.ranges()
+        self.returns()
+        self.full_height()
+        self.flats()
+        self.names()
         self.cutout_names()
         self.radii()
         self.pins()
@@ -325,9 +322,9 @@ class Plan:
                         cv.line(part.coords, SOFT if s.color == "black" and s.handle not in walls else colour(s.color), thin, alpha=fade)
         if any(p.wall_lines for p in self.pieces):
             cv.kinds.add("wall")
-        if self.loose and self.tops:
+        if self.loose:
             cv.kinds |= {"tall" if o.get("tall") else "loose" for o in self.loose}
-        if any(sm["piece"] in self.pieces or any(q.whole is sm["piece"] for q in self.pieces) for sm in res.get("seams", [])) and self.tops:
+        if res.get("seams"):
             cv.kinds.add("seam")
 
     def do_not_cut(self):
@@ -360,17 +357,17 @@ class Plan:
         edge that has a pin of its own is not swallowed by a ring."""
         res, out = self.res, []
         for c in res["corners"]:
-            if c["verdict"] == "flag" and self.keep(c["piece"]) and self.here(c["at"]) and not self.calmed("R6", c["at"]):
+            if c["verdict"] == "flag" and not self.calmed("R6", c["at"]):
                 out.append([c["at"], "ring", SEV["CRITICAL"], 2.0])
-        for r in res["returns"] if self.tops else []:
-            if r.get("_piece") is None or self.keep(r["_piece"]):
-                out.append([r["point"], "black", SEV["WARNING"], 2.4] if r["black"] else [r["point"], "polish", POLISH, 2.4])
+        for r in res["returns"]:
+            out.append([r["point"], "black", SEV["WARNING"], 2.4] if r["black"] else [r["point"], "polish", POLISH, 2.4])
         least, groups = RING_MIN * self.pt, []
         for ring in out:
             near = next((g for g in groups if any(math.dist(q[0], ring[0]) < 2 * least + 4 * self.pt for q in g)), None)
             near.append(ring) if near else groups.append([ring])
         at = [(sum(q[0][0] for q in g) / len(g), sum(q[0][1] for q in g) / len(g)) for g in groups]
-        size = [RING_PT[g[0][1]] * self.k * self.pt if len(g) == 1 else least + max(math.dist(q[0], c) for q in g) for g, c in zip(groups, at)]
+        size = [least + max(math.dist(q[0], c) for q in g) if len(g) > 1 else least if self.tight else RING_PT[g[0][1]] * self.k * self.pt
+                for g, c in zip(groups, at)]
         mine = {q[0] for q in out}
         for i, g in enumerate(groups):
             for _, f in self.marked if len(g) == 1 else []:
@@ -398,9 +395,9 @@ class Plan:
         1/8"; with no black line, orange dashes where that line would be, trimmed where another edge or a ring begins."""
         cv, sty, asked = self.cv, self.sty, {f.at for _, f in self.marked if (f.email or {}).get("asks") == "gap"}
         every = [(g["piece"], one) for g in self.res.get("gaps", []) for one in g.get("parts") or [g]]      # another one on each side of a seam
-        for p, g in sorted(every, key=lambda t: -t[1]["side"].length) if self.tops else []:
+        for p, g in sorted(every, key=lambda t: -t[1]["side"].length):
             sd = g["side"]
-            if not self.keep(p) or g.get("step"):
+            if g.get("step"):
                 continue
             if g.get("gap"):
                 fine = g.get("fine") or (g["gap"][1] if g["gap"][1] >= tc.NO_GAP and self.calmed("R4", sd.middle) else None)
@@ -531,8 +528,6 @@ class Plan:
         every = [(r["piece"], one) for r in res["rows"] for one in r.get("parts") or [r]]      # another one on each side of a seam
         for p, r in sorted(every, key=lambda t: -t[1]["side"].length):
             sd = r["side"]
-            if not self.keep(p):
-                continue
             verdict, m = r.get("verdict"), sd.middle
             off_std = verdict in OFF_VERDICTS and not self.calmed("R1", m)
             if id(sd) in bigs:
@@ -625,8 +620,6 @@ class Plan:
         middle and at the front."""
         cv, sty = self.cv, self.sty
         for n, r in enumerate(self.res.get("ranges", [])):
-            if not (self.keep(r["a"]) and self.keep(r["b"])):
-                continue
             cv.kinds.add("range")
             sizes = [tc.inch(v) for v in r["values"]]
             one = len(set(sizes)) == 1
@@ -660,12 +653,10 @@ class Plan:
     def openings(self):
         """A gap in the outline (R0, Task 22): dashed where it was closed for the check, with its size; one too wide to close: its size
         between its two ends."""
-        if not self.tops:
-            return
         cv, sty, n = self.cv, self.sty, 0
         pins = [f.at for _, f in self.marked]
         for g in self.data.get("gaps", []):
-            if g["piece"] is None or not self.keep(g["piece"]) or not self.here(g["seg"].mid):
+            if g["piece"] is None or not self.here(g["seg"].mid):
                 continue
             s, key, n = g["seg"], f"open{n}", n + 1
             cv.line([s.p0, s.p1], OPEN, 1.9 * self.k, z=4, dash=(2, 1.5), key=key)
@@ -687,15 +678,16 @@ class Plan:
                            any(math.dist(q, mid) < 1.0 for q in pins), on=True)
 
     def open_size(self, forms, at, out, key, pinned, on=False):
-        fs = self.sty["num"]
-        self.cv.text(forms, lambda words, w, h, gap: ([Spot(*at)] if on else []) + self.near_spots(at, w, h, gap, out), fs, OPEN_TEXT, pill=True, order=12,
+        fs, rad = self.sty["num"], self.sty["pin"] * self.pt
+        self.cv.text(forms, lambda words, w, h, gap: ([Spot(*at)] if on else []) + self.near_spots(at, w, h, gap, out)
+                     + ([dearer(s, 0.5) for s in self.near_spots(at, w, h, gap, out, start=rad)] if pinned else []), fs, OPEN_TEXT, pill=True, order=12,
                      worth=WANTED if pinned else MUST, line=OPEN, tag=("open", at), more=lambda: self.leads(at, forms[0], fs, out, pill=True))
 
     def drawn_black(self):
         """A stretch drawn black (not one between two green edges, read as green): a band in the warning's colour."""
         greened = {id(path) for path in self.data.get("greened", [])}
-        for path in self.data.get("bridged", []) if self.tops else []:
-            if id(path) in greened or not path or not self.drawn(path[0]):
+        for path in self.data.get("bridged", []):
+            if id(path) in greened or not path:
                 continue
             self.cv.kinds.add("black")
             for s in path:
@@ -705,10 +697,7 @@ class Plan:
         """Polish where the wall ends (R5): how deep it goes, right at its ring."""
         cv, sty = self.cv, self.sty
         for r in self.res["returns"]:
-            p = r.get("_piece")
-            if p is not None and not self.keep(p):
-                continue
-            short = tc.return_short(r)
+            p, short = r.get("_piece"), tc.return_short(r)
             at, rad, key = self.ring_at(r["point"])
             c = p.poly.centroid if p is not None else Point(at)
             out = unit((at[0] - c.x, at[1] - c.y))
@@ -741,12 +730,10 @@ class Plan:
                 cv.text([words, words.replace("knee ", "knee\n").replace(" to ", "\nto ")], lambda _, w, h, gap, o=o: self.in_shape(o["poly"], w, h, gap)
                         + [dearer(s, 1.0) for s in self.round_box(o["poly"].bounds, w, h, gap)], sty["name"], LOOSE, order=41, worth=WANTED, home=id(o))
         for sm in self.res.get("seams", []):
-            if sm["piece"] in self.pieces or any(q.whole is sm["piece"] for q in self.pieces):
-                s, e = sm["seg"], unit((sm["seg"].p1[0] - sm["seg"].p0[0], sm["seg"].p1[1] - sm["seg"].p0[1]))
-                side = (-e[1], e[0])
-                cv.text("seam", lambda _, w, h, gap, s=s, e=e, side=side: self.by_line(s.p0, s.p1, w, h, gap)
-                        + [Spot(*off(q, v, w, h, gap + 3 * self.pt), cost=1.0) for q, v in ((s.p1, e), (s.p0, neg(e)))], sty["ask"], EDGE["red"],
-                        order=61, worth=HELPS, home=self.any_home(s.mid))
+            s, e = sm["seg"], unit((sm["seg"].p1[0] - sm["seg"].p0[0], sm["seg"].p1[1] - sm["seg"].p0[1]))
+            cv.text("seam", lambda _, w, h, gap, s=s, e=e: self.by_line(s.p0, s.p1, w, h, gap)
+                    + [Spot(*off(q, v, w, h, gap + 3 * self.pt), cost=1.0) for q, v in ((s.p1, e), (s.p0, neg(e)))], sty["ask"], EDGE["red"],
+                    order=61, worth=HELPS, home=self.any_home(s.mid))
 
     def any_home(self, at):
         return next((id(p) for p in self.pieces if p.poly.buffer(0.05).contains(Point(at))), None)
@@ -797,7 +784,7 @@ class Plan:
         for p in self.pieces:
             for lp in p.inner_loops:
                 c = lp["poly"].centroid.coords[0]
-                if lp["kind"] not in tc.RED_CUTOUTS or not self.here(c) or self.moot(c) or lp["kind"] == "outlet" and (p.tall or not self.tops):
+                if lp["kind"] not in tc.RED_CUTOUTS or self.moot(c) or lp["kind"] == "outlet" and p.tall:
                     continue
                 forms = {"cooktop": ["cooktop"], "outlet": ["outlet"]}.get(lp["kind"], ["drop-in sink cut-out", "drop-in sink\ncut-out"])
                 fs = self.sty["small" if lp["kind"] == "outlet" else "name"]
@@ -808,13 +795,11 @@ class Plan:
     def radii(self):
         """`R 1/4"` just off every corner drawn with a radius (R6), off the stone; a cut-out's radius once, at the corner that has room. At
         a corner in a ring it stands beside the ring. With no room there it stands on the stone, right at its corner all the same, and
-        only then further out with a thin line."""
-        stone, places = {}, {}
+        only then further out with a thin line. On a drawing too full for all of them the usual ones stand only where they have room."""
+        stone, places, usual = {}, {}, {radius_text(r) for r in USUAL_RADII} if self.tight else ()
         for p in self.pieces:
             stone[id(p)] = p.poly.difference(unary_union(self.holes[id(p)])) if self.holes[id(p)] else p.poly
-        for at, away, words, p, cut in radius_spots(self.res, self.keep):
-            if cut and not self.inside or not cut and not self.tops or not self.here(at):
-                continue
+        for at, away, words, p, cut in radius_spots(self.res):
             hole = min(self.holes[id(p)], key=lambda h: h.exterior.distance(Point(at)), default=None) if cut else None
             if hole is not None and self.moot(hole.centroid.coords[0]):
                 continue
@@ -825,10 +810,10 @@ class Plan:
             at, away = ats[0]
             ringed = any(math.dist(at, c) < r for _, c, r, _ in self.rings)
             self.cv.text(words, lambda _, w, h, gap, ats=ats, hole=hole: within(hole, self.at_corners(ats, w, h, gap), w, h), self.sty["small"], NOTE,
-                         weight="normal", order=50, worth=WANTED, home=id(p), in_cut=cut, keep_off=stone[id(p)], kind="radius", line=NOTE,
-                         tag=("inside", words) if cut else ("radius", at),
-                         more=lambda ats=ats, words=words, p=p, far=not cut and not ringed: self.on_stone(ats, words, stone[id(p)])
-                         + (self.leads(ats[0][0], words, self.sty["small"], ats[0][1]) if far else []))
+                         weight="normal", order=50, worth=HELPS if words in usual else WANTED, home=id(p), in_cut=cut, keep_off=stone[id(p)],
+                         kind="radius", line=NOTE, tag=("inside", words) if cut else ("radius", at),
+                         more=None if words in usual else lambda ats=ats, words=words, p=p, far=not cut and not ringed:
+                         self.on_stone(ats, words, stone[id(p)]) + (self.leads(ats[0][0], words, self.sty["small"], ats[0][1]) if far else []))
 
     def at_corners(self, ats, w, h, gap):
         """Spots off any of these corners, [(the place, the way off the stone)]; round the ring where one is drawn there."""
@@ -886,8 +871,6 @@ class Plan:
         """Fireplace pieces (R8): a tick where a flat (yellow) stretch turns into bevel (green); its length beside it."""
         cv, sty, n = self.cv, self.sty, 0
         for fe in self.res.get("fireplace", []):
-            if not self.keep(fe["_piece"]):
-                continue
             for f in fe["flats"]:
                 sd = f["side"]
                 for x in f["into"]:
@@ -900,22 +883,34 @@ class Plan:
                         more=lambda sd=sd, words=words: self.leads(sd.middle, words, sty["num"], sd.normal, pill=True))
 
     # ---- inside the sinks and cut-outs (R3, R3f, R3s)
+    def dimension(self, a, b, key, lw, words, spots, fs, color, room, more, **kw):
+        """An arrow from a to b with its number beside it. On the photo the two go together: a number with no room leaves no arrow (`room`: what
+        leaving it out costs there); else the arrow is always there, and the number may stand further out (`more`)."""
+        if not self.photo:
+            self.cv.arrow(a, b, color, lw * self.k, key, head=9)
+            return self.cv.text(words, spots, fs, color, own=frozenset([key]), more=more, **kw)
+
+        def with_arrow(said, w, h, gap):
+            out = spots(said, w, h, gap)
+            for s in out:
+                s.wire, s.how = (a, b), "arrow"
+            return out
+        return self.cv.text(words, with_arrow, fs, color, worth=room, lw=lw * self.k, **kw)
+
     def sinks(self):
         """Every sink cabinet: its size in one blue line under the top. Every sink that was measured: the free space to each side panel over
         its arrow, a rim worked out from the lip dashed, a red band where the sink runs past a panel; at a customer's sink the reveal
         and the lip that were used."""
-        cv, sty, rows = self.cv, self.sty, self.res["survey"]
+        cv, sty, rows, worth = self.cv, self.sty, self.res["survey"], HELPS if self.photo else MUST
         for cab in tc.sink_cabinets(rows):
             r = cab["_row"]
             poly, front = r["cabinet"]["poly"], r["box"]["front"]
-            if not self.keep(r["piece"]) or not self.here(poly.centroid.coords[0]):
-                continue
             name = "sink cabinet?" if r["cabinet"]["color"] == "green" else "sink cabinet"     # a green box: asked (Task 75)
             size = f"{cab['short'].split(' wide')[0]} × {tc.inch(cab['depth'])}"
             cv.text([f"{name} {size}", f"{name}\n{size}"], lambda _, w, h, gap, poly=poly, v=front.normal: self.by_cabinet(poly, v, w, h, gap),
-                    sty["small"], SINK, order=36, home=id(r["piece"]), kind="sinkcab", tag=("inside", "sink cabinet"))
+                    sty["small"], SINK, order=36, worth=worth, home=id(r["piece"]), kind="sinkcab", tag=("inside", "sink cabinet"))
         for n, r in enumerate(rows):
-            if not self.keep(r["piece"]) or not self.here(survey_at(r)) or self.moot(survey_at(r)):
+            if survey_at(r) is not None and self.moot(survey_at(r)):
                 continue
             fit = r.get("fit")
             if fit and fit["sink"] is not None and (fit["how"] != "drop-in" or fit["level"]):
@@ -923,9 +918,9 @@ class Plan:
             if fit and r.get("sink") and r["sink"]["source"] == "drawn":     # a customer's sink: what was used (R3f)
                 forms, poly = [sink_used(fit), sink_used(fit).replace(" · ", "\n")], r["sink"]["poly"]
                 cv.text(forms, lambda _, w, h, gap, poly=poly: self.in_shape(poly, w, h, gap)
-                        + [dearer(s, 1.5) for s in self.round_box(poly.bounds, w, h, gap)], sty["small"], SINK, order=37, in_cut=True, home=id(r["piece"]),
-                        kind="reveal", tag=("inside", forms[0]),   # beside a small sink full of pins
-                        more=(lambda poly=poly, forms=forms: self.leads_round(poly, forms, sty["small"])) if self.last else None)
+                        + [dearer(s, 1.5) for s in self.round_box(poly.bounds, w, h, gap)], sty["small"], SINK, order=37, worth=worth, in_cut=True,
+                        home=id(r["piece"]), kind="reveal", tag=("inside", forms[0]),   # beside a small sink full of pins
+                        more=None if self.photo else lambda poly=poly, forms=forms: self.leads_round(poly, forms, sty["small"]))
 
     def by_cabinet(self, poly, front, w, h, gap):
         """Spots for a sink cabinet's words: just under the top, before the cabinet; else on another side of it, or in the cabinet."""
@@ -943,21 +938,22 @@ class Plan:
 
     def sink_fit(self, fit, n, fs, home, space=False):
         """R3f at the sink, in the cabinet box's own frame: an arrow from each side panel to the sink's outer edge with the free space
-        over it, or a red band where the sink runs past the panel line. space: also the space between the panels (a finding's close-up)."""
-        cv, fr = self.cv, fit["_frame"]
+        over it, or a red band where the sink runs past the panel line. space: also the space between the panels (a finding's zoomed photo).
+        Of a drop-in sink only the cut-out goes between the panels, and its own line is on the drawing: no rim."""
+        cv, fr, thing = self.cv, fit["_frame"], "cut-out" if fit["how"] == "drop-in" else "sink"
         rt, n_in = fr["rt"], fr["n_in"]
 
         def P(s, t):
             return (rt[0] * s + n_in[0] * t, rt[1] * s + n_in[1] * t)
         s0, s1, o0, o1, tm, slanted = fr["s0"], fr["s1"], fr["o0"], fr["o1"], fr["tm"], min(abs(rt[0]), abs(rt[1])) > 0.17
+        rim, numbers = LineString([P(s0, o0), P(s1, o0), P(s1, o1), P(s0, o1), P(s0, o0)]) if fit["how"] not in ("outline", "drop-in") else None, []
         ways = (("left", fr["sL"], s0, fit["left"], -1), ("right", fr["sR"], s1, fit["right"], 1))
         breaks = [LineString([P(a, tm), P(b, tm)]) for _, a, b, free, _ in ways if free >= -1 / 64]
-        breaks += [LineString(v["arrow"]) for r in self.res.get("setbacks", []) for v in (r["front"], r["back"]) if self.inside and not space]
+        breaks += [LineString(v["arrow"]) for r in self.res.get("setbacks", []) for v in (r["front"], r["back"]) if not space]
         breaks += [Point(c).buffer(r) for _, c, r, _ in self.rings]
-        if fit["how"] != "outline":                  # the rim, open where a dimension or a ring is: no two lines of the check's cross
-            rim = LineString([P(s0, o0), P(s1, o0), P(s1, o1), P(s0, o1), P(s0, o0)])
-            rim = rim.difference(unary_union(breaks).buffer(5 * self.pt)) if breaks else rim
-            for part in getattr(rim, "geoms", [rim]):
+        if rim is not None and not self.photo:       # the rim, open where a dimension or a ring is: no two lines of the check's cross
+            left = rim.difference(unary_union(breaks).buffer(5 * self.pt)) if breaks else rim
+            for part in getattr(left, "geoms", [left]):
                 if part.length > 3 * self.pt:
                     cv.line(part.coords, SINK, 1.1 * self.k, z=5, dash=(4, 3), key=f"rim{n}")
         for name, panel, edge, free, out in ways:
@@ -966,7 +962,7 @@ class Plan:
                 a, b = sorted((panel, edge))
                 cv.area([P(a, o0), P(b, o0), P(b, o1), P(a, o1)], SEV["CRITICAL"], z=5, alpha=0.55, key=f"past{n}{name}", solid=True)
                 at = P(b if out > 0 else a, tm)
-                forms = [f"sink {tc.inch(-free, 32)}\npast the {t}{name} panel" for t in ("", "\n")]
+                forms = [f"{thing} {tc.inch(-free, 32)}\npast the {t}{name} panel" for t in ("", "\n")]
                 forms[1] = forms[1].replace(" \n", "\n")
                 from_ = ((at, side), (P(b if out > 0 else a, o0), neg(n_in)), (P(b if out > 0 else a, o1), n_in))
                 cv.text(forms, lambda _, w, h, gap, at=at, side=side: self.near_spots(at, w, h, gap, side, steps=8) + (
@@ -974,14 +970,16 @@ class Plan:
                         in_cut=True, kind="free", tag=("inside", "past"), more=lambda forms=forms, from_=from_: [
                             s for q, way in from_ for k, words in enumerate(forms) for s in self.leads(q, words, fs, way, 4 * self.pt, True, k)])
                 continue
-            a, b, key, words = P(panel, tm), P(edge, tm), f"free{n}{name}", tc.inch(max(free, 0), 32)
-            cv.arrow(a, b, SINK, 1.2 * self.k, key, head=9)
-            cv.text(words, lambda _, w, h, gap, a=a, b=b, side=side: self.by_dim(a, b, w, h, gap, n_in, side), fs, SINK, order=34, home=home, in_cut=True,
-                    kind="free", tag=("inside", "free"), own=frozenset([key]),
-                    more=(lambda a=a, b=b, words=words: self.leads(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), words, fs, n_in)) if self.last else None)
+            a, b, words = P(panel, tm), P(edge, tm), tc.inch(max(free, 0), 32)
+            numbers.append(self.dimension(
+                a, b, f"free{n}{name}", 1.2, words, lambda _, w, h, gap, a=a, b=b, side=side: self.by_dim(a, b, w, h, gap, n_in, side), fs, SINK, HELPS,
+                lambda a=a, b=b, words=words: self.leads(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), words, fs, n_in), order=34, home=home, in_cut=True,
+                kind="free", tag=("inside", "free")))
+        if rim is not None and self.photo:           # on the photo with one of its numbers, open where anything stands
+            cv.rim(rim.coords, SINK, 1.1 * self.k, f"rim{n}", (4, 3), numbers)
         if space:                                    # over or under its own arrow, where there is room for both: before the cabinet,
             front, back = min(fr["b0"], o0), max(fr["b1"], o1)                # else behind it
-            words = f"{tc.inch(fit['space'], 32)} between the panels · sink {tc.inch(fit['sink'], 32)}"
+            words = f"{tc.inch(fit['space'], 32)} between the panels · {thing} {tc.inch(fit['sink'], 32)}"
 
             def spots(_, w, h, gap):
                 out = []
@@ -1014,29 +1012,73 @@ class Plan:
                 for step in range(steps) for out in [h / 2 + gap + (2 + 4 * step) * self.pt]]
 
     def setbacks(self):
-        """R3s: an arrow from every cut-out and empty sink box to the front edge and to the wall, the distance beside it; in front of an empty
-        box with a cabinet line that is the overhang (Task 25)."""
-        cv, sty = self.cv, self.sty
+        """R3s: an arrow from every cut-out and empty sink box to the front edge and to the wall, the distance beside it. Not in front of an
+        empty box with a cabinet line: that is the overhang (Task 25), and the edge has it."""
+        fs = self.sty["small"]
         for n, r in enumerate(self.res.get("setbacks", [])):
-            if not self.keep(r["piece"]) or not self.here(r["at"]) or self.moot(r["at"]):
-                continue
             for name in ("front", "back"):
                 v = r[name]
-                (q, h0), over = v["arrow"], bool(v.get("overhang"))
-                if over and self.tops:               # the front edge has its overhang already
+                if v.get("overhang") or self.moot(r["at"]):
                     continue
-                key = f"set{n}{name}"
-                cv.arrow(q, h0, OK_LINE if over else SET, 1.1 * self.k, key, head=8)
+                q, h0 = v["arrow"]
                 words = tc.setback_short(v)
                 for t in (" (left)", " (right)"):    # '5 3/4" (left) to 5 13/16" (right)' -> 5 3/4"–5 13/16"
                     words = words.replace(t, "")
                 words = words.replace(" to ", "–")
                 d = unit((q[0] - h0[0], q[1] - h0[1]))
-                side, mid, fs = (-d[1], d[0]), ((q[0] + h0[0]) / 2, (q[1] + h0[1]) / 2), sty["num" if over else "small"]
-                cv.text(words, lambda _, w, h, gap, q=q, h0=h0, side=side, d=d: self.by_dim(q, h0, w, h, gap, side, d), fs, OK if over else SET,
-                        pill=True, order=33, home=id(r["piece"]), in_cut=True, kind="overhang" if over else "setback", tag=("inside", "setback"),
-                        own=frozenset([key]),
-                        more=(lambda mid=mid, side=side, words=words, fs=fs: self.leads(mid, words, fs, side, pill=True)) if self.last else None)
+                side, mid = (-d[1], d[0]), ((q[0] + h0[0]) / 2, (q[1] + h0[1]) / 2)
+                self.dimension(q, h0, f"set{n}{name}", 1.1, words, lambda _, w, h, gap, q=q, h0=h0, side=side, d=d: self.by_dim(q, h0, w, h, gap, side, d),
+                               fs, SET, WANTED / 2, lambda mid=mid, side=side, words=words: self.leads(mid, words, fs, side, pill=True), pill=True,
+                               order=33, home=id(r["piece"]), in_cut=True, kind="setback", tag=("inside", "setback"))
+
+    # ---- on a zoomed photo (Task 79)
+    def zoomed_overhang(self, r):
+        """An overhang that is too short, close up: its cabinet line in sight and named, the edge named, and between the two an arrow with the
+        size, beside the finding's pin."""
+        cv, sty, sd, depth = self.cv, self.sty, r["side"], r["cab"][0]
+        x0, x1, y0, y1 = self.window
+        piece = next(p for p in self.pieces if any(s is sd for s in p.sides))
+        span = abs(sd.direction[0]) * (x1 - x0) + abs(sd.direction[1]) * (y1 - y0)      # how much of the edge is in sight
+
+        def at(share):                               # on the edge, this share of the picture from its middle; the way out; on the cabinet line
+            q, n = self.normal_at(sd, 0.5 + share * span / sd.length)
+            return q, n, (q[0] - n[0] * depth, q[1] - n[1] * depth)
+
+        def named(edge):                             # near the picture's end, over the cabinet line or under the edge; level, else along it
+            def spots(_, w, h, gap):
+                way, d, out = upright(sd.direction), gap + 3 * self.pt, []
+                for turned in (0.0, way) if way else (0.0,):
+                    along = w if turned else abs(sd.direction[0]) * w + abs(sd.direction[1]) * h
+                    for j, share in enumerate(0.5 - (0.5 * along + 3 * gap) / span - 0.05 * k for k in range(8)):
+                        for side in (1, -1):
+                            q, n, t = at(side * share)
+                            q, n = (q, n) if edge else (t, neg(n))
+                            x, y = (q[0] + n[0] * (d + h / 2), q[1] + n[1] * (d + h / 2)) if turned else off(q, n, w, h, d)
+                            out.append(Spot(x, y, turned, cost=0.3 * j + 0.2 * (side < 0) + 0.5 * bool(turned)))
+                return out
+            return spots
+        for s in piece.cabinet_lines:
+            if abs(sd.line.distance(Point(s.mid)) - depth) < 0.3 and abs(tc.dot(s.tangent(False), sd.normal)) < 0.2:
+                cv.line(seg_xy(s), SOFT, 2.4, z=4)
+        q, n, t = at(0.13)
+        cv.arrow(q, t, OFF_LINE, 1.4 * self.k, "size", head=12)
+        cv.text(tc.inch(depth), lambda _, w, h, gap: self.by_dim(t, q, w, h, gap, sd.direction, neg(n))[-3:] + self.near_spots(q, w, h, gap, n, steps=8), 30,
+                OFF, pill=True, order=1, home=id(piece), own=frozenset(["size"]), tag=("overhang", sd, neg(n)))
+        name = sd.name if " " in sd.name else f"{sd.name} edge"
+        cv.text("cabinet", named(False), sty["ask"], GREY, weight="normal", order=40, worth=WANTED, home=id(piece), tag=("words", sd))
+        cv.text(name, named(True), sty["ask"], OK if sd.color == "green" else GREY, weight="normal", order=41, worth=WANTED, home=id(piece), tag=("words", sd))
+
+    def zoomed_splash(self, ends, p):
+        """A splash that must grow with a corrected edge, close up: where its end has to be, dashed, and how much further on an arrow."""
+        cv, sty = self.cv, self.sty
+        for n, (a, b, more) in enumerate(ends):
+            sd = min(p.sides, key=lambda s: math.dist(s.middle, a))
+            c, e = [(q[0] + b[0] - a[0], q[1] + b[1] - a[1]) for q in (sd.p0, sd.p1)]
+            cv.line([sd.p0, c, e, sd.p1], OFF_LINE, 1.2 * self.k, z=5, dash=(3, 2), key=f"grow{n}")
+            cv.arrow(a, b, OFF_LINE, 1.4 * self.k, f"more{n}", head=11)
+            out = unit((b[0] - a[0], b[1] - a[1]))
+            cv.text(f"+{tc.inch(more)}", lambda _, w, h, gap, b=b, out=out: self.near_spots(b, w, h, gap, out, steps=6), sty["num"], OFF, pill=True, order=1,
+                    home=id(p), own=frozenset([f"more{n}"]), tag=("splash", p))
 
     # ---- the pins
     def pins(self):

@@ -483,9 +483,10 @@ def island_sink(folder, name="demo - island sink"):
     return _save(d, folder, name)
 
 
-def kitchen_splash(folder, name="demo - kitchen splash", h=4.0):
+def kitchen_splash(folder, name="demo - kitchen splash", h=4.0, added=True):
     """kitchen_run's 60" x 25 1/2" top, with a 60" x 4" backsplash (`h` tall) drawn above it (red at the bottom and ends, green
-    along the top), as the templater draws a plain rectangle."""
+    along the top), as the templater draws a plain rectangle. added=False: no cabinet line at the exposed end, so no overhang was added
+    there, and the splash that ends flush with it must grow with it."""
     d, m = _doc()
     L, D, r = 60.0, 25.5, 0.25
     m.add_line((0, 0), (L - r, 0), dxfattribs=G)
@@ -494,7 +495,8 @@ def kitchen_splash(folder, name="demo - kitchen splash", h=4.0):
     m.add_line((L, D), (0, D), dxfattribs=R)
     m.add_line((0, D), (0, 0), dxfattribs=R)
     m.add_line((0, 1.5), (L - 1.0, 1.5), dxfattribs=K)
-    m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
+    if added:
+        m.add_line((L - 1.0, 1.5), (L - 1.0, D), dxfattribs=K)
     y0, y1 = D + 3.0, D + 3.0 + h
     m.add_line((0, y0), (L, y0), dxfattribs=R)
     m.add_line((L, y0), (L, y1), dxfattribs=R)

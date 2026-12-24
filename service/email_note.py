@@ -1,25 +1,23 @@
-"""The email to the templater: a short checklist per drawing, then the drawings themselves, inside it.
+"""The email to the templater: area by area its photo, what is critical up close, and its checklist.
 
 The shop (2026-12-10): "We need very short beatiful note that will look like table maybe with minimalistic format and like
 checklitsts. If need some remark then a note next to to it." And: "Also I want agent to send email not at attachment picture
-but full size picture in the email so it is visible without clicking for attached pic".
+but full size picture in the email so it is visible without clicking for attached pic". And (2026-12-23, Task 79): "under each
+general photo there should be a checkkist with qeustuons if any. So general photo, zoomed in photos if any and then checklists
+with questions if any in email".
 
-build() makes the note from the checker's result at the final levels (after the AI review): one section per drawing, its
-rows in the order of ROWS (checker/email_rows.py, which the pictures' card shares). A ✓ row comes from the checker's
-checklist and shows the values; a problem row comes from a finding's own short form (Finding.email), grouped when the same
-thing is at several places, with the labels of the pins on the pictures. The marks:
-✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question). Other notes and
-information get no row. Up to three of the review's questions for the templater follow the last drawing's rows. Then
-"Drawings": every picture, in drawing order, each under a small grey caption ('A · Kitchen 1/3 · A1, A2'; no size of a piece,
-Task 76). When a sink's lip is asked, one blue row right under the summary says so for the whole email (Task 75, email_rows.lip_row). The
-shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo". Since Task 60 (2026-12-16) a
-close-up of each CRITICAL and WARNING follows its group's picture ('A · Kitchen 1/3 · close-up of A2'), ten at most, and a
-line says how many more there are; one whose finding the AI review lowered below a WARNING is left out. The list and the
-pictures say the same (Task 75): a label in the list is on a picture, and app.py draws the pictures again without a finding
-the review lowered.
+build() makes the note from the checker's result at the final levels (after the AI review). The head is short: the job, the
+counts, the Moraware line, and what is about the whole email (a box left out of the drawing, Task 50; a question that names no
+area). Then one area per drawing: its big photo, which has its letter and name; a zoomed photo of each CRITICAL, ten in one
+email at most; its rows in the order of ROWS (checker/email_rows.py, which the sheet's card shares), then the review's questions
+about it, three in one email at most. A ✓ row comes from the checker's checklist and shows the values; a problem row comes from a
+finding's own short form (Finding.email), grouped when the same thing is at several places, with the labels of the pins on
+the photo. The marks: ✓ green, ! amber (a warning, or an overhang off its standard), ✕ red (critical), ? blue (a question).
+Other notes and information get no row. The list and the photos say the same (Task 75): a label in the list is on its area's
+photo, and app.py draws the photo again without a finding the review lowered. An area with no photo has its name as a heading.
 
 message() wraps it into the complete MIME message for the Gmail API (multipart/related: the text and the HTML as
-alternatives, and one inline picture per group of tops), because n8n's Gmail node cannot put a picture inside the body.
+alternatives, and the photos inline), because n8n's Gmail node cannot put a picture inside the body.
 The addresses come with the request; nothing here logs them. Live it goes to the templater with the team in copy (`cc`), as a
 reply in his thread; in a test to one address, with no copy, and its last line says who would get it live. The header
 X-Template-Check, with the message id of the email it answers, tells the automation that an email is this check's own.
@@ -29,7 +27,6 @@ from __future__ import annotations
 import base64
 import html
 import io
-import os
 import re
 import unicodedata
 from email import policy
@@ -38,7 +35,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr
 
-from checker.email_rows import BOTH, LEVEL_MARK, ROWS, drawing_rows, final_level, heading, lip_row, refs_text  # noqa: F401 (shared)
+from checker.email_rows import BOTH, LEVEL_MARK, ROWS, drawing_rows, final_level, heading, on_a_picture, refs_text  # noqa: F401 (shared)
 
 MAX_QUESTIONS = 3
 RAW_MAX = 5 * 1024 * 1024                        # the whole message as the Gmail API takes it (base64url)
@@ -49,12 +46,13 @@ SENDER_NAME = re.compile(r"[^\W\d_](?:[^\W\d_]|[ .()-]){0,59}")            # let
 OUR_HEADER, OUR_ID = "X-Template-Check", re.compile(r"[A-Za-z0-9_.@<>+=-]{1,200}")     # with the id of the email it answers
 AI_LINE = "This is an analysis by AI, not by a person. Reply if something looks off."   # the shop: say so from the first line
 FOOTER = ("F1, F2… are the labels on each drawing.",)                       # findings with no label (no pictures drawn)
-FOOTER_LABELS = ("A1, B2…: the letter is the picture below, the number the mark on it.",)   # Task 27
+FOOTER_LABELS = ("A1, B2…: the letter is the area, the number the mark on its photo.",)     # Tasks 27, 79
 
 FONT = "-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
 MARK = {"ok": ("✓", "#1a7f37", None), "warn": ("!", "#9a6700", "#fff8c5"),
         "crit": ("✕", "#cf222e", "#ffebe9"), "ask": ("?", "#0969da", "#ddf4ff")}
 LINE = "border-bottom:1px solid #eaeef2;"
+WIDE, LIST_PX = 1000, 16                         # how wide the photos and the lists are on a computer, and the lists' letters (Task 79)
 
 
 # ----------------------------------------------------------------------------
@@ -75,8 +73,10 @@ def _row_html(r: dict) -> str:
     pad = "padding:8px 0 8px 6px;" if bg else "padding:8px 0;"
     icon = f'<td width="22" valign="top" style="{pad}{LINE}{back}color:{col};font-weight:700;">{sym}</td>'
     refs = f' <span style="color:#6e7781;font-weight:400;">{html.escape(r["refs"])}</span>' if r["refs"] else ""
+    if not r["row"]:                             # a question of the AI review: its words alone
+        return f'<tr>{icon}<td colspan="2" valign="top" style="padding:8px 6px 8px 0;{LINE}{back}">{_html(r["note"])}</td></tr>'
     if r["mark"] == "ok":                        # one line: the item on the left, its value on the right
-        return (f'<tr>{icon}<td valign="top" style="padding:8px 8px 8px 0;{LINE}">{html.escape(r["row"])}</td>'
+        return (f'<tr>{icon}<td valign="top" style="padding:8px 8px 8px 0;{LINE}white-space:nowrap;">{html.escape(r["row"])}</td>'
                 f'<td valign="top" align="right" style="padding:8px 0;{LINE}color:#57606a;{"white-space:nowrap;" if len(r["value"]) <= 32 else ""}">'
                 f'{_html(r["value"])}</td></tr>')
     return (f'<tr>{icon}<td colspan="2" valign="top" style="padding:8px 6px 8px 0;{LINE}{back}">'
@@ -89,41 +89,15 @@ def _section_html(name: str) -> str:
             f'text-transform:uppercase;color:#57606a;border-bottom:1px solid #d0d7de;">{html.escape(name)}</td></tr>')
 
 
-def _table(rows: str, width: int) -> str:
+def _table(rows: str, width: int, size: int = 14) -> str:
     return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:{width}px;'
-            f'font-family:{FONT};font-size:14px;line-height:1.4;color:#1f2328;">{rows}</table>')
+            f'font-family:{FONT};font-size:{size}px;line-height:1.4;color:#1f2328;">{rows}</table>')
 
 
-def caption(name: str, k: int, n: int, pic: dict) -> str:
-    """The small grey line over a picture: 'A · Kitchen 1/3 · A1, A2' (its letter first, Task 27), and for the close-up of a
-    group's sinks after its picture 'A · Kitchen 1/3 · sink close-up · A3'. A picture turned to lie across says so: the notes'
-    left, right, top and bottom are the drawing's. With no letter (no labels): its F numbers. No size of a piece (Task 76)."""
-    parts = ([pic["letter"]] if pic.get("letter") else []) + [name + (f" {k}/{n}" if n > 1 else "")]
-    if pic.get("closeup"):                           # 'sink close-up', 'sink close-up 2/2', 'cooktop close-up'
-        parts.append(pic["closeup"] if isinstance(pic["closeup"], str) else "sink close-up")
-    if pic.get("letter") and pic.get("labels"):
-        parts.append(refs_text(pic["labels"]))
-    elif not pic.get("letter") and pic.get("findings"):
-        parts.append(refs_text([f"F{x}" for x in pic["findings"]]))
-    if pic.get("turned"):
-        parts.append("turned sideways")
-    return " · ".join(parts)
-
-
-def _caption_html(text: str, letter: str | None = None) -> str:
-    """The caption over a picture; its letter (Task 27) bold and larger, so the eye finds it scrolling down."""
-    if letter and text.startswith(f"{letter} · "):
-        body = (f'<b style="font-size:16px;color:#1f2328;">{html.escape(letter)}</b> &middot; '
-                + html.escape(text[len(letter) + 3:]))
-    else:
-        body = html.escape(text)
-    return f'<tr><td style="padding:14px 0 4px;font-size:12px;color:#6e7781;">{body}</td></tr>'
-
-
-def _picture_html(cid: str, alt: str) -> str:
-    """A picture at the full width of the message, up to 1000 px, under its caption."""
-    return (f'<tr><td style="padding:0 0 2px;"><img src="cid:{html.escape(cid)}" alt="{html.escape(alt)}" width="1000" '
-            'style="display:block;width:100%;max-width:1000px;height:auto;border:1px solid #d0d7de;border-radius:4px;"></td></tr>')
+def _photo_html(cid: str, alt: str) -> str:
+    """A photo at the full width of the message, up to WIDE."""
+    return (f'<img src="cid:{html.escape(cid)}" alt="{html.escape(alt)}" width="{WIDE}" style="display:block;box-sizing:border-box;width:100%;'
+            f'max-width:{WIDE}px;height:auto;margin:0 0 14px;border:1px solid #d0d7de;border-radius:6px;">')
 
 
 def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tuple[str, str]:
@@ -141,42 +115,61 @@ def _summary(drawings: int, look: int, asks: int, templater: str | None) -> tupl
     return text, marked
 
 
-FOCUS_LEVELS = ("CRITICAL", "WARNING")           # the findings with a close-up of their own (Task 60)
-
-
-def _still_shown(f: dict, pic: dict, notes: dict, i: int) -> bool:
-    """A finding's close-up (Task 60) stays only while its finding is a CRITICAL or WARNING after the AI review (the
-    picture says its level)."""
-    x = next((x for x in f.get("findings") or [] if x.get("id") == f"F{pic['focus']}"), None)
-    return x is not None and final_level(x, notes, i) in FOCUS_LEVELS
+def _critical(f: dict, i: int, notes: dict) -> list[str]:
+    """The findings of drawing i that get a zoomed photo (Task 79): each CRITICAL with a place, by its level after the AI review."""
+    return [x["id"] for x in f.get("findings") or [] if on_a_picture(x) and final_level(x, notes, i) == "CRITICAL"]
 
 
 def more_line(n: int) -> str:
-    """Under the pictures when not every CRITICAL and WARNING has its close-up (Task 60: ten at most)."""
-    return (f"{n} more {'warning is' if n == 1 else 'warnings are'} marked on the drawings above, without a close-up "
-            "(ten close-ups at most).")
+    """Under an area's photos when not every CRITICAL of it has a zoomed one."""
+    return f"{n} more {'is' if n == 1 else 'are'} marked in red on the photo, without a photo up close."
+
+
+def asked_of(q: str, files: list[dict]) -> tuple[int, str]:
+    """Which drawing a question of the AI review is about (its number), and its words in that area's list. The review writes the area's
+    name in front ("Guest: is ...", review.py), and there it is not needed; else it is the only drawing that was checked, or the one
+    whose top ("left top B") or area it names. (0, the question) when that is not one drawing: it is about the whole email."""
+    areas = {i: heading(f) for i, f in enumerate(files, 1) if f.get("ok")}
+    for i, name in areas.items():
+        words = re.sub(rf"^\s*{re.escape(name)}\s*[:–—-]\s*(?=\S)", "", q, flags=re.I)
+        if words != q and [n.lower() for n in areas.values()].count(name.lower()) == 1:
+            return i, words[0].upper() + words[1:]
+    if len(areas) == 1:
+        return next(iter(areas)), q
+    tops = {i for i in areas for p in files[i - 1].get("pieces") or [] if p.get("name") and re.search(rf"\b{re.escape(p['name'])}\b", q)}
+    said, left = set(), q
+    for name in sorted({n.lower() for n in areas.values()}, key=len, reverse=True):       # "Bath 2" before "Bath"
+        left, n = re.subn(rf"\b{re.escape(name)}\b", " ", left, flags=re.I)
+        said |= {i for i, a in areas.items() if n and a.lower() == name}
+    return next((min(s) for s in (tops, said) if len(s) == 1), 0), q
+
+
+def _letter(f: dict, pics: list[dict]) -> str | None:
+    """The letter of an area: of its photos, or of its findings' labels when they could not be drawn."""
+    labels = [re.sub(r"\d", "", x.get("label") or "") for x in f.get("findings") or []]
+    return next((x for x in [p.get("letter") for p in pics] + labels if x), None)
 
 
 def build(subject: str | None, files: list[dict], review: dict | None = None, pictures: dict[int, list[dict]] | None = None,
           templater: str | None = None, test_line: str | None = None, crm: tuple | None = None, top: list[dict] | None = None) -> dict:
-    """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the top,
-    the checklist (every drawing's rows, then the questions), the drawings, the footer.
-    files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number, its email pictures
-    ({png, pieces, findings, turned}; a finding's close-up, Task 60, also focus, level and more: one whose finding the
-    review lowered below a WARNING is left out); templater: the name for the questions ('for <name>'), or None; test_line: one
-    small grey line at the very bottom, only in a test email (Task 26: the AI's calls, review.footer_line; Task 75: a second
-    one, who would get it live: a list then); crm: (the Moraware line, its link or None) under the summary (Task 38); top:
-    rows of the whole email ({row, mark, refs, value}), after the Moraware line and before the first drawing (Task 50: a box
-    the templater left out of the drawing on purpose, service/cutouts.py `top_rows`). The sink lips asked come first of
-    them (Task 75, lip_row)."""
+    """The note: {subject, title, html, text, counts: {drawings, look, questions}, cids: [...]}. In this order: the head, what is about
+    the whole email, area by area its photos and its list, the footer.
+    files: the checked drawings, in order (D1, D2 ...); pictures: for each drawing number its photos (app.markup_pictures: the big one,
+    then the zoomed ones, each with its `focus`; one whose finding is no CRITICAL after the review is left out); templater: the name
+    for the questions ('for <name>'), or None; test_line: one small grey line at the very bottom, only in a test email (Task 26: the
+    AI's calls, review.footer_line; Task 75: a second one, who would get it live: a list then); crm: (the Moraware line, its link or
+    None) under the summary (Task 38); top: rows of the whole email ({row, mark, refs, value}), after the Moraware line (Task 50: a box
+    the templater left out of the drawing on purpose, service/cutouts.py `top_rows`)."""
     title = re.sub(r"^\s*re:\s*", "", " ".join((subject or "").split()), flags=re.I) or "your templates"
     ok = bool(review and review.get("ok"))
     notes = {n["ref"]: n for n in review["findings"]} if ok else {}
     templater = templater if templater and templater != "the templater" else None
-    lips = lip_row(files, notes, templater or "")
-    top = ([lips] if lips else []) + list(top or [])
-    sections, cids, shots = [], [], []
-    look = asks = more = 0
+    top, asked = list(top or []), {}
+    for q in [" ".join(str(q).split()) for q in (review["questions"] if ok else [])][:MAX_QUESTIONS]:
+        i, words = asked_of(q, files)
+        (asked.setdefault(i, []) if i else top).append(dict(row="", mark="ask", refs="", note=words))
+    areas, cids = [], []                             # [(its name with its letter, its photos as HTML, how many CRITICALs have none, its rows)]
+    look, asks = 0, sum(len(v) for v in asked.values()) + sum(1 for r in top if r["mark"] == "ask")
     for i, f in enumerate(files, 1):
         if f.get("ok"):
             rows = drawing_rows(f, i, notes)
@@ -184,20 +177,15 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
             rows = [dict(row="Drawing", mark="crit", refs="", note="not checked: the file could not be read")]
         look += sum(1 for r in rows if r["mark"] in ("crit", "warn"))
         asks += sum(1 for r in rows if r["mark"] == "ask")
-        name, pics = heading(f), (pictures or {}).get(i, [])
-        groups = sum(1 for p in pics if not p.get("closeup"))           # a close-up of the sinks takes its group's number
+        pics, critical, photos, zoomed = (pictures or {}).get(i, []), _critical(f, i, notes), [], 0
+        name = " · ".join(x for x in (_letter(f, pics), heading(f)) if x)
         for k, pic in enumerate(pics, 1):
-            more += pic.get("more") or 0
-            if pic.get("focus") and not _still_shown(f, pic, notes, i):
-                continue                             # Task 60: the review lowered its finding below a warning
-            cid = f"d{i}-{k}@template-check"
-            cids.append((i, k, cid))
-            shots.append((cid, caption(name, pic.get("group") or k, groups, pic), pic.get("letter")))
-        sections.append((name, rows))
-    questions = [" ".join(str(q).split()) for q in (review["questions"] if ok else [])][:MAX_QUESTIONS]
-    if questions:
-        asks += len(questions)
-        sections.append(("Questions", [dict(row="", mark="ask", refs="", note=q) for q in questions]))
+            if pic.get("focus") and f"F{pic['focus']}" not in critical:
+                continue                             # the review lowered it, and the photos could not be drawn again
+            zoomed += bool(pic.get("focus"))
+            cids.append((i, k, f"d{i}-{k}@template-check"))
+            photos.append(_photo_html(cids[-1][2], name + (f", {(pic.get('labels') or [''])[0]} up close" if pic.get("focus") else "")))
+        areas.append((name, photos, len(critical) - zoomed if photos else 0, rows + asked.get(i, [])))
     text_sum, html_sum = _summary(len(files), look, asks, templater)
 
     head = "".join((
@@ -212,38 +200,24 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         head += f'<tr><td colspan="3" style="font-size:13px;color:#57606a;padding-bottom:4px;">{shown}</td></tr>'
     body = [f"<tr><td>{_table(head, 560)}</td></tr>"]
     text = [f"AI template check — {title}", AI_LINE, text_sum] + ([said + (f" {url}" if url else "")] if said else []) + [""]
-    if top:                                          # the whole email's rows, before the first drawing (Tasks 50, 75)
-        body.append(f"<tr><td>{_table(''.join(_row_html(r) for r in top), 560)}</td></tr>")
-        for r in top:
-            sym = MARK[r["mark"]][0]
-            text += [f"{sym} {r['row']}: {_plain(r['value'])}"] if r.get("value") else [f"{sym} {r['row']}", f"  {_plain(r['note'])}"]
+
+    def listed(rows):
+        """These rows as HTML, and into the text."""
+        text.extend(f"{MARK[r['mark']][0]} " + r["row"] + (f" ({r['refs']})" if r["refs"] else "") + (": " if r["row"] else "")
+                    + _plain(r.get("value") or r["note"]) for r in rows)
+        return "".join(_row_html(r) for r in rows)
+    if top:                                          # what is about the whole email, before the first area
+        body.append(f'<tr><td style="padding-top:8px;">{_table(listed(top), WIDE, LIST_PX)}</td></tr>')
         text.append("")
-    for name, rows in sections:                      # the checklist: every drawing's rows, then the questions
-        inner = _section_html(name)
+    for name, photos, more, rows in areas:           # each area: its photos, then its list
         text.append(name.upper())
-        for r in rows:
-            if name == "Questions":
-                sym, col, bg = MARK["ask"]
-                inner += (f'<tr><td width="22" valign="top" style="padding:8px 0 8px 6px;{LINE}background:{bg};color:{col};font-weight:700;">{sym}</td>'
-                          f'<td colspan="2" valign="top" style="padding:8px 6px 8px 0;{LINE}background:{bg};">{_html(r["note"])}</td></tr>')
-                text.append(f"{sym} {_plain(r['note'])}")
-                continue
-            inner += _row_html(r)
-            text.append(f"{MARK[r['mark']][0]} {r['row']}" + (f" ({r['refs']})" if r["refs"] else "") + f": {_plain(r.get('value') or r['note'])}")
-        body.append(f"<tr><td>{_table(inner, 560)}</td></tr>")
+        if more:
+            photos.append(f'<div style="margin:0 0 8px;font-size:{LIST_PX}px;color:#57606a;">{html.escape(more_line(more))}</div>')
+            text.append(more_line(more))
+        body.append(f'<tr><td style="padding-top:{34 if photos else 16}px;">{"".join(photos)}'
+                    + _table(("" if photos else _section_html(name)) + listed(rows), WIDE, LIST_PX) + "</td></tr>")
         text.append("")
-    if shots:                                        # then the drawings, each under its caption
-        body.append(f"<tr><td>{_table(_section_html('Drawings'), 560)}</td></tr>")
-        text.append("DRAWINGS")
-        for cid, cap, letter in shots:
-            body += [_caption_html(cap, letter), _picture_html(cid, cap)]
-            text.append(f"[{cap}]")
-        if more:                                     # Task 60: past FOCUS_MAX close-ups, how many more there are
-            line = more_line(more)
-            body.append(f'<tr><td style="padding:10px 0 0;font-size:13px;color:#57606a;">{html.escape(line)}</td></tr>')
-            text.append(line)
-        text.append("")
-    lettered = any(letter for _, _, letter in shots) or any(x.get("label") for f in files for x in f.get("findings") or [])
+    lettered = bool(cids) or any(x.get("label") for f in files for x in f.get("findings") or [])
     footer = FOOTER_LABELS if lettered else FOOTER
     foot = "<br>".join(html.escape(x) for x in footer)
     body.append(f'<tr><td style="padding-top:16px;font-size:12px;color:#6e7781;line-height:1.5;">{foot}</td></tr>')
@@ -251,7 +225,7 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
     for line in grey:                                # a test email only: what the AI's calls took; who would get it live
         body.append(f'<tr><td style="padding-top:10px;font-size:11px;color:#8c959f;line-height:1.4;">{html.escape(line)}</td></tr>')
     page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-            '</head><body style="margin:0;padding:16px 12px;background:#ffffff;">' + _table("".join(body), 1000) + "</body></html>")
+            '</head><body style="margin:0;padding:16px 12px;background:#ffffff;">' + _table("".join(body), WIDE) + "</body></html>")
     text += list(footer) + grey
     return dict(subject=f"Re: {title}", title=title, html=page, text="\n".join(text) + "\n",
                 counts=dict(drawings=len(files), look=look, questions=asks), cids=cids)

@@ -58,7 +58,8 @@ LEAD_MAX = 72.0                      # pt: the longest such line
 LEAD = 5.0                           # what a line costs, beside its length: more than any spot right at the place
 MUST, WANTED, HELPS = 100.0, 12.0, 2.0          # what leaving a text out costs: a value the picture needs, one the shop
                                      # asked for, words the card has as well
-MARK_GAP = 2.0                       # pt between a line of the check's and another, or a pin
+MARK_GAP = 2.0                       # pt between a line of the check's and another, or a pin ...
+HEAD_GAP = 7.0                       # ... and between an arrow that goes with its text and another line: room for the heads
 TRIES, MOVES, PIN_MOVES = 48, 3, 8   # a crowded text tries this many of its spots, moving this many others at most; a pin more
 GAIN = 0.3                           # what a move must make better at least
 BLOCK = 64                           # the spots of an item are looked at this many at a time, the cheapest first
@@ -286,6 +287,23 @@ class Canvas:
                         ax.add_line(Line2D(x, y, color=color, lw=lw, zorder=8, gid=f"m:{key}", solid_capstyle="round"))
         self.art.append(draw)
 
+    def rim(self, pts, color, lw, key, dash, items):
+        """A dashed line that belongs to some items: it is there when one of them has found its place, and open wherever a pin, a text or
+        another line of the check's stands. No line that others keep clear of."""
+        def draw(ax):
+            if all(it.at is None for it in items):
+                return
+            placed = self.placed()
+            taken = [it._box[it.at].buffer(it.gap + (lw / 2 + 0.6) * self.pt) for it in placed]
+            taken += [it._wire[it.at].buffer(5 * self.pt) for it in placed if it._wire[it.at] is not None]
+            taken += [g.buffer(5 * self.pt) for g in self.marks] + [disc for disc, _ in self.discs]
+            left = LineString(pts).difference(unary_union(taken))
+            for part in getattr(left, "geoms", [left]):
+                if part.geom_type == "LineString" and part.length > 3 * self.pt:
+                    x, y = part.xy
+                    ax.add_line(Line2D(x, y, color=color, lw=lw, zorder=5, gid=f"m:{key}", ls=(0, dash), dash_capstyle="butt"))
+        self.art.append(draw)
+
     def arrow(self, a, b, color, lw, key, head=9.0):
         """A dimension from a to b, a head at each end."""
         self.art.append(lambda ax: self._arrow(ax, a, b, color, lw, head, f"m:{key}"))
@@ -411,7 +429,7 @@ class Canvas:
         for cut in self.cuts:
             if not it.in_cut:
                 out |= shapely.dwithin(box, cut, 1.5 * self.pt)
-            out |= shapely.crosses(wire, cut)
+            out |= shapely.crosses(wire, cut.buffer(-0.5 * self.pt))      # an arrow may begin right on its edge
         for g, whose in self.stones:
             if not it.radius and whose != it.home:
                 out |= shapely.intersects(box, g)
@@ -425,9 +443,13 @@ class Canvas:
         if self._marks is not None:
             mine = np.array([key in it.own for key in self.mark_keys], bool)
             for shapes in (box, wire) if it.radius else (wire,):
-                i, j = self._marks.query(shapes, predicate="dwithin", distance=MARK_GAP * self.pt)
+                i, j = self._marks.query(shapes, predicate="dwithin", distance=self._wire_gap(it) if shapes is wire else MARK_GAP * self.pt)
                 out[i[~mine[j]]] = True
         return out
+
+    def _wire_gap(self, it):
+        """What an item's own line keeps clear of the check's other lines: an arrow, room for its heads."""
+        return (HEAD_GAP if any(s.how == "arrow" for s in it.spots[:1]) else MARK_GAP) * self.pt
 
     def _by_lines(self, it, keep, box, wire):
         """... by any line a text would lie on."""
@@ -476,7 +498,7 @@ class Canvas:
         if len(i):
             hit[i, j] = shapely.dwithin(it._box[pick][i], obox[j], gap[j])
         out |= hit
-        some = np.full(len(others), MARK_GAP * self.pt)
+        some = np.array([max(self._wire_gap(it), self._wire_gap(o)) for o in others])
         for p, shapes, q, theirs, g in ((a, it._box[pick], ow, owire, np.full(len(others), (MARK_GAP * self.pt if it.radius else it.gap) + 1.3 * self.pt)),
                                         (aw, it._wire[pick], ob, obox, np.array([(MARK_GAP * self.pt if o.radius else o.gap) for o in others]) + 1.3 * self.pt),
                                         (aw, it._wire[pick], ow, owire, some)):

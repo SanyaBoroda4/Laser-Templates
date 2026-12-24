@@ -24,7 +24,7 @@ from shapely.geometry import LineString, Point
 from shapely.ops import nearest_points, unary_union
 
 from cnc import areas, corners, joints, layout, limits, link, template
-from cnc.checks import Finding, _mid, name
+from cnc.checks import FREE, Finding, _day, _mid, name
 from cnc.template import seg_points
 from cnc.words import PROGRAMMER as P
 from cnc.words import SHOP
@@ -701,6 +701,19 @@ def tall_what(r) -> str:
     """'tall splash', or what the template checker takes the black outline for when it is not one: 'knee wall'."""
     what = r.match.piece.fact.get("what") if r.tall == "black outline" else None
     return what if what and "splash" not in what else "tall splash"
+
+
+def kept_words(r) -> str:
+    """What a shape of the layout that is not cut here is, in a few words, for the sheet and for the slab's photo: 'later' (Task 58), 'cut Dec 15'
+    (stone an earlier program on this slab cut, Task 49), 'taken as cut', the CNC programmer's own words for it (Task 65), else 'no cuts'."""
+    if r.kind == "layout only":
+        return clean((getattr(r, "marked", None) or {}).get("words") or "For Layout Only", 24)
+    if r.tall:
+        return f"{tall_what(r)}, not cut"
+    if getattr(r, "gone", None):
+        return f"cut {_day(r.gone['sent'])}".strip()
+    cls = (getattr(r, "later", None) or {}).get("cls")
+    return {"still to cut": "later", "taken as cut before": "taken as cut", FREE: FREE}.get(cls, "no cuts")
 
 
 def tall_name(r, capital: bool = True) -> str:

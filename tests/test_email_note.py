@@ -151,7 +151,8 @@ def test_the_summary_counts_rows_and_questions():
     note = email_note.build("Jane Doe", [f, drawing([])], review, templater="Pat")
     assert note["counts"] == dict(drawings=2, look=2, questions=4)                                  # three of the questions
     assert "2 drawings  ·  2 to look at  ·  4 questions for Pat" in note["text"]
-    assert note["text"].count("\n? ") == 4 and "One too many?" not in note["text"] and "QUESTIONS\n? What is the sink?" in note["text"]
+    assert note["text"].count("\n? ") == 4 and "One too many?" not in note["text"]
+    assert "for Pat\n\n? What is the sink?\n? Is the bar raised?\n? Which range?\n\nKITCHEN\n" in note["text"]      # which of the two? on top
     for off in (None, dict(ok=False, findings=[], questions=["What is the sink?"])):
         assert "What is the sink?" not in email_note.build("Jane Doe", [f], off)["text"]           # review off or failed: none
     assert note["text"].startswith("AI template check — Jane Doe\nThis is an analysis by AI, not by a person. Reply if something looks off.\n2 drawings")
@@ -161,46 +162,90 @@ def test_the_summary_counts_rows_and_questions():
     assert "for the templater" not in email_note.build("x", [f], templater="the templater")["text"]
 
 
-def test_the_html_is_plain_tables_with_the_pictures_up_to_1000_px():
+def test_the_html_is_plain_tables_with_the_photos_and_the_lists_up_to_1000_px():
     f = drawing([finding(1, "CRITICAL", "Front overhang", "no overhang <b>added</b>", piece='<img src=x> top')])
-    note = email_note.build("Jane & Co", [f], pictures={1: [dict(png=b"x"), dict(png=b"y")]})
+    note = email_note.build("Jane & Co", [f], pictures={1: [dict(png=b"x", letter="A"), dict(png=b"y", letter="A", labels=["A1"], focus=1)]})
     page = note["html"]
     assert not re.search(r"<(style|script|link)\b", page) and re.findall(r'<img src="([^"]+)"', page) == [f"cid:{c}" for _, _, c in note["cids"]]
-    assert page.count("max-width:560px") >= 2 and page.count('width="1000" style="display:block;width:100%;max-width:1000px;') == 2
+    for img in re.findall(r"<img[^>]*>", page):                                                       # the whole width of the message, 1000 px at most
+        assert 'width="1000"' in img and "width:100%;max-width:1000px;height:auto;" in img
+    head, area = page[:page.index("<img")], page[page.index("<img"):]
+    assert "max-width:560px" in head and "max-width:560px" not in area and area.count("max-width:1000px;font-family") == 1      # its list as wide as its photo
     first = re.sub(r"<[^>]+>", " ", page.split("<body", 1)[1].split(">", 1)[1]).split()
     assert " ".join(first[:5]) == "AI template check Jane &amp;"                                    # Gmail's preview line starts with it
     assert page.index("This is an analysis by AI, not by a person.") < page.index("1 drawing") and "beta" not in page
     assert "<img src=x>" not in page and "&lt;b&gt;added&lt;/b&gt;" in page and "Jane &amp; Co" in page   # everything is escaped
     assert "✕" in page and "#ffebe9" in page                                                          # a critical row, red
-    assert "[Kitchen 1/2]" in note["text"] and "[Kitchen 2/2]" in note["text"]
 
 
-def test_the_whole_checklist_comes_first_then_the_drawings_each_with_its_caption():
-    """The shop (2026-12-10): "Check list is a separate photo but template notes is a separate photo"."""
-    kitchen = drawing([finding(1, "WARNING", "Exposed end", '**2"** · max 1"', edge="right end"),
-                       finding(3, "CHECK", "Corners", "a corner at a wall drawn round: should it be sharp?")], [("Front overhang", '1 1/2"')])
-    master = dict(drawing([finding(1, "CRITICAL", "Front overhang", "no overhang added at the front")], [("Corners", "radius where needed")]),
-                  name="jane doe - master_Exploded View.dxf", job=dict(name="jane doe - master", area="master", type="vanity"))
-    pics = {1: [dict(png=b"a", pieces=['60" top'], findings=[1]), dict(png=b"b", pieces=['40" top', '26" top'], findings=[3], turned=90)],
-            2: [dict(png=b"c", pieces=['72" top'], findings=[1])]}
-    review = dict(ok=True, findings=[], questions=["Is the bar raised?"])
-    note = email_note.build("Jane Doe", [kitchen, master], review, pictures=pics, templater="Pat")
-    caps = ["Kitchen 1/2 · F1", "Kitchen 2/2 · F3 · turned sideways", "Master · F1"]      # no size of a piece (Task 76)
+KITCHEN = drawing([finding(1, "WARNING", "Exposed end", '**2"** · max 1"', edge="right end"),
+                   finding(3, "CHECK", "Corners", "a corner at a wall drawn round: should it be sharp?")], [("Front overhang", '1 1/2"')])
+MASTER = dict(drawing([finding(1, "CRITICAL", "Front overhang", "no overhang added at the front")], [("Corners", "radius where needed")]),
+              name="jane doe - master_Exploded View.dxf", job=dict(name="jane doe - master", area="master", type="vanity"))
+PHOTOS = {1: [dict(png=b"a", letter="A", labels=["A1", "A2"])],
+          2: [dict(png=b"b", letter="B", labels=["B1"]), dict(png=b"c", letter="B", labels=["B1"], focus=1)]}
+
+
+def test_each_area_is_its_photo_then_what_is_critical_up_close_then_its_checklist():
+    """The shop, 2026-12-23: "under each general photo there should be a checkkist with qeustuons if any. So general photo, zoomed in photos if
+    any and then checklists with questions if any in email"."""
+    review = dict(ok=True, findings=[], questions=["Master: is the bar raised?", "Kitchen: Which range?", "When is the installation?"])
+    note = email_note.build("Jane Doe", [KITCHEN, MASTER], review, pictures=PHOTOS, templater="Pat")
     page, text = note["html"], note["text"]
-    first = page.index("<img")
-    for words in ("Front overhang", "Exposed end", "should it be sharp?", "Corners", "radius where needed", "No overhang added",
-                  "Is the bar raised?", "MASTER" if "MASTER" in page else "Master"):
-        assert page.index(words) < first, words                                          # every row before the first picture
-    assert page.index(">Drawings<") < first
-    shown = re.findall(r'padding:14px 0 4px;font-size:12px;color:#6e7781;">([^<]+)<', page)
-    assert shown == caps                                                           # one caption over each picture, in order
-    assert re.findall(r'alt="([^"]*)"', page) == caps
-    assert [c for _, _, c in note["cids"]] == re.findall(r'src="cid:([^"]+)"', page)
-    lines = text.splitlines()
-    pics_at = lines.index("DRAWINGS")
-    assert lines[pics_at + 1:pics_at + 4] == [f"[{c}]" for c in caps]                    # one line per picture
-    assert all(i < pics_at for i, ln in enumerate(lines) if ln[:2] in ("✓ ", "! ", "✕ ", "? "))
-    assert "DRAWINGS" not in email_note.build("Jane Doe", [kitchen])["text"]            # no pictures: no drawings part
+    assert re.findall(r'<img src="cid:([^"]+)" alt="([^"]*)"', page) == [
+        ("d1-1@template-check", "A · Kitchen"), ("d2-1@template-check", "B · Master"), ("d2-2@template-check", "B · Master, B1 up close")]
+    words = ["When is the installation?", 'cid:d1-1', "Front overhang", "Exposed end", "should it be sharp?", "Which range?",
+             "cid:d2-1", "cid:d2-2", "No overhang added at the front", "radius where needed", "Is the bar raised?", "the letter is the area"]
+    places = [page.index(w) for w in words]
+    assert places == sorted(places), [w for _, w in sorted(zip(places, words))]
+    assert "Kitchen:" not in page and "Master:" not in page                              # a question's area is where it stands
+    assert ">A · Kitchen<" not in page and "[" not in text and "Drawings" not in page        # the photo has its name on it: no heading, no caption
+    assert text.splitlines()[4:] == [
+        "? When is the installation?", "", "A · KITCHEN", '✓ Front overhang: 1 1/2"', '! Exposed end (F1): Right end: 2" · max 1"',
+        "? Corners (F3): A corner at a wall drawn round: should it be sharp?", "? Which range?", "", "B · MASTER",
+        "✕ Front overhang (F1): No overhang added at the front", "✓ Corners: radius where needed", "? Is the bar raised?", "", email_note.FOOTER_LABELS[0]]
+
+
+def test_an_area_without_a_photo_has_its_name_over_its_list():
+    page = email_note.build("Jane Doe", [KITCHEN, MASTER], pictures={2: PHOTOS[2][:1]})["html"]
+    assert page.index(">Kitchen<") < page.index("Exposed end") < page.index("<img") and ">B · Master<" not in page
+    assert email_note.build("Jane Doe", [KITCHEN])["text"].rstrip().endswith("F1, F2… are the labels on each drawing.")
+    broken = dict(name="jane doe - bath_Exploded View.dxf", ok=False, error="x", job=None, findings=[], checklist=[], pieces=[])
+    assert "✕ Drawing: not checked: the file could not be read" in email_note.build("Jane Doe", [KITCHEN, broken], pictures=PHOTOS)["text"]
+
+
+def test_the_lists_of_drawings_with_no_area_in_their_names():
+    """`heading` gives them the file's name: the review's questions find them by it."""
+    files = [dict(MASTER, job=dict(name=f"jane doe {k}", area="", type=None), name=f"jane doe {k}.dxf") for k in (1, 2)]
+    assert email_note.asked_of("Jane Doe 2: is it raised?", files) == (2, "Is it raised?")
+
+
+ROOMS = [dict(KITCHEN, job=dict(name="jane doe - x", area=area, type="vanity"), pieces=[dict(label="30 top", kind="top", name=top)])
+         for area, top in (("bath", "top A"), ("bath 2", "left top B"), ("kitchen", "right top C"))]
+
+
+@pytest.mark.parametrize("q,number,words", [
+    ("Bath 2: is the left sink centered?", 2, "Is the left sink centered?"), ("bath — is it raised?", 1, "Is it raised?"),
+    ("Is left top B raised?", 2, "Is left top B raised?"), ("Is the bar in the kitchen raised?", 3, "Is the bar in the kitchen raised?"),
+    ("Is the sink in Bath 2 centered?", 2, "Is the sink in Bath 2 centered?"),            # not "Bath"
+    ("Do the kitchen and Bath 2 get the same edge?", 0, "Do the kitchen and Bath 2 get the same edge?"), ("Which edge?", 0, "Which edge?"),
+    ("Kitchenette: which edge?", 0, "Kitchenette: which edge?")])
+def test_a_question_of_the_review_stands_in_its_areas_list(q, number, words):
+    """The review writes the area's name in front (service/review.py); else the top or the area it names, when that is one; else it is about the
+    whole email."""
+    assert email_note.asked_of(q, ROOMS) == (number, words)
+
+
+def test_with_one_drawing_every_question_is_about_it():
+    assert email_note.asked_of("Which edge?", ROOMS[:1]) == (1, "Which edge?")
+    failed = dict(name="b.dxf", ok=False, findings=[], pieces=[])
+    assert email_note.asked_of("Which edge?", [failed, ROOMS[0]]) == (2, "Which edge?") and email_note.asked_of("Which edge?", [failed]) == (0, "Which edge?")
+
+
+def test_the_review_is_told_to_name_the_area():
+    from service import review
+    for words in (review.SYSTEM, review.REVIEWER_SYSTEM):
+        assert 'begin each question with the area it is about and a colon ("Guest bath: ...")' in words
 
 
 def test_section_names_come_from_the_area_in_the_file_name():
@@ -214,15 +259,16 @@ def parsed(raw):
     return email.message_from_bytes(base64.urlsafe_b64decode(raw), policy=email.policy.default)
 
 
-def two_groups_note(tmp_path):
-    path = synthetic.two_groups(str(tmp_path))
+def l_note(tmp_path):
+    """An L with a critical finding: its big photo and a zoomed one."""
+    path = synthetic.rounded_l(str(tmp_path))
     f = entry(path)
-    pictures = {1: markup.email_pictures(tc.run(path), str(tmp_path / "p"))}                         # one per group of tops
+    pictures = {1: markup.email_pictures(tc.run(path), str(tmp_path / "p"), focus={1})}
     return email_note.build("Jane Doe", [f], pictures=pictures), pictures
 
 
 def test_the_message_carries_the_pictures_inside(tmp_path):
-    note, pictures = two_groups_note(tmp_path)
+    note, pictures = l_note(tmp_path)
     assert len(note["cids"]) == len(pictures[1]) == 2
     msg = parsed(email_note.raw(note, pictures, email_note.settings(TEST)))
     assert msg.get_content_type() == "multipart/related" and msg["Subject"] == "[TEST] Re: Jane Doe"
@@ -239,7 +285,7 @@ def test_the_message_carries_the_pictures_inside(tmp_path):
 
 
 def test_a_live_message_answers_the_templaters_email(tmp_path):
-    note, pictures = two_groups_note(tmp_path)
+    note, pictures = l_note(tmp_path)
     mail = email_note.settings(LIVE)
     msg = parsed(email_note.raw(note, pictures, mail))
     assert msg["To"] == "pat@example.com" and msg["Subject"] == "Re: Jane Doe" and mail["thread_id"] == "18f0a"
@@ -248,7 +294,7 @@ def test_a_live_message_answers_the_templaters_email(tmp_path):
 
 
 def test_pictures_go_as_jpeg_when_the_message_is_too_big(tmp_path, monkeypatch):
-    note, pictures = two_groups_note(tmp_path)
+    note, pictures = l_note(tmp_path)
     monkeypatch.setattr(email_note, "RAW_MAX", 10_000)
     msg = parsed(email_note.raw(note, pictures, email_note.settings(TEST)))
     assert [p.get_content_type() for p in list(msg.iter_parts())[1:]] == ["image/jpeg", "image/jpeg"]
@@ -271,7 +317,7 @@ def client(monkeypatch):
 
 
 def test_check_json_returns_the_email_and_the_message_only_when_asked(tmp_path, client):
-    files = as_json_files(synthetic.two_groups(str(tmp_path)))
+    files = as_json_files(synthetic.rounded_l(str(tmp_path)))
     plain = post_json(client, dict(subject="Jane Doe", files=files)).json()["email"]
     assert plain["raw"] is None and plain["error"] is None and plain["subject"] == "Re: Jane Doe" and "<img" not in plain["html"]
     body = post_json(client, dict(subject="Jane Doe", files=files, email=TEST)).json()
@@ -313,7 +359,7 @@ def test_the_full_height_splash_rows(tmp_path):
 # ---------------------------------------------------------------------------- the preview
 def test_the_preview_writes_the_page_the_text_and_the_message(tmp_path, capsys):
     out = tmp_path / "out" / "email.html"
-    assert email_preview.main([synthetic.two_groups(str(tmp_path)), "--subject", "Jane Doe", "--out", str(out)]) == 0
+    assert email_preview.main([synthetic.rounded_l(str(tmp_path)), "--subject", "Jane Doe", "--out", str(out)]) == 0
     page = out.read_text(encoding="utf-8")
     pics = re.findall(r'<img src="([^"]+)"', page)
     assert pics == ["email-d1-1.png", "email-d1-2.png"] and all((out.parent / p).exists() for p in pics)
@@ -323,34 +369,26 @@ def test_the_preview_writes_the_page_the_text_and_the_message(tmp_path, capsys):
     assert "2 picture(s)" in capsys.readouterr().out
 
 
-def test_a_close_up_of_a_sink_is_captioned_after_its_group():
-    """Task 21: a close-up of a group's sink follows its picture, with the group's number; two sinks, 1/2 and 2/2."""
-    assert email_note.caption("Master", 1, 1, dict(closeup="sink close-up 2/2", findings=[1], pieces=['91 9/16" top'])) ==         "Master · sink close-up 2/2 · F1"
-    assert email_note.caption("Kitchen", 1, 3, dict(closeup="sink close-up", pieces=['110 5/16" top'])) == "Kitchen 1/3 · sink close-up"
-    assert email_note.caption("Kitchen", 2, 3, dict(closeup=False, pieces=['67 1/2" top'], turned=90)) == "Kitchen 2/3 · turned sideways"
-
-
-# ---------------------------------------------------------------------------- one letter per picture (Task 27)
-def test_every_picture_has_a_letter_and_every_finding_a_label(tmp_path, client):
-    """The shop (2026-12-12): "F1 can be used multiple times in different drawings so it is quite confusing. On every
-    picture AI makes we have to use different letters so from check list it will be very easy to pick up and scroll down
-    to find the correct picture of warning"."""
-    files = as_json_files(synthetic.two_groups(str(tmp_path)), synthetic.crowded_vanity(str(tmp_path)))
+# ---------------------------------------------------------------------------- one letter per area (Tasks 27 and 79)
+def test_every_area_has_a_letter_and_every_finding_a_label(tmp_path, client):
+    """The shop (2026-12-12): "F1 can be used multiple times in different drawings so it is quite confusing ... we have to use different
+    letters so from check list it will be very easy to pick up". Since Task 79 a letter is an area: the same on its photo, in its list, on its
+    sheet and in the chat."""
+    files = as_json_files(synthetic.two_groups(str(tmp_path)), synthetic.crowded_vanity(str(tmp_path)), synthetic.rounded_l(str(tmp_path)))
     body = post_json(client, dict(subject="Demo", email_text="Customer's sink, lip 1 inch.", files=files, email=TEST)).json()
     text = body["email"]["text"]
-    caps = [ln for ln in text.splitlines() if ln.startswith("[")]
-    assert caps == ["[A · Kitchen Groups 1/2 · A1, A2]", "[B · Kitchen Groups 2/2 · B1–B4]", "[C · Vanity Small Sink]"]
-    row = '(A1, A2, B1–B4): No black line on 6 walls of 3 tops. Installation gap added: 1/16", 1/8" or none?'      # a row across letters
+    assert [ln for ln in text.splitlines() if re.match("[A-Z] · ", ln)] == ["A · KITCHEN GROUPS", "B · VANITY SMALL SINK", "C · KITCHEN L"]
+    row = '(A1–A6): No black line on 6 walls of 3 tops. Installation gap added: 1/16", 1/8" or none?'
     assert f"! Installation gap {row}" in text
-    assert text.rstrip().splitlines()[-2] == "A1, B2…: the letter is the picture below, the number the mark on it."
+    assert text.rstrip().splitlines()[-2] == "A1, B2…: the letter is the area, the number the mark on its photo."
     labels = [x["label"] for f in body["files"] for x in f["findings"] if x.get("label")]
-    assert sorted(labels) == ["A1", "A2", "B1", "B2", "B3", "B4"] and len(set(labels)) == len(labels)  # each label once
-    assert [p["name"] for p in body["files"][0]["pieces"]] == ["left top B", "right top B", "top A", "splash A"]      # what the words call them
+    assert sorted(x for x in labels if x[0] == "A") == [f"A{n}" for n in range(1, 7)] and len(set(labels)) == len(labels)      # each label once
+    assert {x[0] for x in labels} == {"A", "C"} and [p["caption"].split("\n")[-1].split(":")[0] for p in body["photos"]] == [
+        "A · Kitchen Groups", "B · Vanity Small Sink", "C · Kitchen L", "C1 · Front overhang"]
+    assert [p["name"] for p in body["files"][0]["pieces"]] == ["lower left top A", "lower right top A", "upper left top A", "splash A"]      # as in the words
     kitchen = body["files"][0]
     assert [x["id"] for x in kitchen["findings"]][:3] == ["F1", "F2", "F3"]                             # the F numbers stay
     assert all(x["label"] is None for x in kitchen["findings"] if x["severity"] not in ("CRITICAL", "WARNING", "CHECK") and not x["email"])
-    html_ = body["email"]["html"]
-    assert '<b style="font-size:16px;color:#1f2328;">A</b> &middot; Kitchen Groups 1/2' in html_         # the letter, bold and larger
     assert "• " + row.replace("(", "").replace("):", " [R4 WARNING] Installation gap:") in body["telegram_html"]      # the post: labels too
 
 
@@ -358,5 +396,3 @@ def test_labels_run_within_a_letter_and_sort_by_letter():
     assert email_note.refs_text(["C3", "A2", "C2", "B1"]) == "A2, B1, C2, C3"
     assert email_note.refs_text(["C1", "C2", "C3", "D1"]) == "C1–C3, D1"
     assert email_note.refs_text(["A1", "A2"]) == "A1, A2"
-    assert email_note.caption("Kitchen", 1, 3, dict(letter="A", pieces=['110 5/16" top'], labels=["A2", "A1"], findings=[2, 5])) == \
-        "A · Kitchen 1/3 · A1, A2"

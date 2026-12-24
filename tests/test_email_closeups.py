@@ -1,11 +1,8 @@
-"""Task 60 (2026-12-16): the email to the templater gets a zoomed picture of every CRITICAL and WARNING, right after its
-group's picture, and "drawn black: polished?" is a WARNING.
+"""The zoomed photos of the email and of the chat: one of every CRITICAL, right after its area's big photo (Tasks 60 and 79), and "drawn
+black: polished?" as a WARNING (Task 60).
 
-The shop: "In the telegram template checker send me 2 pics and 2nd pictures showed a problem zoomed in. In email it send
-just one general pic and I think it is better to send detailed pics in email as well. So looks like there 3 kind of notes
-- Critical warnings, just warning and notes. Notes - I dont need separated zoomed in pics in the email but for all types
-of warnings I need. Also this type of note (attached) must be classified as a regualr warnings (Yellow color)".
-Made-up drawings only; the addresses are made up too."""
+The shop, 2026-12-23: "for warnings ( orange) i dont need zoomed in photos below. We need only zoomed in for critical warnings from template
+checker". Made-up drawings only; the addresses are made up too."""
 import os
 import re
 import sys
@@ -51,10 +48,6 @@ def emailed(client, *paths, text=None):
     return post_json(client, dict(subject="Demo", email_text=text, files=as_json_files(*paths), email=TEST)).json()
 
 
-def captions(body):
-    return [ln[1:-1] for ln in body["email"]["text"].splitlines() if ln.startswith("[")]
-
-
 # ---------------------------------------------------------------------------- drawn black is a WARNING
 @pytest.mark.parametrize("make,rule", [(synthetic.black_corner, "R0"), (synthetic.bar_knee_wall, "R5")])
 def test_drawn_black_is_a_warning_and_still_asks_the_templater(tmp_path, make, rule):
@@ -75,12 +68,10 @@ def test_drawn_black_is_yellow_in_the_email_and_counts_to_look_at(tmp_path, clie
 
 def test_drawn_black_is_drawn_in_the_warning_colour(tmp_path):
     res = tc.run(synthetic.black_corner(str(tmp_path)))
-    out, (pic, close) = painted.email(res, tmp_path / "e", focus={i for i, _ in markup.focus_items(res)})
-    for p, words in ((pic, None), (close, "drawn black")):
-        band = [ln for ln in p.lines if ln.get_color() == canvas.SEV["WARNING"] and ln.get_alpha() not in (None, 1)]
-        assert band and all(ln.get_linewidth() > 10 for ln in band)               # a wide band under the stretch
-        assert words is None or p.text(words).color == canvas.SEV["WARNING"]
-    assert "drawn black" in pic.key
+    _, (pic,) = painted.email(res, tmp_path / "e", focus=markup.pick_focus([res]).get(0, ()))      # a WARNING: no zoomed photo
+    band = [ln for ln in pic.lines if ln.get_color() == canvas.SEV["WARNING"] and ln.get_alpha() not in (None, 1)]
+    assert band and all(ln.get_linewidth() > 10 for ln in band)                   # a wide band under the stretch
+    assert "drawn black" in painted.sheet(res, tmp_path).key
 
 
 def test_the_review_never_lowers_a_stretch_drawn_black():
@@ -94,98 +85,136 @@ def test_the_review_never_lowers_a_stretch_drawn_black():
         assert out["findings"] == [] and out["rejected"][0]["reason"].startswith("a stretch drawn black is a warning as it is")
 
 
-# ---------------------------------------------------------------------------- one close-up per CRITICAL and WARNING
-def test_a_close_up_of_each_critical_and_warning_follows_its_group_and_none_for_a_check(tmp_path, client):
-    body = emailed(client, synthetic.three_levels(str(tmp_path)))
-    labels = {x["label"]: x for x in body["files"][0]["findings"] if x.get("label")}
+# ---------------------------------------------------------------------------- one zoomed photo per CRITICAL, right after its area's
+KINDS = {                                                        # what a zoomed photo shows, and a drawing with one
+    "overhang": lambda d: synthetic.vanity(d, front=0.75, name="demo - kitchen"), "none": synthetic.rounded_l,
+    "splash": lambda d: synthetic.kitchen_splash(d, added=False), "sink": lambda d: synthetic.sink_fit(d, box=30, cut=29, lip=1),
+    "open": synthetic.open_outline}
+
+
+def zoomed(res, folder):
+    """[(what email_pictures says of it, the zoomed photo)] of a drawing, and its big one."""
+    out, seen = painted.email(res, folder, focus=markup.pick_focus([res]).get(0, ()))
+    return list(zip(out[1:], seen[1:])), seen[0]
+
+
+def test_a_zoomed_photo_of_each_critical_follows_its_areas_photo_and_none_of_a_warning(tmp_path, client):
+    body = emailed(client, synthetic.vanity(str(tmp_path)), synthetic.three_levels(str(tmp_path)))
+    labels = {x["label"]: x for f in body["files"] for x in f["findings"] if x.get("label")}
     assert {k: (v["severity"], v["rule"]) for k, v in labels.items()} == {
-        "A1": ("CRITICAL", "R1"), "A2": ("WARNING", "R6"), "A3": ("WARNING", "R4"), "A4": ("WARNING", "R4"), "A5": ("WARNING", "R4")}
-    assert captions(body) == ["A · Kitchen Three Levels · A1–A5", "A · Kitchen Three Levels · close-up of A1",
-                              "A · Kitchen Three Levels · close-up of A2"]          # a wall with only a red line has none (Task 76)
-    html_ = body["email"]["html"]
-    assert len(re.findall(r'<img src="cid:', html_)) == 3 and "more warning" not in body["email"]["text"]
+        "A1": ("WARNING", "R4"), "A2": ("WARNING", "R4"),
+        "B1": ("CRITICAL", "R1"), "B2": ("WARNING", "R6"), "B3": ("WARNING", "R4"), "B4": ("WARNING", "R4"), "B5": ("WARNING", "R4")}
+    page = body["email"]["html"]
+    assert re.findall(r'<img src="cid:[^"]+" alt="([^"]*)"', page) == ["A · Vanity", "B · Kitchen Three Levels", "B · Kitchen Three Levels, B1 up close"]
+    assert page.rindex("Corners") > page.rindex("<img") and "up close" not in body["email"]["text"]      # then the area's list
+    assert [(p["closeup"], p["caption"]) for p in body["photos"]] == [                                     # the chat gets the same photos
+        (False, "Template check · Demo\nA · Vanity"), (False, "B · Kitchen Three Levels"),
+        (True, "B1 · Exposed end: No overhang added at the right edge")]
 
 
-def test_a_close_up_says_what_it_is_about_on_the_picture(tmp_path):
-    """Its pin, the row's name in bold and the email's words in grey go on top (Task 76: the pin's colour is the level); the finding's
-    own lines thick and bright, the rest faded, its pin on the line in the drawing."""
-    res = tc.run(synthetic.three_levels(str(tmp_path)))
-    pics, (_, *seen) = painted.email(res, tmp_path / "e", focus={i for i, _ in markup.focus_items(res)})
-    found = dict(markup.numbered(res))
-    assert [(p["closeup"], p.get("level")) for p in pics] == [(False, None), ("close-up of A1", "CRITICAL"), ("close-up of A2", "WARNING")]
-    for p, pic, label, name, words in zip(pics[1:], seen, ("A1", "A2"), ("Exposed end", "Corners"),
-                                          ("No overhang added at the right edge", "Square outside corner, no radius: bottom edge and right edge")):
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_zoomed_photo_says_what_is_wrong_and_shows_it_on_the_line(tmp_path, kind):
+    """Its pin, the row's name in bold and the email's words in grey on top; the finding's own lines thick and bright, the rest faded, its pin on
+    the line itself; closer than the big photo."""
+    res = tc.run(KINDS[kind](str(tmp_path)))
+    found, close, big = dict(markup.numbered(res)), *zoomed(res, tmp_path / "e")
+    assert kind in {markup.zoom_kind(res, found[e["focus"]])[0] for e, _ in close}
+    words = markup.focus_words(res, {e["focus"] for e, _ in close})
+    assert [i for i, f in found.items() if f.severity == "CRITICAL" and f.at is not None] == sorted(e["focus"] for e, _ in close)
+    for e, pic in close:
         pin, bold, *lines = pic.head
-        assert pin[0] == label and bold[0] == name and " ".join(t for t, *_ in lines) == words
-        assert {col for _, col, _ in lines} == {canvas.GREY} and "CRITICAL" not in words
-        assert {label: it.pill for label, it in pic.pins.items()} == {label: canvas.SEV[p["level"]]}
-        assert found[p["focus"]].severity == p["level"] and painted.untouched_pins(pic) == []
+        name, _, note = words[e["focus"]].partition(": ")
+        assert (pin[0], bold[0]) == (res["labels"][e["focus"]], name)
+        assert " ".join(x for x, *_ in lines).replace("\u00a0", " ") == note[:1].upper() + note[1:]
+        assert {col for _, col, _ in lines} == {canvas.GREY} and "CRITICAL" not in " ".join(pic.texts)
+        assert {label: it.pill for label, it in pic.pins.items()} == {pin[0]: canvas.SEV["CRITICAL"]} and painted.untouched_pins(pic) == []
         assert [ln for ln in pic.lines if ln.get_alpha() in (None, 1) and ln.get_linewidth() >= markup.FOCUS_LW * 0.6]
         assert [ln for ln in pic.lines if ln.get_alpha() == markup.FOCUS_FADE]
-        with Image.open(p["png"]) as img:
-            assert img.size == (1200, 900) == tuple(p["size"])
+        assert painted.problems(res, pic) == [] and pic.left == [] and e["level"] == "CRITICAL" and e["letter"] == "A"
+        big_ppu, ppu = (p.drawings[0][1].ppu / p.size[0] for p in (big, pic))
+        assert ppu > 1.2 * big_ppu
+        with Image.open(e["png"]) as img:
+            assert img.size == (1200, 900) == tuple(e["size"])
 
 
-WALLS_ONLY = (synthetic.vanity_return, synthetic.full_height)      # their only warnings are walls with no black line: no close-up
+def test_an_overhang_too_short_has_its_size_on_an_arrow_between_the_two_lines(tmp_path):
+    """Task 79, point 5: "where the finding has a size, the zoomed photo shows it with an arrow and the number"."""
+    ((_, pic),), _ = zoomed(tc.run(KINDS["overhang"](str(tmp_path))), tmp_path / "e")
+    assert set(pic.texts) == {'3/4"', "cabinet", "front edge"} and "m:size" in pic.gids
+    lo, hi = sorted(q[1] for q in pic.drawings[0][1].plan.res["rows"][0]["side"].line.coords[:1] + [(0, 0.75)])
+    assert (lo, hi) == (0, 0.75) and pic.text('3/4"').color == canvas.OFF
 
 
-@pytest.mark.parametrize("make", [synthetic.black_corner, synthetic.bar_knee_wall, synthetic.sink_fit, synthetic.cutout,
-                                  synthetic.island_open_side, synthetic.gappy_kitchen, synthetic.vanity_return,
-                                  synthetic.full_height, synthetic.crowded_l], ids=lambda f: f.__name__)
-def test_every_close_up_follows_the_rules(tmp_path, make):
-    res = tc.run(make(str(tmp_path)))
-    focus = {i for i, _ in markup.focus_items(res)}
-    pics, seen = painted.email(res, tmp_path / "e", focus=focus)
-    close = [pic for e, pic in zip(pics, seen) if e.get("focus")]
-    assert len(close) == len(focus) and (focus or make in WALLS_ONLY)
-    assert [painted.problems(res, pic) for pic in close] == [[]] * len(close) and all(pic.left == [] for pic in close)
+def test_every_edge_in_sight_with_no_overhang_says_no_cabinet_line(tmp_path):
+    """One finding for all of them; the words stand at each that is in the photo, once. An L's long front begins at the photo's rim."""
+    res = tc.run(synthetic.rounded_l(str(tmp_path)))
+    ((e, pic),), _ = zoomed(res, tmp_path / "e")
+    edges = [r["side"] for r in res["rows"] if r.get("verdict") == "no cabinet line"]
+    words = [it for it in pic.items if painted.said(it) == "no cabinet line"]
+    assert pic.head[2][0] == "No overhang added at the bottom and right edges"
+    assert len(edges) == 3 and len(words) == 2 == len({id(it.tag[1]) for it in words} & {id(sd) for sd in edges})
+    for it in words:
+        assert painted.shape(it).distance(it.tag[1].line) * pic.drawings[0][1].ppu < 30 and it.color == canvas.SEV["CRITICAL"]
 
 
-def test_ten_close_ups_at_most_criticals_first():
+def test_a_splash_that_must_grow_shows_where_its_end_has_to_be_and_how_much_further(tmp_path):
+    res = tc.run(KINDS["splash"](str(tmp_path)))
+    close, _ = zoomed(res, tmp_path / "e")
+    assert [pic.head[1][0] for _, pic in close] == ["Exposed end", "Splashes"]
+    pic = close[1][1]
+    (a, b, more), = markup.splash_ends(res["fixes"][0]["splashes"][0])
+    assert " ".join(x for x, *_ in pic.head[2:]).replace("\u00a0", " ") == 'Length 60" → 60 3/4"'
+    assert (a, b, more) == ((60.0, 30.5), (60.75, 30.5), 0.75) and '+3/4"' in pic.texts and {"m:more0", "m:grow0"} <= set(pic.gids)
+
+
+def test_a_sink_too_big_shows_the_space_between_the_panels(tmp_path):
+    ((_, pic),), _ = zoomed(tc.run(KINDS["sink"](str(tmp_path))), tmp_path / "e")
+    assert sorted(pic.texts) == ['30" between the panels · sink 31"', 'sink 1/2" past the left panel', 'sink 1/2" past the right panel']
+
+
+def test_ten_zoomed_photos_at_most_in_drawing_and_report_order(monkeypatch):
     class F:
-        def __init__(self, level, asks=None):
-            self.severity, self.at, self.email = level, (0, 0), dict(asks=asks)
-    one = dict(findings=[F("WARNING") for _ in range(8)] + [F("WARNING", asks="gap")])      # that one is not counted (Task 76)
-    two = dict(findings=[F("WARNING") for _ in range(4)] + [F("CRITICAL")])
-    real = markup.numbered
-    try:
-        markup.numbered = lambda res: list(enumerate(res["findings"], 1))
-        picked, more = markup.pick_focus([one, None, two])
-    finally:
-        markup.numbered = real
-    assert sum(len(v) for v in picked.values()) == markup.FOCUS_MAX == 10 and more == 3
-    assert 5 in picked[2]                                           # the CRITICAL, though it comes last
-    assert picked[0] == set(range(1, 9)) and picked[2] == {1, 5}    # then in drawing and report order
+        def __init__(self, level):
+            self.severity, self.at = level, (0, 0)
+    one, two = (dict(findings=[F(lv) for lv in levels]) for levels in (["CRITICAL"] * 7 + ["WARNING"] * 3, ["WARNING"] + ["CRITICAL"] * 6))
+    monkeypatch.setattr(markup, "numbered", lambda res: list(enumerate(res["findings"], 1)))
+    assert markup.pick_focus([one, None, two]) == {0: set(range(1, 8)), 2: {2, 3, 4}} and markup.FOCUS_MAX == 10
+    lowered = {0: {i: "WARNING" for i in range(1, 6)}}                                # after the AI review: the places go to the others
+    assert markup.pick_focus([one, None, two], lowered) == {0: {6, 7}, 2: {2, 3, 4, 5, 6, 7}}
 
 
-def test_the_email_says_how_many_more_have_no_close_up():
+def critical(n, level="CRITICAL"):
+    return dict(id=f"F{n}", rule="R1", severity=level, piece='60" top', title="t", lines=[], at=[0, 0],
+                email=dict(row="Front overhang", note="no overhang added", edge="front", many=None))
+
+
+def with_photos(*findings, zoomed=()):
     f = dict(name="jane doe - kitchen_Exploded View.dxf", ok=True, job=dict(area="kitchen"), checklist=[], tall_splashes=[],
-             pieces=[dict(label='60" top', kind="top")],
-             findings=[dict(id="F1", rule="R6", severity="WARNING", piece='60" top', title="t", lines=[], at=[0, 0],
-                            email=dict(row="Corners", note="square outside corner, no radius", edge=None, many=None))])
-    pics = {1: [dict(png=b"a", pieces=['60" top'], letter="A", labels=["A1"]),
-                dict(png=b"b", pieces=['60" top'], letter="A", closeup="close-up of A1", focus=1, level="WARNING", more=3)]}
+             pieces=[dict(label='60" top', kind="top")], findings=list(findings))
+    return f, {1: [dict(png=b"a", letter="A", labels=[], focus=None, level=None)]
+               + [dict(png=b"b", letter="A", labels=[f"A{n}"], focus=n, level="CRITICAL") for n in zoomed]}
+
+
+def test_the_email_says_how_many_more_have_no_zoomed_photo():
+    f, pics = with_photos(*(critical(n) for n in range(1, 5)), critical(5, "WARNING"), zoomed=(1, 2))
     note = email_note.build("Jane Doe", [f], pictures=pics)
-    assert "3 more warnings are marked on the drawings above, without a close-up (ten close-ups at most)." in note["text"]
-    assert len(note["cids"]) == 2
-    assert "1 more warning is marked" in email_note.more_line(1)
+    said = "2 more are marked in red on the photo, without a photo up close."
+    assert said in note["text"].splitlines() and note["html"].rindex("<img") < note["html"].index(said) < note["html"].index("overhang added")
+    assert len(note["cids"]) == 3 and email_note.more_line(1).startswith("1 more is marked")
+    f, pics = with_photos(critical(1), critical(2, "WARNING"), zoomed=(1,))
+    assert "marked in red" not in email_note.build("Jane Doe", [f], pictures=pics)["text"]
 
 
-def test_a_close_up_leaves_the_email_when_the_review_lowers_its_finding():
-    f = dict(name="jane doe - kitchen_Exploded View.dxf", ok=True, job=dict(area="kitchen"), checklist=[], tall_splashes=[],
-             pieces=[dict(label='60" top', kind="top")],
-             findings=[dict(id="F1", rule="R6", severity="WARNING", piece='60" top', title="t", lines=[], at=[0, 0],
-                            email=dict(row="Corners", note="square outside corner, no radius", edge=None, many=None))])
-    pics = {1: [dict(png=b"a", pieces=['60" top']), dict(png=b"b", pieces=['60" top'], closeup="close-up of A1", focus=1,
-                                                        level="WARNING")]}
+def test_a_zoomed_photo_leaves_the_email_when_the_review_lowers_its_finding():
+    f, pics = with_photos(critical(1), zoomed=(1,))
     kept = email_note.build("Jane Doe", [f], pictures=pics)
     lowered = email_note.build("Jane Doe", [f], dict(ok=True, questions=[], findings=[
-        dict(ref="D1-F1", verdict="lower", new_severity="NOTE", note="A cabinet stands there.")]), pictures=pics)
+        dict(ref="D1-F1", verdict="lower", new_severity="WARNING", note="A cabinet stands there.")]), pictures=pics)
     assert len(kept["cids"]) == 2 and [k for _, k, _ in lowered["cids"]] == [1]
-    assert "close-up of A1" in kept["text"] and "close-up of A1" not in lowered["text"]
+    assert "A1 up close" in kept["html"] and "up close" not in lowered["html"] + lowered["text"]
 
 
-def test_telegram_stays_as_it_is(tmp_path, client):
-    """The chat's pictures do not change: one markup per drawing and the detail sheet, no close-ups of their own."""
+def test_the_chat_gets_the_full_size_sheet_as_before(tmp_path, client):
+    """One sheet per drawing; the sheet of details went with Task 79: the photos say it."""
     body = emailed(client, synthetic.three_levels(str(tmp_path)))
-    assert [p["kind"] for p in body["pictures"]] == ["markup", "detail"]
+    assert [p["kind"] for p in body["pictures"]] == ["markup"]

@@ -25,7 +25,7 @@ The scan knows names, not every number: invent house, slab and job numbers too. 
 
 | Part | What it does | Its note |
 |---|---|---|
-| `checker/` | The template check: `template_check.py` (the rules, the report, the facts for the CNC check), `markup.py` (the pictures), `marks.py` (what is drawn on them), `canvas.py` (where every pin and text goes, the painting), `fonts/`, `email_rows.py` (the email's rows), `legend.py` (another program's drawing in the shop's legend) | `docs/notes/checker.md` |
+| `checker/` | The template check: `template_check.py` (the rules, the report, the facts for the CNC check), `markup.py` (the pictures), `marks.py` (what is drawn on them), `canvas.py` (where every pin and text goes, the painting), `closer.py` (a full drawing's empty bands shortened), `fonts/`, `email_rows.py` (the email's rows), `legend.py` (another program's drawing in the shop's legend) | `docs/notes/checker.md` |
 | `cnc/` | The CNC check: the program and the layout sent to the saw, against the stored templates. No AI. Its pictures have a layout code of their own (`placing.py`) | `docs/notes/cnc.md` |
 | `service/` | The web service: `app.py` (routes), `review.py` and `reader.py` (AI review), `store.py` (the job record), `inbox.py` (files from the saw, the messages), `whatsapp.py`, `orchestrator.py`, `moraware.py`, `others.py`, `email_note.py`, `cutouts.py`, `sink_wall.py` | `docs/notes/service.md` |
 | `courier/` | The file courier on the saw's PC. Not part of the deployed service | `docs/notes/courier.md` |
@@ -50,7 +50,7 @@ python -m service.email_preview <dxf…> [--email email.txt] [--subject "…"] [
 - `VERSION` goes up with every change that people can see (a finding, its level, its words, a picture, the form of the email or the post), and the docstring's line with it: the shop looks at tests of a new number before it goes live. `FACTS_VERSION` goes up when a field of the facts changes its meaning.
 - Which corners need a radius is decided in one place, `corner_asks()`.
 - A new CRITICAL, WARNING or CHECK needs its `email=mail(...)` form (a test checks).
-- **On a picture** no two lines of the check's cross, no text lies on a line, a finding's pin stands on the very line it is about, and no piece has its size, but a splash 2" to 6" tall its height; the words don't have one either (`email_rows.named`). A new mark is a method of `marks.Plan` that gives the canvas its spots; it paints nothing itself. A new point field of the result goes into `TURN_POINTS`.
+- **On a picture** no two lines of the check's cross, no text lies on a line, a finding's pin stands on the very line it is about, and no piece has its size, but a splash 2" to 6" tall its height; the words don't have one either (`email_rows.named`). A new mark is a method of `marks.Plan` that gives the canvas its spots; it paints nothing itself. On an area's photo no text is under 18 px where the email is 1,000 px wide. A new field of the result that holds a place goes into `closer.py`'s lists.
 - It is the "installation gap", never just "gap" or "wall gap" (R4), with one number everywhere (`gap_text`).
 
 **CNC check**
