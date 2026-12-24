@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shapely
 import template_check as tc
 from canvas import (EDGE, GREY, HELPS, LOOSE, MUST, NOTE, OFF, OFF_LINE, OK, OK_LINE, OPEN, OTHER, POLISH, RNG, SET, SEV, SINK, SOFT, STONE, TEXT,
-                    WANTED, Spot, neg, off, turn, unit, upright)
+                    WANTED, Spot, lines_of, neg, off, turn, unit, upright)
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
@@ -487,23 +487,22 @@ class Plan:
                                 if abs(dt + s * (rad + gap + 0.85 * w) / L) <= 0.5]
         return out
 
-    def leads(self, at, words, fs, toward=None, start=0.0, pill=None, form=0, base=5.0):
+    def leads(self, at, words, fs, toward=None, start=0.0, pill=None, form=0, base=5.0, wide=180):
         """Spots further out, with a thin line back to the place (Canvas.lead_spots)."""
         w, h = self.cv.size(words, fs, "semibold", pill)
-        return self.cv.lead_spots(at, w, h, self.cv.gap_for(fs), toward, start, form, base)
+        return self.cv.lead_spots(at, w, h, self.cv.gap_for(fs), toward, start, form, base, wide)
 
     def leads_round(self, poly, forms, fs, start=0.0):
         """The same for the wordings of a cut-out: the lines start at the middle of its sides, or nearer its corners where the middle is full of
         arrows (a sink off the middle of its cabinet, Task 80); none runs through a cut-out. start: as for `leads`."""
         (x0, y0, x1, y1), out = poly.bounds, []
-        holes = unary_union([poly, *self.every_hole()]).buffer(-0.5 * self.pt)
         for share, base in ((0.5, 5.0), (0.25, 6.0), (0.75, 6.0)):
             x, y = x0 + share * (x1 - x0), y0 + share * (y1 - y0)
             up, over = (LineString(ln).intersection(poly).bounds for ln in (((x, y0), (x, y1)), ((x0, y), (x1, y))))     # on a round one's own line
             for at, v in ((up[:2], (0, -1)), (up[2:], (0, 1)), (over[:2], (-1, 0)), (over[2:], (1, 0))):
-                out += [q for k, words in enumerate(forms) for q in self.leads(at, words, fs, v, start, form=k, base=base)
-                        if not holes.intersects(LineString(q.wire))]
-        return out
+                out += [q for k, words in enumerate(forms) for q in self.leads(at, words, fs, v, start, form=k, base=base, wide=90)]
+        through = shapely.intersects(lines_of(out), unary_union([poly, *self.every_hole()]).buffer(-0.5 * self.pt))
+        return [q for q, cut in zip(out, through) if not cut]
 
     def round_box(self, b, w, h, gap, away=2.0):
         """Spots round a shape's box: over it, under it, beside it."""
@@ -1124,10 +1123,10 @@ class Plan:
                 own, out = min(c["pts"], key=lambda q: tc.dot(q, back)), []          # the front end of the sink's own center line
                 for k, said in enumerate(forms[:2]):
                     w, h = cv.size(said, num, pill=True)
-                    for q, v in ((a, neg(back)), (own, neg(back)), (b, back)):
-                        for s in self.leads(q, said, num, v, 4 * self.pt, True, k):
-                            here = unary_union([box(s.x - w / 2, s.y - h / 2, s.x + w / 2, s.y + h / 2), LineString(s.wire)])
-                            out.append(dearer(s, 0.5 * k + 2.0 * here.intersects(taken)))
+                    found = [s for q, v in ((a, neg(back)), (own, neg(back)), (b, back)) for s in self.leads(q, said, num, v, 4 * self.pt, True, k)]
+                    boxes = shapely.box(*([getattr(s, i) + d for s in found] for d, i in ((-w / 2, "x"), (-h / 2, "y"), (w / 2, "x"), (h / 2, "y"))))
+                    there = shapely.intersects(boxes, taken) | shapely.intersects(lines_of(found), taken)
+                    out += [dearer(s, 0.5 * k + 2.0 * t) for s, t in zip(found, there)]
                 return out
             cv.text(forms, spots, num, OFF, pill=True, order=15, home=id(c["piece"]), in_cut=True, kind="center", line=orange, tag=("inside", "center"),
                     more=outside)

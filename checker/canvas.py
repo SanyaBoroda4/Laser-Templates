@@ -361,14 +361,16 @@ class Canvas:
         self.items.append(it)
         return it
 
-    def lead_spots(self, at, w, h, gap, toward=None, start=0.0, form=0, base=LEAD):
-        """Spots further out, each with a thin line back to `at`: the last resort. toward: the way that comes first; start: how
-        far from `at` the line begins (a ring's edge)."""
+    def lead_spots(self, at, w, h, gap, toward=None, start=0.0, form=0, base=LEAD, wide=180):
+        """Spots further out, each with a thin line back to `at`: the last resort. toward: the way that comes first, wide: how many degrees
+        to each side of it; start: how far from `at` the line begins (a ring's edge)."""
         a0 = math.degrees(math.atan2(toward[1], toward[0])) if toward else 90.0
         out = []
         for d in (12, 19, 27, 36, 46, 58, LEAD_MAX):
             for n in range(24):
                 turned = (n + 1) // 2 * (15 if n % 2 else -15)
+                if abs(turned) > wide:
+                    break
                 u = turn((1.0, 0.0), a0 + turned)
                 x, y = off(at, u, w, h, start + d * self.pt)
                 q = (min(max(at[0], x - w / 2), x + w / 2), min(max(at[1], y - h / 2), y + h / 2))      # the box's nearest point
