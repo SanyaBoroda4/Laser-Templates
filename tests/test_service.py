@@ -268,13 +268,23 @@ def test_request_over_the_limit_is_413(client, monkeypatch):
     assert r.status_code == 413
 
 
+def test_each_drawing_is_checked_beside_the_others_of_its_email(client, tmp_path):
+    """The other side of a mitered edge: "look in the other drawings of the same email first" (Task 80)."""
+    paths = synthetic.island_in_three(str(tmp_path))
+
+    def r10(*some):
+        return [[f["title"] for f in x["findings"] if f["rule"] == "R10" and f["severity"] == "WARNING"] for x in post(client, upload(*some)).json()["files"]]
+    assert r10(*paths) == [[], [], []]
+    assert [len(x) for x in r10(*paths[:2])] == [1, 0] and [len(x) for x in r10(paths[0])] == [2]      # what is in no drawing of the email is asked for
+
+
 def test_upload_name_keeps_only_the_base_name(client, tmp_path, monkeypatch):
     seen = []
     real = svc.check_dxf
 
-    def spy(dxf, email):
+    def spy(dxf, *more):
         seen.append(dxf)
-        return real(dxf, email)
+        return real(dxf, *more)
 
     monkeypatch.setattr(svc, "check_dxf", spy)
     data = open(synthetic.vanity(str(tmp_path)), "rb").read()

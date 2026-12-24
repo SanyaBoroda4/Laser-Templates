@@ -23,7 +23,7 @@ import markup
 import template_check as tc
 
 SIZE = r'\d+(?: \d+/\d+)?(?:/\d+)?"'                     # 4", 25 1/2", 3/4"
-PIECE = r"(?:top|splash|surround|hearth|mantel|island|raised bar|bar|strip|piece|left end|right end|left side|right side|middle|bottom)"
+PIECE = r"(?:top|splash|apron|waterfall|surround|hearth|mantel|island|raised bar|bar|strip|piece|left end|right end|left side|right side|middle|bottom)"
 SIZED = re.compile(rf"{SIZE}(?: ?[x×] ?{SIZE})* {PIECE}\b", re.I)
 LEAST_PX = 18                                            # the smallest text of a photo in the email, 1000 px wide (Task 79)
 
@@ -234,9 +234,10 @@ def bare_gaps(words):
 
 
 def piece_sizes(words, pieces=()):
-    """The sizes of pieces a text has: '102 1/2" top', '34" × 25" splash'. A splash's height is no size when it is 2" to 6" tall: '4" splash'."""
+    """The sizes of pieces a text has: '102 1/2" top', '34" × 25" splash'. A splash's or an apron's height is no size when it is 2" to 6":
+    '4" splash', '2 15/16" apron'."""
     found = [m.group(0) for m in SIZED.finditer(words)] + [label for label in pieces if label in words]
-    fine = re.compile(rf"(?:[2-5]|1 (?:7/8|15/16)|[2-5] \d+/\d+|6(?: 1/(?:8|16))?)\" splash", re.I)
+    fine = re.compile(rf"(?:[2-5]|1 (?:7/8|15/16)|[2-5] \d+/\d+|6(?: 1/(?:8|16))?)\" (?:splash|apron)", re.I)
     return [t for t in found if not fine.fullmatch(t)]
 
 

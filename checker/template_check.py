@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.45, beta).
+Laser-Templates: countertop template checker (v0.46, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -39,6 +39,8 @@ Rules
       R3s setbacks: every cut-out's distance from the finished front edge and from the wall (information).
       R3w the back of an undermount sink's cut-out against the wall: 5 3/4" with a stone splash (or when nothing says
           what goes on the wall), 4 7/8" with tile, 5" in a vanity (2026-12-14).
+      R3c the center of the sink, its cut-out's or else that of the black line drawn through its cabinet's box, more than 1/4" from the
+          middle between the two side panels: warning, never more (2026-12-24). That line is no cabinet line.
       A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink (no lip check; R3f only
       checks that the cut-out fits between the panels). A red sink cut-out is a drop-in sink whatever its size: a red
       cut-out in a blue sink box when the drawing has no other sink. Its setbacks, front and wall, are in the email's
@@ -74,6 +76,10 @@ Rules
       dashed) and the gap listed with its place and size; a wider gap is listed too, and the outline drawn as it is. A
       closed red loop in a sink box or inside an outline that does not close is a cut-out, never a piece.
       A closed black outline outside every piece is listed with its size (information), and keeps its own labels.
+  R10 Mitered edges (purple, 45°): there are always two sides, joined on site (2026-12-24). Each is matched with the one it is joined to:
+      drawn facing each other, the ends of two aprons at one corner, the same length, or in another drawing of the email. No other
+      side, or two that differ by more than 1/16": warning. What hangs from a top there is an apron (up to 10" at its ends) or a waterfall:
+      no splash and no top, no overhang, no cabinet line; a waterfall's red edge stands on the floor. A corner at a mitered edge needs no radius.
   Splashes: the height of a splash 2" to 6" tall is shown (picture, email and post). It is the only size of a piece shown
       there (2026-12-23); the report has them all.
   Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
@@ -81,11 +87,12 @@ Rules
 Colour legend (shop standard)
   green  exposed edge, eased + polished (a green sink cut-out is a polished, undermount cut-out)
   red    unfinished edge against a wall or panel; the line the CNC cuts
+  purple mitered edge, 45°: one of two sides that are joined on site (R10)
   yellow flat polish, appliance edge: a range or other appliance sits against it (no radius needed at its corners)
          on a fireplace job: yellow = flat edge, green = bevel (R8)
   blue or black closed box = sink cabinet box
   black  line inside a green edge = cabinet line; outside a red edge = wall as measured
-  black  cross = centre of the sink cabinet (on the front edge)
+  black  cross = centre of the sink cabinet (on the front edge); a line through its box, square to the front = the centre of the sink
   black  outline all round a sink cut-out, further out than the sink edge line = the sink's outer edge, for the sink fit
 """
 from __future__ import annotations
@@ -104,7 +111,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.45"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.46"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -589,8 +596,8 @@ class Piece:
 
     @property
     def shown(self):
-        """What the report calls it: 'splash' for a full-height splash, else its kind."""
-        return "splash" if self.tall else self.kind
+        """What the report calls it: 'splash' for a full-height splash, what it hangs as from a mitered edge, else its kind."""
+        return "splash" if self.tall else self.hangs or self.kind
     label: str = ""
     rect: bool = True              # a plain four-sided piece
     dims: list = field(default_factory=list)          # dimension labels that belong to this piece
@@ -612,6 +619,9 @@ class Piece:
     whole: object = None           # Task 71: a piece cut at the templater's seams: the piece as drawn ...
     part: str = ""                 # ... and what it is of it ("left end", "strip", "top right")
     seamed: bool = False           # it is cut at seams (Task 71)
+    hangs: str = ""                # Task 80: what hangs from a top at a mitered (purple) edge: "apron" or "waterfall" (miter_joints) ...
+    hung: object = None            # ... the edge of it that is mitered to the top ...
+    drop: float = 0.0              # ... and how far down it goes from there
 
     @property
     def outlets(self):
@@ -662,8 +672,9 @@ def mail(row, note, edge=None, many=None, asks=None):
     tops ({tops}), several times ({n}) or at several walls ({walls}). No note names a piece: its size is in the report, and
     the number on the picture shows it (the shop, 2026-12-23). Findings at CRITICAL, WARNING and CHECK get a row by their
     level; a NOTE or INFO with a form is an overhang off its standard, a yellow row.
-    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75). "gap": a wall
-    with only a red line, was an installation gap added (Task 76)."""
+    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75). Only the templater's own
+    words can settle: "gap", a wall with only a red line, was an installation gap added (Task 76); "center", a sink off the middle of its
+    cabinet; "miter", a mitered edge whose two sides are not both there and alike (Task 80)."""
     assert row in EMAIL_ROWS
     return dict(row=row, note=note, edge=edge, many=many, **({"asks": asks} if asks else {}))
 
@@ -807,7 +818,7 @@ def tee_note(data, pieces):
         for t in sorted(ts, key=lambda t: (t["at"][0], t["at"][1])):          # left to right
             nb = p.sides[(k - 1) % n] if dist(t["at"], sd.p0) <= dist(t["at"], sd.p1) else p.sides[(k + 1) % n]
             meet.append(nb.name)
-        what = "splash" if p.kind == "splash" or p.tall else "top"
+        what = p.hangs or ("splash" if p.kind == "splash" or p.tall else "top")
         lines.append(f"The {sd.name} runs {_and(list(dict.fromkeys(inch(t['beyond']) for t in ts)))} past the {join_names(meet)} "
                      f"({inch(drawn)} as drawn): the {what} is read between its edges, {inch(read)}.")
     if not lines:
@@ -1521,13 +1532,11 @@ def build_pieces(data):
         plain = not (p.cabinet_lines or p.sink_boxes or p.cutouts or others or p.black_boxes or p.sink_cabinets)
         # a piece with outlets is a splash (the shop, 2026-12-11: "If it is really small like here this is outlet cut out
         # in the backsplash"): outlets are only ever in a splash or a wall
-        p.kind = "splash" if (p.thin or p.outlets) and plain else "top"
-        # a narrow strip with a mitered (magenta) edge is an apron mitered to a top, not a splash (Task 53): it keeps the
-        # splash's rules for its own edges, and is never taken for stone on the wall (R3w) or labelled a splash
-        p.apron = p.kind == "splash" and not p.outlets and any(sg.color == "magenta" for sg in p.segs)
+        p.kind = "splash" if (p.thin or p.outlets) and plain else "top"      # what is mitered to a top: miter_joints, once the job is known
         p.horizontal = w >= h
         name_sides(p)
         classify_sides(p)
+    sink_lines(data, pieces)
     for g in data["gaps"]:
         g["piece"], g["side"], g["place"] = gap_place(pieces, g["seg"])
         g["end"] = open_at_overhang_end(g)
@@ -1710,16 +1719,330 @@ def name_pieces(pieces):
             if p.seamed:                                 # a whole splash cut at seams: up to its tallest point
                 h = top
             p.label = f"{size(w, 'x')} × {size(h, 'y')} {p.part or 'splash'}"
+        elif p.hangs and p.kind == "top":                # R10: a waterfall, or an apron with a deeper part: along the top x down from it
+            p.label = f"{inch(p.hung.length)} x {inch(p.drop)} {p.hangs}"
         elif p.kind == "top":
             dx = [d for d in p.dims if d.measured and abs(d.measured - long_) < 0.5]
             p.label = f"{dx[0].text.strip() + chr(34) if dx else inch(long_)} {p.fp or 'top'}"      # R8: '58" surround'
         else:
             ls = sorted(s.length for s in p.sides)
-            p.label = f"{inch(ls[-1])} x {inch(ls[0])} {'apron' if getattr(p, 'apron', False) else 'splash'}"
+            p.label = f"{inch(ls[-1])} x {inch(ls[0])} {p.shown}"
 
 
 def side_tag(sd, den=16):
     return f"{sd.name} ({inch(sd.length, den)})"
+
+
+# ----------------------------------------------------------------------------
+# R10 - mitered edges: every purple edge with the one it is joined to, and what hangs from a top there (Task 53, Task 80)
+# ----------------------------------------------------------------------------
+# The shop, 2026-12-16: "in the itinital template [the templater] sends the miter edge 45 degree is always purple line"; 2026-12-24: "purple line
+# is mitered edge. So it is always 2 sides and they connect to each other during the install - cut under 45 degree".
+MITER_SAME = 1 / 16         # in: the two sides of a joint are as long as each other, to this
+MITER_ALIKE = 1 / 4         # in: two purple edges drawn apart are one joint when they are as long as each other, to this
+MITER_NEAR = 15.0           # in: an exploded view draws a piece 7 7/8" from the edge it is mitered to (all 12 on the stored drawings: 7.9 to 8.0)
+APRON_MOST = 10.0           # in: what goes down this far or less from a mitered edge is an apron; further, a waterfall
+LEG_TALL, LEG_WIDE = (28.0, 44.0), 8.0      # in: a waterfall is as tall as a table to a bar, and at least this wide: how one drawn alone is told ...
+LEG_AREA = re.compile(r"\b(?:water ?falls?|wf|legs?)\b")      # ... or by its drawing's name ("wf left")
+HANGING = ("apron", "waterfall")            # what hangs from a top at a mitered edge (Piece.hangs)
+FLOOR, UPPER = "floor", "upper edge"        # what a waterfall stands on; the mitered edge that it, or an apron, hangs from
+
+
+@dataclass(eq=False)
+class Miter:
+    """A purple edge: one side of a mitered joint. area: the drawing it is in, when that is another one of the same email."""
+    piece: Piece
+    side: Side
+    area: str = ""
+    beside: int = 0                # how many mitered pieces are drawn beside its piece
+
+
+def has_cutout(p):
+    return bool(p.cutouts or any(lp["kind"] != "outlet" for lp in p.inner_loops))
+
+
+def holds_things(p):
+    """Whether something of a top is drawn in a piece: a cabinet line, the box of a sink's cabinet, a cut-out that is no outlet."""
+    return bool(p.cabinet_lines or p.sink_cabinets or p.black_boxes or has_cutout(p))
+
+
+def edges_beside(p, sd):
+    """The two edges of a piece that turn off one of its edges, at its two ends (a clipped corner between them is looked past)."""
+    k, n = next(i for i, s in enumerate(p.sides) if s is sd), len(p.sides)
+    square = [next((s for j in range(1, n) for s in [p.sides[(k + step * j) % n]] if abs(dot(s.direction, sd.direction)) < 0.5), None) for step in (-1, 1)]
+    return [s for s in square if s is not None]
+
+
+def drop_from(p, sd):
+    """How far a piece goes down from one of its edges, at that edge's own ends: an apron with a deeper part in its middle, the stone in front
+    of a sink, is as tall as at its ends."""
+    return min((s.length for s in edges_beside(p, sd)), default=0.0)
+
+
+def on_the_floor(p, sd):
+    """The red edges of a piece that face away from one of its edges: what a waterfall mitered there stands on."""
+    return [s for s in p.sides if s.color == "red" and dot(s.normal, sd.normal) <= -math.cos(math.radians(45))]
+
+
+def like_a_leg(p, sd):
+    """Whether a piece can be a waterfall from one of its edges, by its size: as tall, wide enough, red where it stands on the floor, and no
+    cut-out in it. (The end of the cabinet behind it may be drawn in it: a blue outline with its toe kick, on a stored one.)"""
+    return LEG_TALL[0] <= drop_from(p, sd) <= LEG_TALL[1] and sd.length >= LEG_WIDE and bool(on_the_floor(p, sd)) and not has_cutout(p)
+
+
+def short_end(e):
+    """Whether a purple edge is the end of an apron, mitered to the next apron round the corner: a short one beside a longer purple one."""
+    return e.side.length <= APRON_MOST and any(s.color == "magenta" and s.length > e.side.length for s in edges_beside(e.piece, e.side))
+
+
+def twins(a, b):
+    """Whether two purple edges are those of two legs, or of two aprons, of one top: neither piece is a top by what is drawn in it, and both go
+    down as far. Both are joined to that top, wherever it is, never to each other."""
+    if any(holds_things(e.piece) and not like_a_leg(e.piece, e.side) for e in (a, b)) or (short_end(a) and short_end(b)):
+        return False
+    deep = [drop_from(e.piece, e.side) for e in (a, b)]
+    return abs(deep[0] - deep[1]) <= 0.1 * max(deep)
+
+
+def alike(a, b):
+    return abs(a.side.length - b.side.length) <= MITER_ALIKE
+
+
+def facing(a, b):
+    """Whether a purple edge lies beside another one, facing it, as an exploded view draws the two sides of a joint: (how far from it, from
+    where to where along it), else None."""
+    u, sd, se = a.side.direction, a.side, b.side
+    if a.piece is b.piece or dot(sd.normal, se.normal) > -math.cos(math.radians(3)):
+        return None
+    away = dot(sub(se.middle, sd.middle), sd.normal)
+    (a0, a1), (b0, b1) = (sorted((dot(s.p0, u), dot(s.p1, u))) for s in (sd, se))
+    return (away, b0, b1) if -0.1 < away <= MITER_NEAR and min(a1, b1) - max(a0, b0) >= 0.8 * min(sd.length, se.length) else None
+
+
+def hang(joint, mark=True):
+    """What hangs from what at a joint: its `low` and its `top`; with `mark` the low one says so (Piece.hangs, hung, drop). The top is the
+    one with something drawn in it. Of two with nothing: the one with more pieces beside it; else the one that is no apron, then no
+    leg, by its size; else the upper one, as the front of a top is towards the bottom of the sheet; else the longer one. A splash
+    mitered to the next one round a corner hangs from nothing: that edge is its short end, and an apron is no taller than it is long."""
+    rows = []
+    for e, other in ((joint["a"], joint["b"]), (joint["b"], joint["a"])):
+        d = drop_from(e.piece, e.side)
+        if e.side.length >= (d if d <= APRON_MOST else LEG_WIDE):
+            under = joint["how"] == "facing" and dot(e.side.normal, (0.0, 1.0)) > 0.7
+            rows.append(((holds_things(e.piece), e.beside, d > APRON_MOST, not LEG_TALL[0] <= d <= LEG_TALL[1], not under, d), e, other, d))
+    if not rows:
+        return
+    _, e, other, d = min(rows, key=lambda r: r[0])
+    if holds_things(e.piece) and d > APRON_MOST and not like_a_leg(e.piece, e.side):      # two tops
+        return
+    joint.update(low=e.piece, top=other.piece)
+    if mark and not e.piece.hangs:
+        hang_piece(e.piece, e.side, d)
+
+
+def hang_piece(p, sd, drop):
+    """An apron or a waterfall: how far down it goes from which edge, and its edges by how it stands. A waterfall is checked like a top,
+    but for the overhang; a box drawn in it is the end of the cabinet behind it, no sink's."""
+    p.hangs, p.hung, p.drop, sd.name = "apron" if drop <= APRON_MOST else "waterfall", sd, drop, UPPER
+    if p.hangs == "waterfall":
+        p.kind, p.sink_cabinets, p.black_boxes = "top", [], []
+        for s in on_the_floor(p, sd):
+            s.name = FLOOR
+
+
+def miter_joints(pieces, job, name="", elsewhere=None):
+    """R10: every purple edge with the one it is joined to; there are always two. In this order: the edges drawn facing each other (one
+    long edge may have two pieces along it); the ends of two aprons at one corner of their top; two as long as each other, drawn apart;
+    and for one still alone the other drawings of the same email (elsewhere: free_miters, looked at only then; name: this drawing's file).
+    Returns [dict(a, b: its two sides (Miter; b None: no other side), how ("facing", "corner", "length", "email"; None: alone, "waits": alone, the
+    end of an apron beside the edge of its top whose own apron is missing), with (all that lie along a), off (how much longer one side
+    is), low, top (the piece that hangs there and the one it hangs from; None: nothing hangs))].
+    Marks what hangs from a top (hang), but on a fireplace job and among full-height splashes, whose pieces have names of their own:
+    there only a strip is an apron."""
+    every = [Miter(p, sd) for p in pieces for sd in p.sides if sd.color == "magenta"]
+    free, out, mark = list(every), [], job["type"] not in NO_CABINET_JOBS
+
+    def join(a, sides, how):
+        off = abs(a.side.length - sum(b.side.length for b in sides))
+        out.extend({"a": a, "b": b, "how": how, "with": sides, "off": off, "low": None, "top": None} for b in sides)
+        for e in (a, *sides):
+            if e in free:
+                free.remove(e)
+
+    def linked(p, q):
+        """Whether two pieces are joined already, by way of others (the four sides of a column)."""
+        seen = [p]
+        for x in seen:
+            for j in out:
+                two = j["a"].piece, j["b"].piece
+                seen += [v for u, v in (two, two[::-1]) if u is x and all(v is not s for s in seen)]
+        return any(q is s for s in seen)
+    for a in sorted(every, key=lambda e: -e.side.length):
+        near = sorted((not alike(a, b), got[0], n, got[1:]) for n, b in enumerate(free) for got in [facing(a, b)]
+                      if got and (alike(a, b) or not (short_end(a) or short_end(b)))) if a in free else []
+        take = []                                            # the one as long as it; with none, all that lie side by side along it
+        for longer, _, n, (lo, hi) in near:
+            if not take or near[0][0] and all(hi <= x0 + 0.5 or lo >= x1 - 0.5 for _, x0, x1 in take):
+                take.append((free[n], lo, hi))
+        if take:
+            join(a, [b for b, _, _ in take], "facing")
+    for e in every:
+        e.beside = sum(e.piece is j["a"].piece or e.piece is j["b"].piece for j in out)
+    for j in out:
+        hang(j, mark)
+
+    def ends():
+        """The free ends of the aprons: [(the top, at which of its corners, the end)]; of one drawn apart from its top both can be it."""
+        got = []
+        for j in out:
+            low, top = (j["a"], j["b"]) if j["low"] is j["a"].piece else (j["b"], j["a"])
+            if j["low"] is None or drop_from(low.piece, low.side) > APRON_MOST:
+                continue
+            for e in [e for e in free if e.piece is low.piece]:
+                near = min((low.side.p0, low.side.p1), key=lambda v: e.side.line.distance(Point(v)))
+                at = sorted((top.side.p0, top.side.p1), key=lambda v: abs(dot(sub(v, near), top.side.direction)))
+                got.append((top.piece, at[:1] if j["how"] == "facing" else at, e))
+        return got
+    every_end = ends()
+    for n, (top, at, e) in enumerate(every_end):
+        other = next((f for t, q, f in every_end[n + 1:] if t is top and f.piece is not e.piece and dist(at[0], q[0]) <= 1.0 and f in free), None)
+        if other is not None and e in free:
+            join(e, [other], "corner")
+
+    def waiting():
+        """The free ends of aprons that go to one not drawn here: the top's other edge at their corner has no other side either."""
+        return [e for top, at, e in ends() if any(f.piece is top and min(dist(q, v) for q in at for v in (f.side.p0, f.side.p1)) <= 1.0 for f in free)]
+    while True:
+        wait = waiting()
+        pairs = [(abs(a.side.length - b.side.length), n, m) for n, a in enumerate(free) for m, b in enumerate(free) if n < m and a not in wait
+                 and b not in wait and a.piece is not b.piece and alike(a, b) and (not twins(a, b) or linked(a.piece, b.piece))]
+        if not pairs:
+            break
+        _, n, m = min(pairs)
+        join(free[n], [free[m]], "length")
+        hang(out[-1], mark)
+    for a, b in email_joints(free, name, elsewhere()) if free and elsewhere is not None else []:
+        join(a, [b], "email")
+        hang(out[-1], mark)
+    wait = waiting()
+    out += [{"a": e, "b": None, "how": "waits" if e in wait else None, "with": [], "off": 0.0, "low": None, "top": None} for e in free]
+    for e in sorted(free, key=lambda e: -e.side.length) if mark else []:                # alone in its drawing: by its size, or its drawing's name
+        p, d = e.piece, drop_from(e.piece, e.side)
+        named = e.side.length >= LEG_WIDE and not has_cutout(p) and LEG_AREA.search(job["area"].lower())
+        pair = like_a_leg(p, e.side) and any(o is not e and alike(o, e) and twins(o, e) for o in free)      # two legs, whatever is drawn in them
+        if not p.hangs and all(j["top"] is not p for j in out) and (
+                named or pair or not holds_things(p) and (d <= min(APRON_MOST, e.side.length) or like_a_leg(p, e.side))):
+            hang_piece(p, e.side, d)
+    for p in pieces if job["type"] == "splash" else []:
+        long_ = max((sd for sd in p.sides if sd.color == "magenta"), key=lambda sd: sd.length, default=None)
+        if long_ is not None and p.kind == "splash" and drop_from(p, long_) <= APRON_MOST:
+            hang_piece(p, long_, drop_from(p, long_))
+    return out
+
+
+def email_joints(mine, name, others):
+    """The purple edges of one email's drawings with no other side in their own drawing: two as long as each other, in two drawings, are one
+    joint, the nearest in length first. The same pairs whichever drawing asks. mine: this one's, name: its file's; others: free_miters().
+    Returns [(one of mine, its other side)]."""
+    every = sorted([(name, n, e) for n, e in enumerate(mine)] + [(other, n, e) for other, es in others for n, e in enumerate(es)], key=lambda t: t[:2])
+    pairs = sorted((abs(a.side.length - b.side.length), n, m) for n, (x, _, a) in enumerate(every) for m, (y, _, b) in enumerate(every)
+                   if n < m and x != y and alike(a, b) and not twins(a, b))
+    used, out = set(), []
+    for _, n, m in pairs:
+        if n not in used and m not in used:
+            used |= {n, m}
+            a, b = every[n][2], every[m][2]
+            out += [(a, b)] if any(a is e for e in mine) else [(b, a)] if any(b is e for e in mine) else []
+    return out
+
+
+def free_miters(paths):
+    """The purple edges of an email's other drawings that have no other side in their own: [(file name, [Miter])]. One that cannot be read
+    has none."""
+    out = []
+    for path in paths:
+        try:
+            job, (pieces, _) = job_from_filename(path), build_pieces(load(path))
+            tell_splash(job, pieces)
+            joints = miter_joints(pieces, job)
+        except Exception:                    # noqa: BLE001  (it is checked by itself, and says there what is wrong with it)
+            continue
+        out.append((os.path.basename(path), [replace(j["a"], area=job["area"] or job["name"]) for j in joints if j["b"] is None]))
+    return out
+
+
+def joint_fits(j):
+    return j["b"] is not None and j["off"] <= MITER_SAME
+
+
+def joint_groups(joints):
+    """The joints by what they hold together, an island with its four aprons and all their joints: [dict(ends (a Miter per piece), joints)]."""
+    out = []
+    for j in joints:
+        ends = [e for e in (j["a"], j["b"]) if e is not None]
+        met = [g for g in out if any(e.piece is q.piece for e in ends for q in g["ends"])]
+        one = dict(ends=[q for g in met for q in g["ends"]], joints=[x for g in met for x in g["joints"]] + [j])
+        for e in ends:
+            if all(e.piece is not q.piece for q in one["ends"]):
+                one["ends"].append(e)
+        out = [g for g in out if all(g is not m for m in met)] + [one]
+    return out
+
+
+def joined_words(ends):
+    """The pieces of a group of joints: 'island and 4 aprons 2 15/16"', 'island and 2 waterfalls', 'island, and 2 waterfalls in "wf left" and
+    "wf right"'. What hangs from nothing comes first, what is in another drawing of the email last, with that drawing's name; of an apron
+    its height, as of a splash (splash_shown)."""
+    def said(some, one):
+        names, rows = [e.piece.fp or ("island" if is_island(e.piece) else e.piece.shown) for e in some], []
+        for name in sorted(dict.fromkeys(names), key=HANGING.count):
+            n = names.count(name)
+            high = list(dict.fromkeys(inch(e.piece.drop) for e in some if e.piece.hangs == name == "apron" and splash_shown(e.piece.drop)))
+            rows.append(" ".join(filter(None, [str(n) if n > 1 else one or "1" * HANGING.count(name),
+                                               name + ("" if n == 1 else "es" if name.endswith("sh") else "s"), _and(high) if high else ""])))
+        return _and(rows)
+    here, there = [e for e in ends if not e.area], [e for e in ends if e.area]
+    return said(here, "") + (f", and {said(there, 'the')} in " + _and([f'"{a}"' for a in dict.fromkeys(e.area for e in there)]) if there else "")
+
+
+def mitered_words(joints):
+    """The email's ✓ row: 'island and 4 aprons 2 15/16": both sides of all 8 joints match, 45°', for each group of joints that is right."""
+    out = []
+    for g in joint_groups(joints):
+        n = len(g["joints"])
+        if all(joint_fits(j) for j in g["joints"]):
+            out.append(f"{joined_words(g['ends'])}: both sides of {'the joint' if n == 1 else 'both joints' if n == 2 else f'all {n} joints'} match, 45°")
+    return "; ".join(out)
+
+
+def rule_mitered(joints, findings, looked=False):
+    """R10: a WARNING where the other side of a purple edge is not in the drawing, nor in another one of its email (looked: there were some),
+    and where the two sides are not the same length: they are joined on site. And an INFO line with every joint, so the report lists them."""
+    def place(e):
+        return f"{e.piece.label}{' in ' + chr(34) + e.area + chr(34) if e.area else ''}, {side_tag(e.side)}"
+    lines = []
+    for j in joints:
+        a, b = j["a"], j["b"]
+        size, edge = inch(a.side.length), None if a.piece.hangs else a.side.name
+        if b is None:
+            lines.append(f"{place(a)}: its other side is not in this drawing.")
+            if j["how"] == "waits":                          # it is an end of the apron that is asked for already
+                continue
+            findings.append(Finding("R10", "WARNING", a.piece.label, f"the other side of a mitered edge is not in this drawing: {size}", [
+                f"{side_tag(a.side).capitalize()} is purple: a mitered edge, 45°. There are always two sides, as long as each other, that are joined on site. "
+                f"The other one is not drawn here{', or in another drawing of the email' if looked else ''}. Ask {TEMPLATER} where it is."],
+                at=a.side.middle, email=mail("Mitered edges", f"**{size}** · its other side is not in this drawing: where is it?", edge, asks="miter")))
+            continue
+        lines.append("{}: mitered to the {}.".format(*map(place, (b, a) if j["top"] is b.piece else (a, b))))
+        if not joint_fits(j) and b is j["with"][0]:
+            other = inch(sum(e.side.length for e in j["with"])) + (f" ({len(j['with'])} pieces)" if len(j["with"]) > 1 else "")
+            findings.append(Finding("R10", "WARNING", a.piece.label, f"the two sides of a mitered edge are not the same length: {size} and {other}", [
+                f"{place(a)}, is mitered to the {_and([place(e) for e in j['with']])}: {j['off']:.3f} apart. The two sides are joined on site, 45°."],
+                at=a.side.middle, email=mail("Mitered edges", f"**{size}** and **{other}**: the two sides must be the same", edge, asks="miter")))
+    if joints:
+        alone, odd = sum(j["b"] is None for j in joints), sum(j["b"] is not None and not joint_fits(j) for j in joints)
+        findings.append(Finding("R10", "INFO", "drawing", "mitered edges (drawn purple): " + "; ".join(filter(None, [
+            mitered_words(joints), f"{alone} with no other side here" if alone else "", f"{odd} with two sides of different length" if odd else ""])), lines))
 
 
 # ----------------------------------------------------------------------------
@@ -1887,10 +2210,11 @@ def measure_overhangs(pieces):
     is a step, where the line drops. When no band does but all together do, the cabinet line is the band that runs along
     the most of it, and every other band is a step. With less than half in all there is no cabinet line.
     A band nearer the edge than the cabinet line, beside a sink and a dishwasher long (dishwasher_side), is the
-    dishwasher (2026-12-11): not a step, and not part of the cabinet line's cover."""
+    dishwasher (2026-12-11): not a step, and not part of the cabinet line's cover.
+    What hangs from a top (R10) has no cabinet under it, and no overhang."""
     rows = []
     for p in pieces:
-        if p.kind != "top":
+        if p.kind != "top" or p.hangs:
             continue
         for sd in p.sides:
             if sd.color != "green" or sd.role == "return" or sd.inner:
@@ -1917,7 +2241,7 @@ KITCHEN_DEPTH = (24.0, 27.0)   # in, tops against a wall this deep, with a sink 
 
 def is_island(piece):
     """An island: a top that touches no wall (no red edge), with cabinet lines drawn inside."""
-    return piece.kind == "top" and bool(piece.cabinet_lines) and not any(s.color == "red" for s in piece.sides)
+    return piece.kind == "top" and not piece.hangs and bool(piece.cabinet_lines) and not any(s.color == "red" for s in piece.sides)
 
 
 def sheet_side(sd):
@@ -1978,7 +2302,7 @@ def guess_job_type(job, pieces):
     kitchen depth (KITCHEN_DEPTH), measured from each front edge to the wall behind it. Otherwise left unknown."""
     if job["area"] or job["type"]:
         return
-    walled = [p for p in pieces if p.kind == "top" and not is_island(p) and any(s.color == "red" for s in p.sides)]
+    walled = [p for p in pieces if p.kind == "top" and not p.hangs and not is_island(p) and any(s.color == "red" for s in p.sides)]
     depths = [sd.depth_behind for p in walled for sd in p.sides
               if sd.role == "front" and sd.behind is not None and sd.behind.color == "red" and sd.depth_behind]
     sink = any(not c.get("cooktop") for p in pieces if p.kind == "top" for c in p.sink_cabinets)
@@ -2213,8 +2537,8 @@ def overhang_shown(r):
 
 
 def splash_followups(pieces, fixes, findings):
-    """Which top a splash stands on; and a splash that ends flush with a corrected edge has to grow with it."""
-    tops = [p for p in pieces if p.kind == "top"]
+    """Which top a splash stands on, or a strip hangs from; and one that ends flush with a corrected edge has to grow with it."""
+    tops = [p for p in pieces if p.kind == "top" and not p.hangs]
     for sp in (p for p in pieces if p.kind == "splash"):
         sminx, sminy, smaxx, smaxy = sp.bbox
         lo, hi = (sminx, smaxx) if sp.horizontal else (sminy, smaxy)
@@ -2245,9 +2569,10 @@ def splash_followups(pieces, fixes, findings):
         if grow:
             length = max(s.length for s in sp.sides)
             fx["splashes"].append(dict(piece=sp, ends=ends))          # for the zoomed photo: which end, and how much further
-            findings.append(Finding("R1", "CRITICAL", top.label, "splash must grow with the corrected edge",
+            findings.append(Finding("R1", "CRITICAL", top.label, f"{sp.shown} must grow with the corrected edge",
                                     [f"{sp.label}: {inch(length)} -> {inch(length + grow)}, because " + " and ".join(why) + "."],
-                                    at=centre(sp), email=mail("Splashes", f"length {inch(length)} → **{inch(length + grow)}**")))
+                                    at=centre(sp), email=mail("Mitered edges" if sp.hangs else "Splashes",
+                                                              f"{'apron ' if sp.hangs else ''}length {inch(length)} → **{inch(length + grow)}**")))
 
 
 def cut_lines(data, piece):
@@ -2375,7 +2700,7 @@ def raised_bars(data, pieces, rows, job, subject=None, email_text=None):
     word, word_at = bar_word(job, [t["plain"] for t in data.get("texts", [])], subject, email_text)
     out = []
     for p in pieces:
-        if (p.kind != "top" or p.sink_cabinets or p.sink_boxes or p.cutouts or p.inner_loops or p.holes or p.centerlines
+        if (p.kind != "top" or p.hangs or p.sink_cabinets or p.sink_boxes or p.cutouts or p.inner_loops or p.holes or p.centerlines
                 or len(p.sides) < 3):
             continue
         deep = {id(sd): inward_depth(p, sd) for sd in p.sides}
@@ -2497,7 +2822,8 @@ def tall_to_come(data, pieces):
         lo, hi = min(dot(q, u) for q in ring), max(dot(q, u) for q in ring)
         run = []
         for p in pieces:
-            for sd in (s for s in p.sides if p.kind == "top" and s.color == "red" and abs(dot(s.direction, u)) >= math.cos(math.radians(3))):
+            for sd in (s for s in p.sides if p.kind == "top" and not p.hangs and s.color == "red"
+                       and abs(dot(s.direction, u)) >= math.cos(math.radians(3))):
                 out = [dot(sub(q, sd.p0), sd.normal) for q in ring]          # beyond the wall line, on the wall's side
                 a0, a1 = sorted((dot(sd.p0, u), dot(sd.p1, u)))
                 if min(out) >= -0.05 and min(out) <= TALL_NEAR and min(a1, hi) - max(a0, lo) >= 0.5 * (a1 - a0):
@@ -2684,9 +3010,9 @@ def range_json(r):
 
 
 def splash_list(pieces):
-    """Every splash, length × height (the shop, 2026-12-07: "I want agent to reflect splash heigh always")."""
+    """Every splash, length × height (the shop, 2026-12-07: "I want agent to reflect splash heigh always"). An apron is none (R10)."""
     out = []
-    for p in (x for x in pieces if x.kind == "splash"):
+    for p in (x for x in pieces if x.kind == "splash" and not x.hangs):
         ls = sorted(sd.length for sd in p.sides)
         out.append(dict(piece=p, length=ls[-1], height=ls[0], short=f"{inch(ls[-1])} × {inch(ls[0])}"))
     return out
@@ -2733,10 +3059,11 @@ def wall_reference(piece, sd):
 
 
 def measure_walls(pieces):
-    """Every red edge of every top, measured against (a) a line square to its front edge and (b) a straight cut."""
+    """Every red edge of every top, measured against (a) a line square to its front edge and (b) a straight cut. Of a waterfall: the edge
+    that stands on the floor. An apron has none."""
     rows = []
     for p in pieces:
-        if p.kind != "top":
+        if p.kind != "top" or p.hangs == "apron":
             continue
         for sd in p.sides:
             if sd.color != "red" or sd.sits:             # R9: a splash stands on the counter there, no wall
@@ -2828,6 +3155,12 @@ def true_size(piece):
     return dict(length=max(a) - min(a), depth=max(b), depth_at=a[i] - min(a))
 
 
+def ends_of(sd, far):
+    """The two ends of a waterfall's edge at the floor, as drawn: (the one at `far`, the other one)."""
+    names = end_names(sd)
+    return names if dist(far, sd.p0) <= dist(far, sd.p1) else names[::-1]
+
+
 def rule_walls(pieces, walls, findings):
     r32 = lambda v: round(v * 32) / 32
     for p in {id(w["piece"]): w["piece"] for w in walls}.values():
@@ -2841,26 +3174,29 @@ def rule_walls(pieces, walls, findings):
             sev = "WARNING" if (r32(sq) >= SQUARE_WARN or r32(gap) >= GAP_WARN or r32(bump) >= BUMP_WARN) else "NOTE"
             w["severity"] = sev
             sd = w["side"]
+            floor, origin = sd.name == FLOOR, w["origin"] if sd.name != FLOOR else f"from the {ends_of(sd, w['far'])[1]}"
             lines = []
             if w.get("angled"):
                 lines.append(f"Meets the front at an angle ({w['angled']:.0f} deg), so it is measured against its own straight line only.")
             if sq >= 1 / 32 and w["is_end"]:
-                lines.append(f"Out of square: the back corner is {inch(sq, 32)} ({sq:.2f}) further {'in' if w['square'] > 0 else 'out'} than the front corner.")
+                far, near = [f"corner at the {n}" for n in ends_of(sd, w["far"])] if sd.name == FLOOR else ("back corner", "front corner")
+                lines.append(f"Out of square: the {far} is {inch(sq, 32)} ({sq:.2f}) further {'in' if w['square'] > 0 else 'out'} than the {near}.")
             elif sq >= 1 / 32:
                 lines.append(f"Not parallel to the front: the top is {inch(sq, 32)} ({sq:.2f}) {'shallower' if w['square'] > 0 else 'deeper'} "
                              f"at the {w['far_name']} than at the {w['ref_name']}.")
             if gap >= 1 / 32:
-                lines.append(f"Not straight: a straight cut corner to corner leaves a {inch(gap, 32)} ({gap:.2f}) gap, {inch(w['gap_at'], 4)} {w['origin']}.")
+                lines.append(f"Not straight: a straight cut corner to corner leaves a {inch(gap, 32)} ({gap:.2f}) gap, {inch(w['gap_at'], 4)} {origin}.")
             if r32(bump) >= WALL_NOTE:
                 lines.append(f"Bump: the wall moves {w['bump_dir']} {inch(w['bump_tight'], 32)} ({w['bump_tight']:.2f}) between {inch(w['bump_from'], 4)} and "
-                             f"{inch(w['bump_to'], 4)} {w['origin']} ({inch(bump, 32)} inside any {BUMP_SPAN:.0f} in).")
+                             f"{inch(w['bump_to'], 4)} {origin} ({inch(bump, 32)} inside any {BUMP_SPAN:.0f} in).")
             short = None
             if sev == "WARNING":
                 what = ((f"out of square by **{inch(sq)}**" if w["is_end"] else f"not parallel to the front by **{inch(sq)}**")
                         if r32(sq) >= SQUARE_WARN else f"a straight cut leaves a **{inch(gap)}** gap" if r32(gap) >= GAP_WARN
                         else f"a **{inch(bump)}** bump in {BUMP_SPAN:.0f}\"")
-                short = mail("Wall", what, sd.name)
-            findings.append(Finding("R2", sev, p.label, f"{sd.name} wall ({inch(w['length'], 4)} long) is uneven", lines, at=sd.middle, email=short))
+                short = mail("Wall", f"at the floor: {what}" if floor else what, None if floor else sd.name)
+            findings.append(Finding("R2", sev, p.label, f"{'edge at the floor' if floor else sd.name + ' wall'} ({inch(w['length'], 4)} long) is uneven", lines,
+                                    at=sd.middle, email=short))
         ts = true_size(p)
         if ts and any(w["severity"] == "WARNING" for w in mine):
             notes = []
@@ -3217,6 +3553,100 @@ def sink_cabinets(survey):
 
 
 # ----------------------------------------------------------------------------
+# R3c - the center of a sink against the middle of its cabinet (Task 80)
+# ----------------------------------------------------------------------------
+# The shop, 2026-12-24: "[the templater] drew a line a little bit shifted from the center to the left - that line will be center of the sink and it
+# is clearly shifted as you can see and it is also not same as cabinet center overall but the most important it is not center of the cabinet
+# itselft. This must a warning but not critical"
+CENTER_OFF = 1 / 4          # in: a sink no further than this from the middle of its cabinet is in the middle. Of 58 on the stored drawings 52
+#                             are, none is between 1/4" and 1/2" off, six are further
+CENTER_SAME = 1 / 8         # in: this near the middle of the whole cabinet it is meant to be there: the question says so
+CENTER_NEAR = 3.0           # in: the cabinet's front line is no further than this from the front of the sink's box
+CENTER_TITLE = "sink center is"         # how its finding begins: marks.py puts its pin on the center's line
+
+
+def box_frame(poly, rt, n_in):
+    """A sink cabinet's box as it faces, rt to the right and n_in to the wall: (its left side, its right side, half way back; its front, its back)."""
+    pts = list(poly.exterior.coords)[:-1]
+    ts, far = [dot(q, n_in) for q in pts], max(abs(dot(q, rt)) for q in pts) + 10
+    tm = (min(ts) + max(ts)) / 2
+    got = poly.intersection(LineString([(rt[0] * s + n_in[0] * tm, rt[1] * s + n_in[1] * tm) for s in (-far, far)]))
+    ss = [dot(q, rt) for g in getattr(got, "geoms", [got]) for q in g.coords]
+    return min(ss), max(ss), min(ts), max(ts)
+
+
+def sink_lines(data, pieces):
+    """The center line the templater draws through a sink's cabinet: a black line square to the front, through the middle part of its box. It is
+    kept with the cabinet (cab["line"]) and is no cabinet line of the top (one was read as a seating overhang of 11 13/16"). Two of them
+    beside each other are two sinks in one cabinet, whose middle says nothing of either."""
+    for p in pieces:
+        boxed = {s.handle for ch in p.black_boxes for s in ch}
+        for cab in p.sink_cabinets:
+            bx = box_size(p, cab)
+            if bx is None:
+                continue
+            rt, n_in = bx["right"], bx["n_in"]
+            lo, hi, _, _ = box_frame(cab["poly"], rt, n_in)
+            lines = [s for s in data["segs"] if s.kind == "LINE" and s.color == "black" and s.layer not in ANNOTATION_LAYERS and s.handle not in boxed
+                     and s.length >= 4 and abs(dot(s.tangent(False), n_in)) >= math.cos(math.radians(5))
+                     and lo + 0.2 * (hi - lo) < dot(s.mid, rt) < hi - 0.2 * (hi - lo) and LineString([s.p0, s.p1]).intersection(cab["poly"]).length >= 2]
+            at = [dot(s.mid, rt) for s in lines]
+            if lines and max(at) - min(at) <= 1.0:
+                cab["line"] = max(lines, key=lambda s: s.length)
+            handles = {s.handle for s in lines}
+            p.centerlines += [s for s in p.cabinet_lines if s.handle in handles]
+            p.cabinet_lines = [s for s in p.cabinet_lines if s.handle not in handles]
+
+
+def sink_centers(survey):
+    """R3c: per sink cabinet, where the center of its sink is, that of its cut-out or else the templater's line through the box, against the
+    middle between its two side panels, half way back: [dict(piece, off (to the right as seen from the front; left: under 0), cut (told by the
+    cut-out), width (between the panels), whole (it is the middle of the whole cabinet), moved (R3f says already how far the cut-out must move to
+    the middle), at, pts (the center's line, from front to back), ends (the middle's))]. Two sinks in one cabinet are not judged."""
+    out, seen = [], set()
+    for r in survey:
+        p, cab, bx = r["piece"], r.get("cabinet"), r.get("box")
+        if not cab or not bx or id(cab) in seen:
+            continue
+        seen.add(id(cab))
+        sinks, line = [x["sink"]["poly"] for x in survey if x.get("cabinet") is cab and x.get("sink")], cab.get("line")
+        if len(sinks) > 1 or not sinks and line is None:
+            continue
+        rt, n_in = bx["right"], bx["n_in"]
+        lo, hi, t0, t1 = box_frame(cab["poly"], rt, n_in)
+        at = [dot(q, rt) for q in (sinks[0].exterior.coords if sinks else [line.mid])]
+        center, middle = (min(at) + max(at)) / 2, (lo + hi) / 2
+        front = [dot(q, rt) for s in p.cabinet_lines if abs(dot(s.tangent(False), rt)) >= math.cos(math.radians(5))
+                 and abs(dot(s.mid, n_in) - t0) <= CENTER_NEAR for q in (s.p0, s.p1)]
+        whole = (min(front) + max(front)) / 2 if front else None
+
+        def on(s, t):
+            return rt[0] * s + n_in[0] * t, rt[1] * s + n_in[1] * t
+        out.append(dict(piece=p, off=center - middle, cut=bool(sinks), width=hi - lo, moved=any(past_a_panel(x.get("fit")) for x in survey
+                                                                                                if x.get("cabinet") is cab),
+                        whole=whole is not None and abs(center - whole) <= CENTER_SAME and abs(whole - middle) > CENTER_OFF,
+                        at=on(center, (t0 + t1) / 2), pts=[line.p0, line.p1] if line is not None and abs(dot(line.mid, rt) - center) <= CENTER_SAME
+                        else [on(center, t0), on(center, t1)], ends=[on(middle, t0), on(middle, t1)]))
+    return out
+
+
+def rule_sink_centers(centers, findings):
+    """R3c: a WARNING, never more, where the center of a sink is over CENTER_OFF from the middle of its cabinet; not a second one beside R3f's
+    that says to move it there."""
+    for c in centers:
+        c["asked"] = round16(abs(c["off"])) > CENTER_OFF and not c["moved"]
+        if not c["asked"]:
+            continue
+        side, size = "right" if c["off"] > 0 else "left", inch(abs(c["off"]))
+        findings.append(Finding("R3", "WARNING", c["piece"].label, f"{CENTER_TITLE} {size} {side} of the middle of the sink cabinet", [
+            f"{'The middle of the cut-out' if c['cut'] else 'The center line drawn in the box'} is {abs(c['off']):.3f} to the {side} of the middle between the "
+            f"side panels ({inch(c['width'])} apart), as seen from the front of the cabinet."
+            + (" It is the middle of the whole cabinet." if c["whole"] else "")], at=c["at"],
+            email=mail("Sink", f"center **{size}** {side} of the middle of the sink cabinet{' (it is the middle of the whole cabinet)' if c['whole'] else ''}: "
+                       "is that right?", asks="center")))
+
+
+# ----------------------------------------------------------------------------
 # R3f - does the sink fit between the panels of its cabinet? (draft, 2026-12-02)
 # ----------------------------------------------------------------------------
 INSTALLERS_LINE = "Installers: put the sink in the cabinet before the countertop goes on."
@@ -3421,6 +3851,11 @@ def side_free(name, v):
         else f"{inch(max(v, 0), 32)} ({v:.3f}) free on the {name}"
 
 
+def past_a_panel(fit):
+    """Whether a sink that could go in runs past the line of a side panel as it is drawn: its cut-out has to move."""
+    return bool(fit) and fit["level"] == "WARNING" and min(fit["left"], fit["right"]) < -1 / 64
+
+
 def rule_sink_fit(rows, findings):
     """One R3f finding per sink in a cabinet box, at the worst level that applies (none when it fits with room)."""
     for r in rows:
@@ -3463,7 +3898,7 @@ def rule_sink_fit(rows, findings):
             title = f"sink does not fit between the cabinet panels: {inch(-f['spare'], 32)} too wide"
             short = f"sink **{inch(-f['spare'], 32)}** wider than between the panels"
             lines.append(f"The sink, the cabinet or the drawing is wrong. Ask {TEMPLATER}.")
-        elif min(f["left"], f["right"]) < -1 / 64:
+        elif past_a_panel(f):
             side, over = ("left", -f["left"]) if f["left"] < f["right"] else ("right", -f["right"])
             way = "left" if f["move"] > 0 else "right"
             title = f"sink runs {inch(over, 32)} past the {side} panel line: the cut-out must move {inch(abs(f['move']), 32)} {way} to centre it"
@@ -3857,7 +4292,7 @@ def wall_behind(data, pieces, subject, email_text, crm=None):
     the email or a note on the drawing naming a splash with its height ("4\" splash"), a tall or a full-height one.
     Tile: the email or a note says tile, or "no splash" (there is always something on the wall: no stone splash is tile).
     Then Moraware's Details form, when the service found the job there (crm: {"backsplash": its text}, Task 38)."""
-    if any(p.kind == "splash" and not getattr(p, "apron", False) for p in pieces):
+    if any(p.kind == "splash" and not p.hangs for p in pieces):
         return "stone", "the drawing has splash pieces"
     if any(o.get("tall") for o in data.get("loose", [])):
         return "stone", "the drawing shows the tall splash to come"
@@ -4059,12 +4494,15 @@ def pieces_at_seams(p, seams):
         q.marks = [m for m in p.marks if q.poly.distance(LineString([m.p0, m.p1])) <= 0.05]
         q.inner_loops = [lp for lp in p.inner_loops if all(lp is not x for x in met) and q.poly.contains(lp["poly"].representative_point())]
         q.holes = [h for h in p.holes if q.poly.contains(Point(h.center))]
-        q.apron = False
         b = q.bbox
         q.horizontal = b[2] - b[0] >= b[3] - b[1]
         name_sides(q)
         classify_sides(q)
         q.peninsula = p.peninsula
+        if p.hangs:                              # a part of a waterfall or an apron hangs as the whole does (R10)
+            top = max((s for s in q.sides if s.color == "magenta" and dot(s.normal, p.hung.normal) > 0.9), key=lambda s: s.length, default=None)
+            if top is not None:
+                hang_piece(q, top, p.drop)
         for sd in q.sides:
             sd.inner = any(s.handle in inside for s in sd.segs)
             if sd.inner:
@@ -4382,7 +4820,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
     rows = sink_survey(data, pieces)
     said = lip_statements(email_text)                                    # the lips in words, room by room (Task 75)
     typed = [s for t in data["texts"] for s in lip_statements(t.get("plain") or t["text"])]
-    both = len({is_island(p) for p in pieces if p.kind == "top"}) == 2   # "sink lip 1 in on island" speaks of that top only
+    both = len({is_island(p) for p in pieces if p.kind == "top" and not p.hangs}) == 2     # "sink lip 1 in on island" speaks of that top only
     ours = own_sink_said(email_text, job)
     for r in rows:
         sk = r["sink"]
@@ -4774,9 +5212,10 @@ def far_wall(sd, blacks):
 
 def measure_gaps(pieces, blacks=()):
     """R4: every red edge that stands against a wall, and the installation gap to its black wall line along it (within 1/4"; with none
-    there, the one further out: far_wall, `far`). blacks: the black lines of the drawing a wall further out can be."""
+    there, the one further out: far_wall, `far`). blacks: the black lines of the drawing a wall further out can be. A waterfall's red edge
+    stands on the floor, and is asked for the same; an apron's (R10) stands against nothing."""
     rows = []
-    tops = [p for p in pieces if p.kind == "top"]
+    tops = [p for p in pieces if p.kind == "top" and p.hangs != "apron"]
     for p in tops:
         wall = unary_union([LineString(s.points(0.05)) for s in p.wall_lines]) if p.wall_lines else None
         for k, sd in enumerate(p.sides):
@@ -4803,7 +5242,7 @@ def measure_gaps(pieces, blacks=()):
                 if far:
                     row.update(gap=(far[0], far[len(far) // 2], far[-1]), cover=out[2], far=out[0])
             # the splash that stands on this edge, if it runs the whole edge: how long is it compared with the edge?
-            for sp in (x for x in pieces if x.kind == "splash" and getattr(x, "belongs_to", None) is p):
+            for sp in (x for x in pieces if x.kind == "splash" and not x.hangs and getattr(x, "belongs_to", None) is p):
                 b, t = sp.bbox, p.bbox
                 where = ("back" if b[1] >= t[3] - 1 else "front") if sp.horizontal else ("right end" if b[0] >= t[2] - 1 else "left end")
                 if where == sd.name:
@@ -4855,8 +5294,20 @@ def _and(words):
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
+def edge_name(sd):
+    """How a row of the email calls an edge: 'left end'; what a waterfall stands on: 'at the floor'."""
+    return f"at the {FLOOR}" if sd.name == FLOOR else sd.name
+
+
+def on_edges(names):
+    """'on the back and left end', 'on the bottom edges'; of what a waterfall stands on 'at the floor'."""
+    walls = [n for n in names if n != FLOOR]
+    return _and(([f"on the {join_names(walls)}"] if walls else []) + ([f"at the {FLOOR}"] if len(walls) < len(names) else []))
+
+
 FINE_GAPS = "1/16\" to 1/8\""
 ONLY_RED = "no black line on {walls}. Installation gap added: 1/16\", 1/8\" or none?"
+ONLY_RED_FLOOR = f"no black line at the {FLOOR}. Installation gap added: 1/16\", 1/8\" or none?"      # under a waterfall (R10)
 ASK_GAP = "Added: 1/16\", 1/8\" or none?"                  # the same on a picture's card, under the name "Installation gap"
 
 
@@ -4881,30 +5332,31 @@ def rule_gaps(pieces, gaps, findings):
             sd, (least, gap, most) = g["side"], g["gap"]
             name = side_tag(sd, 4).capitalize()
             if g.get("far"):                     # the wall line runs further out (Task 71): asked, with the number
-                size, where = inch(gap), sd.name.removesuffix(" edge").removesuffix(" end").removesuffix(" side")
-                findings.append(Finding("R4", "WARNING", p.label, f"{size} to the wall on the {where}: on purpose?", [
+                size, where = inch(gap), "wall on the " + sd.name.removesuffix(" edge").removesuffix(" end").removesuffix(" side")
+                where = f"line at the {FLOOR}" if sd.name == FLOOR else where
+                findings.append(Finding("R4", "WARNING", p.label, f"{size} to the {where}: on purpose?", [
                     f"{name}: the black wall line runs {size} ({least:.3f} to {most:.3f}) outside the red line"
                     + (f", along {g['cover']:.0%} of the edge" if g["cover"] < 0.9 else "") + f". An installation gap is {FINE_GAPS}."]
                     + ([f"It is about the thickness of a stone splash ({inch(ON_WALL['stone'])}): room for the splash on that wall?"]
-                       if abs(gap - ON_WALL["stone"]) <= 1 / 8 else [])
-                    + [f"Ask {TEMPLATER}: {size} to the wall on the {where}: on purpose?"], at=sd.middle,
-                    email=mail("Installation gap", f"**{size}** to the wall: on purpose?", sd.name)))
+                       if abs(gap - ON_WALL["stone"]) <= 1 / 8 and sd.name != FLOOR else [])
+                    + [f"Ask {TEMPLATER}: {size} to the {where}: on purpose?"], at=sd.middle,
+                    email=mail("Installation gap", f"**{size}** to the {'line' if sd.name == FLOOR else 'wall'}: on purpose?", edge_name(sd))))
             elif gap < NO_GAP:
-                findings.append(Finding("R4", "WARNING", p.label, f"no installation gap on the {sd.name}: the red line is on the black wall line", [
+                findings.append(Finding("R4", "WARNING", p.label, f"no installation gap {on_edges([sd.name])}: the red line is on the black wall line", [
                     f"{name}: the red line sits {gap:.3f} in from the black wall line (from {least:.3f} to {most:.3f}): no room to set the "
                     f"stone. An installation gap is {FINE_GAPS}.",
                     f"Ask {TEMPLATER}: was an installation gap added there?"], at=sd.middle,
-                    email=mail("Installation gap", f"**none**: red on the black line · should be {FINE_GAPS}", sd.name)))
+                    email=mail("Installation gap", f"**none**: red on the black line · should be {FINE_GAPS}", edge_name(sd))))
             elif fine_gap(gap) is None:
-                findings.append(Finding("R4", "WARNING", p.label, f"installation gap on the {sd.name} is {gap_text(gap)}, should be {FINE_GAPS}", [
+                findings.append(Finding("R4", "WARNING", p.label, f"installation gap {on_edges([sd.name])} is {gap_text(gap)}, should be {FINE_GAPS}", [
                     f"{name}: along most of the edge the red line sits {gap:.3f} in inside the black wall line (from {least:.3f} to "
                     f"{most:.3f}; {g['ok_share']:.0%} of it {FINE_GAPS})."], at=sd.middle,
-                    email=mail("Installation gap", f"**{gap_text(gap)}** · should be {FINE_GAPS}", sd.name)))
+                    email=mail("Installation gap", f"**{gap_text(gap)}** · should be {FINE_GAPS}", edge_name(sd))))
             else:
                 g["fine"] = fine_gap(gap)
                 fine.append(g)
         if fine:
-            title = "; ".join(f"{gap_text(z)} on the {join_names([g['side'].name for g in fine if g['fine'] == z])}" for z in sorted({g["fine"] for g in fine}))
+            title = "; ".join(f"{gap_text(z)} {on_edges([g['side'].name for g in fine if g['fine'] == z])}" for z in sorted({g["fine"] for g in fine}))
             findings.append(Finding("R4", "INFO", p.label, f"installation gap: {title}", [
                 f"{side_tag(g['side'], 4).capitalize()}: {gap_text(g['fine'])} ({g['gap'][1]:.3f}; from {g['gap'][0]:.3f} to {g['gap'][2]:.3f}) "
                 f"inside the black wall line. {FINE_GAPS} is fine."
@@ -4914,8 +5366,9 @@ def rule_gaps(pieces, gaps, findings):
         steps = [g for g in none if g not in asked]
         for g in asked:
             sd = g["side"]
-            lines = [f"No black wall line outside the {side_tag(sd, 4)}. Either the installation gap was added and the black line deleted, or "
-                     f"the black line was turned red with no installation gap. Ask {TEMPLATER} which."]
+            floor = sd.name == FLOOR
+            lines = [f"No black {'line at' if floor else 'wall line outside'} the {side_tag(sd, 4)}. Either the installation gap was added and the black line "
+                     f"deleted, or the black line was turned red with no installation gap. Ask {TEMPLATER} which."]
             if g is asked[0] and steps:
                 lines.append(f"No black wall line either, each under {inch(SHORT_WALL)}: {', '.join(side_tag(s['side'], 4) for s in steps)}.")
             if g["splash"]:
@@ -4924,9 +5377,10 @@ def rule_gaps(pieces, gaps, findings):
             for m, d in g["marks"]:
                 lines.append(f"Hint: a black mark ({inch(m.length, 16)} long) ends {d:.3f} in from the {sd.name}, i.e. on the red line itself. "
                              "If black is the wall as measured, there is no 1/16 between wall and red line at that spot.")
-            findings.append(Finding("R4", "WARNING", p.label, f"only a red line on the {sd.name}, no black wall line: was an installation gap added, "
-                                    "1/16\" or 1/8\"?", lines, at=sd.middle,
-                                    email=mail("Installation gap", f"no black line. {ASK_GAP}", sd.name, many=ONLY_RED, asks="gap")))
+            findings.append(Finding("R4", "WARNING", p.label, f"only a red line {on_edges([sd.name])}, no black {'line' if floor else 'wall line'}: was an "
+                                    "installation gap added, 1/16\" or 1/8\"?", lines, at=sd.middle,
+                                    email=mail("Installation gap", ONLY_RED_FLOOR if floor else f"no black line. {ASK_GAP}", None if floor else sd.name,
+                                               many=ONLY_RED_FLOOR if floor else ONLY_RED, asks="gap")))
 
 
 # ----------------------------------------------------------------------------
@@ -5675,15 +6129,17 @@ def legend_checks(data, pieces, findings):
 
 
 # ----------------------------------------------------------------------------
-def run(path, email_text=None, subject=None, crm=None):
+def run(path, email_text=None, subject=None, crm=None, beside=()):
     """Check one drawing. email_text and subject are the templater's email (used for the lip and the job type); crm:
-    what the service read in Moraware for this drawing (Task 38: {"backsplash", "line"}), or None."""
+    what the service read in Moraware for this drawing (Task 38: {"backsplash", "line"}), or None. beside: the other drawings
+    of the same email, where the other side of a mitered edge is looked for (R10)."""
     data = load(path)
     job = job_from_filename(path)
     pieces, open_chains = build_pieces(data)
     tell_fireplace(job, pieces, subject, email_text)
     tell_splash(job, pieces, subject)
     fireplace, tall = job["type"] == "fireplace", job["type"] == "splash"
+    joints = miter_joints(pieces, job, os.path.basename(path), (lambda: free_miters(beside)) if beside else None)      # R10: what hangs from what
     if fireplace:
         for p in pieces:
             p.kind = "top"                # R8: a fireplace job has no splash; a narrow piece is a fireplace piece too
@@ -5736,6 +6192,7 @@ def run(path, email_text=None, subject=None, crm=None):
     else:
         walls = measure_walls(wholes)        # a wall is one wall, whatever seams the stone on it has (Task 71)
         rule_walls(wholes, walls, findings)
+    centers = []
     if no_cab:
         survey, setbacks, sink_walls, behind = [], [], [], (None, "no sink on this job")
         findings.append(Finding("R3", "INFO", "job", "sinks not checked: a full-height splash has no sink" if tall
@@ -5750,6 +6207,8 @@ def run(path, email_text=None, subject=None, crm=None):
         behind = wall_behind(data, pieces, subject, email_text, crm)
         sink_walls = judge_sink_walls(setbacks, job, behind, findings)       # before R3s: its lines say how each sink stands
         rule_setbacks(setbacks, findings)
+        centers = sink_centers(survey)
+        rule_sink_centers(centers, findings)
     if fireplace:
         gaps = []                         # R8: a red edge on a fireplace piece stands on the floor or against the wall
         findings.append(Finding("R4", "INFO", "job", "installation gap not checked: on a fireplace job a red edge "
@@ -5768,13 +6227,14 @@ def run(path, email_text=None, subject=None, crm=None):
     talls = tall_splashes(pieces, gaps, returns) if tall else []
     if tall:
         rule_tall(job, talls, findings)
-    rule_mitered(pieces, findings)                                # R10: the edges drawn purple, mitered (Task 53)
+    rule_mitered(joints, findings, bool(beside))                  # R10: the edges drawn purple, mitered (Task 53, Task 80)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
                 bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges, bars=bars,
-                talls=talls, sink_walls=sink_walls, behind=behind, crm=crm, wholes=wholes, cut=cut, seam_pieces=seam_pieces)
+                talls=talls, sink_walls=sink_walls, behind=behind, crm=crm, wholes=wholes, cut=cut, seam_pieces=seam_pieces,
+                joints=joints, centers=centers)
 
 
 def gap_line(g):
@@ -6200,69 +6660,8 @@ def checklist(res):
     row("Edge profile", "; ".join(f"{profile_text(fe['profile'], short=True)} {inch(fe['profiled'])} "            # only one the templater
                                   f"({profile_text(fe['profile'], whose='your').split(' (', 1)[1]}"       # names (Task 47)
                                   for fe in fp if fe["profiled"] > 1e-6 and not fe["profile"].get("open")))
-    row("Mitered edges", mitered_words(res["pieces"], sizes=False))                     # drawn purple: 45° (Task 53)
+    row("Mitered edges", mitered_words(res["joints"]))                                  # drawn purple: 45°, two sides (Task 53, Task 80)
     return out
-
-
-def mitered(p) -> list:
-    """The sides of a piece the templater drew purple (magenta): mitered edges, 45° (Task 53; the shop, 2026-12-16: "in
-    the itinital template [the templater] sends the miter edge 45 degree is always purple line")."""
-    return [sd for sd in p.sides if sd.color == "magenta"]
-
-
-def mitered_sides_words(p, sides, lengths: bool = False) -> str:
-    """Which edges of one piece are mitered: 'all 4 edges'; on a strip by its long edges and its ends ('one long edge and
-    both ends': a strip's front and back say nothing when it is drawn upright); else the sides' names. With `lengths`,
-    each with its length."""
-    def ln(sds):
-        return f" ({inch(sds[0].length)})" if lengths else ""
-    if p.kind != "top" and len(p.sides) == 4:
-        long_ = max(sd.length for sd in p.sides)
-        longs = [sd for sd in sides if sd.length > long_ / 2]
-        ends = [sd for sd in sides if sd.length <= long_ / 2]
-        if not lengths and len(sides) == len(p.sides):
-            return f"all {len(sides)} edges"
-        words = ([("one long edge", "both long edges")[len(longs) - 1] + ln(longs)] if longs else []) +                 ([("one end", "both ends")[len(ends) - 1] + ln(ends)] if ends else [])
-        return _and(words)
-    if not lengths and len(sides) == len(p.sides) and len(sides) > 1:
-        return f"all {len(sides)} edges"
-    return _and([sd.name + (f" ({inch(sd.length)})" if lengths else "") for sd in sides])
-
-
-def mitered_words(pieces, sizes: bool = True) -> str:
-    """'74 5/8" top: all 4 edges; 4 aprons 2 7/8": one long edge and both ends (45°)', or ''. Aprons mitered alike are
-    named together (the shop's words for the same, Task 53: "the island, all 4 edges (45°); 4 aprons 2 7/8": the edge to
-    the island and both ends"). Without `sizes`, for the email: 'top: all 4 edges; 4 aprons: ...'."""
-    parts, aprons = [], {}
-    for p in pieces:
-        sides = mitered(p)
-        if not sides:
-            continue
-        words = mitered_sides_words(p, sides)
-        if getattr(p, "apron", False):
-            narrow = " " + inch(min(sd.length for sd in p.sides)) if sizes else ""
-            if (narrow, words) not in aprons:
-                aprons[(narrow, words)] = []
-                parts.append((narrow, words))
-            aprons[(narrow, words)].append(p)
-        else:
-            parts.append(f"{p.label if sizes else 'island' if is_island(p) else p.shown}: {words}")
-    out = []
-    for part in parts:
-        if isinstance(part, str):
-            out.append(part)
-            continue
-        group = aprons[part]
-        out.append(f"{group[0].label if sizes else 'apron'}: {part[1]}" if len(group) == 1 else f"{len(group)} aprons{part[0]}: {part[1]}")
-    return "; ".join(out) + (" (45°)" if out else "")
-
-
-def rule_mitered(pieces, findings):
-    """R10 (Task 53): the edges the templater drew purple are mitered, 45°: one INFO line, so the report lists them."""
-    words = mitered_words(pieces)
-    if words:
-        findings.append(Finding("R10", "INFO", "drawing", f"mitered edges (drawn purple): {words}",
-                                [f"{p.label}: {mitered_sides_words(p, mitered(p), lengths=True)}." for p in pieces if mitered(p)]))
 
 
 def ordered_findings(res):
@@ -6473,7 +6872,8 @@ def facts(res):
         job             customer, area and type, as told here
         corner_rule     R6's figures: what counts as a corner, and from what radius a corner is no longer square
         pieces          every piece: its outline as drawn (lines and arcs in order round the piece, each with its
-                        colour), its kind (top, splash strip, full-height splash, fireplace piece) and its size; every
+                        colour), its kind (top, splash strip, apron, waterfall, full-height splash, fireplace piece; of an apron or a
+                        waterfall also `strip`: whether it is drawn as a plain strip) and its size; every
                         corner (where, inside or outside, its radius, the colours of its two edges, and whether R6 asks
                         for a radius there); every cut-out with its outline, its colours, what it is taken for and its
                         corners; the sink cabinet boxes with their lines as drawn and the way they face; centre marks
@@ -6528,8 +6928,9 @@ def facts(res):
                          depth=round((bx["depth_a"] + bx["depth_b"]) / 2, 4), into=_xy(bx["n_in"]), right=_xy(bx["right"]))
             boxes.append(b)
         kind = ("fireplace piece" if job["type"] == "fireplace" else "full-height splash" if p.tall
-                else "apron" if getattr(p, "apron", False) else "splash strip" if p.kind == "splash" else "top")
-        out.append(dict(id=pid, label=p.label, kind=kind, what=p.fp or None, island=is_island(p), area=round(p.poly.area, 3),
+                else p.hangs or ("splash strip" if p.kind == "splash" else "top"))
+        out.append(dict(id=pid, label=p.label, kind=kind, **({"strip": p.kind == "splash"} if kind in HANGING else {}),
+                        what=p.fp or None, island=is_island(p), area=round(p.poly.area, 3),
                         size=rect_size(p.poly), bbox=[round(v, 4) for v in p.bbox], at=_xy(centre(p)), ccw=chain_ccw(p.segs),
                         outline=[seg_json(s) for s in p.segs], corners=[corner_json(c) for c in corners], cutouts=cuts,
                         sink_boxes=boxes, centre_marks=[_xy(pt["p"]) for pt in data["points"] if p.poly.contains(Point(pt["p"]))],
@@ -6573,11 +6974,16 @@ def read_crm(path):
 
 
 def main(argv):
-    """template_check.py <dxf> [email.txt] [--json | --facts] [--crm crm.json]
+    """template_check.py <dxf> [email.txt] [--json | --facts] [--crm crm.json] [--beside other.dxf ...]
 
     --json: the whole result as data, with the facts of the template in its 'facts' block; --facts: only those facts.
-    --crm: what the service read in Moraware for this drawing ({"backsplash": "...", "line": "Moraware: ..."})."""
-    crm = None
+    --crm: what the service read in Moraware for this drawing ({"backsplash": "...", "line": "Moraware: ..."}).
+    --beside: another drawing of the same email, once for each: a mitered edge's other side can be there (R10)."""
+    crm, beside = None, []
+    while "--beside" in argv:
+        k = argv.index("--beside")
+        beside += argv[k + 1:k + 2]
+        argv = argv[:k] + argv[k + 2:]
     if "--crm" in argv:
         k = argv.index("--crm")
         if k + 1 >= len(argv):
@@ -6593,7 +6999,7 @@ def main(argv):
     subject = email = None
     if len(args) > 1:
         subject, email = read_email(args[1])
-    res = run(args[0], email, subject, crm)
+    res = run(args[0], email, subject, crm, beside)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")   # the report is UTF-8 everywhere (-I ignores PYTHONIOENCODING)
     print(json.dumps(safe_facts(res), indent=1) if as_facts else json.dumps(to_dict(res), indent=1) if as_json else report(res))

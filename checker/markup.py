@@ -68,7 +68,8 @@ KEY = {"overhang": ("dot", OK, "overhang"), "big": ("dot", OK, "overhang"), "off
        "polish": ("ring", POLISH, "polish"), "polished": ("dot", OK, "polished edge"), "black": ("line", SEV["WARNING"], "drawn black"),
        "seam": ("dash", EDGE["red"], "seam"), "sinkcab": ("line", SINK, "sink cabinet"), "free": ("line", SINK, "free space"),
        "reveal": ("dot", SINK, "reveal, lip"), "tall": ("line", LOOSE, "splash to come"), "loose": ("line", LOOSE, "not a piece"),
-       "dw": ("dot", TEXT, "DW = dishwasher"), "flat": ("line", RNG, "flat edge"), "outlet": ("dot", TEXT, "outlets")}
+       "dw": ("dot", TEXT, "DW = dishwasher"), "flat": ("line", RNG, "flat edge"), "outlet": ("dot", TEXT, "outlets"),
+       "center": ("line", SEV["WARNING"], "sink center"), "miter": ("line", EDGE["magenta"], "mitered edge")}
 WALLS_APART = 4                      # walls with no black line on one sheet: up to this many, a note each; more: one note
 PHOTO_IN = 12.0                      # in: how wide a big photo is: 1800 px, crisp at almost twice the size it is shown ...
 COMPUTER_PX = 1000                   # ... which is this wide in Gmail on a computer
@@ -752,7 +753,7 @@ def main(argv):
     result, checked = dict(markups=[], photos=[]), []
     for dxf in rest:
         try:
-            res = tc.run(dxf, email, subject, tc.read_crm(crms[dxf]) if crms.get(dxf) else None)
+            res = tc.run(dxf, email, subject, tc.read_crm(crms[dxf]) if crms.get(dxf) else None, [d for d in rest if d != dxf])
             res["do_not_cut"] = [str(x) for x in crosses.get(dxf) or []]
             checked.append((res, None))
         except Exception as exc:                     # one bad drawing does not stop the others

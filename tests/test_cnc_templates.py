@@ -1311,17 +1311,18 @@ def test_a12_the_purple_edges_against_the_45_degree_cuts(tmp_path, colors, miter
 
 
 def test_the_template_check_reads_purple_as_a_mitered_edge(tmp_path):
-    """The templater draws a 45° miter in purple (magenta, colour 6): an edge of the piece, listed (R10) and in the email."""
+    """The templater draws a 45° miter in purple (magenta, colour 6): an edge of the piece, listed (R10) and in the email. The stored template of
+    an apron and of a waterfall says so in its facts; the island's three other edges have no other side here."""
     os.makedirs(str(tmp_path / "t"), exist_ok=True)
     path = synthetic.shaped(str(tmp_path / "t"), [dict(pts=syn.rect(0, 0, 60, 40), colors="mmmm"),
                                                   dict(pts=syn.rect(0, 45, 60, 2.875), colors="gmmm")], (), "demo - kitchen")
     res = tc.run(path)
     labels = sorted(p.label for p in res["pieces"])
     assert labels == ['60" top', '60" x 2 7/8" apron']
-    (r10,) = [f for f in res["findings"] if f.rule == "R10"]
-    assert r10.title == 'mitered edges (drawn purple): 60" top: all 4 edges; 60" x 2 7/8" apron: one long edge and both ends (45°)'
-    rows = {c["row"]: c["value"] for c in tc.to_dict(res)["checklist"]}
-    assert rows["Mitered edges"] == "top: all 4 edges; apron: one long edge and both ends (45°)"        # no sizes in the email (Task 76)
+    *asked, r10 = [f for f in res["findings"] if f.rule == "R10"]
+    assert r10.title == "mitered edges (drawn purple): 5 with no other side here"
+    assert [f.email["note"] for f in asked] == [f'**{size}"** · its other side is not in this drawing: where is it?' for size in (40, 60, 40)]
+    assert "Mitered edges" not in {c["row"] for c in tc.to_dict(res)["checklist"]}                    # no ✓ for it
     f = tc.facts(res)
     assert [p["kind"] for p in f["pieces"]] == ["top", "apron"]
     assert not [x for x in res["findings"] if x.rule == "LEGEND"]                # purple is in the legend now
@@ -1329,3 +1330,62 @@ def test_the_template_check_reads_purple_as_a_mitered_edge(tmp_path):
     assert r6.title == "corners: 0 with a radius, 0 square at a wall, 4 at a mitered edge, 0 flagged"
     top = next(p for p in f["pieces"] if p["kind"] == "top")
     assert [c["asks"] for c in top["corners"]] == ["mitered"] * 4 and not any(c["needs_radius"] for c in top["corners"])
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 80: what hangs from a top at a mitered edge: "it is always 2 sides and they connect to each other during the install"
+# ---------------------------------------------------------------------------------------------------------------------
+# an island with an apron at its front and a waterfall at each end, as the templater's exploded view shows it: each 8" off its edge
+ISLAND = dict(pts=syn.rect(0, 0, 90, 40), colors="mmgm", lines=[((0, 1.5), (90, 1.5)), ((0, 28), (90, 28))])
+APRON = dict(pts=syn.rect(0, -11, 90, 3), colors="ggmg")
+LEGS = [dict(pts=syn.rect(-44, 0, 36, 40), colors="gmgr"), dict(pts=syn.rect(98, 0, 36, 40), colors="grgm")]
+# a counter whose apron goes down deeper in front of the sink
+DEEPER = [dict(pts=syn.rect(200, 0, 70, 25), colors="mgrg", lines=[((200, 1.5), (270, 1.5))]),
+          dict(pts=[(200, -11), (220, -11), (220, -19), (250, -19), (250, -11), (270, -11), (270, -8), (200, -8)], colors="ggggggmg")]
+
+
+def test_an_apron_and_a_waterfall_have_their_own_kind_and_the_history_its_old_word(tmp_path):
+    """The facts say what hangs from a top. A template read before has the same pieces, a plain strip as an apron, an apron with a deeper part and a
+    waterfall as a top: what is kept of them (the key of the job's history) fits both, so a piece cut before the change is found again after it."""
+    f = facts(tmp_path, [ISLAND, APRON, *LEGS, *DEEPER])
+    assert [p["kind"] for p in f["pieces"]] == ["top", "apron", "waterfall", "waterfall", "top", "apron"] and f["facts_version"] == tc.FACTS_VERSION
+    assert [p.get("strip") for p in f["pieces"]] == [None, True, False, False, None, False]
+    was = [dict({k: v for k, v in p.items() if k != "strip"}, kind=kind) for p, kind in zip(f["pieces"], ("top", "apron", "top", "top", "top", "top"))]
+    now, was = (template.from_data(x).pieces for x in (f, dict(f, pieces=was)))
+    assert [p.key for p in now] == [p.key for p in was] and [p.by_shape for p in now] == ["top", "apron", "top", "top", "top", "top"]
+    assert [p.name for p in now[:4]] == ['top 90" × 40"', 'apron 90" × 3"', 'waterfall 40" × 36"', 'waterfall 40" × 36"']
+
+
+def test_a_program_that_cuts_the_island_and_leaves_its_apron_and_a_waterfall(tmp_path):
+    """They are the second part of the job, by their template: still to cut. No corner of a plain apron is asked for a radius."""
+    f = facts(tmp_path / "t", [ISLAND, APRON, *LEGS])
+    later = [laid(APRON, at=(10.0, 60.0), cut=False), laid(LEGS[0], at=(110.0, 10.0), cut=False)]
+    res = check(tmp_path, [laid(ISLAND, miter_edges=(0, 1, 3)), *later], [f], slab=(170, 90))
+    said = " ".join(x.title for x in found(res, "S7"))
+    assert "an apron by its template" in said and "a waterfall by its template" in said and not flagged(res, "S7", "T2", "T3")
+    res = check(tmp_path, [laid(ISLAND, miter_edges=(0, 1, 3)), laid(APRON, at=(10.0, 60.0), miter_edges=(2,))], [f], slab=(170, 90))
+    assert "Piece B: none of its 4 corners needs a radius." in [x.title for x in found(res, "A9")]
+    assert not flagged(res, *OURS, "A12")
+
+
+def test_a_waterfall_is_told_by_the_drawing_whatever_its_name(tmp_path):
+    """Its template is called "kitchen": the purple edge and the red one on the floor say what it is."""
+    f = facts(tmp_path / "t", [ISLAND, APRON, *LEGS])
+    res = check(tmp_path, [laid(LEGS[1], miter_edges=(3,))], [f], name="3001 Demo leg")
+    assert match(res).piece.name == 'waterfall 40" × 36"'
+    (i,) = found(res, "A12", "INFO")
+    assert i.title.endswith('A (36" × 40") is a waterfall.')
+
+
+def test_an_islands_apron_is_no_stone_splash_on_the_wall(tmp_path):
+    """The email says tile. The kitchen's drawing has an island with an apron beside the counter: 5 1/2" behind the sink is fine with tile."""
+    os.makedirs(str(tmp_path / "t"))
+    beside = [dict(p, pts=[(x + 160, y) for x, y in p["pts"]], lines=[tuple((x + 160, y) for x, y in ln) for ln in p.get("lines", ())])
+              for p in (ISLAND, APRON, *LEGS)]
+    for n, (more, stone) in enumerate((([], False), (beside, False), ([STRIP_AWAY], True))):
+        f = tc.facts(tc.run(synthetic.shaped(str(tmp_path / "t"), [L_TOP, *more], (), "demo - kitchen"), "tile backsplash"))
+        os.makedirs(str(tmp_path / str(n)))
+        assert bool(wall_warnings(check(tmp_path / str(n), [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)])], [f]))) == stone
+
+
+STRIP_AWAY = dict(pts=syn.rect(0, 80, 60, 4), colors="grrr")      # a 4" splash, drawn over the counter

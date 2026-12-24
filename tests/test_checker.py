@@ -402,9 +402,10 @@ def test_sink_wider_than_the_space_is_critical(tmp_path):
 
 
 def test_sink_size_not_known_and_the_cut_out_near_a_panel_is_asked(tmp_path):
-    _, fit, (f,) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27, lip=None, shift=0.5))
+    _, fit, (f, off) = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=30, cut=27, lip=None, shift=0.5))
     assert fit["sink"] is None
     assert f.severity == "CHECK" and f.title == "sink's outer size not known, and the cut-out is 1\" from the right panel"
+    assert off.severity == "WARNING" and off.title == 'sink center is 1/2" right of the middle of the sink cabinet'      # R3c (Task 80)
     _, _, fs = sink_fit_of(synthetic.sink_fit(str(tmp_path), box=34, cut=27, lip=None))   # 3 1/2" a side: nothing to ask
     assert not fs, titles(fs)
 

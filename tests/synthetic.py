@@ -1156,7 +1156,7 @@ COLOURS = {"g": G, "r": R, "y": Y, "k": K, "m": M}
 def shaped(folder, pieces, black=(), name="demo - kitchen"):
     """A template drawn from a short description. Each piece is a dict:
         pts       its corners, counter-clockwise
-        colors    one letter per edge (edge i runs from corner i to corner i + 1): g green, r red, y yellow
+        colors    one letter per edge (edge i runs from corner i to corner i + 1): g green, r red, y yellow, m purple
         radius    {corner: radius}: that corner drawn as an arc (in green, or the colour in `arc`)
         sinks     [(x, y, w, h, r)]: cut-outs drawn green, with corner radius r (0: square)
         cooktops  [(x, y, w, h)]: cut-outs drawn red
@@ -1307,3 +1307,90 @@ def seam_gap(folder, left=1 / 16, right=0.2, overhangs=(1.5, 1.5), name="demo - 
     m.add_line((s, D + right), (L, D + right), dxfattribs=K)
     m.add_line((L + left, D), (L + left, 0), dxfattribs=K)
     return _save(d, folder, name)
+
+
+def mitered_island(folder, apron=2.9375, deep=None, leave_out=(), longer=0.0, size=(96.0, 42.0), name="demo - kitchen mitered island"):
+    """An island mitered to four aprons (Task 80), as the templater's exploded view shows one: every mitered edge purple, each apron `apron`
+    tall and 8" off the edge it hangs from, its ends mitered to the next ones. deep: (from, to, how deep): a deeper part of the front apron, the
+    stone in front of a sink. leave_out: the aprons that are not drawn ("front", "right", "back", "left"). longer: this much more length
+    on the back apron."""
+    from cnc_synthetic import rect
+    (L, D), h, e = size, apron, 8.0
+    front, colors = rect(0, -e - h, L, h), "gmmm"
+    if deep:
+        a, b, k = deep
+        front = [(0, -e - h), (a, -e - h), (a, -e - k), (b, -e - k), (b, -e - h), (L, -e - h), (L, -e), (0, -e)]
+        colors = "gggggmmm"
+    aprons = dict(front=dict(pts=front, colors=colors), right=dict(pts=rect(L + e, 0, h, D), colors="mgmm"),
+                  back=dict(pts=rect(0, D + e, L + longer, h), colors="mmgm"), left=dict(pts=rect(-e - h, 0, h, D), colors="mmmg"))
+    cabinet = [((1, 1), (L - 1, 1)), ((L - 1, 1), (L - 1, D - 12)), ((L - 1, D - 12), (1, D - 12)), ((1, D - 12), (1, 1))]
+    return shaped(folder, [dict(pts=rect(0, 0, L, D), colors="mmmm", lines=cabinet)] + [p for side, p in aprons.items() if side not in leave_out], name=name)
+
+
+def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True, tall=36.0, size=(90.0, 40.0), name="demo - kitchen waterfalls"):
+    """An island with a waterfall at each end (Task 80): both legs 8" off the end they are mitered to, purple there and red where they stand on the
+    floor, with the end of the cabinet behind them drawn in blue (`behind`), open at the floor for its toe kick ("box": closed). longer: the
+    right leg is this much deeper than the top; top=False: the legs alone, as in a drawing of their own."""
+    from cnc_synthetic import rect
+    (L, D), e, more = size, 8.0, longer
+    pieces = [dict(pts=rect(0, 0, L, D), colors="gmgm", lines=[((0, 1.5), (L, 1.5)), ((0, D - 12), (L, D - 12))])] if top else []
+    if "left" in legs:
+        pieces.append(dict(pts=rect(-e - tall, 0, tall, D), colors="gmgr"))
+    if "right" in legs:
+        pieces.append(dict(pts=rect(L + e, 0, tall, D + more), colors="grgm"))
+    path = shaped(folder, pieces, name=name)
+    if behind:
+        d = ezdxf.readfile(path)
+        for s, x in [(-1, -e)] * ("left" in legs) + [(1, L + e)] * ("right" in legs):      # s: which way the floor is
+            a, b, kick = x + s, x + s * (tall - 0.5), x + s * (tall - 4.5)
+            pts = [(b, D - 12), (a, D - 12), (a, 1.5), (kick, 1.5), (kick, 5), (b, 5)] + [(b, D - 12)] * (behind == "box")
+            for p, q in zip(pts, pts[1:]):
+                d.modelspace().add_line(p, q, dxfattribs=B)
+        d.saveas(path)
+    return path
+
+
+def bench(folder, high=4.0, longer=0.0, name="demo - bench"):
+    """A bench's top with a mitered apron at its front and at its left end; its back at the wall (Task 80)."""
+    from cnc_synthetic import rect
+    e = 8.0
+    return shaped(folder, [dict(pts=rect(0, 0, 55, 14), colors="mgrm"), dict(pts=rect(0, -e - high, 55 + longer, high), colors="ggmm"),
+                           dict(pts=rect(-e - high, 0, high, 14), colors="mmrg")], name=name)
+
+
+def sink_center(folder, off=0.0, cut=None, line=True, box=(15.0, 30.0), front=1.5, turned=False, cabinet=(1.0, 59.0), name="demo - vanity center"):
+    """A 60" x 22" vanity against the wall, its sink cabinet a blue box `box` (from, wide), and the center of its sink `off` to the right of that
+    box's middle, as seen from the front (Task 80): the templater's black line through the box (`line`; a number: that far from the middle
+    itself), a cut-out `cut` wide, both, or neither. cabinet: from where to where the cabinet line runs along the front. turned: the front at
+    the top of the sheet."""
+    middle = box[0] + box[1] / 2
+    x, at = middle + off, middle + (off if isinstance(line, bool) else line)
+    lines = [((cabinet[0], front), (cabinet[1], front))] + [((at, front), (at, 19.5))] * (line is not False)
+    top = dict(pts=[(0, 0), (60, 0), (60, 22), (0, 22)], colors="grrr", boxes=[(box[0], 2.5, box[1], 18.0)], lines=lines,
+               sinks=[(x - cut / 2, 5.0, cut, 12.5, 0.5)] if cut else [])
+    if turned:                                               # by half a turn: the front at the top, the right of the box on the sheet's left
+        top.update(pts=[(60 - a, 22 - b) for a, b in top["pts"]], lines=[tuple((60 - a, 22 - b) for a, b in ln) for ln in lines],
+                   boxes=[(60 - a - w, 22 - b - h, w, h) for a, b, w, h in top["boxes"]],
+                   sinks=[(60 - a - w, 22 - b - h, w, h, r) for a, b, w, h, r in top["sinks"]])
+    return shaped(folder, [top], name=name)
+
+
+def apron_missing(folder, name="demo - kitchen apron missing"):
+    """A mitered island whose back apron is not drawn, and whose front one goes further down in front of a sink."""
+    return mitered_island(folder, deep=(30.0, 60.0, 11.0), leave_out=("back",), name=name)
+
+
+def line_off_center(folder, name="demo - vanity line off center"):
+    """A sink's center line 1 1/4" left of the middle of its cabinet."""
+    return sink_center(folder, off=-1.25, name=name)
+
+
+def cut_off_center(folder, name="demo - vanity cut-out off center"):
+    """A drawn cut-out 1" right of the middle of its cabinet."""
+    return sink_center(folder, off=1.0, cut=17.0, line=False, name=name)
+
+
+def island_in_three(folder):
+    """One email's three drawings: an island, and each of its two waterfalls in a drawing of its own (Task 80)."""
+    legs = [waterfalls(folder, legs=(side,), top=False, name=f"demo - wf {side}") for side in ("left", "right")]
+    return [waterfalls(folder, legs=(), name="demo - kitchen"), *legs]

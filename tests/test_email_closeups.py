@@ -145,14 +145,16 @@ def test_an_overhang_too_short_has_its_size_on_an_arrow_between_the_two_lines(tm
     assert (lo, hi) == (0, 0.75) and pic.text('3/4"').color == canvas.OFF
 
 
-def test_every_edge_in_sight_with_no_overhang_says_no_cabinet_line(tmp_path):
-    """One finding for all of them; the words stand at each that is in the photo, once. An L's long front begins at the photo's rim."""
+@pytest.mark.parametrize("closer,in_sight", [(markup.FOCUS_CLOSER, 3), (2.0, 2)])
+def test_every_edge_in_sight_with_no_overhang_says_no_cabinet_line(tmp_path, monkeypatch, closer, in_sight):
+    """One finding for all of them; the words stand at each that is in the photo, once. From nearer, an L's long front begins past the photo's rim."""
+    monkeypatch.setattr(markup, "FOCUS_CLOSER", closer)
     res = tc.run(synthetic.rounded_l(str(tmp_path)))
     ((e, pic),), _ = zoomed(res, tmp_path / "e")
     edges = [r["side"] for r in res["rows"] if r.get("verdict") == "no cabinet line"]
     words = [it for it in pic.items if painted.said(it) == "no cabinet line"]
     assert pic.head[2][0] == "No overhang added at the bottom and right edges"
-    assert len(edges) == 3 and len(words) == 2 == len({id(it.tag[1]) for it in words} & {id(sd) for sd in edges})
+    assert len(edges) == 3 and len(words) == in_sight == len({id(it.tag[1]) for it in words} & {id(sd) for sd in edges})
     for it in words:
         assert painted.shape(it).distance(it.tag[1].line) * pic.drawings[0][1].ppu < 30 and it.color == canvas.SEV["CRITICAL"]
 

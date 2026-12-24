@@ -440,7 +440,7 @@ def a1(job) -> list:
         if m is None or m.black:
             unjudged += cuts
             continue
-        if m.piece.kind != "top":
+        if m.piece.by_shape != "top":
             continue                     # a splash strip, a full-height splash or a fireplace piece has no sink
         got = each_way(m, lambda w: _a1_way(r, m, w, job))
         if got is None:
@@ -925,10 +925,10 @@ def drawn_purple(r) -> str:
 
 
 def miter_for(r, sides: list) -> str | None:
-    """What a mitered piece is for, from what is known: the templater's template it is (its name says waterfall; he drew
-    the edge purple), else its shape."""
+    """What a mitered piece is for, from what is known: the templater's template it is (a waterfall by his drawing or by its
+    name; he drew the edge purple), else its shape."""
     m = r.match
-    if m is not None and not m.black and "waterfall" in m.template.name.lower():
+    if m is not None and not m.black and (m.piece.kind == "waterfall" or "waterfall" in m.template.name.lower()):
         return "a waterfall"
     if drawn_purple(r):
         return drawn_purple(r)

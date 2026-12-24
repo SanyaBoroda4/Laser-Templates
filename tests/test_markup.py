@@ -37,7 +37,8 @@ DRAWINGS = [synthetic.vanity, synthetic.kitchen_run, synthetic.island, synthetic
 CROWDED = [synthetic.crowded_vanity, synthetic.crowded_l]
 EVERY = CROWDED + DRAWINGS + [synthetic.narrow_bar, synthetic.standing_bar, synthetic.full_height, synthetic.two_groups, synthetic.rounded_l,
                               synthetic.range_splash, synthetic.peninsula, synthetic.peninsula_sink, synthetic.kitchen_tall, synthetic.three_levels,
-                              synthetic.post_notch, synthetic.library_sink, synthetic.long_top]
+                              synthetic.post_notch, synthetic.library_sink, synthetic.long_top, synthetic.mitered_island, synthetic.waterfalls,
+                              synthetic.bench, synthetic.apron_missing, synthetic.line_off_center, synthetic.cut_off_center]
 MARKED = ("CRITICAL", "WARNING", "CHECK")
 
 
@@ -149,7 +150,7 @@ def test_a_value_inside_a_sink_is_on_the_photo_as_on_the_sheet_or_not_at_all(tmp
     e, pic = photo(res, tmp_path / "e")
     on_sheet, on_photo = ({it.forms[0] for it in p.tagged("inside")} for p in (painted.sheet(res, tmp_path), pic))
     assert on_photo <= on_sheet and on_photo == set(e["inner"])
-    assert len(on_sheet - on_photo) <= (make is synthetic.sink_and_cooktop)      # what these drawings lack: one lip on a crowded top
+    assert len(on_sheet - on_photo) <= (make in (synthetic.sink_and_cooktop, synthetic.cut_off_center))      # what these lack: one lip in a full sink
     arrows = {g for g in pic.gids if g.startswith("m:in")}
     assert all(it.spot().wire is None or it.spot().how in ("arrow", "tick", "lead") for it in pic.tagged("inside")), arrows
 
@@ -512,7 +513,8 @@ def test_a_wall_with_only_a_red_line_is_dashed_with_its_own_number_and_note(tmp_
         pin = painted.shape(pic.pins[walls[sd.middle]])
         assert pin.intersects(dash) and pin.intersects(sd.line)                                  # its number on them
         words = next(it for it in pic.tagged("ask") if it.tag[1] is sd)
-        assert painted.said(words) == "installation gap ?" and painted.shape(words).distance(pin) * pic.drawings[0][1].ppu < 12      # beside its number
+        cv = pic.drawings[0][1]
+        assert painted.said(words) == "installation gap ?" and painted.shape(words).distance(pin) * cv.ppu < canvas.BESIDE * cv.k      # beside its number
         assert f'Installation gap {sd.name.capitalize()}: no black line. Added: 1/16", 1/8" or none?' in sheet.notes
     assert len({it.get_color() for it in pic.lines if (it.get_gid() or "").startswith("m:dash")}) == 1
     assert "no black line" in sheet.key and "installation gap" not in sheet.key
@@ -574,7 +576,7 @@ def test_a_pin_has_no_line_and_the_photos_texts_are_as_big_as_in_the_approved_ex
         assert len(sizes) <= 1 and sizes <= {30, 27, 23}, (make.__name__, sizes)
         seen |= {(make.__name__, max(sizes))} if sizes else set()
         assert round(next(px for words, px in p.px if words.startswith("A · "))) == 30             # its name on top
-    assert {name for name, px in seen if px < 30} == {"long_top"}                                 # a 15' top; the crowded kitchen has them in full
+    assert {name for name, px in seen if px < 30} == {"long_top", "cut_off_center"}               # a 15' top; three findings in one small sink
 
 
 def boxes(*xs):

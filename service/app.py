@@ -48,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import unquote
@@ -242,8 +243,10 @@ def _run(cmd: list[str], cwd: Path) -> tuple[subprocess.CompletedProcess | None,
     return done, None
 
 
-def check_dxf(dxf: Path, email: Path | None, crm: Path | None = None) -> tuple[dict | None, str | None]:
+def check_dxf(dxf: Path, email: Path | None, crm: Path | None = None, beside: Sequence[Path] = ()) -> tuple[dict | None, str | None]:
+    """The template check of one drawing. beside: the other drawings of its email; the other side of a mitered edge can be in one of them (R10)."""
     cmd = [sys.executable, "-I", str(CHECKER), str(dxf)] + ([str(email)] if email else []) + ["--json"] + (["--crm", str(crm)] if crm else [])
+    cmd += [word for path in beside for word in ("--beside", str(path))]
     done, err = _run(cmd, dxf.parent)
     if err:
         return None, "checker " + err
@@ -564,7 +567,7 @@ def store_only(items: list[tuple[str, BinaryIO, int]], fields: dict):
     with tempfile.TemporaryDirectory(prefix="tstore-", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         with _slots:
-            email = _email_file(tmp, fields)
+            email, dxfs = _email_file(tmp, fields), []
             for i, (name, src, _) in enumerate(items):
                 if _ext(name) != ".dxf":
                     ignored.append(name)
@@ -574,7 +577,9 @@ def store_only(items: list[tuple[str, BinaryIO, int]], fields: dict):
                 src.seek(0)
                 with open(path, "wb") as fh:
                     shutil.copyfileobj(src, fh)
-                res, err = check_dxf(others.in_our_legend(path) if drawn_by else path, email)
+                dxfs.append((name, path, others.in_our_legend(path) if drawn_by else path))
+            for name, path, read in dxfs:
+                res, err = check_dxf(read, email, None, [p for *_, p in dxfs if p != read])
                 files.append(dict(name=name, ok=not err, error=err, job=None if err else res["job"], counts=None if err else res["counts"]))
                 drawings.append((name, path.read_bytes(), None if err else res))
     stored = store_drawings(drawings, fields, "cnc/templates", budget=STORE_ONLY_BUDGET_S, drawn_by=drawn_by)
@@ -611,7 +616,7 @@ def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "
                 given = crm_file(path.parent, crm, name)
                 if given:
                     crms[path] = given
-                res, err = check_dxf(path, email, given) if given else check_dxf(path, email)
+                res, err = check_dxf(path, email, given, [p for _, p in dxfs if p != path])
                 files.append(file_entry(name, res, err))
                 kept.append((name, path, None if err else res))      # for the job record, once the answer is built
                 if err:

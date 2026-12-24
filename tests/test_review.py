@@ -1007,7 +1007,7 @@ def test_a_wall_with_only_a_red_line_is_lowered_only_when_his_note_speaks_of_the
     any gap was added"): the gate refuses it, as for the sink lip, unless the templater's own note speaks of the installation gap."""
     f = entry_of(synthetic.vanity, tmp_path)
     f["notes"] = [drawn] if drawn else []
-    asked = [x for x in f["findings"] if review.asks_the_gap(x)]
+    asked = [x for x in f["findings"] if review.asked_what(x) == "gap"]
     assert [(x["severity"], x["rule"]) for x in asked] == [("WARNING", "R4")] * 2
     raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="He says it is there.") for x in asked])
     out = review.check(raw, [f], [], note)
@@ -1024,9 +1024,36 @@ def test_a_wall_with_only_a_red_line_is_lowered_only_when_his_note_speaks_of_the
 def test_other_findings_on_the_installation_gap_are_lowered_as_before(tmp_path):
     f = entry_of(synthetic.vanity, tmp_path, gap=3 / 16)
     (x, *_) = [x for x in f["findings"] if x["rule"] == "R4" and x["severity"] == "WARNING"]
-    assert not review.asks_the_gap(x)
+    assert review.asked_what(x) is None
     out = review.check(answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="CHECK", note="The photo shows trim there.")]), [f], [])
     assert [y["new_severity"] for y in out["findings"]] == ["CHECK"] and out["rejected"] == []
+
+
+@pytest.mark.parametrize("make, rule, row, words, reason", [
+    (synthetic.line_off_center, "R3", "Sink", ("The sink is off center on purpose", "Centered on the window", "Offset 1 in to the left"),
+     "speaks of its center"),
+    (synthetic.apron_missing, "R10", "Mitered edges", ("Left apron comes later", "Miter on that end is done on site"), "speaks of it")])
+def test_a_sinks_center_and_a_mitered_edge_are_lowered_only_when_his_note_speaks_of_them(tmp_path, make, rule, row, words, reason):
+    """Task 80 (the shop, 2026-12-24: "This must a warning but not critical"; "it is always 2 sides"): only his own words can settle them."""
+    f = entry_of(make, tmp_path)
+    (x,) = [x for x in f["findings"] if x["rule"] == rule and x["severity"] == "WARNING"]
+    assert review.asked_what(x) and x["email"]["row"] == row
+    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows it so.")])
+    for note in (None, "Two people, first floor.", "Thanks\n\n> Sink: center left of the middle of the sink cabinet, is that right? Where is the other apron?"):
+        out = review.check(raw, [f], [], note)
+        assert out["findings"] == [] and [r["reason"].count(reason) for r in out["rejected"]] == [1], note
+    for note in words:
+        assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"], note
+    assert [y["new_severity"] for y in review.check(raw, [dict(f, notes=[words[0]])], [])["findings"]] == ["NOTE"]       # written on the drawing
+
+
+def test_the_ai_does_not_ask_again_about_a_sinks_center_or_a_mitered_edge(tmp_path):
+    asks = ["Is the sink off-center in its cabinet on purpose?", "Where is the other side of the mitered edge?", "What does the purple line mean?",
+            "Is the faucet hole centered on the sink?", "Does the waterfall go down to a finished floor?"]
+    out = review.check(answer(questions_for_templater=asks[:3]), [entry_of(synthetic.line_off_center, tmp_path)], [])
+    assert out["questions"] == asks[1:3] and "the Sink row covers it" in out["rejected"][0]["reason"]                 # no mitered edge in this drawing
+    out = review.check(answer(questions_for_templater=asks[1:]), [entry_of(synthetic.mitered_island, tmp_path)], [])
+    assert out["questions"] == asks[3:] and all("the Mitered edges row covers it" in r["reason"] for r in out["rejected"])
 
 
 def test_the_ai_calls_a_piece_by_its_letter_and_place():

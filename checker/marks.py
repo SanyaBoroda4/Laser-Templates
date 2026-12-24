@@ -13,7 +13,8 @@ inches). If it is taller then omit." So:
     exposed side), off its standard amber, with the number its note says; a large overhang and a range opening on their arrow;
   - the installation gap (R4) stands in grey at its own wall; with no black line, orange dashes where that line would be, the
     pin on them, and "installation gap ?" where the words fit;
-  - no size of a piece, but a splash's height from 2" to 6", inside it.
+  - no size of a piece, but a splash's height from 2" to 6", inside it, and an apron's (R10);
+  - a sink off the middle of its cabinet (R3c): its center line lit up, the middle dashed beside it, how far apart they are.
 
 On the photo of an area in the email (Task 79) a value inside a sink stands where it has room, with its own arrow; without room neither is
 there. The full-size sheet has every one of them.
@@ -272,12 +273,14 @@ class Plan:
         self.drawn_black()
         self.sinks()
         self.setbacks()
+        self.centers()
         self.overhangs()
         self.ranges()
         self.returns()
         self.full_height()
         self.flats()
         self.names()
+        self.miters()
         self.cutout_names()
         self.radii()
         self.pins()
@@ -708,19 +711,23 @@ class Plan:
 
     # ---- names, corners, a full-height splash, a fireplace
     def names(self):
-        """What each piece is, with no size: a splash by its height inside it ("4\" splash"), an island, a raised bar, a part of a splash
-        ("left side"); an outline that is no piece by what it is."""
+        """What each piece is, with no size: a splash by its height inside it ("4\" splash"), an apron too (R10), a waterfall, an island, a raised
+        bar, a part of a splash ("left side"); an outline that is no piece by what it is."""
         cv, sty = self.cv, self.sty
         barred = {id(b["_piece"]) for b in self.res.get("bars", [])}
         tall = {id(x["piece"]): x["height"] for x in self.res.get("splashes", [])}
         for p in self.pieces:
+            if p.hangs == "apron":
+                cv.text(f"{tc.inch(p.drop)} apron" if tc.splash_shown(p.drop) else "apron", lambda _, w, h, gap, p=p: self.in_strip(p, w, h, self.strip(p)),
+                        sty["splash"], TEXT, order=10, gap=2.0 * self.pt, worth=2 * WANTED, home=id(p), tag=("splash", p))
+                continue
             if p.kind == "splash":
                 if id(p) in tall and tc.splash_shown(tall[id(p)]):
                     cv.kinds.add("splash")
                     cv.text(f"{tc.inch(tall[id(p)])} splash", lambda _, w, h, gap, p=p: self.in_strip(p, w, h), sty["splash"], TEXT, order=10,
                             gap=2.0 * self.pt, worth=2 * WANTED, home=id(p), tag=("splash", p))
                 continue
-            words = "raised bar" if id(p) in barred else "island" if tc.is_island(p) else p.part or ""
+            words = "raised bar" if id(p) in barred else "island" if tc.is_island(p) else p.part or p.hangs
             if words:
                 cv.text(words, lambda _, w, h, gap, p=p: self.over_piece(p, w, h, gap), sty["name"], TEXT, weight="bold", order=40, worth=WANTED, home=id(p),
                         tag=("name", p))
@@ -747,9 +754,30 @@ class Plan:
             out += [Spot(*off(q, v, w, h, gap + 2 * self.pt), cost=abs(dt) * 3 + 0.1 * j) for j, v in enumerate((side, neg(side)))]
         return out
 
-    def in_strip(self, p, w, h):
-        """Spots for a splash's words: inside it along its length, its middle first; where the strip is too low, right beside it."""
-        b = p.bbox
+    def strip(self, p):
+        """The box of an apron along its mitered edge, as tall as at its ends: a deeper part in its middle is left out."""
+        n, ends = inward(p.hung), [p.hung.p0, p.hung.p1]
+        xy = ends + [(q[0] + n[0] * p.drop, q[1] + n[1] * p.drop) for q in ends]
+        return min(q[0] for q in xy), min(q[1] for q in xy), max(q[0] for q in xy), max(q[1] for q in xy)
+
+    def miters(self):
+        """R10: "45°" between the two sides of a mitered joint that are drawn facing each other, where there is room."""
+        for j in self.res.get("joints", []):
+            if not self.here(j["a"].side.middle):
+                continue
+            self.cv.kinds.add("miter")
+            if j["how"] == "facing":
+                a, b = j["b"].side, j["a"].side      # the shorter one first: one long edge may have two pieces along it
+                m, e = b.line.interpolate(b.line.project(Point(a.middle))), a.direction
+                m = ((a.middle[0] + m.x) / 2, (a.middle[1] + m.y) / 2)
+                self.cv.text("45°", lambda _, w, h, gap, m=m, e=e, L=a.length: [Spot(m[0] + e[0] * t * L, m[1] + e[1] * t * L, cost=abs(t) * 3)
+                                                                              for t in spread(12, 0.04, 0.45)], self.sty["small"], EDGE["magenta"],
+                             order=63, worth=HELPS, home=self.any_home(a.middle))
+
+    def in_strip(self, p, w, h, b=None):
+        """Spots for a splash's or an apron's words: inside it along its length, its middle first; where the strip is too low, right beside it.
+        b: its box, where that is not the whole piece's."""
+        b = b or p.bbox
         wide = b[2] - b[0] >= b[3] - b[1]
         cx, cy, L = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2, max(b[2] - b[0], b[3] - b[1])
         out = []
@@ -951,6 +979,7 @@ class Plan:
         breaks = [LineString([P(a, tm), P(b, tm)]) for _, a, b, free, _ in ways if free >= -1 / 64]
         breaks += [LineString(v["arrow"]) for r in self.res.get("setbacks", []) for v in (r["front"], r["back"]) if not space]
         breaks += [Point(c).buffer(r) for _, c, r, _ in self.rings]
+        breaks += [LineString(c[k]) for c in self.off_center() for k in ("pts", "ends")]
         if rim is not None and not self.photo:       # the rim, open where a dimension or a ring is: no two lines of the check's cross
             left = rim.difference(unary_union(breaks).buffer(5 * self.pt)) if breaks else rim
             for part in getattr(left, "geoms", [left]):
@@ -1030,6 +1059,34 @@ class Plan:
                 self.dimension(q, h0, f"set{n}{name}", 1.1, words, lambda _, w, h, gap, q=q, h0=h0, side=side, d=d: self.by_dim(q, h0, w, h, gap, side, d),
                                fs, SET, WANTED / 2, lambda mid=mid, side=side, words=words: self.leads(mid, words, fs, side, pill=True), pill=True,
                                order=33, home=id(r["piece"]), in_cut=True, kind="setback", tag=("inside", "setback"))
+
+    def off_center(self):
+        """R3c: the sinks that stand off the middle of their cabinet, but those the review took back."""
+        return [c for c in self.res.get("centers", []) if c["asked"] and self.here(c["at"]) and not self.moot(c["at"]) and not self.calmed("R3", c["at"])]
+
+    def centers(self):
+        """R3c (Task 80): the center line of such a sink lit up, the middle of its cabinet dashed beside it, and how far apart they are: beside
+        the dashed line, away from the other one; in a small sink with no room for it, outside the top with a thin line back."""
+        cv, orange = self.cv, SEV["WARNING"]
+        for n, c in enumerate(self.off_center()):
+            key, mid, (a, b) = f"center{n}", f"middle{n}", c["ends"]
+            cv.line(c["pts"], orange, 2.0 * self.k, z=5, key=key)
+            cv.line([a, b], orange, 1.6 * self.k, z=5, dash=(3, 2.4), key=mid)
+            self.lines[key], back = LineString(c["pts"]), unit((b[0] - a[0], b[1] - a[1]))
+            side = (back[1] * (-1 if c["off"] > 0 else 1), -back[0] * (-1 if c["off"] > 0 else 1))      # from the center to the middle, and on
+            words = f"{tc.inch(abs(c['off']))} off center"
+
+            def spots(said, w, h, gap, a=a, b=b, side=side, c=c):
+                out, tall = [], (0.0, 0.1, 1.0)[said.count("\n")]
+                for dt in spread(10, 0.045, 0.45):
+                    q = (a[0] + (b[0] - a[0]) * (0.5 + dt), a[1] + (b[1] - a[1]) * (0.5 + dt))
+                    t = (q[0] - side[0] * abs(c["off"]), q[1] - side[1] * abs(c["off"]))
+                    out += [Spot(*off(q, side, w, h, gap + 3 * self.pt), cost=tall + abs(dt)),
+                            Spot(*off(t, neg(side), w, h, gap + 3 * self.pt), cost=tall + 0.6 + abs(dt))]
+                return out
+            cv.text([words, words.replace(" off", "\noff"), words.replace(" off ", "\noff\n")], spots, self.sty["num"], OFF, pill=True, order=15,
+                    home=id(c["piece"]), in_cut=True, kind="center", line=orange, tag=("inside", "center"), more=lambda a=a, b=b, words=words, back=back: [
+                        s for q, v in ((a, neg(back)), (b, back)) for s in self.leads(q, words, self.sty["num"], v, 4 * self.pt, True)])
 
     # ---- on a zoomed photo (Task 79)
     def zoomed_overhang(self, r):
@@ -1114,6 +1171,11 @@ class Plan:
             return out, [key], Point(ctr).buffer(r).exterior
         if sd is not None:
             return self.pin_on_edge(p, sd, rad, (f.email or {}).get("asks") == "gap")
+        key, line = next(((k, ln) for k, ln in self.lines.items() if k.startswith("center") and ln.distance(here) < 0.05), (None, None))
+        if line is not None and f.title.startswith(tc.CENTER_TITLE):      # R3c: the center line of a sink, also in its cut-out; on the
+            middle = LineString(self.off_center()[int(key[6:])]["ends"])      # middle's too only where the two lie close
+            out = self.pin_on_line(line, at, rad)
+            return [dearer(s, 2.0 * (middle.distance(Point(s.x, s.y)) < rad)) for s in out], [key, key.replace("center", "middle")], line
         cut = next((h for h in self.every_hole() if h.contains(here)), None)
         if cut is not None:                          # in the middle of its cut-out; one smaller than the pin: right at it
             out = self.in_shape(cut, 2 * rad, 2 * rad, 2 * self.pt)

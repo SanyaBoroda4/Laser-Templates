@@ -614,6 +614,17 @@ def test_cnc_templates_stores_and_does_nothing_else(client, record, tmp_path, mo
     assert post_json(client, "/cnc/templates", body).json()["store"]["new"] == 0          # again: nothing new
 
 
+@pytest.mark.parametrize("templater", [None, "Sam"])
+def test_cnc_templates_reads_each_drawing_beside_the_others_of_its_email(client, record, tmp_path, templater):
+    """Task 80: an island and its two waterfalls in three drawings of one email, the templater's or another one's: every joint has its two sides."""
+    paths = synthetic.island_in_three(str(tmp_path))
+    body = body_of(paths[0], subject="Demo kitchen", **(dict(templater=templater) if templater else {}))
+    body["files"] = [f for p in paths for f in body_of(p)["files"]]
+    out = post_json(client, "/cnc/templates", body).json()
+    assert [f["counts"]["WARNING"] for f in out["files"]] == [0, 1, 1]           # only the installation gap at each waterfall's floor
+    assert sorted(p["kind"] for r in record.templates() for p in r["facts"]["pieces"]) == ["top", "waterfall", "waterfall"]
+
+
 def test_cnc_templates_says_when_there_is_no_store_or_it_cannot_be_written(client, tmp_path, monkeypatch):
     path = synthetic.vanity(str(tmp_path))
     r = post_json(client, "/cnc/templates", body_of(path))

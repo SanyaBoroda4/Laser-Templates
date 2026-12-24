@@ -28,6 +28,7 @@ from cnc import limits
 from cnc.words import clean, size
 
 FACTS_VERSIONS = (1,)       # the versions of the facts this reader knows
+HANGING = ("apron", "waterfall")         # the kinds of what hangs from a top at a mitered edge (the template check's R10)
 ARC_TOL = 0.0005            # in: an arc of a template is drawn with chords no further than this from it
 MAX_TEMPLATES = 5000        # more than this is not a store of templates (untrusted input)
 MAX_BYTES = 8_000_000       # a facts file bigger than this is not read
@@ -230,11 +231,17 @@ class Piece(Shape):
         return f"{self.kind} {size(*self.long_short)}" + (f" ({clean(what, 40)})" if what and (self.black or self.kind == "fireplace piece") else "")
 
     @property
+    def by_shape(self) -> str:
+        """The kind a piece had in the facts before Task 80, by its shape alone: a plain strip with a purple edge was an "apron" (Task 53),
+        anything else that hangs from a top at one a "top". The history of what has been cut goes on with those words."""
+        return self.kind if self.kind not in HANGING else "apron" if self.fact.get("strip", True) else "top"
+
+    @property
     def key(self) -> str:
         """What a piece is in the history of what has been cut: its kind and its shape, not its number in one file, so
         that a corrected template keeps the pieces that did not change."""
         a, b = self.long_short
-        return f"{self.kind}|{self.area:.1f}|{a:.2f}|{b:.2f}"
+        return f"{self.by_shape}|{self.area:.1f}|{a:.2f}|{b:.2f}"
 
     @cached_property
     def seams(self) -> list:

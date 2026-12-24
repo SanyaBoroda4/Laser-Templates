@@ -20,7 +20,8 @@ import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 
 APART = [synthetic.two_groups, synthetic.crowded_l, synthetic.kitchen_splash, synthetic.island_sink, synthetic.sink_and_cooktop, synthetic.gappy_kitchen,
-         synthetic.range_splash, synthetic.bar_knee_wall, synthetic.square_corners, synthetic.seam_gap, synthetic.sink_fit, synthetic.three_levels]
+         synthetic.range_splash, synthetic.bar_knee_wall, synthetic.square_corners, synthetic.seam_gap, synthetic.sink_fit, synthetic.three_levels,
+         synthetic.mitered_island, synthetic.waterfalls, synthetic.line_off_center, synthetic.cut_off_center]
 
 
 def spread(folder, make, by=70.0):
@@ -121,3 +122,23 @@ def test_a_sinks_frame_moves_with_its_cabinet(tmp_path):
             assert b["_frame"][key] - a["_frame"][key] == pytest.approx(tc.dot(d, u), abs=1e-6), key
         for key in (k for k in closer.INWARD if k in a["_frame"]):
             assert b["_frame"][key] - a["_frame"][key] == pytest.approx(tc.dot(d, v), abs=1e-6), key
+
+
+@pytest.mark.parametrize("make", [synthetic.mitered_island, synthetic.waterfalls, synthetic.line_off_center, synthetic.cut_off_center],
+                         ids=lambda f: f.__name__)
+def test_joints_and_a_sinks_center_move_with_their_pieces(tmp_path, make):
+    """Task 80: both sides of a mitered joint are sides of the pieces in the copy, an apron's edge is its own, and the center of a sink stays where
+    it is on its piece, with the middle of its cabinet."""
+    res = spread(tmp_path, make)
+    near = closer.closer(dict(res, marked=marked(res)))
+    assert len(near["joints"]) == len(res["joints"]) and len(near["centers"]) == len(res["centers"]) and (res["joints"] or res["centers"])
+    for j in near["joints"]:
+        for e in (j["a"], j["b"]):
+            assert any(p is e.piece for p in near["pieces"]) and any(sd is e.side for sd in e.piece.sides)
+        assert any(j["low"] is p for p in near["pieces"]) == (j["low"] is not None)
+    assert all(any(sd is p.hung for sd in p.sides) for p in near["pieces"] if p.hangs)
+    for a, b in zip(res["centers"], near["centers"]):
+        p, q = a["piece"], b["piece"]
+        assert any(q is x for x in near["pieces"])
+        for u, v in [(a["at"], b["at"]), *zip(a["pts"], b["pts"]), *zip(a["ends"], b["ends"])]:
+            assert (v[0] - q.bbox[0], v[1] - q.bbox[1]) == pytest.approx((u[0] - p.bbox[0], u[1] - p.bbox[1]), abs=1e-6)

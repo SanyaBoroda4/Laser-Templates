@@ -39,7 +39,7 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 DPI = 150
-EDGE = {"green": "#2f9e60", "red": "#e5484d", "yellow": "#d9a514", "black": "#2b2f36", "blue": "#7c9cf0"}     # the templater's lines
+EDGE = {"green": "#2f9e60", "red": "#e5484d", "yellow": "#d9a514", "black": "#2b2f36", "blue": "#7c9cf0", "magenta": "#c000c0"}     # the templater's lines
 OTHER = "#c000c0"                    # a colour outside the legend
 SOFT = "#9aa1ab"                     # cabinet and centre lines, calmer than a wall line
 LOOSE = "#8c8c8c"                    # black outlines that are not pieces (R0)
@@ -63,7 +63,7 @@ HEAD_GAP = 7.0                       # ... and between an arrow that goes with i
 TRIES, MOVES, PIN_MOVES = 48, 3, 8   # a crowded text tries this many of its spots, moving this many others at most; a pin more
 GAIN = 0.3                           # what a move must make better at least
 BLOCK = 64                           # the spots of an item are looked at this many at a time, the cheapest first
-BESIDE = 10.0                        # pt: words that go with a pin stand this near to it
+BESIDE = 8.0                         # pt (times k): words that go with a pin stand this near to it
 
 
 # ----------------------------------------------------------------------------
@@ -540,7 +540,7 @@ class Canvas:
         pin = it.follow
         if pin is None or pin.at is None:
             return np.full(len(pick), pin is None)
-        return shapely.distance(it._box[pick], pin._box[pin.at]) <= BESIDE * self.pt
+        return shapely.distance(it._box[pick], pin._box[pin.at]) <= BESIDE * self.k * self.pt
 
     def _pays(self, it):
         return it.worth if it.at is None else float(it._cost[it.at])
@@ -722,7 +722,8 @@ def _drawn(artist):
 
 def faults(ax, rel=1 / 3, tol=0.6):
     """What a painted picture must not have, read from its artists: a text on a line, on another text or past the picture's edge; a
-    line of the check's across another one, a pin or a cut-out; two pins on each other. Every artist carries its part in its gid:
+    line of the check's across another one, a pin or a cut-out (a sink's own center and its cabinet's middle run through it); two pins on
+    each other. Every artist carries its part in its gid:
     t: a text, p: a pin, w: a text's own line, m: a line of the check's, cut: a cut-out. Returns [(what, the text, the other)]."""
     fig = ax.figure
     fig.canvas.draw()
@@ -786,7 +787,7 @@ def faults(ax, rel=1 / 3, tol=0.6):
             if a != b and not (b[0] == "w" and a[1:] in owns.get(b[1:], ())) and _cross(g, h):      # a thin line may start on its own arrow
                 out.append(("across a line", a, b))
         out += [("across a cut-out", a, "") for c in cuts if g.geom_type == "LineString" and c.buffer(-2 * tol).intersects(g)
-                and not a.startswith(("mcross", "mring"))]
+                and not a.startswith(("mcross", "mring", "mcenter", "mmiddle"))]
     return out
 
 

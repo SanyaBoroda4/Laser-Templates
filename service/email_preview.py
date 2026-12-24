@@ -77,7 +77,7 @@ def preview(dxfs: list[Path], email: Path | None, subject: str | None, out: Path
         for k, dxf in enumerate(dxfs):
             (work / f"f{k}").mkdir()
             given = app.crm_file(work / f"f{k}", crm, dxf.name)
-            res, err = app.check_dxf(dxf.resolve(), mail, given)
+            res, err = app.check_dxf(dxf.resolve(), mail, given, [p.resolve() for p in dxfs if p != dxf])
             files.append(app.file_entry(dxf.name, res, err))
             if not err:
                 checked.append((dxf.name, dxf.resolve()))

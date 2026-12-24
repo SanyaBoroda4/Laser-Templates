@@ -425,17 +425,19 @@ def _own(r) -> tuple:
 
 def part_of(job, r) -> tuple:
     """Which part of a job an outline is: ('second', what) for a splash (a tall splash, a piece of the templater's splash
-    template, a strip up to STRIP_WIDE deep) or a waterfall (its template's name, or a piece this program miters as a
-    waterfall or panel); ('first', what) for a counter (a top of his template, or COUNTER_DEEP deep or more); (None, '')
-    when nothing tells."""
+    template, a strip up to STRIP_WIDE deep), an apron or a waterfall (what his drawing hangs from a top at a purple edge, its template's
+    name, or a piece this program miters as a waterfall or panel); ('first', what) for a counter (a top of his template, or COUNTER_DEEP
+    deep or more); (None, '') when nothing tells."""
     m = getattr(r, "match", None)
     if getattr(r, "tall", False):
         return "second", "a tall splash"
     known = m is not None and not m.black
     if known:
         name, kind = str(m.template.name or "").lower(), str(getattr(m.piece, "kind", "") or "").lower()
-        if "waterfall" in name:
+        if "waterfall" in name or kind == "waterfall":
             return "second", "a waterfall by its template"
+        if kind == "apron":
+            return "second", "an apron by its template"
         if "splash" in kind or "splash" in name:
             return "second", "a splash by its template"
     deep, long_ = _own(r)
