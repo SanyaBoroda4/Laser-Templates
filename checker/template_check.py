@@ -7197,8 +7197,9 @@ def legend_checks(data, pieces, findings):
 # ----------------------------------------------------------------------------
 def run(path, email_text=None, subject=None, crm=None, beside=()):
     """Check one drawing. email_text and subject are the templater's email (used for the lip and the job type); crm:
-    what the service read in Moraware for this drawing (Task 38: {"backsplash", "line"}), or None. beside: the other drawings
-    of the same email, where the other side of a mitered edge is looked for (R10); their names tell which top is the island (R3)."""
+    what the service read in Moraware for this drawing (Task 38: {"backsplash", "line"}; Task 85: "sink", "sink_room"), or None.
+    beside: the other drawings of the same email, where the other side of a mitered edge is looked for (R10); their names tell
+    which top is the island (R3)."""
     data = load(path)
     job = job_from_filename(path)
     pieces, open_chains = build_pieces(data)
@@ -8260,14 +8261,14 @@ def read_crm(path):
         return None
     if not isinstance(got, dict):
         return None
-    return {k: " ".join(str(got[k]).split())[:300] for k in ("backsplash", "line", "unsure") if got.get(k)}
+    return {k: " ".join(str(got[k]).split())[:300] for k in ("backsplash", "line", "unsure", "sink", "sink_room") if got.get(k)}
 
 
 def main(argv):
     """template_check.py <dxf> [email.txt] [--json | --facts] [--crm crm.json] [--beside other.dxf ...]
 
     --json: the whole result as data, with the facts of the template in its 'facts' block; --facts: only those facts.
-    --crm: what the service read in Moraware for this drawing ({"backsplash": "...", "line": "Moraware: ..."}).
+    --crm: what the service read in Moraware for this drawing ({"backsplash": "...", "line": "Moraware: ...", "sink": "...", "sink_room": "..."}).
     --beside: another drawing of the same email, once for each: a mitered edge's other side can be there (R10)."""
     crm, beside = None, []
     while "--beside" in argv:

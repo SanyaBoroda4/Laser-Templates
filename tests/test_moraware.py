@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -780,6 +781,23 @@ def test_a_job_that_is_not_sure_gives_the_sink_rule_nothing_and_the_rule_says_so
 def test_without_moraware_the_rule_is_as_before(tmp_path):
     (w,) = r3w(kitchen(tmp_path, 5.25))
     assert w.lines[1].startswith("Nothing in the drawing or the email says what goes on the wall: a stone splash")
+
+
+@pytest.mark.parametrize("forms, strength, alarm", [
+    ([dict(room="Kitchen", sink_type="Customer's Sink (Jobsite)", sink_installed="Farmhouse")], "sure", False),
+    ([dict(room="Kitchen", sink_type="Customer's Sink (Jobsite)", sink_installed="Undermount")], "sure", True),
+    ([dict(room="Kitchen", sink_type="Customer's Sink (Jobsite)", sink_installed="Farmhouse")], "weak", True),
+    ([dict(room="Bar", sink_type="Farmhouse"), dict(room="Kitchen", sink_type="Customer's Sink (Jobsite)")], "sure", True)])
+def test_the_forms_sink_goes_all_the_way_to_the_list_and_to_the_photos(tmp_path, forms, strength, alarm):
+    """Task 85: a farmhouse sink stands on its base, so its cut-out needs no room for anchors. As the service hands it over: its file (crm_file), the
+    checker's own command for the list, and once more for the photos. Until the day this was written the command let only the backsplash through."""
+    path = Path(synthetic.sink_fit(str(tmp_path), box=29.375, cut=24, shift=1.3125, lip=None, name="demo - kitchen"))
+    given = svc.crm_file(tmp_path, dict(status="match", strength=strength, name="Jane Doe", list="Jobs", url="https://crm.example/1", forms=forms), path.name)
+    res, err = svc.check_dxf(path, None, given)
+    assert err is None and [f["rule"] for f in res["findings"] if f["severity"] == "CRITICAL"] == ["R3"] * alarm
+    assert [cab["fit"]["room"] is None for cab in res["sink_cabinets"]] == [not alarm]
+    photos = svc.markup_pictures([(path.name, path)], None, tmp_path / "pictures", crms={path: given})[2]
+    assert [p.get("level") for p in photos[0]][1:] == ["CRITICAL"] * alarm                    # the big photo, and a zoomed one of the alarm
 
 
 def test_the_report_shows_the_line_and_a_bad_crm_file_is_no_input(tmp_path, capsys):
