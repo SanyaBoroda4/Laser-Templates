@@ -305,17 +305,27 @@ def test_the_line_through_the_sinks_cabinet_is_no_cabinet_line(tmp_path):
 
 
 def test_the_center_is_not_asked_twice(tmp_path):
-    """Past a panel's line the check says already how far to move the cut-out to the middle; where the sink only barely fits it is asked."""
-    past = tc.run(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1, shift=3.5))
+    """In a vanity: past a panel's line the check says already how far to move the cut-out to the middle; where the sink only barely fits it is asked."""
+    past = tc.run(synthetic.sink_fit(str(tmp_path), box=34, cut=26, lip=1, shift=3.5, name="demo - vanity past"))
     assert [w for _, _, w in asked(past, "R3") if "center" in w or "centre" in w] == [] and past["centers"][0]["moved"]
-    tight = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.25, lip=1, shift=0.3125))
+    tight = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.25, lip=1, shift=0.3125, name="demo - vanity tight"))
     assert not tight["centers"][0]["moved"] and [w for _, _, w in asked(tight, "R3") if w.startswith('center 5/16" right')]
+
+
+@pytest.mark.parametrize("shift, words", [(3.5, '3 1/2" right'), (-0.3125, '5/16" left'), (0.25, None)])
+def test_the_center_is_said_beside_the_alarm_on_the_panels(tmp_path, shift, words):
+    """The shop, 2026-12-26, of a kitchen's sink too close to a panel: "more info about off center wont hurt"."""
+    res = tc.run(synthetic.sink_fit(str(tmp_path), box=30 if abs(shift) < 1 else 34, cut=26, lip=1, shift=shift))
+    alarm, center = ([(s, w) for s, _, w in asked(res, "R3") if w.startswith(start)] for start in ("cut-out", "center"))
+    assert [s for s, _ in alarm] == ["CRITICAL"] and not res["centers"][0]["moved"]
+    assert center == ([("WARNING", f"center {words} of the middle of the sink cabinet: is that right?")] if words else [])
 
 
 # ---------------------------------------------------------------------------- on the pictures
 def test_the_photo_shows_how_far_the_sink_is_off_the_middle(tmp_path):
     """"On the big photo: [his] line in orange, the cabinet's middle dashed beside it, "1 1/4" off center", and the number at [his] line". It is a
-    WARNING: no zoomed photo."""
+    WARNING: no zoomed photo. Both thin, the cabinet's gray (the shop, 2026-12-26: "I can see 2 lines on the middle of the sink, and it is not
+    possible to see anything as the right grey line is so thick")."""
     for k, how in enumerate((dict(off=-1.25), dict(off=1.0, cut=17.0, line=False), dict(off=-1.25, turned=True))):
         res = tc.run(synthetic.sink_center(str(tmp_path), **how))
         out, (pic, *more) = painted.email(res, tmp_path / str(k))
@@ -323,7 +333,8 @@ def test_the_photo_shows_how_far_the_sink_is_off_the_middle(tmp_path):
         (c,), (pill,) = res["centers"], [it for it in pic.tagged("inside") if it.tag[1] == "center"]
         assert painted.said(pill) == f"{tc.inch(abs(how['off']))} off center" and pill.pill
         (ln,), (mid,) = ([x for x in pic.lines if (x.get_gid() or "").endswith(key)] for key in ("center0", "middle0"))
-        assert ln.get_color() == mid.get_color() == marks.SEV["WARNING"]
+        assert (ln.get_color(), mid.get_color()) == (marks.SEV["WARNING"], marks.GREY)
+        assert max(ln.get_linewidth(), mid.get_linewidth()) <= 0.6 * max(x.get_linewidth() for x in pic.lines if not x.get_gid())      # the stone's edges
         assert ln.get_linestyle() in ("-", "solid") and mid.get_linestyle() not in ("-", "solid")
         pin = next(it for f, it in ((f, pic.pins[label]) for label, f in painted_labels(res, pic)) if f.title.startswith("sink center"))
         a, b = c["pts"]

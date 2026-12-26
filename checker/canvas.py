@@ -58,10 +58,13 @@ LEAD_MAX = 72.0                      # pt: the longest such line
 LEAD = 5.0                           # what a line costs, beside its length: more than any spot right at the place
 MUST, WANTED, HELPS = 100.0, 12.0, 2.0          # what leaving a text out costs: a value the picture needs, one the shop
                                      # asked for, words the card has as well
-MEEK = HELPS + 0.2                   # what a text costs that yields to all others, once it is left out
+SAYS = 5.0                           # the words of a pin on a wall ("installation gap ?"): without them it says nothing (the shop, 2026-12-26: "Just
+                                     # make it visible so we understand what these alarms are about"). Also what a meek text costs, once it is left out
+WORDLESS = 3.0                       # what a pin's place may cost more so that its words stand beside it
 MARK_GAP = 2.0                       # pt between a line of the check's and another, or a pin ...
 HEAD_GAP = 7.0                       # ... and between an arrow that goes with its text and another line: room for the heads
 ALONG = 2.0, 9.0                     # pt: a thin line this near an edge of the drawing for longer than that runs along it: never
+STARTS, TIP = 6.0, 1.3               # pt: so near to its start a thin line may touch the arrow it starts on; a painted head ends this far before its arrow
 TRIES, MOVES, PIN_MOVES = 48, 3, 8   # a crowded text tries this many of its spots, moving this many others at most; a pin more
 GAIN = 0.3                           # what a move must make better at least
 BLOCK = 64                           # the spots of an item are looked at this many at a time, the cheapest first
@@ -224,8 +227,10 @@ class Item:
     spots: list = field(default_factory=list)
     more: object = None                          # further spots, asked for only when none of these is free
     follow: object = None                        # the pin these words go with: they stand right beside it, wherever it is
+    about: list = field(default_factory=list)    # the pins of what they say at a ring: they stand at the ring, wherever its pin is
+    sizes: dict = field(default_factory=dict)    # {wording: its text size}, where that is another than fs (Canvas.also)
     meek: bool = False                           # it yields to every other text: what stands in its way may move for it, never go, and leaving
-                                                 # it out costs next to nothing (MEEK)
+                                                 # it out costs little (SAYS)
     at: int = None                               # the spot it got
 
     def spot(self):
@@ -359,6 +364,17 @@ class Canvas:
         self.items.append(it)
         return it
 
+    def also(self, it, forms, spots, fs):
+        """More wordings of a text it has already, in a size of their own, with spots of their own."""
+        for words in forms:
+            w, h = self.size(words, fs, it.weight, it.pill)
+            got = spots(words, w, h, self.gap_for(fs))
+            for s in got:
+                s.form = len(it.forms)
+            it.sizes[len(it.forms)] = fs
+            it.forms.append(words)
+            it.spots += got
+
     def pin(self, label, color, spots, fs, radius, **kw):
         """A finding's number, on the very line it is about."""
         it = Item(order=0.0, worth=10 * MUST, forms=[label], fs=fs, color="white", weight="bold", pill=color, radius=radius * self.pt,
@@ -394,7 +410,7 @@ class Canvas:
             xy = np.array([(s.x, s.y) for s in it.spots])
             it._box = shapely.buffer(shapely.points(xy), it.radius, quad_segs=8)
         else:
-            sizes = np.array([self.size(words, it.fs, it.weight, it.pill) for words in it.forms])
+            sizes = np.array([self.size(words, it.sizes.get(n, it.fs), it.weight, it.pill) for n, words in enumerate(it.forms)])
             x, y, rot = np.array([(s.x, s.y, s.rot) for s in it.spots]).T
             it._box = shapely.polygons(np.moveaxis(np.array(corners(x, y, *sizes[[s.form for s in it.spots]].T, rot)), 2, 0))
         it._level = np.array([not it.radius and s.rot % 90 == 0 for s in it.spots])
@@ -445,13 +461,20 @@ class Canvas:
         return out
 
     def _by_marks(self, it, keep, box, wire):
-        """... by a line of the check's that a pin or the item's own line would cross."""
+        """... by a line of the check's that a pin or the item's own line would cross. On its own arrow a thin line may start, but not run on along it or
+        come back over it (Task 85): nobody could tell the two apart."""
         out = np.zeros(len(keep), bool)
         if self._marks is not None:
             mine = np.array([key in it.own for key in self.mark_keys], bool)
             for shapes in (box, wire) if it.radius else (wire,):
                 i, j = self._marks.query(shapes, predicate="dwithin", distance=self._wire_gap(it) if shapes is wire else MARK_GAP * self.pt)
                 out[i[~mine[j]]] = True
+            lead = np.array([it.spots[n].how == "lead" for n in keep], bool)
+            if mine.any() and lead.any():                # a head is half as wide on its way to the tip, and painted TIP short of the arrow's end
+                start = shapely.buffer(shapely.points([it.spots[n].wire[0] for n in keep[lead]]), (STARTS + TIP) * self.pt, quad_segs=6)
+                for g, half, key in zip(self.solid, self.half, self.keys):
+                    if key in it.own:
+                        out[lead] |= shapely.dwithin(wire[lead], shapely.difference(g, start), half / 2)
         return out
 
     def _wire_gap(self, it):
@@ -562,7 +585,7 @@ class Canvas:
         return shapely.distance(it._box[pick], pin._box[pin.at]) <= BESIDE * self.k * self.pt
 
     def _pays(self, it):
-        return float(it._cost[it.at]) if it.at is not None else MEEK if it.meek else it.worth
+        return float(it._cost[it.at]) if it.at is not None else SAYS if it.meek else it.worth
 
     def _too_wide(self, it, n, far):
         """Which of the others (far: their bounds) hold the picture so wide or so tall that spot n of an item does not fit in its room."""
@@ -604,10 +627,26 @@ class Canvas:
                 o.at = self._best(o)
                 total += self._pays(o) - least[id(o)]
             if total < goal and not (it.meek and any(o.at is None for o in foes)):
-                return True
-            for o, n0 in was:
+                apart = self._apart()            # the words of a pin that moved: beside it again, or it moves only for a value the picture needs
+                was = [(o, o.at) for o in apart] + was
+                if not apart or total + self._rejoin(apart) < goal:
+                    return True
+            for o, n0 in was:                    # everything as it was, the words too
                 o.at = n0
         return False
+
+    def _apart(self):
+        """The words that stand, but no longer beside the pin they go with."""
+        return [o for o in self.items if o.follow is not None and o.at is not None and not self._beside(o, np.array([o.at]))[0]]
+
+    def _rejoin(self, apart):
+        """Puts such words beside their pin again. Returns what that costs: more than a WANTED text is worth where one finds no room there."""
+        now = sum(self._pays(o) for o in apart)
+        for o in apart:
+            o.at = None
+        for o in apart:
+            o.at = self._best(o)
+        return sum(self._pays(o) + WANTED * (o.at is None) for o in apart) - now
 
     def settle(self):
         """Gives every pin and text its spot (see the module's text). Returns the picture's score: the less, the better."""
@@ -644,7 +683,63 @@ class Canvas:
             self._improve(turnwise, LEAD)
         for it in helps:                         # then the words the card has as well, where there is room left
             it.at = self._best(it)
+        self._with_its_words()
         return self._count(self.items)
+
+    def _with_its_words(self, push=False):
+        """A pin whose words have no room beside it goes to another free place of its own where they have, if that costs less than WORDLESS (the
+        shop, 2026-12-26: "Just make it visible so we understand what these alarms are about"). push: what stands there may move for them as well,
+        so once more for the pins before it, which may have room now."""
+        for _ in range(3 if push else 1):
+            if not any([self._to_its_words(it, push) for it in self.items if it.at is None and it.spots and it.follow is not None and it.follow.at is not None]):
+                return
+
+    def _to_its_words(self, it, push):
+        """_with_its_words for one pin and its words `it`: whether they stand now."""
+        pin = it.follow
+        was = pin.at
+        for n in self._free(pin, self.placed(pin), pin._cost[was] + WORDLESS):
+            pin.at = int(n)
+            if push:
+                self._make_room(it)
+            else:
+                it.at = self._best(it)
+            if it.at is not None:
+                return True
+        pin.at = was
+        return False
+
+    def _free(self, it, others, most):
+        """The numbers of an item's free spots that cost less than `most`, the cheapest first."""
+        pick = np.flatnonzero(it._cost < most)[:TRIES]
+        return pick[self._fits(it, pick, others) & ~self._hits(it, pick, others).any(axis=1)]
+
+    def _by_their_own(self):
+        """Words right beside another finding's pin and further from their own would name the wrong one: they, or their own pin, go to another free
+        place where that is not so, if it costs less than WORDLESS."""
+        for it in [o for o in self.items if o.at is not None and not o.radius]:
+            own = [p for p in it.about or [it.follow] if p is not None and p.at is not None]
+            pins = [o for o in self.placed(it) if o.radius and all(o is not p for p in own)]
+            for pin in own:
+                if not self._by_another(it, own, pins):
+                    break
+                rest, now = [o for o in self.placed(it) if o is not pin], self._pays(it) + self._pays(pin)
+                best, words = (now + WORDLESS, it.at, pin.at), self._free(it, rest, self._pays(it) + WORDLESS)
+                for m in self._free(pin, rest, self._pays(pin) + WORDLESS):
+                    pin.at = int(m)
+                    for n in words[self._beside(it, words) & self._fits(it, words, rest + [pin]) & ~self._hits(it, words, [pin])[:, 0]] if len(words) else ():
+                        it.at, cost = int(n), float(it._cost[n] + pin._cost[m])
+                        if cost >= best[0]:
+                            break
+                        if not self._by_another(it, own, pins):
+                            best = cost, int(n), int(m)
+                            break
+                _, it.at, pin.at = best
+
+    def _by_another(self, it, own, pins):
+        """Whether one of these pins stands right beside an item, nearer than its own."""
+        far = [min((float(shapely.distance(it._box[it.at], p._box[p.at])) for p in some), default=math.inf) for some in (pins, own)]
+        return far[0] <= BESIDE * self.k * self.pt and far[0] < far[1]
 
     def _further(self, it):
         """Gives an item its spots further out as well."""
@@ -661,6 +756,8 @@ class Canvas:
     def polish(self):
         """Once more on the plan that will be painted: whatever stands at one of its dearer spots tries to do better."""
         self._improve(self.items, 1.0)
+        self._with_its_words(push=True)
+        self._by_their_own()
         return self._count(self.items)
 
     def _count(self, items):
@@ -706,9 +803,9 @@ class Canvas:
                 ax.text(s.x, s.y - 0.364 * it.fs * self.pt, it.forms[0], fontproperties=font(it.fs, "bold", it.forms[0]), color="white",
                         ha="center", va="baseline", zorder=11, gid=f"p:{n}")
                 continue
-            words = it.forms[s.form]
+            words, fs = it.forms[s.form], it.sizes.get(s.form, it.fs)
             pill = dict(boxstyle="round,pad=0.25,rounding_size=0.45", fc=it.pill, ec=it.ring or "none", lw=2.4 if it.ring else 0) if it.pill else None
-            ax.text(s.x, s.y, words, fontproperties=font(it.fs, it.weight, words), color=it.color, rotation=s.rot, ha="center", va="center",
+            ax.text(s.x, s.y, words, fontproperties=font(fs, it.weight, words), color=it.color, rotation=s.rot, ha="center", va="center",
                     zorder=9, bbox=pill, gid=f"t:{n}")
 
     def _paint_wire(self, ax, it, s, n):
@@ -800,10 +897,11 @@ def faults(ax, rel=1 / 3, tol=0.6):
         out += [("on a pin", f"pin {n}", f"pin {m}") for h, m in pins[k + 1:] if g.buffer(-tol).intersects(h)]
         out += [("across a pin", key, f"pin {n}") for h, _, key in [*marks, *wires] if key not in owns.get(n, ()) and key != n
                 and g.buffer(-tol).intersects(h)]
-    every = [(g, "m" + key) for g, _, key in marks] + [(g, "w" + n) for g, _, n in wires]
-    for k, (g, a) in enumerate(every):
-        for h, b in every[k + 1:]:
-            if a != b and not (b[0] == "w" and a[1:] in owns.get(b[1:], ())) and _cross(g, h):      # a thin line may start on its own arrow
+    every = [(g, half, "m" + key) for g, half, key in marks] + [(g, half, "w" + n) for g, half, n in wires]
+    for k, (g, half, a) in enumerate(every):
+        for h, _, b in every[k + 1:]:
+            own = b[0] == "w" and a[1:] in owns.get(b[1:], ())           # a thin line may start on its own arrow, but not run along it or come back over it
+            if a != b and (shapely.dwithin(g.difference(Point(h.coords[0]).buffer(STARTS * px)), h, half) if own else _cross(g, h)):
                 out.append(("across a line", a, b))
         out += [("across a cut-out", a, "") for c in cuts if g.geom_type == "LineString" and c.buffer(-2 * tol).intersects(g)
                 and not a.startswith(("mcross", "mring", "mcenter", "mmiddle"))]

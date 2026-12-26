@@ -796,7 +796,8 @@ def _a1(sc, f):
                 v = min(panels, key=lambda p: abs(p - d)) if panels else d         # the finding's own number
                 room = n.get("anchors") if f.get("level") == "CRITICAL" else None   # Task 52: what is left for the anchors
                 if room is not None and abs(v - min(panels or [v])) < 1e-6:
-                    t = f"{inch(v)} to the panel:\n{inch(max(room, 0.0))} for the anchors (need {inch(n.get('limit') or 0.75)})"
+                    t = f"{inch(v)} to the panel:\n" + (f"on its base it needs {inch(n['need'])}" if n.get("held") == "base" and n.get("need") else
+                                                        f"{inch(max(room, 0.0))} for the anchors (need {inch(n.get('limit') or 0.75)})")
                 else:
                     t = f"{inch(v)} to the panel" + (f" (limit {inch(lim_p)})" if lim_p else "")
             elif what == "behind":                   # Task 71 (M1): no drawing says where the wall is

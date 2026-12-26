@@ -82,7 +82,6 @@ PHOTO_LOOKS = [(0, 1.0, 0.0), (0, 0.9, 2.0), (1, 1.0, 3.0), (1, 0.9, 5.0), (2, 1
 PHOTO_LEAST = 2                      # the last of them have the smallest texts
 PHOTO_TALL = 1.0, 1.5                # how tall it may be, by its width: the second only for what finds no room in the first
 TOO_FULL = 4                         # more texts than this with no room at the first size: only the smallest texts can help
-UNSAID = 3.0                         # what it costs a size more when a number stands there without its words ("installation gap ?")
 
 
 # ----------------------------------------------------------------------------
@@ -342,7 +341,7 @@ def best_plan(res, frame, paper, looks, least=WANTED, last=None, **shows):
         sty, scale, dear = looks.pop(0)
         cv = Canvas(72 * scale, frame, room=(paper[0] / scale, paper[1] / scale), k=sty["k"])
         Plan(cv, res, sty, **shows).build()
-        score = cv.settle() + dear + sum(UNSAID for it in cv.left if it.tag and it.tag[0] == "ask" and not it.meek)
+        score = cv.settle() + dear
         if best is None and last and crowd(cv)["forced"] > TOO_FULL:
             looks = looks[-last:]
         if best is None or score < best[0]:
@@ -354,9 +353,10 @@ def best_plan(res, frame, paper, looks, least=WANTED, last=None, **shows):
 
 
 def crowded(cv, least=WANTED):
-    """Whether a text the picture needs found no room (or one that yields to every other: another look may have it), or stands on the stone (a
-    radius), outside its piece (a sink's) or further out with a thin line."""
-    return any(it.worth >= least or it.meek for it in cv.left) or any(it.at is not None and it.spot().how in ("lead", "on", "out") for it in cv.items)
+    """Whether a text the picture needs found no room (or one that yields to every other, or the words of a pin: another look may have it), or
+    stands on the stone (a radius), outside its piece (a sink's), in front of its notch (a farmhouse sink's) or further out with a thin line."""
+    return any(it.worth >= least or it.meek or it.tag and it.tag[0] == "ask" for it in cv.left) or any(
+        it.at is not None and it.spot().how in ("lead", "on", "out", "front") for it in cv.items)
 
 
 def crowd(cv):
@@ -514,11 +514,12 @@ FOCUS_LEVELS = ("CRITICAL",)         # the shop (2026-12-23): "for warnings ( or
                                      # for critical warnings from template checker"
 FOCUS_MAX = 10                       # zoomed photos in one email at most; the email says so under an area's photo that has more
 FOCUS_W, FOCUS_H = 8.0, 6.0          # in at DPI: 1200 x 900 px. Gmail shows it 1000 px wide on a computer and the whole width on a phone
+SINK_H = 7.6                         # in: a sink too close to its panel: its whole cabinet and the numbers beside it are in sight, as big as they can be
 FOCUS_FADE = 0.22                    # the rest of the drawing, faded (as on the chat's close-ups of the CNC check)
 FOCUS_LW = 5.0                       # the finding's own lines, thick
 FOCUS_SPAN = (12.0, 50.0)            # in of drawing across the picture: at least, and at most (a longer edge runs off it)
 FOCUS_CLOSER = 1.25                  # several edges with one finding are all in sight as long as the photo is this much closer than the big one
-FOCUS_MARGIN = 6.0                   # in round the finding's own lines (a sink's wall behind it, at 5 3/4", is in sight)
+FOCUS_MARGIN = 6.0                   # in round the finding's own lines (a sink's wall behind it, at 5 1/2", is in sight)
 FOCUS_RIM = 9.0                      # pt between the frame of the zoomed drawing and the texts in it
 FOCUS_WORDS = 48.0                   # pt outside the edges with no cabinet line: room for the words at each
 SIZE_PT, SIZE_SPAN = 28.0, 4.0       # pt: an overhang is at least this deep on its zoomed photo, down to this many inches across
@@ -564,7 +565,7 @@ def zoom_kind(res, f):
         if grown:
             return "splash", grown
     if f.rule == "R3":
-        fit = next((r["fit"] for r in res["survey"] if r.get("fit") and r["fit"]["level"] == "CRITICAL" and here(r["fit"]["at"])), None)
+        fit = next((r["fit"] for r in res["survey"] if r.get("fit") and r["fit"]["level"] == "CRITICAL" and here(tc.fit_at(r["fit"]))), None)
         if fit:
             return "sink", fit
     if f.rule == "R0":                               # of a top that was not checked its own openings, or where its lines meet (Task 83)
@@ -585,7 +586,7 @@ def zoom_segs(res, f, kind, item):
     if kind == "open":                               # the lines that end there, or meet there
         return [s for s in res["data"]["segs"] if s.layer == tc.OUTLINE_LAYER and s.kind != "CIRCLE" and s.color in tc.OUTLINE_COLORS
                 and any(LineString(seg_xy(s)).distance(Point(e)) <= 2 * tc.JOIN_TOL for e in item)]
-    here, pieces = Point(f.at), res["pieces"]
+    here, pieces = Point(item["at"] if kind == "sink" and tc.too_close(item) else f.at), res["pieces"]
     loops = [lp for p in pieces for lp in p.inner_loops]
     edge = next((sd for p in pieces for sd in p.sides if math.dist(sd.middle, f.at) < 1e-6), None)
     if edge is not None:
@@ -610,7 +611,13 @@ def zoom_window(f, kind, item, segs, w, h, far=math.inf):
         wide = max(min(FOCUS_SPAN[0], w * depth / SIZE_PT), SIZE_SPAN, 4 * depth)
         cx, cy = f.at[0] - n[0] * 0.1 * wide, f.at[1] - n[1] * 0.1 * wide / aspect
         return cx - wide / 2, cx + wide / 2, cy - wide / aspect / 2, cy + wide / aspect / 2
-    if kind == "sink":
+    if kind == "sink" and tc.too_close(item):        # the cabinet with its numbers beside it, from the front edge to the wall
+        fr = item["_frame"]
+        u, v = fr["rt"], fr["n_in"]
+        ends, sides = (min(fr["sL"], fr["s0"]) - 7.5, max(fr["sR"], fr["s1"]) + 7.5), (fr["b0"] - 7.5, fr["b1"] + 1.5)
+        pts = [(u[0] * e + v[0] * t, u[1] * e + v[1] * t) for e in ends for t in sides]
+        margin, most = 0.0, math.inf
+    elif kind == "sink":
         fr = item["_frame"]
         u, v = fr["rt"], fr["n_in"]
         room = FOCUS_MARGIN * (1.0 if min(abs(u[0]), abs(u[1])) < 0.17 else 2.0)      # a slanted one: its words run along it, their corners stick out
@@ -651,8 +658,9 @@ def zoomed_photo(res, i, f, png, label, words, scale):
     at DPI. scale: the big photo's, which it must be closer than. Returns dict(size (px), scale, crowd)."""
     kind, item = zoom_kind(res, f)
     segs, col = zoom_segs(res, f, kind, item), SEV[f.severity]
-    fig = plt.figure(figsize=(FOCUS_W, FOCUS_H), dpi=DPI, facecolor="white")
-    W, H, pad, r = FOCUS_W * 72, FOCUS_H * 72, 18.0, 19.0
+    high = SINK_H if kind == "sink" and tc.too_close(item) else FOCUS_H
+    fig = plt.figure(figsize=(FOCUS_W, high), dpi=DPI, facecolor="white")
+    W, H, pad, r = FOCUS_W * 72, high * 72, 18.0, 19.0
     name, _, note = words.partition(": ")
     head = fig.add_axes([0, 0, 1, 1], zorder=-1)
     head.axis("off")
@@ -683,6 +691,9 @@ def zoomed_photo(res, i, f, png, label, words, scale):
             plan.beside_edge(next(p for p in res["pieces"] if any(s is sd for s in p.sides)), sd, "no cabinet line", col, ZOOM["num"], WANTED)
     elif kind == "splash":
         plan.zoomed_splash(splash_ends(item), item["piece"])
+    elif kind == "sink" and tc.too_close(item):
+        plan.panel_room(item, 0, plan.any_home(f.at), zoom=True)
+        plan.centers(named=True)                     # how far it is off the middle of its cabinet, when that is asked too
     elif kind == "sink":
         plan.sink_fit(item, 0, ZOOM["small"], plan.any_home(f.at), space=True)
     elif kind == "open":

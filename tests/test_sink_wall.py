@@ -25,13 +25,13 @@ STUDS = dict(on_wall="not known", bare_studs=True, sheetrock_allowed=False, phot
 QUESTION = "The photos show bare studs (P1): you allowed the usual 1/2\" for the sheetrock, right?"
 
 
-def a_file(back=5.9, ok=True, limit=5.75, room="kitchen", warned=False):
+def a_file(back=5.9, ok=True, limit=5.5, room="kitchen", warned=False):
     """A checked drawing as the service holds it: one sink judged against the wall (R3w)."""
     findings = []
     if warned:
         findings.append(dict(id="F1", rule="R3", severity="WARNING", piece='96" top', label="A1",
-                             title=f'{back}" from the wall to the back of the sink cut-out: under 5 3/4" (kitchen, a stone splash assumed) (R3w)',
-                             lines=["From the wall ..."], at=[38.0, 13.9], email=dict(row="Sink", note='**5 1/2"** from the wall: under **5 3/4"** (splash assumed)',
+                             title=f'{back}" from the wall to the back of the sink cut-out: under 5 1/2" (kitchen, a stone splash assumed) (R3w)',
+                             lines=["From the wall ..."], at=[38.0, 13.9], email=dict(row="Sink", note='**5 1/4"** from the wall: under **5 1/2"** (splash assumed)',
                                                                                      edge=None, many=None, label=True)))
     return dict(name="demo - kitchen_Exploded View.dxf", ok=True, findings=findings, counts=dict(CRITICAL=0, WARNING=len(findings)),
                 sink_walls=[dict(piece='96" top', cutout="sink cut-out", kind="sink", back=back, room=room, room_how="a kitchen job",
@@ -45,7 +45,7 @@ def a_review(sink=STUDS, questions=("Where does the dishwasher go?",), ok=True):
 def test_bare_studs_ask_the_templater_to_confirm_and_change_nothing_else():
     """Task 45 (the shop, 2026-12-15: the templater always allows the 1/2" of the sheetrock): the wall stays where he
     drew it; the question, a confirmation, goes first."""
-    f, rev = a_file(back=5.5, ok=False, warned=True), a_review(questions=["Was the wall board off when you templated?", "a", "b"])
+    f, rev = a_file(back=5.25, ok=False, warned=True), a_review(questions=["Was the wall board off when you templated?", "a", "b"])
     before = copy.deepcopy(f)
     out = sink_wall.apply([f], rev)
     assert out == dict(studs=True, sinks=1, added=0, question=QUESTION)

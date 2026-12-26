@@ -485,14 +485,17 @@ def moraware_lookup(items, fields: dict) -> dict | None:
 
 
 def crm_file(folder: Path, crm: dict | None, name: str) -> Path | None:
-    """What the checker is given of Moraware for one drawing (--crm): the Backsplash of its Details form and the line. A
-    job that is not sure (Task 67: no template date near the email) gives no backsplash, and `unsure` says why."""
+    """What the checker is given of Moraware for one drawing (--crm): the Backsplash of its Details form, the sink with the form's room
+    ("Farmhouse" there: it stands on its base, Task 85) and the line. A job that is not sure (Task 67: no template date near the email) gives
+    none of the form, and `unsure` says why."""
     if crm is None:
         return None
     area = name_parts(name)[1]
     form = moraware.form_for(crm, area) if crm.get("status") == "match" and not moraware.unsure(crm) else None
     path = folder / "crm.json"
     path.write_text(json.dumps(dict(backsplash=(form or {}).get("backsplash") or "", line=moraware.line(crm, area) or "",
+                                    sink=" ".join(str(form[k]) for k in ("sink_type", "sink_installed") if form.get(k)) if form else "",
+                                    sink_room=(form or {}).get("room") or "",
                                     unsure=moraware.unsure(crm) or "")), encoding="utf-8")
     return path
 

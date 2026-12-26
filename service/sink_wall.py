@@ -1,8 +1,8 @@
 """The sink against the back wall, after the job reader (Task 37, 2026-12-14; changed by Task 45, 2026-12-15).
 
-The template checker judges every undermount sink against the wall as drawn (rule R3w: 5 3/4" from the finished wall
-with a stone splash or when nothing says what goes on the wall, 4 7/8" with tile, 5" in a vanity). The red edge is the
-wall the templater measured, and it stays the wall, bare studs or not: the shop, 2026-12-15, "when [the templater] sends
+The template checker judges every undermount sink against the wall as drawn (rule R3w: 5 1/2" from the finished wall
+with a stone splash or when nothing says what goes on the wall, 4 3/4" with tile, 5" in a vanity). The black line is the
+wall the templater measured (the red edge where he drew none), and it stays the wall, bare studs or not: the shop, 2026-12-15, "when [the templater] sends
 a dxf and there is not sheetrock he always assumes there will be sheetrock half inch thick so shifts wall line in
 advance". So nothing is measured again here and no finding is added. When a photo that was sent clearly shows bare
 studs ("we can always check with [the templater] and ask a question if on the photo clearly there is no sheetrock and we

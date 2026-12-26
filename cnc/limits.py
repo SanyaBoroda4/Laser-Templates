@@ -120,20 +120,25 @@ SAME_TURN = 0.5             # degrees: a piece that lies this near where an earl
 # panel."; 22:15: "It is applicable to kitchen. But let`s go down from 6" to 5.5" For the vanity it should give warning
 # if it is less than 5" from the back wall to start cut out.")
 # ---------------------------------------------------------------------------------------------------------------------
-SINK_PANEL = {"kitchen": 2.0}                   # in from the cut-out to a cabinet panel; a vanity's is reported, not
-                                                # judged (the shop has not said)
+SINK_PANEL_ROOMS = ("kitchen",)                 # where the room to the cabinet panels is judged; a vanity's is reported
 # the room for the sink's anchors between its lip and the panel (Task 52; the shop, 2026-12-16, on a sink 1 7/16" from its
 # panel: "There is no info from [the templater] on sink lip but agent must assume it is regular sink lip 1". With overhang of counter
-# over the sink for about 1/4" then minus 1" lip it will be only 1/4" space to install anchor between lip and cabinet panel")
-ANCHOR_ROOM = 0.75          # in the anchors need (the shop, 2026-12-07, R3): less -> CRITICAL
+# over the sink for about 1/4" then minus 1" lip it will be only 1/4" space to install anchor between lip and cabinet panel").
+# The numbers since 2026-12-26, the same as the template check's (R3f): "if the distance between the panel and start sink cut out is
+# less than 2 1/8" then it may not enough space for installers to install anchors. It is applicable to undermound sinks with lips 1".
+# If the sink is still undermount but sitting on the base then 1 1/8" disrtance is good as installers dont need extra 1" for anchors"
+ANCHOR_ROOM = 1.0           # in the anchors need between the sink's lip and the panel: less -> CRITICAL; a sink on its base needs none
 SINK_LIP_USUAL = 1.0        # in: the lip taken when the templater gave none
-SINK_OVER_USUAL = 0.25      # in: the stone over the sink taken when he drew no sink line (R3f keeps 1/8" for his drawings)
+SINK_OVER_USUAL = 0.125     # in: the stone over the sink (the reveal) taken when he drew no sink line
 # the back wall (the shop, 2026-12-14: "The minimum distance between undermount start of sink cutout from the back to the
 # finished wall ... is 5 3/4". ... in case tall backsllash out of stone goes on the wall or 4" splash then it is gonna be
 # 4 1/2" distance between the bakcspalsh and start of cut out and that`s enough for the faucet."; tile: "thickness of the
 # tile is normally 3/8 not 1 1/4 like stone"; "Keep 5" for the vanity"; not known: "assume there will stone splash"; and
 # the bare studs: since Task 45, 2026-12-15, the wall stays where the templater drew it: he always allows the 1/2" sheetrock)
-FAUCET_CLEAR = 4.5          # in: between the face of what is on the wall and the back of the cut-out, for the faucet
+# The numbers since 2026-12-26 ("Adjust"), from the finished wall, which is the templater's black line ("if there is no black line then
+# obviously agent will need to measure from red line"):
+SINK_WALL = {"stone": 5.5, "tile": 4.75}        # in, a kitchen: to the back of the cut-out, so that the faucet fits, by what is on the wall
+WALL_BLACK = 1.5            # in: his black wall line stands no further behind the red edge than this (as the template check has it)
 ON_WALL = {"stone": 1.25, "tile": 0.375}        # in: a stone splash (4", 6" or tall); tile
 SINK_WALL_VANITY = 5.0      # in from the finished wall to the back of a vanity's cut-out, whatever is on the wall
 ROOM_OF = {"kitchen": "kitchen", "vanity": "vanity"}    # the template checker's job types that are a kitchen and a vanity

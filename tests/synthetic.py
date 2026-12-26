@@ -133,15 +133,16 @@ def three_levels(folder, name="demo - kitchen three levels"):
     return _save(d, folder, name)
 
 
-def black_corner(folder, name="demo - vanity black corner"):
+def black_corner(folder, cut=0.5, name="demo - vanity black corner"):
     """Task 60: a vanity whose back right corner is cut by a short black line between the red back and the green right
-    end (R0: part of the outline drawn black, not between two green edges): the templater's question, a WARNING."""
+    end (R0: part of the outline drawn black, not between two green edges): the templater's question, a WARNING. cut: so
+    much of both edges goes, and the line is 1.4 times as long."""
     d, m = _doc()
     m.add_line((0, 0), (47.75, 0), dxfattribs=G)
     m.add_arc((47.75, 0.25), 0.25, 270, 0, dxfattribs=G)              # R 1/4"
-    m.add_line((48, 0.25), (48, 21.5), dxfattribs=G)
-    m.add_line((48, 21.5), (47.5, 22), dxfattribs=K)                  # the back right corner, drawn black
-    m.add_line((47.5, 22), (0, 22), dxfattribs=R)
+    m.add_line((48, 0.25), (48, 22 - cut), dxfattribs=G)
+    m.add_line((48, 22 - cut), (48 - cut, 22), dxfattribs=K)          # the back right corner, drawn black
+    m.add_line((48 - cut, 22), (0, 22), dxfattribs=R)
     m.add_line((0, 22), (0, 0), dxfattribs=R)
     m.add_line((0, 1.5), (47, 1.5), dxfattribs=K)
     m.add_line((47, 1.5), (47, 22), dxfattribs=K)
@@ -497,14 +498,14 @@ def seating_bar(folder, front_line=True, wall_lines=False, name="demo - kitchen 
     return _save(d, folder, name)
 
 
-def island_sink(folder, name="demo - island sink"):
-    """80" x 40" island (1/2" radius corners, 1 1/2" overhang all round, the cabinet outline a closed black box) with a
-    green 30" x 16" sink cut-out 6" from the bottom edge and 18" from the top edge."""
+def island_sink(folder, back=18.0, deep=40.0, name="demo - island sink"):
+    """80" x 40" (`deep`) island (1/2" radius corners, 1 1/2" overhang all round, the cabinet outline a closed black box) with a
+    green 30" x 16" sink cut-out 6" from the bottom edge and 18" (`back`) from the top edge."""
     d, m = _doc()
-    L, D, r, o = 80.0, 40.0, 0.5, 1.5
+    L, D, r, o = 80.0, deep, 0.5, 1.5
     _island_outline(m, L, D, r)
     _box(m, o, o, L - o, D - o, K)
-    _box(m, 25.0, 6.0, 55.0, 22.0, G)
+    _box(m, 25.0, D - back - 16.0, 55.0, D - back, G)
     return _save(d, folder, name)
 
 
@@ -530,25 +531,27 @@ def kitchen_splash(folder, name="demo - kitchen splash", h=4.0, added=True):
     return _save(d, folder, name)
 
 
-def range_pair(folder, gap=30.0, taper=0.0, name="demo - kitchen range pair"):
-    """Two 40" x 25 1/2" runs with a range between them: walls at the back, green fronts, and yellow (appliance) ends
+def range_pair(folder, gap=30.0, taper=0.0, bit=0.0, long=40.0, name="demo - kitchen range pair"):
+    """Two 40" (`long`) x 25 1/2" runs with a range between them: walls at the back, green fronts, and yellow (appliance) ends
     facing each other `gap` apart at the front; taper: the right run's yellow end leans that much further right at the
-    back (the opening is wider at the back)."""
+    back (the opening is wider at the back); bit: so much of both fronts, at the range, is drawn black (Task 85)."""
     d, m = _doc()
     D = 25.5
     # left run: wall at the back and on the left, yellow right end
-    m.add_line((0, 0), (40, 0), dxfattribs=G)
-    m.add_line((40, 0), (40, D), dxfattribs=Y)
-    m.add_line((40, D), (0, D), dxfattribs=R)
+    m.add_line((0, 0), (long - bit, 0), dxfattribs=G)
+    m.add_line((long, 0), (long, D), dxfattribs=Y)
+    m.add_line((long, D), (0, D), dxfattribs=R)
     m.add_line((0, D), (0, 0), dxfattribs=R)
-    m.add_line((0, 1.5), (40, 1.5), dxfattribs=K)
+    m.add_line((0, 1.5), (long, 1.5), dxfattribs=K)
     # right run: yellow left end, wall at the back and on the right
-    x0 = 40 + gap
-    m.add_line((x0, 0), (x0 + 40, 0), dxfattribs=G)
-    m.add_line((x0 + 40, 0), (x0 + 40, D), dxfattribs=R)
-    m.add_line((x0 + 40, D), (x0 + taper, D), dxfattribs=R)
+    x0 = long + gap
+    m.add_line((x0 + bit, 0), (x0 + long, 0), dxfattribs=G)
+    for a in (long - bit, x0) if bit else ():
+        m.add_line((a, 0), (a + bit, 0), dxfattribs=K)
+    m.add_line((x0 + long, 0), (x0 + long, D), dxfattribs=R)
+    m.add_line((x0 + long, D), (x0 + taper, D), dxfattribs=R)
     m.add_line((x0 + taper, D), (x0, 0), dxfattribs=Y)
-    m.add_line((x0, 1.5), (x0 + 40, 1.5), dxfattribs=K)
+    m.add_line((x0, 1.5), (x0 + long, 1.5), dxfattribs=K)
     return _save(d, folder, name)
 
 
@@ -1383,12 +1386,12 @@ def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True
     return path
 
 
-def farmhouse(folder, wide=30.0, deep=19.0, reveal=(0.25, 0.25, 0.25), island=False, colors="ggg", turned=0, name="demo - kitchen farmhouse"):
-    """A 90" x 25 1/2" run between two walls with a farmhouse sink in its front edge (Task 83): a notch `wide` x `deep`, open to the front, its two
+def farmhouse(folder, wide=30.0, deep=19.0, reveal=(0.25, 0.25, 0.25), island=False, colors="ggg", turned=0, long=90.0, name="demo - kitchen farmhouse"):
+    """A 90" (`long`) x 25 1/2" run between two walls with a farmhouse sink in its front edge (Task 83): a notch `wide` x `deep`, open to the front, its two
     inside corners rounded, its three sides in `colors`; the sink's own edge, a black line `reveal` inside the stone on the left, at the back and
     on the right (None: not drawn); the cabinet line 1 1/2" in on both sides of the notch. island: the same notch in the long side of a
     90" x 40" island, green all round. turned: by so many quarter turns."""
-    L, D, a = 90.0, 40.0 if island else 25.5, 30.0
+    L, D, a = long, 40.0 if island else 25.5, 30.0
     b, end = a + wide, "g" if island else "r"
     pts = [(0, 0), (a, 0), (a, deep), (b, deep), (b, 0), (L, 0), (L, D), (0, D)]
     lines = [((1.5 if island else 0, 1.5), (a - 1.5, 1.5)), ((b + 1.5, 1.5), (L - 1.5 if island else L, 1.5))]

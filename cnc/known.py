@@ -165,18 +165,17 @@ def m1(job) -> list:
         room = room_of(c.parent)
         said = (job.known.get("wall") or {}).get(room) or {}
         behind = said.get("behind")
-        limit = limits.SINK_WALL_VANITY if room == "vanity" else limits.FAUCET_CLEAR + limits.ON_WALL["tile" if behind == "tile" else "stone"]
+        limit = limits.SINK_WALL_VANITY if room == "vanity" else limits.SINK_WALL["tile" if behind == "tile" else "stone"]
         if room == "vanity":
             need, how = f"a vanity needs {inch(limit)}", f"The limit from the wall to a vanity's sink is {inch(limit)}, whatever goes on the wall."
         else:
             need = f"a faucet and {'tile' if behind == 'tile' else 'a stone splash'} need {inch(limit)}"
-            how = (f"{inch(limits.FAUCET_CLEAR)} for the faucet and {inch(limits.ON_WALL['tile' if behind == 'tile' else 'stone'])} for the "
-                   f"{'tile' if behind == 'tile' else 'stone'}. "
+            how = (f"From the wall to the back of the cut-out, so that the faucet fits, with {'tile' if behind == 'tile' else 'a stone splash'} on the wall. "
                    + (f"Moraware's form says: Backsplash \"{said['said']}\"." if behind else "Nothing says what goes on the wall: a stone splash is assumed."))
         lines = ["No drawing says which side the wall is on: the deeper side is taken as the back.", how, f"The other side has {inch(other)}."]
         job.sinks.append(dict(label=c.label, room=room, wall_limit=limit, panels=None, wall=None, ends=None, front=other, lines=[("behind", a, b, deep)]))
         nums = dict(room=room, behind=deep, front=other, limit=limit, wall_is=behind)
-        if deep < limit - limits.UNDER:
+        if round(deep * 16) / 16 < limit - limits.UNDER:              # as shown, to 1/16" (as A1)
             F.append(Finding("M1", "WARNING", f"{name(c, True)} has {against(deep, limit)} of stone behind it at the most: {need}.", lines,
                              piece=c.label, numbers=nums, at=c.outline.at))
         else:

@@ -431,8 +431,7 @@ def _drawing(res) -> dict:
         for _, g in (link.placed(m).boxes if one else []):
             if not g.is_empty and g.geom_type == "Polygon":
                 cabinets.append(dict(label=r.label, outline=_path(g.exterior.coords)))
-    from cnc import limits
-    sinks = [dict(label=s.get("label"), room=s.get("room"), wall_limit=s.get("wall_limit"), panel_limit=limits.SINK_PANEL.get(s.get("room")),
+    sinks = [dict(label=s.get("label"), room=s.get("room"), wall_limit=s.get("wall_limit"), panel_limit=s.get("panel_limit"),
                   allowance=s.get("allowance"),
                   lines=[dict(what=what, a=_pt(a), b=_pt(b), d=round(float(d), 5)) for what, a, b, d in s.get("lines") or []])
              for s in job.sinks]

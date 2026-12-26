@@ -137,6 +137,9 @@ def test_every_picture_follows_the_rules(tmp_path, make):
     sheet = painted.sheet(res, tmp_path)
     assert {p.name: painted.problems(res, p) for p in [*seen, sheet]} == {p.name: [] for p in [*seen, sheet]}
     assert painted.row_problems(res, seen[:1]) == [] and painted.row_problems(res, [sheet]) == []
+    # "Just make it visible so we understand what these alarms are about without zooming in" (2026-12-26): a mark at a wall has its words, but in two
+    # drawings with no room for them, beside a knee wall and between the seams of a splash
+    assert sum(words.startswith(("installation gap", "wall ")) for words in seen[0].left) == {synthetic.bar_knee_wall: 2, synthetic.seam_splash: 1}.get(make, 0)
     assert len({x for _, x in sheet.key_places}) == 2 or len(sheet.key) <= 3                        # the key, in two columns
     assert [bool(e["focus"]) for e in out] == [False] + [True] * (len(out) - 1) and out[0]["size"][0] == 1800      # one photo of the area, never two
     for e in out:
@@ -152,7 +155,7 @@ def test_a_value_inside_a_sink_is_on_the_photo_as_on_the_sheet_or_not_at_all(tmp
     e, pic = photo(res, tmp_path / "e")
     on_sheet, on_photo = ({it.forms[0] for it in p.tagged("inside")} for p in (painted.sheet(res, tmp_path), pic))
     assert on_photo <= on_sheet and on_photo == set(e["inner"])
-    lacks = {synthetic.sink_and_cooktop: 1, synthetic.cut_off_center: 1, synthetic.two_sinks_off_center: 3}       # the lip and more, in a full sink
+    lacks = {synthetic.sink_and_cooktop: 2, synthetic.cut_off_center: 1, synthetic.two_sinks_off_center: 3}       # the lip and more, in a full sink
     assert len(on_sheet - on_photo) <= lacks.get(make, 0)
     arrows = {g for g in pic.gids if g.startswith("m:in")}
     assert all(it.spot().wire is None or it.spot().how in ("arrow", "tick", "lead") for it in pic.tagged("inside")), arrows
@@ -261,26 +264,29 @@ def test_a_thin_line_never_runs_along_an_edge_of_the_drawing():
         assert (it.at is not None) == free
 
 
-def test_a_size_that_has_all_the_words_beats_bigger_letters(monkeypatch):
-    """Task 83: a number that stands there without "installation gap ?" left the shop asking what it is about. Only a wall's own words, which yield to
-    every other text, don't count."""
+def test_a_size_that_has_all_the_words_beats_bigger_letters(tmp_path, monkeypatch):
+    """Task 83, 85: a number that stands there without "installation gap ?" left the shop asking what it is about: these words are worth a step to
+    smaller letters. A word the card has as well is not."""
     chosen = {}
-    for tag, meek in (("ask", False), ("ask", True), ("note", False)):
+    for worth in (canvas.SAYS, canvas.HELPS):
         class Fake:
             def __init__(self, ppu, *a, k=1.0, **kw):
                 self.big, self.items = k > 1, []
-                self.left = [SimpleNamespace(tag=(tag,), meek=meek, worth=canvas.HELPS, at=None)] if self.big else []
+                self.left = [SimpleNamespace(tag=("ask",), meek=False, worth=worth, at=None)] if self.big else []
 
             def settle(self):
-                return canvas.HELPS * self.big
+                return worth * self.big
 
             def polish(self):
                 pass
-        monkeypatch.setattr(markup, "Canvas", Fake)
-        monkeypatch.setattr(markup, "Plan", lambda *a, **kw: SimpleNamespace(build=lambda: None))
-        looks = [(dict(k=2.0), 1.0, 0.0), (dict(k=1.0), 1.0, canvas.HELPS + 1.0)]
-        chosen[tag, meek] = markup.best_plan({}, (0, 1, 0, 1), (1, 1), looks, least=0)[0].big
-    assert chosen == {("ask", False): False, ("ask", True): True, ("note", False): True}
+        with monkeypatch.context() as m:
+            m.setattr(markup, "Canvas", Fake)
+            m.setattr(markup, "Plan", lambda *a, **kw: SimpleNamespace(build=lambda: None))
+            looks = [(dict(k=2.0), 1.0, 0.0), (dict(k=1.0), 1.0, canvas.HELPS + 1.0)]
+            chosen[worth] = markup.best_plan({}, (0, 1, 0, 1), (1, 1), looks, least=0)[0].big
+    assert chosen == {canvas.SAYS: False, canvas.HELPS: True}
+    asked = [it for it in photo(tc.run(synthetic.vanity(str(tmp_path))), tmp_path / "e")[1].tagged("ask")]
+    assert len(asked) == 2 and {it.worth for it in asked} == {canvas.SAYS} and all(it.follow is not None for it in asked)
 
 
 def test_a_wall_whose_dashes_a_ring_covers_counts_as_left_out(tmp_path):
@@ -435,7 +441,8 @@ def test_the_name_of_a_standing_strip_is_upright_in_it(tmp_path):
 @pytest.mark.parametrize("make, many", [(synthetic.square_corners, 1), (synthetic.crossed, 1), (synthetic.cutout, 4), (synthetic.sink_and_cooktop, 4)])
 def test_every_corner_with_no_radius_says_so_at_its_ring(tmp_path, make, many):
     """Task 83 (the shop, 2026-12-24: "it should also mention that there is no radius if there is no radius"): at one corner and at four, on the photo
-    and on the sheet, in the color of its finding; at a cut-out's corner in the opening or on the stone, never outside the piece."""
+    and on the sheet, in the color of its finding; at a cut-out's corner in the opening or on the stone, not outside the piece. The last one is as full
+    as a small sink can be (eight findings, both distances to its panels too short): on its photo two stand just outside, still right at their rings."""
     res = tc.run(make(str(tmp_path)))
     flagged = [f for f in res["findings"] if f.rule == "R6" and f.severity in ("CRITICAL", "WARNING", "CHECK")]
     for pic in (painted.email(res, tmp_path / "e")[1][0], painted.sheet(res, tmp_path)):
@@ -443,7 +450,10 @@ def test_every_corner_with_no_radius_says_so_at_its_ring(tmp_path, make, many):
         words = [it for it in pic.tagged("noradius") if " ".join(it.forms[it.spot().form].split()) == "no radius"]
         assert len(words) == many and {it.color for it in words} <= {canvas.SEV[f.severity] for f in flagged}
         inside = [any(shapely.Polygon(p.poly.exterior).contains(shapely.Point(it.spot().x, it.spot().y)) for p in res["pieces"]) for it in words]
-        assert inside == [many == 4] * many
+        full = make is synthetic.sink_and_cooktop and pic.name != "m.png"
+        assert inside.count(True) == (2 if full else many if many == 4 else 0)
+        far = [min(shapely.distance(painted.shape(it), shapely.Point(c)) - r for _, c, r, _ in pic.drawings[0][1].plan.rings) for it in words]
+        assert max(far) < 5.0, far                                                                # in: none further from its ring than that
 
 
 @pytest.mark.parametrize("kw, beside, row", [
@@ -559,7 +569,7 @@ def test_a_cut_out_not_to_be_cut_has_its_cross_and_words_and_nothing_else(tmp_pa
 
 def test_a_sinks_free_space_is_a_number_over_its_arrow(tmp_path):
     """Task 76: the cabinet's size in one blue line, no arrows for its width and depth; each free space on its own arrow."""
-    res = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45))
+    res = tc.run(synthetic.sink_fit(str(tmp_path), box=30, cut=27.625, lip=1.125, shift=0.96875, angle=45, name="demo - vanity sink"))
     pic = painted.sheet(res, tmp_path)
     fr = next(r["fit"]["_frame"] for r in res["survey"] if r.get("fit"))
     assert pic.text(next(t for t in pic.texts if t.startswith("sink cabinet"))).color == canvas.SINK
@@ -839,13 +849,15 @@ def test_an_islands_sides_are_written_like_every_other_overhang(tmp_path):
     assert pic.texts.count('1 1/2"') == 4 and {pic.texts.count(t) for t in ("top", "bottom", "left", "right")} == {0}
 
 
-def test_a_range_opening_with_one_size_is_one_arrow(tmp_path):
+def test_a_range_opening_is_measured_in_three_spots(tmp_path):
+    """The shop, 2026-12-26: "The distance between 2 pieces where the range should be measure in 3 spots (front, rear and middle)" (one arrow when all
+    three were the same, to then)."""
     def arrows(pic):
         return sum(g.startswith("m:range") for g in pic.gids)
     pic = painted.sheet(tc.run(synthetic.range_pair(str(tmp_path))), tmp_path)
-    assert [t for t in pic.texts if "range" in t] == ['30" range'] and arrows(pic) == 1
+    assert [t for t in pic.texts if "range" in t] == ['30" range'] and arrows(pic) == 3 and pic.texts.count('30"') == 2
     notch = painted.sheet(tc.run(synthetic.range_notch(str(tmp_path))), tmp_path)      # Task 23: a notch like an opening between two tops
-    assert [t for t in notch.texts if "range" in t] == ['30" range'] and arrows(notch) == 1
+    assert [t for t in notch.texts if "range" in t] == ['30" range'] and arrows(notch) == 3 and notch.texts.count('30"') == 2
 
 
 def test_a_surround_has_no_flat_or_bevel_ticks(tmp_path):

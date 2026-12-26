@@ -172,7 +172,7 @@ def test_sink_fit_installers_line_and_drawing_notes_in_the_post(client, tmp_path
     f = body["files"][0]
     assert f["notes"] == ["Put the sink in the cabinet / Before countertops"]
     (cab,) = f["sink_cabinets"]
-    assert cab["fit"]["level"] == "WARNING" and cab["fit"]["installers"] is True and cab["fit"]["spare"] == 0.125
+    assert cab["fit"]["level"] == "CRITICAL" and cab["fit"]["installers"] is True and cab["fit"]["spare"] == 0.125       # 3/16" from a panel (Task 85)
     lines = body["telegram_html"].splitlines()
     i = next(k for k, ln in enumerate(lines) if ln.startswith("<b>demo - kitchen sink_Exploded View.dxf</b>:"))
     assert lines[i + 1] == '<b>Note on the drawing:</b> "Put the sink in the cabinet / Before countertops"'

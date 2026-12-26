@@ -564,7 +564,7 @@ def other_drawing(path, wide=80.0, deep=25.5, seam=None, layer_of_front="GREEN_E
     pts = [(0, 0), (wide, 0), (wide, deep), (0, deep)]
     for k, layer in enumerate((layer_of_front, "ORANGE_FLAT_POLISHED", "RED_UNFINISHED", "RED_UNFINISHED")):
         line(pts[k], pts[(k + 1) % 4], layer)
-    x, y, w, h = 25.0, 4.0, 28.0, 16.0
+    x, y, w, h = 25.0, 4.25, 28.0, 16.0
     for a, b in (((x + 1, y), (x + w - 1, y)), ((x + w, y + 1), (x + w, y + h - 1)), ((x + w - 1, y + h), (x + 1, y + h)), ((x, y + h - 1), (x, y + 1))):
         line(a, b, "GREEN_EASED")
     for cx, cy, a0 in ((x + 1, y + 1, 180), (x + w - 1, y + 1, 270), (x + w - 1, y + h - 1, 0), (x + 1, y + h - 1, 90)):
@@ -625,8 +625,8 @@ def test_the_whole_way_with_another_managers_drawing_and_the_real_checker(every,
     (path,) = every.store.b.names("templates/")
     rec = every.store.get(path)
     assert rec["drawn_by"] == "Sam" and not rec.get("mine") and [round(v, 2) for v in rec["facts"]["pieces"][0]["size"]] == [80.0, 25.5]
-    # the program: that top as he drew it, 5 1/2" from the sink to the raw edge at the wall; Moraware says a 4" stone splash
-    top = syn.Piece(syn.rect(10, 10, 80, 25.5), cutouts=[syn.Cutout(35, 10 + 4.0, 28, 16, r=1.0)], part="Part1")
+    # the program: that top as he drew it, 5 1/4" from the sink to the raw edge at the wall; Moraware says a 4" stone splash
+    top = syn.Piece(syn.rect(10, 10, 80, 25.5), cutouts=[syn.Cutout(35, 10 + 4.25, 28, 16, r=1.0)], part="Part1")
     (tmp_path / "p").mkdir()
     prog, lay = syn.write(str(tmp_path / "p"), syn.Job(name="7654321 Roe_2", slab=syn.scan(120, 60), pieces=[top]), sent="2026-03-02 09:41:07.000")
     every.tick(minutes=1)
@@ -640,7 +640,7 @@ def test_the_whole_way_with_another_managers_drawing_and_the_real_checker(every,
     data = every.store.get(ver["other"]["result"])
     assert data["pieces"][0]["template"]["template"] == "roe - kitchen" and data["templater"] == "Sam" and ver["other"]["sources"]["drawn_by"] == ["Sam"]
     lines = every.gw.calls[0]["text"].splitlines()
-    assert lines[0].startswith("🟠 *Jane Roe Kitchen* (Robin): ") and any("*Sink*: Cut-out A1" in ln and "5 1/2\" from the back wall" in ln for ln in lines)
+    assert lines[0].startswith("🟠 *Jane Roe Kitchen* (Robin): ") and any("*Sink*: Cut-out A1" in ln and "5 1/4\" from the back wall" in ln for ln in lines)
     assert "Checked with Sam's template; sink fit not checked" in lines  # his drawing gives the sizes and the corners, and no sink cabinet
     # the same drawing in the templater's own email is his: the mark wins, and another manager's name never comes back
     every.store.store_templates([dict(name="roe - kitchen.dxf", data=drawing.read_bytes(), result=None)], None, by="t")

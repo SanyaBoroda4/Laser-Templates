@@ -211,11 +211,20 @@ def test_a1_the_sink_the_panels_and_the_wall_each_with_its_limit(tmp_path):
     f = the(data, "A1", "CRITICAL")
     a, b = sorted(f["numbers"]["panels"])
     text = shown(data, f)
-    assert f'{inch(a)} to the panel:\n21/32" for the anchors (need 3/4")' in text and f'{inch(b)} to the panel (limit 2")' in text
-    assert f'{inch(f["numbers"]["wall"])} to the wall (limit 5 3/4")' in text and "cut-out A1" in text
+    assert f'{inch(a)} to the panel:\n25/32" for the anchors (need 1")' in text and f'{inch(b)} to the panel (limit 2 1/8")' in text
+    assert f'{inch(f["numbers"]["wall"])} to the wall (limit 5 1/2")' in text and "cut-out A1" in text
     sink = data["drawing"]["sinks"][0]
-    assert sink["label"] == "A1" and sink["panel_limit"] == 2.0 and {ln["what"] for ln in sink["lines"]} == {"panel", "wall"}
+    assert sink["label"] == "A1" and sink["panel_limit"] == 2.125 and {ln["what"] for ln in sink["lines"]} == {"panel", "wall"}
     assert data["drawing"]["cabinets"] and data["drawing"]["templates"][0]["laid"]
+
+
+def test_a1_on_its_base_the_close_up_names_no_anchors(tmp_path):
+    f_ = TT.held_facts(tmp_path / "t", "base", '"on its base"')
+    data = data_of(TT.near_panel(tmp_path, f_, 1.0))
+    f = the(data, "A1", "CRITICAL")
+    text = shown(data, f)
+    assert '1" to the panel:\non its base it needs 1 1/8"' in text and '5" to the panel (limit 1 1/8")' in text and "anchors" not in text
+    assert closeups.pictures(data, str(tmp_path / "pics"), dict(show=[f["id"]]))["failed"] == []
 
 
 def test_a9_the_corner_with_the_radius_asked_for(tmp_path):

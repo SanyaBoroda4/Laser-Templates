@@ -437,13 +437,15 @@ def test_a_corner_cabinet_has_no_middle(tmp_path, cut_off, asked):
     ("I moved the dishwasher", "kitchen", False), ("The island is off center", "kitchen", False),
     ("Thanks\n> The sink is not centered: is that right?", "kitchen", False), ("", "kitchen", False), (None, "kitchen", False)])
 def test_what_the_email_says_of_the_middle_is_not_asked_again(tmp_path, words, area, told):
-    """His own words that the sink is not in the middle, or that he moved it: "off center" is then a NOTE, and stands on the photo in gray."""
+    """His own words that the sink is not in the middle, or that he moved it: still the yellow warning (the shop, 2026-12-26: "Also a regular alarm
+    should the fact that sink center is not aligned with the sink cabinet"; a NOTE from Task 84 to then), but "as you wrote" and no question."""
     res = tc.run(synthetic.sink_center(str(tmp_path), 1.0, name=f"demo - {area} center"), words)
     (f,) = [f for f in res["findings"] if tc.CENTER_TITLE in f.title]
-    assert f.severity == ("NOTE" if told else "WARNING") and bool(f.email) != told
+    assert f.severity == "WARNING" and f.email["note"].endswith(", as you wrote" if told else ": is that right?")
+    assert ('The email: "' in f.lines[0]) == told and res["centers"][0]["told"] == told
     pic = painted.email(res, tmp_path / "e")[1][0]
     (it,) = [it for it in pic.items if painted.said(it).endswith("off center")]
-    assert (it.color == canvas.GREY) == told and painted.problems(res, pic) == []
+    assert it.color == canvas.OFF and painted.problems(res, pic) == []
 
 
 @pytest.mark.parametrize("words, row", [("Sink lip 3/4 in", 'lip 3/4", cut-out not drawn'), ("Thanks", "EMG sink"), (None, "EMG sink")])

@@ -40,11 +40,12 @@ def of(data, rule, level=None):
 
 
 @pytest.mark.parametrize("deep, wall, says", [
-    (25.25, None, 'Cut-out A1 (28" × 16") has 5 1/4" of stone behind it at the most: a faucet and a stone splash need 5 3/4".'),
-    (25.75, None, None),                                                              # 5 3/4": just enough
-    (25.25, dict(behind="tile", said="Tile"), None),                                  # tile: 4 7/8" is enough
-    (24.75, dict(behind="tile", said="Tile"), 'Cut-out A1 (28" × 16") has 4 3/4" of stone behind it at the most: a faucet and tile need 4 7/8".'),
-    (25.25, dict(behind="stone", said='4"'), 'Cut-out A1 (28" × 16") has 5 1/4" of stone behind it at the most: a faucet and a stone splash need 5 3/4".'),
+    (25.25, None, 'Cut-out A1 (28" × 16") has 5 1/4" of stone behind it at the most: a faucet and a stone splash need 5 1/2".'),
+    (25.4375, None, 'Cut-out A1 (28" × 16") has 5 7/16" of stone behind it at the most: a faucet and a stone splash need 5 1/2".'),
+    (25.5, None, None), (25.48, None, None),                                          # 5 1/2", and what reads 5 1/2": just enough
+    (24.75, dict(behind="tile", said="Tile"), None),                                  # tile: 4 3/4" is enough
+    (24.6875, dict(behind="tile", said="Tile"), 'Cut-out A1 (28" × 16") has 4 11/16" of stone behind it at the most: a faucet and tile need 4 3/4".'),
+    (25.25, dict(behind="stone", said='4"'), 'Cut-out A1 (28" × 16") has 5 1/4" of stone behind it at the most: a faucet and a stone splash need 5 1/2".'),
 ])
 def test_the_stone_behind_a_kitchen_sink(tmp_path, deep, wall, says):
     d = run(tmp_path, job(deep=deep), job=True, wall=dict(kitchen=wall) if wall else {})
@@ -175,7 +176,7 @@ def test_the_command_line_takes_what_is_known_as_data(tmp_path):
     done = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "cnc", "cnc_check.py"), prog, lay, "--json", "--known", str(given)],
                           capture_output=True, timeout=60)
     d = json.loads(done.stdout)
-    assert [f["title"] for f in of(d, "M1", "WARNING")] == ['Cut-out A1 (28" × 16") has 4" of stone behind it at the most: a faucet and tile need 4 7/8".']
+    assert [f["title"] for f in of(d, "M1", "WARNING")] == ['Cut-out A1 (28" × 16") has 4" of stone behind it at the most: a faucet and tile need 4 3/4".']
     given.write_text("[1, 2]", encoding="utf-8")
     bad = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "cnc", "cnc_check.py"), prog, lay, "--known", str(given)], capture_output=True, timeout=60)
     assert bad.returncode == 1 and b"Not checked" in bad.stderr

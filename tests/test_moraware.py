@@ -746,44 +746,44 @@ def r3w(res):
     return [f for f in res["findings"] if "(R3w" in f.title]
 
 
-def test_moraware_tile_lets_a_sink_5_1_2_from_the_wall_pass(tmp_path):
-    res = kitchen(tmp_path, 5.5, crm=dict(backsplash="Tile"))
+def test_moraware_tile_lets_a_sink_5_1_4_from_the_wall_pass(tmp_path):
+    res = kitchen(tmp_path, 5.25, crm=dict(backsplash="Tile"))
     assert res["behind"] == ("tile", 'Moraware\'s Details form says "Tile"') and r3w(res) == []
     assert tc.facts(res)["wall"] == dict(behind="tile", how='Moraware\'s Details form says "Tile"')    # the CNC check's A1 too
 
 
-def test_moraware_stone_keeps_5_3_4(tmp_path):
-    (w,) = r3w(kitchen(tmp_path, 5.5, crm=dict(backsplash='4"')))
-    assert w.lines[1] == 'A stone splash on the wall (Moraware\'s Details form says "4""): 1 1/4" thick, so the faucet\'s 4 1/2" clear needs 5 3/4".'
+def test_moraware_stone_keeps_5_1_2(tmp_path):
+    (w,) = r3w(kitchen(tmp_path, 5.25, crm=dict(backsplash='4"')))
+    assert w.lines[1] == 'A stone splash on the wall (Moraware\'s Details form says "4""), 1 1/4" thick: at least 5 1/2", so that the faucet fits.'
 
 
 def test_the_drawing_and_the_email_come_before_moraware(tmp_path):
-    res = kitchen(tmp_path, 5.5, email='4" splash all round', crm=dict(backsplash="Tile"))
+    res = kitchen(tmp_path, 5.25, email='4" splash all round', crm=dict(backsplash="Tile"))
     assert res["behind"] == ("stone", 'the email says "4" splash"') and len(r3w(res)) == 1
 
 
 def test_an_unclear_backsplash_says_moraware_was_read_too(tmp_path):
-    (w,) = r3w(kitchen(tmp_path, 5.5, crm=dict(backsplash="TBD")))
+    (w,) = r3w(kitchen(tmp_path, 5.25, crm=dict(backsplash="TBD")))
     assert w.lines[1].startswith("Nothing in the drawing, the email or Moraware says what goes on the wall: a stone splash 1 1/4\" thick")
 
 
 def test_a_job_that_is_not_sure_gives_the_sink_rule_nothing_and_the_rule_says_so(tmp_path):
     """Task 67: even a backsplash that came along is not used when the job is not sure."""
-    res = kitchen(tmp_path, 5.5, crm=dict(backsplash="Tile", unsure="it has no template date"))
+    res = kitchen(tmp_path, 5.25, crm=dict(backsplash="Tile", unsure="it has no template date"))
     (w,) = r3w(res)
     assert w.lines[1].startswith("Nothing in the drawing or the email says what goes on the wall, and the Moraware job is not sure, "
-                                 "so its form is not used: a stone splash 1 1/4\" thick is assumed, so 5 3/4\".")
+                                 "so its form is not used: a stone splash 1 1/4\" thick is assumed, so 5 1/2\".")
     assert res["behind"][0] is None and tc.facts(res)["wall"]["behind"] is None       # and the CNC check's A1 gets no wall from it
-    assert kitchen(tmp_path / "2", 5.5, email="tile backsplash", crm=dict(unsure="it has no template date"))["behind"][0] == "tile"
+    assert kitchen(tmp_path / "2", 5.25, email="tile backsplash", crm=dict(unsure="it has no template date"))["behind"][0] == "tile"
 
 
 def test_without_moraware_the_rule_is_as_before(tmp_path):
-    (w,) = r3w(kitchen(tmp_path, 5.5))
+    (w,) = r3w(kitchen(tmp_path, 5.25))
     assert w.lines[1].startswith("Nothing in the drawing or the email says what goes on the wall: a stone splash")
 
 
 def test_the_report_shows_the_line_and_a_bad_crm_file_is_no_input(tmp_path, capsys):
-    path = synthetic.shaped(str(tmp_path), [dict(KITCHEN, sinks=[(23, 5.5, 30, 16, 1.0)])], (), "demo - kitchen")
+    path = synthetic.shaped(str(tmp_path), [dict(KITCHEN, sinks=[(23, 5.25, 30, 16, 1.0)])], (), "demo - kitchen")
     crm = tmp_path / "crm.json"
     crm.write_text(json.dumps(dict(backsplash="Tile", line="Moraware: Jane Doe (Leads with Layouts), backsplash Tile, sink not given")), encoding="utf-8")
     assert tc.main([path, "--crm", str(crm)]) == 0
@@ -813,7 +813,7 @@ def service(tmp_path, monkeypatch, bridge):
     return TestClient(svc.app)
 
 
-def check(client, tmp_path, subject, back=5.5, name="jane doe - kitchen", received="2026-12-10T15:00:00Z"):
+def check(client, tmp_path, subject, back=5.25, name="jane doe - kitchen", received="2026-12-10T15:00:00Z"):
     path = synthetic.shaped(str(tmp_path / "in"), [dict(KITCHEN, sinks=[(23, back, 30, 16, 1.0)])], (), name)
     body = dict(subject=subject, received_at=received,
                 files=[dict(name=os.path.basename(path), content_base64=base64.b64encode(open(path, "rb").read()).decode())])
@@ -831,7 +831,7 @@ def test_the_service_finds_the_job_and_tells_the_chat_the_email_the_report_and_t
     assert 'href="https://crm.example/sys/job/101"' in out["email"]["html"]
     f = out["files"][0]
     assert f["report"].splitlines()[1].startswith("  Moraware: Jane Doe") and f["sink_walls"][0]["behind"] == "tile"
-    assert not [x for x in f["findings"] if "(R3w" in x["title"]]                   # tile: 5 1/2" is enough
+    assert not [x for x in f["findings"] if "(R3w" in x["title"]]                   # tile: 5 1/4" is enough
     st = js.open_store()
     (name,) = [n for n in st.b.names("templates/") if n.endswith(".json")]
     rec = st.get(name)

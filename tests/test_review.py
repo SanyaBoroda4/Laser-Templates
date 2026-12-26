@@ -1029,22 +1029,33 @@ def test_other_findings_on_the_installation_gap_are_lowered_as_before(tmp_path):
     assert [y["new_severity"] for y in out["findings"]] == ["CHECK"] and out["rejected"] == []
 
 
-@pytest.mark.parametrize("make, rule, row, words, reason", [
-    (synthetic.line_off_center, "R3", "Sink", ("The sink is off center on purpose", "Centered on the window", "Offset 1 in to the left"),
-     "speaks of its center"),
-    (synthetic.apron_missing, "R10", "Mitered edges", ("Left apron comes later", "Miter on that end is done on site"), "speaks of it")])
-def test_a_sinks_center_and_a_mitered_edge_are_lowered_only_when_his_note_speaks_of_them(tmp_path, make, rule, row, words, reason):
-    """Task 80 (the shop, 2026-12-24: "This must a warning but not critical"; "it is always 2 sides"): only his own words can settle them."""
-    f = entry_of(make, tmp_path)
-    (x,) = [x for x in f["findings"] if x["rule"] == rule and x["severity"] == "WARNING"]
-    assert review.asked_what(x) and x["email"]["row"] == row
+def test_a_mitered_edge_is_lowered_only_when_his_note_speaks_of_it(tmp_path):
+    """Task 80 (the shop, 2026-12-24: "it is always 2 sides"): only his own words can settle it."""
+    f, words = entry_of(synthetic.apron_missing, tmp_path), ("Left apron comes later", "Miter on that end is done on site")
+    (x,) = [x for x in f["findings"] if x["rule"] == "R10" and x["severity"] == "WARNING"]
+    assert review.asked_what(x) and x["email"]["row"] == "Mitered edges"
     raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows it so.")])
-    for note in (None, "Two people, first floor.", "Thanks\n\n> Sink: center left of the middle of the sink cabinet, is that right? Where is the other apron?"):
+    for note in (None, "Two people, first floor.", "Thanks\n\n> Where is the other apron?"):
         out = review.check(raw, [f], [], note)
-        assert out["findings"] == [] and [r["reason"].count(reason) for r in out["rejected"]] == [1], note
+        assert out["findings"] == [] and [r["reason"].count("speaks of it") for r in out["rejected"]] == [1], note
     for note in words:
         assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"], note
     assert [y["new_severity"] for y in review.check(raw, [dict(f, notes=[words[0]])], [])["findings"]] == ["NOTE"]       # written on the drawing
+
+
+@pytest.mark.parametrize("note", [None, "Two people, first floor.", "The sink is off center on purpose", "Centered on the window", "Offset 1 in to the left",
+                                  "Thanks\n\n> Sink: center left of the middle of the sink cabinet, is that right?"])
+def test_a_sinks_center_is_never_lowered(tmp_path, note):
+    """Task 85 (the shop, 2026-12-26: "Also a regular alarm should the fact that sink center is not aligned with the sink cabinet"; to then his note
+    could settle it): the row says "as you wrote", and stays. A word of the AI's on it is welcome."""
+    f = entry_of(synthetic.line_off_center, tmp_path)
+    (x,) = [x for x in f["findings"] if x["title"].startswith("sink center is")]
+    assert (x["severity"], x["email"]["row"]) == ("WARNING", "Sink") and review.off_center(x)
+    for new in ("CHECK", "NOTE"):
+        out = review.check(answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity=new, note="The photo shows it so.")]), [f], [], note)
+        assert out["findings"] == [] and len(out["rejected"]) == 1 and "never lowered" in out["rejected"][0]["reason"]
+    word = answer(findings=[dict(id=f"D1-{x['id']}", verdict="explain", new_severity=None, note="It stands under the window.")])
+    assert [y["note"] for y in review.check(word, [f], [], note)["findings"]] == ["It stands under the window."]
 
 
 def test_the_ai_does_not_ask_again_about_a_sinks_center_or_a_mitered_edge(tmp_path):
@@ -1228,6 +1239,108 @@ def test_never_ask_which_of_our_sinks_goes_in_a_box():
     assert {r["reason"] for r in out["rejected"]} == {"a never-ask topic: which of the shop's sinks (the shop's rules)"}
     assert "which of the shop's sinks goes in a sink box" in review.SYSTEM and "which of our sinks goes in a box" in \
         reader.GUIDE_FILE.read_text(encoding="utf-8")
+
+
+# Task 85: questions on a sink, made up in the words such questions come in. The first of each kind is one the review really asked, or nearly so
+WHOSE = """Is the large sink on the back-wall run also hers, or is it one of ours?
+Is the wet bar sink the customer's own sink, or the undermount sink listed on the order?
+Whose sink goes in the island?
+Whose large kitchen sink is it?
+Is the big sink from the customer as well?
+Is this a customer's sink?
+Is that the homeowner's sink too?
+Is the kitchen sink also a customer sink?
+Are both sinks the customer's?
+Is the bar sink the customer's, or ours?
+Does the customer have her own sink for the kitchen too?
+Is the customer supplying the large sink as well?
+Is the second sink provided by the builder?
+Is the kitchen sink one of our sinks?
+Is the sink at the back wall from us?
+Is the island sink a stock sink or the customer's?
+Is the prep sink his, or one of ours?
+Who is supplying the kitchen sink?
+Did the homeowner buy the sink, or is it ours?
+Is the sink at the window the client's own farmhouse sink?
+Guest bath: is this sink theirs?
+Are the two bath sinks from the homeowner?
+Are these the customer's own undermount sinks?
+Kitchen: is the large sink ours, or did the customer buy it?""".splitlines()
+HELD = """Will the kitchen sink sit on its base?
+Does the sink sit on a base built in the cabinet?
+Will the sink hang on anchors, or sit on the bottom of the cabinet?
+Is the sink hung with clips?
+Is the sink supported from below?
+Is there room for the sink anchors on the right side?
+Is there enough room between the sink and the side panels for the anchors?
+Does the large sink fit between the panels?
+Is there a base for the kitchen sink?
+Is a platform planned under the sink?
+Does the island sink need its own base?
+Are anchors needed for the undermount sink?
+Will the sink be held by brackets?
+Is a support frame ready under the kitchen sink?""".splitlines()
+STILL_ASKED = """Where do the faucet holes go behind the sink?
+How many faucet holes behind the sink, and how far apart?
+Can the sink move forward to leave room for the faucet?
+The sink sits at the end of the top: does the top run past the cabinet there?
+Does the sink base cabinet have a false front?
+Is the drain board on the left or the right of the sink?
+Is the window sill behind the sink cut from the same stone?
+Is a soap dispenser hole wanted beside the sink?
+Did the customer pick the faucet for the island sink?
+Did the customer send the template that came with the sink?
+Has the customer provided the sink template?
+Is the tap beside the sink for the customer's water filter?
+Is the splash behind the sink going up to the customer's window?
+Does the stone run behind the farm sink, or stop at its sides?
+Is the dishwasher to the left or to the right of the sink?
+Is the stone behind the sink one strip, or left out for the window?
+Is the base cabinet beside the sink already in place?
+Will the old sink be taken out before we install?
+Which stone goes on the island, hers or the one from the yard?
+Was the sink cut-out taken from the customer's template?
+Did you go over the place of the sink with the customer?
+Is the sink moving with the new cabinet?
+Is the floor under the waterfall finished?""".splitlines()
+
+
+def test_never_ask_whose_a_sink_is_nor_how_it_is_held():
+    """The shop, 2026-12-26, on an email where the review asked whose the large sink is: the drawing says it (a cut-out the templater drew is the
+    customer's, an empty box or a library sink the shop's). How it is held the Sink row asks itself, where it counts (R3f). What such a question only
+    comes near stays: the faucet's holes, the cabinet, the wall and the stone behind the sink."""
+    whose = "a never-ask topic: whose sink it is (the shop's rules)"
+    assert {q: review.never_asked(q) for q in WHOSE if review.never_asked(q) != whose} == {}
+    assert [q for q in HELD if not (review.never_asked(q) or (review.repeated_row(q, {"Sink"}) or "").startswith("repeats a checklist row: the Sink row"))] == []
+    assert {q: why for q in STILL_ASKED if (why := review.never_asked(q) or review.repeated_row(q, {"Sink"}))} == {}
+
+
+def test_the_dropped_questions_on_a_sink_in_an_email(tmp_path):
+    """Through the gate, with the drawing's own rows; without a Sink row what holds the sink may be asked."""
+    f = entry_of(synthetic.line_off_center, tmp_path)
+    asks = [WHOSE[0], HELD[0], STILL_ASKED[0]]
+    out = review.check(answer(questions_for_templater=asks), [f], [])
+    assert out["questions"] == asks[2:] and [r["reason"].split(":")[0] for r in out["rejected"]] == ["a never-ask topic", "repeats a checklist row"]
+    assert review.check(answer(questions_for_templater=asks), [dict(one_file(), checklist=[])], [])["questions"] == asks[1:]
+    for text in (review.SYSTEM, review.REVIEWER_SYSTEM):
+        assert "whose a sink is" in text and "whether it will sit on its base" in text and "whatever the note says" in text
+    assert "never ask whose a sink is" in review.RULES_FILE.read_text(encoding="utf-8").lower()
+
+
+@pytest.mark.parametrize("email, asks", [("Sink lip 1 inch", "base"), (None, "lip")])
+def test_whether_a_sink_sits_on_its_base_is_never_lowered(tmp_path, email, asks):
+    """The question beside R3f's CRITICAL, alone or in one line with the lip: it stays, whatever the AI saw in a photo or read in the note. And no
+    CRITICAL is lowered, as ever."""
+    path = synthetic.sink_fit(str(tmp_path), box=30.0, cut=24.0, shift=1.5, lip=None, name="demo - kitchen sink")
+    (tmp_path / "email.txt").write_text(email or "Thanks", encoding="utf-8")
+    f = svc.file_entry(os.path.basename(path), *svc.check_dxf(Path(path), tmp_path / "email.txt"))
+    (q,) = [x for x in f["findings"] if x["severity"] == "CHECK" and (x["email"] or {}).get("asks") in ("lip", "base")]
+    (c,) = [x for x in f["findings"] if x["severity"] == "CRITICAL"]
+    assert q["email"]["asks"] == asks and "sit on its base?" in q["email"]["note"] and "from the right panel" in c["title"]
+    for x in (q, c):
+        raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows a base under the sink.")])
+        out = review.check(raw, [f], [], "The photo shows a base.")
+        assert out["findings"] == [] and len(out["rejected"]) == 1, x["title"]
 
 
 def test_the_end_of_an_overhang_left_open_is_never_lowered_nor_asked_again():

@@ -565,7 +565,7 @@ def test_a_message_is_never_sent_twice(world):
 EDGE_1 = F("CRITICAL", "Step 1: the blade runs along the right edge of the slab for 43\". Piece A is 5/64\" from the slab's edge there; "
            "for 18\" part of the blade is off the slab. Limit 1/4\".", step=1)
 EDGE_2 = F("CRITICAL", "Step 2: the blade runs along the left edge of the slab for 22\". Piece A is 1/16\" from the slab's edge there. Limit 1/4\".", step=2)
-SINK_W = F("WARNING", "Cut-out A1 (28 7/8\" × 15 3/4\") is 5 3/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash).", rule="A1", topic="Sink", piece="A1")
+SINK_W = F("WARNING", "Cut-out A1 (28 7/8\" × 15 3/4\") is 5 3/8\" from the back wall: under 5 1/2\" (kitchen, a stone splash).", rule="A1", topic="Sink", piece="A1")
 OPEN_C = F("CHECK", "Piece B: one corner where a radius is needed was not found.", rule="A9", topic="Corner radius", piece="B")
 NOTE_N = F("NOTE", "The slab outline in this layout was drawn by hand.")
 
@@ -1097,7 +1097,7 @@ def test_a_made_up_job_through_the_whole_chain(world, tmp_path, monkeypatch, cap
     lines = first["text"].splitlines()
     assert lines[:2] == ["<b>CNC check (beta)</b> · Demo slab 1", "1 WARNING in the cuts. Cuts 1 top."]           # Task 58: the headline
     assert lines[2] == "Sent 03-02 09:41 · 1 piece, 1 cut-out · " + lines[2].split(" · ", 2)[2] and lines[2].endswith("steps · 1 1/4\"")
-    assert "! <b>F1 Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 3/4\" (kitchen, a stone splash assumed)." in lines
+    assert "! <b>F1 Sink</b> · Cut-out A1 (30\" × 16\") is 4 7/8\" from the back wall: under 5 1/2\" (kitchen, a stone splash assumed)." in lines
     k = lines.index("<b>Chris's email of Mar 2 (demo - kitchen):</b> 3 tops.")                 # Task 58: the job block
     # the slab is far bigger than the job, and nearly all of the left-over stays: a note in the report, no line in the message (Task 74)
     assert [ln for ln in lines[3:k] if "Sink" not in ln] == [] and "Left-over" not in first["text"]
@@ -1224,7 +1224,7 @@ def test_a_program_is_the_shops_when_a_piece_fits_a_template_that_counts(sorting
     assert world.sweep() == dict(ran=True, checked=1, skipped=1, failed=0, queued=1, sent=1, not_sent=0)
     (msg,) = world.sent
     assert msg["text"].splitlines()[0] == "<b>CNC check (beta)</b> · Slab 7"
-    said = '! <b>F1 Sink</b> · Cut-out A1 (30" × 16") is 4 7/8" from the back wall: under 5 3/4" (kitchen, a stone splash assumed).'
+    said = '! <b>F1 Sink</b> · Cut-out A1 (30" × 16") is 4 7/8" from the back wall: under 5 1/2" (kitchen, a stone splash assumed).'
     assert said in msg["text"].splitlines()
     mine, other = decided(world, "Slab 7"), decided(world, "Slab 8")
     assert (mine["mine"], mine["skipped"], mine["named"]) == ("shape", None, None) and mine["counts"]["WARNING"] >= 1
@@ -2131,7 +2131,7 @@ def test_the_real_pictures_of_a_made_up_job_go_with_its_message(world, tmp_path,
         with Image.open(_io.BytesIO(base64.b64decode(p["content_base64"]))) as im:
             assert im.size[0] == 1080 and im.size[1] >= 1080
     sink = next(p for p in shots if "· Sink:" in p["caption"])
-    assert sink["caption"].endswith("from the back wall: under 5 3/4\" (kitchen, a stone splash assumed).")
+    assert sink["caption"].endswith("from the back wall: under 5 1/2\" (kitchen, a stone splash assumed).")
 
 
 # ---------------------------------------------------------------------------------------------------------------------

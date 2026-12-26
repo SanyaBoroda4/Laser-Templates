@@ -8,7 +8,7 @@
   <img alt="Azure" src="https://img.shields.io/badge/Azure-App%20Service%20%2B%20Blob%20Storage-0078D4?logo=microsoftazure&logoColor=white">
   <img alt="n8n" src="https://img.shields.io/badge/n8n-workflows-EA4B71?logo=n8n&logoColor=white">
   <img alt="PowerShell 5.1" src="https://img.shields.io/badge/PowerShell-5.1-5391FE?logo=powershell&logoColor=white">
-  <img alt="tests" src="https://img.shields.io/badge/tests-2%2C555-2ea44f">
+  <img alt="tests" src="https://img.shields.io/badge/tests-2%2C748-2ea44f">
   <img alt="status" src="https://img.shields.io/badge/status-production%20beta-orange">
 </p>
 
@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **19** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **2,555** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **2,748** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -61,11 +61,11 @@ flowchart LR
 
 Job A is a real job from December 2026: a kitchen and two bathroom vanities. Every name, address and note is taken out; the slab ID is real.
 
-**1. The templater's drawings, checked.** Each area is one big photo, as the template check's email shows it: everything the templater drew, with what the check measured right at its place. The kitchen: 1 1/2" past the cabinet line at every front, a 30" range opening, 2" at an exposed end where 1 1/8" is the most, a raised bar on its knee wall, a sink 9/16" off the middle of its cabinet. The dashes are walls with no wall line, so the templater is asked what was added there.
+**1. The templater's drawings, checked.** Each area is one big photo, as the template check's email shows it: everything the templater drew, with what the check measured right at its place. The kitchen: 1 1/2" past the cabinet line at every front, a 30" range opening measured in three spots, 2" at an exposed end where 1 1/8" is the most, a raised bar on its knee wall, a sink 9/16" off the middle of its cabinet. The dashes are walls with no wall line, so the templater is asked what installation gap was added there.
 
 <p align="center"><img src="docs/img/job-a-template-kitchen.png" alt="Job A's kitchen: the whole area in one photo, with ten pins" width="85%"></p>
 
-The master vanity: the 1/16" installation gap at every wall, the 4" splashes, each sink 4" from the front edge, 5 15/16" and 5 13/16" from the wall. Two pins ask whether the sinks are meant to sit 5/8" and 3/4" off the middle of their cabinets. The other two, as the photo is made from the drawing alone, ask for the sink lips; the templater's email gave them (1").
+The master vanity: the 1/16" installation gap at every wall, the 4" splashes, each sink 4" from the front edge, 6" and 5 7/8" from the wall. Two pins ask whether the sinks are meant to sit 5/8" and 3/4" off the middle of their cabinets. The other two, as the photo is made from the drawing alone, ask for the sink lips; the templater's email gave them (1").
 
 <img src="docs/img/job-a-template.png" alt="Job A's master vanity: the whole area in one photo, with four pins" width="100%">
 
@@ -77,7 +77,7 @@ Under each photo stands its checklist, with the questions. Only a critical findi
 |---|---|
 | <img src="docs/img/job-a-alphacam.png" alt="AlphaCAM with Job A's layout"> | <img src="docs/img/job-a-alphacam-closeup.png" alt="Job A's layout on the saw's table"> |
 
-**3. The CNC check's sheet.** The courier sends the program and its layout the moment they are saved. The CNC agent puts the 36 steps in machine order and finds all four pieces in the templater's drawing by shape alone, each within 0.001". Nothing to report: the sinks sit 5 13/16" and 5 15/16" from the back wall (a vanity needs 5"), every corner of the cut-outs has its R 1 3/4", and the 139 3/4" × 52 3/4" left-over is kept for another job.
+**3. The CNC check's sheet.** The courier sends the program and its layout the moment they are saved. The CNC agent puts the 36 steps in machine order and finds all four pieces in the templater's drawing by shape alone, each within 0.001". Nothing to report: the sinks sit 5 13/16" and 5 15/16" from the top's cut edge at the wall (a vanity needs 5"), every corner of the cut-outs has its R 1 3/4", and the 139 3/4" × 52 3/4" left-over is kept for another job.
 
 <img src="docs/img/job-a-cnc-sheet.png" alt="The CNC check's sheet of Job A's master vanity program" width="100%">
 
@@ -93,7 +93,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 <p align="center"><img src="docs/img/job-a-chat.png" alt="The chat message for Job A's kitchen program with the orchestrator's lines" width="500"></p>
 
-<sub>The message as the CNC inbox builds it, with every name taken out. The check ran on December 14 with CNC check 0.2, when the limit behind a kitchen sink was 5 1/2" (it is 5 3/4" with a stone splash since 0.3). The orchestrator's lines are its real answer from a replay over that stored check on December 15: it read the template and the program through its tools, and the replay sent nothing.</sub>
+<sub>The message as the CNC inbox builds it, with every name taken out. The check ran on December 14 with CNC check 0.2, when the limit behind a kitchen sink was 5 1/2" (as it is again since 0.26, with a stone splash). The orchestrator's lines are its real answer from a replay over that stored check on December 15: it read the template and the program through its tools, and the replay sent nothing.</sub>
 
 <!-- Photos of the shop: when docs/img/photos/ holds them (see the README there), show them here, e.g.
 <p align="center">
@@ -128,7 +128,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 2,555 tests; the courier's need Windows
+python -m pytest tests                                                  # 2,748 tests; the courier's need Windows
 python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
@@ -178,8 +178,8 @@ The colours of a template: green is a polished edge, red an unfinished edge agai
 | R1 Overhang | Every polished edge has a cabinet line behind it at the shop standard (a cabinet line that drops along part of an edge, at a dishwasher, is still the cabinet line; the step is reported): 1 1/2" on a kitchen's or a vanity's front, 3/4" to 1" on an exposed end (up to 1 1/8" is fine there); a bar has no set rule, so its overhangs are reported, not judged. A polished edge with no cabinet line: the overhang was never added where the top is only as deep as a bare cabinet; everywhere else the templater is asked. Islands are not judged against those standards: the overhang on each side is reported, seating sides labelled (R1i). Any other overhang over 8" is shown as a dimension (R1b). |
 | R1r Raised bars | A top no more than 18" deep, polished on every long side, with nothing inside but its knee wall, is a raised bar on a half wall: no cabinet line needed and nothing judged. Confirmed by the knee wall drawn inside it, a knee wall outline drawn beside it, or a word (raised, bar top, knee wall …); with only the shape it is asked about. |
 | R2 Walls | Out of square, not straight, and bumps inside 6", on every unfinished edge. Warning at 1/2" out of square, a 3/8" straight-cut gap or a 7/32" bump; note from 1/8". A wall that meets the front at an angle is measured against its own straight line only. Not checked on fireplace jobs. |
-| R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip is written for that room, in the email or on the drawing (if not, the templater is always asked: no drawn line answers it), the cabinet width, the overhang over the sink. Sink fit (R3f, draft): the sink's outer size against the space between the cabinet's side panels. The sink's center (R3c): the middle of its cut-out, or the line the templater drew for it, against the middle of its cabinet; more than 1/4" off, and he is asked. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
-| R3w Sink and wall | The back of an undermount sink against the finished wall: 5 3/4" with a stone splash or when it is not known, 4 7/8" with tile, 5" in a vanity, so the faucet and its handle have room. What goes on the wall comes from the drawing, the email, then the job's form in the shop's CRM. When a photo shows bare studs behind a sink, the templater is asked to confirm he allowed the usual 1/2" for the sheetrock; the wall stays where he drew it. |
+| R3 Sinks | Whose sink (an empty cabinet box, a library cut-out or a shop sink's name typed in it, or templated on site), whether the lip is written for that room, in the email or on the drawing (if not, the templater is always asked: no drawn line answers it), the cabinet width, the overhang over the sink. Sink fit (R3f): a customer's undermount sink in a kitchen needs 2 1/8" from its cut-out to each side panel of its cabinet, with a 1" lip: room for the installers' anchors, or 1 1/8" when it sits on its base. Less is critical. Every other sink: its outer size against the space between the panels. The sink's center (R3c): the middle of its cut-out, or the line the templater drew for it, against the middle of its cabinet; more than 1/4" off is a warning. Setbacks (R3s): every cut-out's distance from the finished front edge and from the wall. A red cut-out 21" or more long is a cooktop; a smaller one a drop-in sink. |
+| R3w Sink and wall | The back of an undermount sink against the finished wall, the templater's black line where he drew one: 5 1/2" with a stone splash or when it is not known, 4 3/4" with tile, 5" in a vanity, so the faucet and its handle have room. What goes on the wall comes from the drawing, the email, then the job's form in the shop's CRM. When a photo shows bare studs behind a sink, the templater is asked to confirm he allowed the usual 1/2" for the sheetrock; the wall stays where he drew it. |
 | R4 Installation gap | The cut line sits 1/16" to 1/8" inside the measured wall, and every wall shows its number. Another size is a warning, and so is every wall with only a cut line and no wall line: the templater is asked whether 1/16", 1/8" or none was added there. |
 | R5 Polish | Where polish runs and stops, and how much there is, to the 1/16". Where a wall ends part-way along an edge (red turning green), how much to polish past it (R5a); a black stretch in that place is asked about. |
 | R6 Corners | No square corner, outside or inside, except where two red (unfinished) edges meet and on a red cut-out (a cooktop or drop-in sink): there is never a radius there. |
@@ -241,7 +241,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater: area by area its photo and its checklist; the message for the Gmail API
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        2,555 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        2,748 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>

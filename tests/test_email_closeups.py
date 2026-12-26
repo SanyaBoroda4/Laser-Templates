@@ -60,7 +60,7 @@ def test_drawn_black_is_a_warning_and_still_asks_the_templater(tmp_path, make, r
 def test_drawn_black_is_yellow_in_the_email_and_counts_to_look_at(tmp_path, client):
     body = emailed(client, synthetic.black_corner(str(tmp_path)))
     text = body["email"]["text"]
-    assert "! Polish (A3): Part of the outline is drawn black: polished?" in text
+    assert '! Polish (A3): 11/16" of the outline is drawn black: polished?' in text                # its size, as on the photo (Task 85)
     assert "1 drawing  ·  2 to look at\n" in text                              # and the walls with no black line
     assert "#fff8c5" in body["email"]["html"]                                    # the yellow row
     assert "[R0 WARNING]" in body["telegram_html"] and "R0 CHECK" not in body["telegram_html"]

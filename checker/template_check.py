@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.51, beta).
+Laser-Templates: countertop template checker (v0.52, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -52,13 +52,15 @@ Rules
       R3f (draft) sink fit: the sink's outer size against the space between the side panels of its cabinet box.
       Wider: critical. Past a panel line as drawn: warning, with how far to move the cut-out. Under 3/4" free on a side:
       warning, with the room for the anchors; under 1/2" also the installers' line. Size not known and the cut-out
-      within 1 1/2" of a panel: asked.
+      within 1 1/2" of a panel: asked. A customer's undermount sink in a kitchen (2026-12-26): each side needs its reveal, its lip and 1"
+      for the anchors between the cut-out and the panel, 2 1/8" with the usual 1/8" and 1"; without the anchors when the templater's
+      words say that it sits on its base. Less is critical, and how it is held is asked with the lip. Never a farmhouse sink.
       R3s setbacks: every cut-out's distance from the finished front edge and from the wall (information).
-      R3w the back of an undermount sink's cut-out against the wall: 5 3/4" with a stone splash (or when nothing says
-          what goes on the wall), 4 7/8" with tile, 5" in a vanity (2026-12-14).
+      R3w the back of an undermount sink's cut-out against the wall: 5 1/2" with a stone splash (or when nothing says
+          what goes on the wall), 4 3/4" with tile, 5" in a vanity (2026-12-26), from the black wall line, else the red edge.
       R3c the center of the sink, its cut-out's or else that of the black line drawn through its cabinet's box, more than 1/4" from the
-          middle between the two side panels: warning, never more (2026-12-24). That line is no cabinet line. Not in a corner cabinet cut
-          off at an angle, and a note where the email's words say that the sink is not in the middle.
+          middle between the two side panels: warning, never more (2026-12-24) and never less, also where the email's words explain it
+          (2026-12-26). That line is no cabinet line. Not in a corner cabinet cut off at an angle.
       A red cut-out 21" or more on its longer side is a cooktop; a smaller one is a drop-in sink (no lip check; R3f only
       checks that the cut-out fits between the panels). A red sink cut-out is a drop-in sink whatever its size: a red
       cut-out in a blue sink box when the drawing has no other sink. Its setbacks, front and wall, are in the email's
@@ -137,7 +139,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.51"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.52"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -290,7 +292,13 @@ OPEN = "open"              # the "colour" of that straight line: no finish, noth
 OUTLET_MAX = 7.0           # in, a red cut-out no bigger than this either way is an outlet or switch box (1 to 3 gangs: a
                            # single box about 2" x 4", a triple about 6.3" wide), never a sink (the shop, 2026-12-11)
 FLUSH_TOL = 0.15           # in, a splash end this close to a top end is "flush" with it
-SINK_ANCHORS = 0.75        # in, less free than this beside the sink, as shown (1/32"): a warning, the room for the anchors (2026-12-07)
+SINK_ANCHORS = 0.75        # in, less free than this beside one of the shop's library sinks, as shown (1/32"): a warning, the room for the anchors
+#                             (2026-12-07); a customer's undermount sink since 2026-12-26: ANCHORS, below
+ANCHORS = 1.0              # in, beside the rim of a customer's undermount sink, for its anchors. The shop, 2026-12-26: "if the distance between the
+#                             panel and start sink cut out is less than 2 1/8" then it may not enough space for installers to install anchors. It is
+#                             applicable to undermound sinks with lips 1". If the sink is still undermount but sitting on the base then 1 1/8"
+#                             disrtance is good as installers dont need extra 1" for anchors installation": 1/8" reveal + 1" lip + 1"
+USUAL_LIP = 1.0            # in, the lip counted when none is written
 SINK_TIGHT = 0.5           # in, less than this between the sink's outer edge and a side panel: the sink goes in first (R3f, draft)
 SINK_CUTOUT_NEAR = 1.5     # in, sink's outer size not known and the cut-out this close to a panel: ask for the size (R3f, draft)
 LIP_MIN, LIP_MAX = 0.375, 3.0   # in, a black outline all round a cut-out, this far past the sink edge line: the sink's outer edge
@@ -744,10 +752,11 @@ def mail(row, note, edge=None, many=None, asks=None):
     tops ({tops}), several times ({n}) or at several walls ({walls}). No note names a piece: its size is in the report, and
     the number on the picture shows it (the shop, 2026-12-23). Findings at CRITICAL, WARNING and CHECK get a row by their
     level; a NOTE or INFO with a form is an overhang off its standard, a yellow row.
-    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75). Only the templater's own
-    words can settle: "gap", a wall with only a red line, was an installation gap added (Task 76); "center", a sink off the middle of its
-    cabinet; "miter", a mitered edge whose two sides are not both there and alike (Task 80); "floor", a floor line that is perfectly
-    straight (Task 83); "overhang", a top with no cabinet line (Task 84)."""
+    asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75); "base": whether a sink too close
+    to a panel sits on its base (Task 85); "center": a sink off the middle of its cabinet, a warning whatever is written (Task 85). Only the
+    templater's own words can settle: "gap", a wall with only a red line, was an installation gap added (Task 76); "miter", a mitered edge
+    whose two sides are not both there and alike (Task 80); "floor", a floor line that is perfectly straight (Task 83); "overhang", a top
+    with no cabinet line (Task 84)."""
     assert row in EMAIL_ROWS
     return dict(row=row, note=note, edge=edge, many=many, **({"asks": asks} if asks else {}))
 
@@ -3664,6 +3673,16 @@ def range_text(r, decimals=True):
     return ", ".join(f"{inch(v)}" + (f" ({v:.3f})" if decimals else "") + f" {word[n]}" for v, n in zip(r["values"], r["names"]))
 
 
+def range_row(r):
+    """'30" front, middle and rear'; '30" front · 30 1/16" middle · 30 1/8" rear': the opening is measured in three spots, and each is said (the shop,
+    2026-12-26: "should be measure in 3 spots (front, rear and middle)")."""
+    word = {"the back": "rear", "the middle": "middle", "the front": "front", "one end": "one end", "the other end": "the other end"}
+    got = sorted(((word[n], inch(v)) for n, v in zip(r["names"], r["values"])), key=lambda t: ("front", "one end", "middle", "rear", "the other end").index(t[0]))
+    if len({v for _, v in got}) == 1:
+        return f"{got[0][1]} {got[0][0]}, {got[1][0]} and {got[2][0]}"
+    return " · ".join(f"{v} {n}" for n, v in got)
+
+
 def rule_ranges(ranges, findings):
     for r in ranges:
         (a, b), pa, pb = r["sides"], r["a"], r["b"]
@@ -4060,6 +4079,21 @@ def goes_on(text):
     return bool(rooms_named(text)) and not rest.strip()
 
 
+HELD_ONLY = re.compile(r"\b(?:and|yes|yep|no|not|(?:do|does|wo|is)n['’]?t|it|it['’]?s|they|will|sits?|sitting|be|is|are|goes|going|gonna|to|on|with|"
+                       r"without|the|an?|its|their|own|both|hangs?|hanging|needs?|needed|required|have|has|any|sinks?|for|in|rooms?)\b|[\W_]", re.I)
+
+
+def lip_and_base(line):
+    """The size in an answer to both questions of the sink's row, "1 in, on its base", "3/4 yes on base" or "1 in, no anchors needed" (Task 85): it is
+    the lip, as nothing else is said in the line. [] for any other line; a number with no inches and no fraction may be a count ("2 on base")."""
+    line = rooms_out(line)
+    m = LIP_SIZE.search(line)
+    if not m or not (m.group(3) or "/" in m.group(1) or "." in m.group(1)) or not re.search(r"\bon\b|\bwith|\bnot?\b|n['’]?t\b", line[m.end():], re.I):
+        return []
+    sizes = lip_sizes("lip " + line)
+    return sizes if len(sizes) == 1 and re.fullmatch(r"(?:base|bases|anchors?)+", HELD_ONLY.sub("", LIP_SIZE.sub(" ", line, count=1)), re.I) else []
+
+
 def lip_statements(text):
     """Every statement of a lip in the templater's words: [dict(sizes, rooms, quote)]. A line with the word lip or lips and
     a size, or one that says there is none (sizes [0.0]: "The sink has no lip"); and what goes on under it, or in the same
@@ -4071,6 +4105,13 @@ def lip_statements(text):
             before = None
             continue
         went_on = "heading" if LIP_HEADING.fullmatch(line) else None
+        answers = lip_parts(line)
+        if lip_and_base(line) and sum(bool(rooms_named(x)) for x in answers) < 2:      # "1 1/4 in. On its base"; not "Vanity 1 in. Kitchen on base"
+            answers = [line]
+        if not LIP_RE.search(line) and all(map(lip_and_base, answers)):
+            out += [dict(sizes=lip_and_base(x), rooms=rooms_named(x), quote=x.strip()) for x in answers]
+            before = "said"
+            continue
         for part in lip_parts(line):
             sizes, lip = lip_sizes(part), LIP_RE.search(part)
             if not lip and before and goes_on(part):
@@ -4383,24 +4424,21 @@ def center_said(email_text, job):
 
 
 def rule_sink_centers(centers, findings, said=None):
-    """R3c: a WARNING, never more, where the center of a sink is over CENTER_OFF from the middle of its cabinet; not a second one beside R3f's
-    that says to move it there. said: the templater's own words about it (center_said): then it is a NOTE, and shown, not asked (`told`)."""
+    """R3c: a WARNING, never more and never less, where the center of a sink is over CENTER_OFF from the middle of its cabinet, also where R3f says
+    that it is too close to a panel (the shop, 2026-12-26: "more info about off center wont hurt"). said: the templater's own words about it
+    (center_said): then the row says so and asks nothing (`told`). Not a second one beside R3f's warning that says how far to move it."""
     for c in centers:
         off = round16(abs(c["off"])) > CENTER_OFF and not c["moved"]
-        c["asked"], c["told"] = off and not said, bool(off and said)
+        c["asked"], c["told"] = off, bool(off and said)
         if not off:
             continue
         side, size = "right" if c["off"] > 0 else "left", inch(abs(c["off"]))
-        if said:
-            findings.append(Finding("R3", "NOTE", c["piece"].label, f"{CENTER_TITLE} {size} {side} of the middle of the sink cabinet, as the email says", [
-                f'The email: "{said}"'], at=c["at"]))
-            continue
         findings.append(Finding("R3", "WARNING", c["piece"].label, f"{CENTER_TITLE} {size} {side} of the middle of the sink cabinet", [
             f"{'The middle of the cut-out' if c['cut'] else 'The center line drawn in the box'} is {abs(c['off']):.3f} to the {side} of the middle between the "
             f"side panels ({inch(c['width'])} apart), as seen from the front of the cabinet."
-            + (" It is the middle of the whole cabinet." if c["whole"] else "")], at=c["at"],
-            email=mail("Sink", f"center **{size}** {side} of the middle of the sink cabinet{' (it is the middle of the whole cabinet)' if c['whole'] else ''}: "
-                       "is that right?", asks="center")))
+            + (" It is the middle of the whole cabinet." if c["whole"] else "") + (f' The email: "{said}"' if said else "")], at=c["at"],
+            email=mail("Sink", f"center **{size}** {side} of the middle of the sink cabinet{' (it is the middle of the whole cabinet)' if c['whole'] else ''}"
+                       + (", as you wrote" if said else ": is that right?"), asks="center")))
 
 
 # ----------------------------------------------------------------------------
@@ -4567,7 +4605,8 @@ def lip_of(r) -> dict:
     """What the CNC check needs of the templater's sink in a cabinet (Task 52, the room for the sink's anchors): the lip,
     when it is known (stated in the email or in a note, or an outline drawn round the cut-out, as the other templater
     does), with how; the stone's overhang over the sink, when he drew the sink edge line; lip_known: these facts carry the
-    two (older facts do not). A line behind the sink edge is no lip (Task 75; older facts may still say "lip line")."""
+    two (older facts do not). A line behind the sink edge is no lip (Task 75; older facts may still say "lip line").
+    held, held_how: how the sink is held, "base", "anchors" or "farmhouse", and whose words say so; None: not known (Task 85)."""
     fit = (r or {}).get("fit") or {}
     how = fit.get("how")
     lip = None
@@ -4577,7 +4616,8 @@ def lip_of(r) -> dict:
         lip = fit.get("lip")
     over = (r or {}).get("over_sink")
     return dict(lip=(round(lip, 4) if isinstance(lip, (int, float)) else None), lip_how=(how if lip is not None else None),
-                over_sink=(round(over, 4) if isinstance(over, (int, float)) else None), lip_known=True)
+                over_sink=(round(over, 4) if isinstance(over, (int, float)) else None), lip_known=True,
+                held=((r or {}).get("held") or (None, None))[0], held_how=((r or {}).get("held") or (None, None))[1])
 
 
 def fit_json(fit):
@@ -4613,11 +4653,187 @@ def past_a_panel(fit):
     return bool(fit) and fit["level"] == "WARNING" and min(fit["left"], fit["right"]) < -1 / 64
 
 
+# ---- how a customer's sink is held, in the templater's words (Task 85): on its base, on anchors, or it is a farmhouse sink
+_NOT = r"\b(?:not?|never|without|cannot|(?:do|does|did|is|are|was|were|wo|would|ca|has|have|had)n['’]?t)\b"
+_CABINET = r"(?!\s+(?:cabinets?|cabs?|units?|drawings?|files?|plans?|mou?ld\w*|trim|boards?)\b)"           # "on the base cabinets": no base of a sink
+_ON = r"\bon(?:to)?\s+(?:(?:top\s+of|it['’]?s|the|an?|their|own|cabinets?|wood(?:en)?|plywood|solid)\s+)*"
+_STANDS = r"\b(?:sit|stand|rest|set|lay|lie|go|place|mount|install|support|h[eo]ld)(?:s|es|ts|ting|ing|ed|d)?\s+(?:(?:up|down|right|directly)\s+)?"
+_NEEDED = r"(?:needed|required|necessary)"
+# (the words, what they say, what they say after a "not", whether the part must speak of the sink)
+HELD = [(re.compile(rx, re.I), says, denied, named) for rx, says, denied, named in (
+    (rf"{_ON}bases?\b{_CABINET}|{_STANDS}{_ON}(?:bottom|platform|shelf|supports?|frame|cradle|ledger|plywood|2\s?x\s?[46]s?)\b"
+     r"|\b(?:supported|held|carried)\s+(?:up\s+)?from\s+(?:below|under(?:neath)?|the\s+bottom)\b", "base", "anchors", False),
+    (rf"\b(?:no|without)\s+(?:need\s+(?:for|of)\s+)?(?:(?:an?|its|own)\s+)*base\b{_CABINET}", "anchors", None, False),
+    (r"^\W*(?:(?:it['’]?s|an?|the|own)\s+)*base\W*$", "base", None, False),                                       # '1", base'
+    (rf"\bbase\s+(?:built|made)\b|\b(?:buil[dt]|building|mak(?:e|es|ing)|made|needs?|gets?|has|have|having|with)\s+(?:(?:an?|its|the|own)\s+)*base\b{_CABINET}",
+     "base", "anchors", True),                                                                                 # "Coffee bar sink needs base built"
+    (r"^\W*no\s+(?:sink\s+)?anchors?\W*(?:(?:on|for|in)\s+(?:the\s+)?(?:room|sinks?)\W*)?$"
+     rf"|\b(?:no|without)\s+(?:any\s+)?(?:sink\s+)?anchors?\s+(?:(?:are|is|will\s+be)\s+)?{_NEEDED}\b|\b(?:no\s+need\s+(?:for|of)|without)\s+(?:any\s+)?anchors?\b"
+     rf"|{_NOT}\s+(?:(?:be|going\s+to|gonna)\s+)?(?:need|require|use|have|get)\w*\s+(?:any\s+|to\s+be\s+)?anchor"
+     rf"|{_NOT}\s+(?:be\s+)?anchored\b|\banchors?\s+(?:(?:are|is|will)\s+)?not\s+(?:be\s+)?{_NEEDED}\b", "base", None, False),       # no anchors, so it stands
+    (r"(?<!bring )(?<!extra )(?<!more )(?<!order )(?<!\d )\banchor(?:s|ed|ing)?\b|\bh(?:angs?|anging|ung)\b", "anchors", None, False))]
+FARMHOUSE = re.compile(r"\bfarm\s?-?\s?house\b|\bfarm\s+sinks?\b|\bapron[\s-]*front\b", re.I)
+# what may stand beside the word
+ONLY_FARMHOUSE = re.compile(r"\b(?:yes|it|it['’]?s|is|an?|the|rooms?|sinks?|style|in|on|for|customer['’]?s|white|reveals?)\b|[\W\d_]", re.I)
+MAYBE = re.compile(r"\b(?:could|can(?!['’]?t\b|not\b)|may|might|maybe|perhaps|prob\w*|possibl[ey]|should|would|or|either|whether|unsure|sure|think|guess|"
+                   r"assum\w*|hop(?:e|ing)|ask|check|verify|confirm|find\s+out|tbd|idk)\b", re.I)                       # no answer: "the sink could sit on a shelf"
+ASKS = re.compile(r"\?|\b(?:if|unless|depend\w*)\b"
+                  r"|^\W*(?:do|does|did|is|are|will|can|has|have|was)\s+(?:it|they|the|this|that|these|we|you|he|she|sinks?)\b", re.I)
+ITS_PLACE = re.compile(r"\b(?:cent(?:er|re)(?:ed|d)?|middle|align\w*|line[sd]?\s+up|measur\w*|mark\w*|draw\w*)\b", re.I)      # "centered on the base"
+A_SINK = re.compile(r"\bsinks?\b(?!\s*(?:cabinet|cab|base|box|wall|area|side|run|top|(?:back)?splash|cut\s?-?\s?out|hole|rail|front|center|centre)(?:e?s)?\b)"
+                    r"|\blips?\b|\bbowls?\b|\bunder\s?-?\s?mount\w*", re.I)
+ALL_SINKS = re.compile(r"\b(?:sinks|all|both|others?)\b", re.I)          # more than one: no word on the one room that is named after it
+NO_SINK = re.compile(r"\b(?:(?:counter\s?)?tops?|counters?|granite|stone|slabs?|quartz\w*|marble|(?:back\s?)?splash\w*|cabinets?|cabs?|dish\s?washers?|dw|"
+                     r"range|stove|cook\s?tops?|hoods?|ovens?|fridge|refrigerator|legs?|brackets?|waterfalls?|hearth|fire\s?place|mantel|tub|shower|curbs?|seams?|"
+                     r"walls?|tiles?|pieces?|panels?|overhangs?|faucets?|outlets?|windows?|trim|house|sink\s?(?:cabinet|cab|base|box)s?)\b", re.I)
+
+
+def held_statements(text, typed=False):
+    """What the templater writes on how a sink is held: [(what, rooms, his line)]. what: "base", it sits on its base, so no anchors; "anchors";
+    "farmhouse"; "no farmhouse". Each line is read part by part ("Kitchen: 1 in, on its base"): a part that names no room and no thing speaks of
+    what the part before it does. Nothing is said by a question, an "if" or a "could" ("the sink could sit on a shelf"), by what another thing
+    stands on ("granite sits on plywood"), or by a quoted line (>). typed: a note on the drawing answers no question, so it has to name the sink."""
+    out, heading = [], set()
+    if typed and not (A_SINK.search(text) or FARMHOUSE.search(text) or any(map(lip_and_base, text.splitlines()))):
+        return out
+    for line in (text or "").splitlines():
+        if line.lstrip().startswith(">") or not line.strip():
+            heading = set()
+            continue
+        if not rooms_left(line):                                             # "Island sink:", and what is said of it in the next lines
+            heading = rooms_named(line)
+            continue
+        named = [x for x in re.split(r"[,.;:]", line) if rooms_named(x)]
+        rooms, before, yet = rooms_named(line) if len(named) == 1 else set(heading), "", False        # one room, wherever it stands in the line
+        for sentence in re.findall(r"[^.;!?]+(?:\.(?=\d)[^.;!?]+)*[.;!?]*", line):
+            sentence, about = re.sub(r"\b(?:call|text|e-?mail|ask|tell|let)\s+(?:me|us)\b.*", "", sentence, flags=re.I), None
+            if ASKS.search(sentence):
+                continue
+            for part in re.split(r"[,:()–—]|\s-\s|\b(?:but|and|so|because)\b", sentence, flags=re.I):
+                rooms = rooms_named(part) | (rooms if before and not rooms_left(before) else set()) if rooms_named(part) else rooms      # "Kitchen and island"
+                before, yet = part, yet or bool(rooms_named(part))
+                whose = rooms if yet or not ALL_SINKS.search(part) else heading                # "Sinks on anchors. Kitchen sink on its base"
+                part = re.sub(r"^\W*(?:yes|yep|yeah|ok|correct|no(?=\s+(?:it|they|the|this|that|sinks?|we|with|on\s+anchors?)\b))\b", " ",
+                              rooms_out(part), flags=re.I)
+                m, says, denied, need = next(((m, *more) for rx, *more in HELD for m in [rx.search(part)] if m), (None, None, None, False))
+                other = NO_SINK.search(part[:m.start()] if m else part) or m and re.search(rf"\bfor\b.*{NO_SINK.pattern}", part[m.start():], re.I)
+                about = "sink" if A_SINK.search(part) else "other" if other else about
+                farm, what = FARMHOUSE.search(part), None
+                if MAYBE.search(part):
+                    continue
+                if farm and (A_SINK.search(part) or not ONLY_FARMHOUSE.sub("", FARMHOUSE.sub("", part))):
+                    what = "no farmhouse" if re.search(_NOT, part[:farm.start()], re.I) else "farmhouse"
+                elif m and about != "other" and not ITS_PLACE.search(part) and (about or not need or re.search(r"\b(?:it|they|them)\b", part, re.I)):
+                    first = part[:m.start()]                 # "no on base" alone: which of the two?
+                    what = says if not re.search(_NOT, first, re.I) else denied if first.strip().lower() != "no" else None
+                if what:
+                    out.append((what, frozenset(whose), line.strip()))
+    return out
+
+
+def rooms_left(line):
+    """What a line says besides the names of rooms and of a sink: '' for "Island sink:"."""
+    return re.sub(r"\b(?:rooms?|sinks?|the|both)\b|[\W_]", "", rooms_out(line), flags=re.I) if rooms_named(line) else line
+
+
+def held_by(said, typed, job, crm=None, island=None, notch=False):
+    """How a customer's sink of this drawing is held, as far as it is known: ("base", his words), it sits on its base; ("anchors", his words);
+    ("farmhouse", whose words); (None, None). said: the email; typed: the notes on the drawing. Words that name this room count before words for all
+    sinks, and of those the last ones; where one line says both, nothing is known. crm: what Moraware's Details form says ("sink", of its room
+    "sink_room"), for a farmhouse sink where he wrote nothing against it. notch: a farmhouse sink stands in this drawing already, in the notch of a
+    front edge (farm_sinks): those words are about that one."""
+    mine = [s for s in [x for t in typed for x in held_statements(t, typed=True)] + held_statements(said) if speaks_of(s[1], job, island)]
+    mine = [s for s in mine if s[1]] or mine
+    farm, held = [s for s in mine if "farmhouse" in s[0]], [s for s in mine if "farmhouse" not in s[0]]
+    if farm and farm[-1][0] == "farmhouse" and not notch:
+        return "farmhouse", f'"{farm[-1][2]}"'
+    if held:
+        what, _, line = held[-1]
+        return (what, f'"{line}"') if all(s[0] == what for s in held if s[2] == line) else (None, None)
+    form, room = (" ".join(str((crm or {}).get(k) or "").split()) for k in ("sink", "sink_room"))
+    if FARMHOUSE.search(form) and not (crm or {}).get("unsure") and not farm and not notch and speaks_of(rooms_named(room, area=True), job, island):
+        return "farmhouse", f'Moraware\'s Details form says "{form}"'
+    return None, None
+
+
+def panel_room(fit, held, over=None):
+    """R3f for a customer's undermount sink in a kitchen (the shop, 2026-12-26): from the cut-out to both side panels, and what each side needs: the
+    sink's rim (the outline drawn round it; else the lip that is written, or the usual 1", and the reveal, `over` as drawn or the usual 1/8"), and 1"
+    more for the anchors unless it sits on its base. {left, right, near, rim, need, base (what it needs on its base), how, words, ok, middle}; None
+    when the rule is not for it. middle: what each side would have with the cut-out in the middle of the cabinet, when that is enough for more."""
+    if held[0] == "farmhouse" or fit["how"] == "drop-in":
+        return None
+    lip, over = fit["lip"] if fit.get("lip") is not None else USUAL_LIP, REVEAL if over is None else over
+    rim = fit["ring"] if fit["how"] == "outline" else over + lip
+    need, both = rim if held[0] == "base" else rim + ANCHORS, (fit["cut_left"], fit["cut_right"])
+    near, mid = round16(min(both)), round16(sum(both) / 2)                 # the numbers as they are shown decide
+    ok, as_base = near >= round16(need), near >= round16(rim)
+    better = not ok and mid > near and (mid >= round16(need) or held[0] is None and not as_base and mid >= round16(rim))
+    return dict(left=both[0], right=both[1], near="left" if both[0] <= both[1] else "right", lip=lip, over=over, rim=rim, need=need, base=rim,
+                given=fit.get("lip") is not None or fit["how"] == "outline", how=held[0], words=held[1], ok=ok, as_base=as_base,
+                middle=sum(both) / 2 if better else None)
+
+
+def too_close(fit):
+    """Whether this sink is too close to a side panel of its cabinet (R3f, rule_panel_room)."""
+    return bool(fit and fit.get("room") and not fit["room"]["ok"] and not (fit["sink"] is not None and fit["spare"] < -1 / 64))
+
+
+def fit_at(fit):
+    """Where a finding on a sink's room between the panels is: too close to one of them, right there, between the panel and the cut-out (the
+    distance to the wall behind the same sink has a place of its own); else the sink's own place."""
+    return fit["room"]["at"] if too_close(fit) else fit["at"]
+
+
+def panel_gap(v):
+    """A distance from the cut-out to a side panel as it is said: ('7/8"', 'from'); ('1/2"', 'past') where the cut-out runs past it."""
+    return (inch(-v), "past") if round16(v) < 0 else (inch(max(v, 0)), "from")
+
+
+def panel_words(room):
+    """What the list and the zoomed photo say of it: 'cut-out **7/8"** from the right panel, 1 9/16" from the left. Needs **2 1/8"** for the anchors, or
+    1 1/8" if it sits on its base. Centered it has 1 1/4" on each side'."""
+    other = "right" if room["near"] == "left" else "left"
+    (size, where), (size2, where2) = panel_gap(room[room["near"]]), panel_gap(room[other])
+    needs = f"**{inch(room['need'])}** on its base" if room["how"] == "base" else f"**{inch(room['need'])}** for the anchors" + (
+        f", or {inch(room['base'])} if it sits on its base" if room["how"] is None else "")
+    return f"cut-out **{size}** {where} the {room['near']} panel, {size2} {where2} the {other}. Needs {needs}" + (
+        f". Centered it has {inch(room['middle'])} on each side" if room["middle"] is not None else "")
+
+
+def rule_panel_room(r, findings):
+    """R3f, the customer's undermount sink too close to a side panel of its cabinet: a CRITICAL (the shop, 2026-12-26: "it should be a critical
+    alarm")."""
+    p, f, room = r["piece"], r["fit"], r["fit"]["room"]
+    size, where = panel_gap(room[room["near"]])
+    sides = [f"{d} ({abs(room[name]):.3f}) {how} the {name} panel" for name in ("left", "right") for d, how in [panel_gap(room[name])]]
+    lip = (f"the outline drawn round it, {inch(room['rim'])} past the cut-out" if f["how"] == "outline" else
+           f"{inch(room['over'])} of reveal and {'the lip, ' if room['given'] else 'a lip of the usual '}{inch(room['lip'])}")
+    lines = [f"Sink cabinet box: {inch(f['cut_left'] + f['cut'] + f['cut_right'])} between the side panels. Cut-out {inch(f['cut'])} side to side, "
+             f"{' and '.join(sides)}, left and right as seen from the front.",
+             f"Each side needs {inch(room['base'])} for the sink itself ({lip})" + (
+                 f"; it sits on its base ({room['words']}), so no anchors." if room["how"] == "base" else
+                 f" and {inch(ANCHORS)} for the anchors: {inch(room['need'])}." + (f" It hangs on anchors: {room['words']}." if room["how"] == "anchors" else
+                                                                                   f" A sink that sits on its base needs only the {inch(room['base'])}."))]
+    if not room["as_base"]:
+        lines.append("As drawn it is too close even for a sink that sits on its base.")
+    if room["middle"] is not None:
+        lines.append(f"In the middle of the cabinet each side has {inch(room['middle'])} ({room['middle']:.3f}): enough"
+                     + ("." if round16(room["middle"]) >= round16(room["need"]) else " when it sits on its base."))
+    if f["installers"]:
+        lines.append(INSTALLERS_LINE)
+    findings.append(Finding("R3", "CRITICAL", p.label, f"sink cut-out {size} {where} the {room['near']} panel of its cabinet: {inch(room['need'])} is needed",
+                            lines, at=room["at"], email=mail("Sink", panel_words(room))))
+
+
 def rule_sink_fit(rows, findings):
     """One R3f finding per sink in a cabinet box, at the worst level that applies (none when it fits with room)."""
     for r in rows:
         fit = r.get("fit")
         if not fit or not fit["level"]:
+            continue
+        if fit.get("room") and not (fit["sink"] is not None and fit["spare"] < -1 / 64):
+            rule_panel_room(r, findings)
             continue
         p, f = r["piece"], fit
         space = f"Sink cabinet box: {inch(f['space'], 32)} between the side panels ({f['space']:.3f})" if f["sink"] is not None else None
@@ -4807,7 +5023,31 @@ def straight_parts(segs):
     return [(s.p0, s.p1) for s in segs if s.kind == "LINE" or (s.kind == "ARC" and s.r > CORNER_MAX_RADIUS)]
 
 
-def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim, blocks=()):
+WALL_BLACK = 1.5           # in, the black wall line of a red edge is no further behind it than this (as far_wall looks for it, R4)
+
+
+def to_the_wall(v, got, walls):
+    """The distances to a wall measured to its black line where one is drawn behind the red edge (the shop, 2026-12-26: from "the finished wall,
+    which is [the templater's] black line", "But if there is no black line then obviously agent will need to measure from red line"): v, a side
+    of setback_side against a red edge, with the rays `got` it was made of; walls: {id(side): its black lines}. A line that stands behind less
+    than half of the rays does not count."""
+    line = walls.get(id(v["edge"])) if v["edge"].color == "red" else None
+    if line is None:
+        return v
+    far = []
+    for g in got:
+        d = unit(sub(g[3], g[2]))
+        hits = geom_points(LineString([g[3], (g[3][0] + d[0] * WALL_BLACK, g[3][1] + d[1] * WALL_BLACK)]).intersection(line))
+        if hits:
+            c = min(hits, key=lambda h: dist(h, g[3]))
+            far.append((g[0], dist(c, g[2]), g[2], c))
+    if len(far) < 0.5 * len(got):
+        return v
+    ds, at = [g[1] for g in far], far[int(0.3 * (len(far) - 1))]
+    return dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=v["edge"], arrow=(at[2], at[3]), black=True)
+
+
+def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim, blocks=(), walls=None):
     """Distances from one side of a cut-out to the top's outline, square to the front edge: toward=-1 to the front,
     +1 to the back. Measured from the straight parts of the cut-out that face that way (the outermost of them), every
     1/20 of their length; a cut-out with no straight side (round, oval) from its outermost point. Only the distances
@@ -4865,7 +5105,7 @@ def setback_side(piece, poly, parts, n_in, rt, toward, side_lines, aim, blocks=(
             ds = [o[1] for o in over]
             at = over[int(0.3 * (len(over) - 1))]
             return dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=edge, arrow=(at[2], at[3]), overhang=True)
-    return dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=edge, arrow=(at[2], at[3]))
+    return to_the_wall(dict(min=min(ds), max=max(ds), left=ds[0], right=ds[-1], edge=edge, arrow=(at[2], at[3])), got, walls or {})
 
 
 def setback_text(v):
@@ -4891,11 +5131,21 @@ def setback_short(v):
     return inch((v["min"] + v["max"]) / 2)
 
 
-def measure_setbacks(data, pieces, survey):
+def wall_lines_of(gaps):
+    """{id(red edge): its black wall line}, as the installation gap found it (R4)."""
+    out = {}
+    for g in gaps:
+        segs = g.get("far") or (g["piece"].wall_lines if g.get("gap") else ())
+        if segs:
+            out[id(g["side"])] = unary_union([LineString(s.points(0.05)) for s in segs])
+    return out
+
+
+def measure_setbacks(data, pieces, survey, gaps=()):
     """R3s: one row per cut-out on a top (sink or cooktop, drawn on site or from the library), and per empty sink box
     (EMG sink, the shop adds the cut-out): front = to the finished edge in front of it, back = to the wall behind it
     (on an island, to the other edge). Square to the front edge, from the straight part of the cut-out's sides."""
-    rows = []
+    rows, walls = [], wall_lines_of(gaps)
     for p in pieces:
         if p.kind != "top":
             continue
@@ -4922,7 +5172,7 @@ def measure_setbacks(data, pieces, survey):
             blocks = black if kind == "sink box" else ()          # an EMG sink box: the overhang where a cabinet line is between
             f = setback_side(p, poly, parts, n_in, rt, -1, side_lines, along_front, blocks)
             b = setback_side(p, poly, parts, n_in, rt, +1, side_lines,
-                             (lambda sd: sd.color == "red") if not island else along_front, blocks)
+                             (lambda sd: sd.color == "red") if not island else along_front, blocks, walls)
             if f is None or b is None:
                 continue
             if r is not None and r.get("box") and kind == "sink box":
@@ -5003,11 +5253,11 @@ def rule_setbacks(rows, findings):
 # but agent can mention that that he assume there will splash with thickness of 1 1/4""; and "it cant be nothing on the
 # wall. It is always either tall splash, 4" splash maybe 6 or tile.")
 # ----------------------------------------------------------------------------
-FAUCET_CLEAR = 4.5         # in, between the face of what is on the wall and the back of an undermount sink's cut-out
+SINK_WALL = {"stone": 5.5, "tile": 4.75}          # in, a kitchen: from the wall to the back of an undermount sink's cut-out, by what goes on the
+#                             wall (the shop, 2026-12-26: "Adjust"; from 2026-12-14 to then 5 3/4" and 4 7/8"); not known: a stone splash
 ON_WALL = {"stone": 1.25, "tile": 0.375}          # in, a stone splash (4", 6" or tall) and tile, as thick as they are
 SINK_WALL_VANITY = 5.0     # in, a vanity: from the wall to the back of the cut-out, whatever is on the wall
 VANITY_DEEP = 23.0         # in: a top of no job type this shallow is judged as a vanity (as the CNC check, cnc/limits.py)
-WALL_UNDER = 0.0005        # in: under its limit when it is this much under (5.7496 is 5 3/4")
 TILE_WORDS = re.compile(r"\btil(?:e|es|ed)\b", re.I)
 NO_SPLASH = re.compile(r"\bno\s+(?:stone\s+)?(?:back[\s-]?)?splash(?:es)?\b", re.I)
 STONE_WORDS = re.compile(r"(?<![\w.])\d+(?:\.\d+)?\s*(?:\"|''|in\b\.?|inch(?:es)?\b)?\s*-?\s*(?:back[\s-]?)?splash(?:es)?\b"
@@ -5036,11 +5286,9 @@ def crm_backsplash(text):
 
 
 def sink_wall_limit(room, behind):
-    """The least distance from the wall to the back of the cut-out: a vanity 5"; a kitchen 4 1/2" for the faucet plus what
-    is on the wall, a stone splash when that is not known."""
-    if room == "vanity":
-        return SINK_WALL_VANITY
-    return FAUCET_CLEAR + ON_WALL["tile" if behind == "tile" else "stone"]
+    """The least distance from the wall to the back of the cut-out: a vanity 5"; a kitchen by what goes on the wall, as with a stone splash
+    when that is not known."""
+    return SINK_WALL_VANITY if room == "vanity" else SINK_WALL["tile" if behind == "tile" else "stone"]
 
 
 def wall_behind(data, pieces, subject, email_text, crm=None):
@@ -5105,31 +5353,28 @@ def judge_sink_walls(setbacks, job, behind, findings):
         limit = sink_wall_limit(room, what)
         d = b["min"]
         rows.append(dict(r=r, piece=r["piece"].label, cutout=r["name"], kind=r["kind"], back=d, room=room, room_how=room_how,
-                         behind=what, how=how, limit=limit, ok=d >= limit - WALL_UNDER, at=r["at"]))
+                         behind=what, how=how, limit=limit, ok=round16(d) >= limit, at=r["at"]))         # as shown: never "5 1/2": under 5 1/2""
         r["wall"] = rows[-1]
     for w in rows:
         if w["ok"]:
             continue
         r, d, lim = w["r"], w["back"], w["limit"]
-        lines = [f"From the wall (the red edge behind it, the finished wall as drawn) to the back of the cut-out: "
-                 f"{setback_text(r['back'])}, {inch(d)} ({d:.3f}) at the closest point."]
+        line = "the black line behind the red edge" if r["back"].get("black") else "the red edge: no black line right behind it"
+        lines = [f"From the wall ({line}) to the back of the cut-out: {setback_text(r['back'])}, {inch(d)} ({d:.3f}) at the closest point."]
         if w["room"] == "vanity":
             lines.append(f"A vanity ({w['room_how']}): at least {inch(SINK_WALL_VANITY)} from the wall, whatever is on it.")
             short = ""
         elif w["behind"] == "tile":
-            lines.append(f"Tile on the wall ({how}): about {inch(ON_WALL['tile'])} thick, so the faucet's {inch(FAUCET_CLEAR)} "
-                         f"clear needs {inch(lim)}.")
+            lines.append(f"Tile on the wall ({how}): at least {inch(lim)}, so that the faucet fits.")
             short = " (tile)"
         elif w["behind"] == "stone":
-            lines.append(f"A stone splash on the wall ({how}): {inch(ON_WALL['stone'])} thick, so the faucet's {inch(FAUCET_CLEAR)} "
-                         f"clear needs {inch(lim)}.")
+            lines.append(f"A stone splash on the wall ({how}), {inch(ON_WALL['stone'])} thick: at least {inch(lim)}, so that the faucet fits.")
             short = " (stone splash)"
         else:
             lines.append(f"{how[:1].upper() + how[1:]}: a stone splash {inch(ON_WALL['stone'])} thick "
                          f"is assumed, so {inch(lim)}. With tile {inch(sink_wall_limit('kitchen', 'tile'))} would do.")
             short = " (splash assumed)"
-        lines.append(f"The faucet needs {inch(FAUCET_CLEAR)} clear between what is on the wall and the back of the cut-out. "
-                     f"{inch(lim - d)} more is needed.")
+        lines.append(f"{inch(lim - d)} more is needed.")
         room_word = (w["room"] if w["room"] == "vanity" else
                      "kitchen, " + {"stone": "a stone splash", "tile": "tile"}.get(w["behind"], "a stone splash assumed"))
         findings.append(Finding("R3", "WARNING", r["piece"].label,
@@ -5139,7 +5384,7 @@ def judge_sink_walls(setbacks, job, behind, findings):
 
 
 def wall_verdict(w):
-    """R3w in a sink's R3s line: ' (R3w: at least 5 3/4", kitchen, stone splash assumed)', or ' (R3w: under 5 3/4",
+    """R3w in a sink's R3s line: ' (R3w: at least 5 1/2", kitchen, stone splash assumed)', or ' (R3w: under 5 1/2",
     kitchen, stone splash)' when the WARNING says so."""
     what = ("vanity" if w["room"] == "vanity" else
             "kitchen, " + {"stone": "stone splash", "tile": "tile"}.get(w["behind"], "stone splash assumed"))
@@ -5574,7 +5819,7 @@ def lip_lines(written, email_text):
     return lines
 
 
-def rule_sinks(data, pieces, findings, job, email_text=None):
+def rule_sinks(data, pieces, findings, job, email_text=None, crm=None):
     rows = sink_survey(data, pieces)
     said = lip_statements(email_text)                                    # the lips in words, room by room (Task 75)
     typed = [s for t in data["texts"] for s in lip_statements(t.get("plain") or t["text"])]
@@ -5588,9 +5833,26 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
     for r in rows:
         p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
         r["written"] = written_lip(said, typed, job, is_island(p) if both else None)
+        r["held"] = held = held_by(email_text, [t.get("plain") or t["text"] for t in data["texts"]], job, crm, is_island(p) if both else None,
+                                   notch=any(q.farm for q in pieces))
         r["fit"] = sink_fit(r, stated_lip(r["written"]))
         if r["fit"]:
             r["fit"]["said"] = lip_words(r["written"])
+            if sk["source"] == "drawn" and sink_room(job, p)[0] != "vanity":     # a customer's undermount sink in a kitchen: the room to the
+                # panels (the shop, 2026-12-26; of the same distance on 2026-12-12: "It is applicable to kitchen"). A vanity's as before.
+                room = r["fit"]["room"] = panel_room(r["fit"], held, r.get("over_sink"))
+                if room:
+                    if cab["poly"].area < SQUARE_BOX * math.prod(rect_sides(cab["poly"])):      # a corner cabinet has no plain middle (R3c)
+                        room["middle"] = None
+                    fr, e = r["fit"]["_frame"], room["rim"]
+                    s = (fr["sL"] + fr["c0"]) / 2 if room["near"] == "left" else (fr["sR"] + fr["c1"]) / 2
+                    room["at"] = (fr["rt"][0] * s + fr["n_in"][0] * fr["tm"], fr["rt"][1] * s + fr["n_in"][1] * fr["tm"])
+                    if "s0" not in fr:                                       # the sink's rim, for its zoomed photo
+                        fr.update(s0=fr["c0"] - e, s1=fr["c1"] + e, o0=fr["n0"] - e, o1=fr["n1"] + e)
+                if room is None:                                             # a farmhouse sink: never
+                    r["fit"].update(level=None, installers=False)
+                elif r["fit"]["level"] != "CRITICAL":                        # (wider than between the panels: that says it all)
+                    r["fit"]["level"] = None if room["ok"] else "CRITICAL"
         shape = cab["poly"] if cab else (sk["poly"] if sk else None)
         at = (shape.centroid.x, shape.centroid.y) if shape is not None else centre(p)
         if bx:
@@ -5657,6 +5919,13 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             lines.append(f"No sink edge line is drawn just outside the cut line: the reveal (the stone over the sink) is counted as "
                          f"the usual {inch(REVEAL)} a side, already in the cut-out as templated.")
         lines += lip_lines(r["written"], email_text)
+        room = (r["fit"] or {}).get("room")
+        if room and room["ok"] and room["how"] == "base":
+            lines.append(f"It sits on its base ({room['words']}), so no anchors: {inch(room['need'])} to each side panel is enough; it has "
+                         f"{inch(room['left'])} on the left and {inch(room['right'])} on the right."
+                         + (" " + INSTALLERS_LINE if r["fit"]["installers"] else ""))
+        elif r["held"][0] == "farmhouse" and r["fit"] and sink_room(job, p)[0] != "vanity":
+            lines.append(f"A farmhouse sink ({r['held'][1]}): it stands on its base, so the room to the side panels is not judged.")
         if r["line_behind"] is not None:
             lines.append(f"A black line {inch(r['line_behind'], 32)} behind the sink edge is not read as the lip: the lip is never drawn, only written.")
         # an outline drawn all round (the other templater's way) is the sink's outer edge for the fit and the CNC check. It
@@ -5671,6 +5940,7 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
             lines.append(f"{h['color'].capitalize()} hole {inch(h['dia'], 32)} dia: centre {inch(h['centre'] - base, 32)} and near edge "
                          f"{inch(h['edge'] - base, 32)} behind the sink edge.")
         found = bool(r["written"]["sizes"]) or drawn
+        asks_base = too_close(r["fit"]) and room["how"] is None                 # how it is held decides: asked with the lip
         over = (f"reveal {inch(r['over_sink'], 32)}" if r["over_sink"] is not None
                 else "reveal not drawn" if outline else f"reveal not drawn: counted as the usual {inch(REVEAL)}")
         r["verdict"] = "customer's sink, lip " + ("drawn as an outline round the cut-out" if drawn and not r["written"]["sizes"]
@@ -5680,8 +5950,15 @@ def rule_sinks(data, pieces, findings, job, email_text=None):
         findings.append(Finding("R3", "INFO" if found else "CHECK", p.label,
                                 f"customer's sink: {'no lip, as written' if r['written']['sizes'] == [0.0] else 'lip size found'}; {over}" if found
                                 else f"{ask_templater()} the sink lip: customer's sink, cut-out drawn on site", lines, at=at,
-                                email=None if found else mail("Sink", f"{ask_templater()} the sink lip: customer's sink",
-                                                              many=f"{ask_templater()} the sink lips: {{n}} customer's sinks", asks="lip")))
+                                email=None if found else mail("Sink", f"{ask_templater()} the sink lip: customer's sink. Will it sit on its base?" if asks_base
+                                                              else f"{ask_templater()} the sink lip: customer's sink",
+                                                              many=f"{ask_templater()} the sink lips: {{n}} customer's sinks"
+                                                              + (". Will they sit on their base?" if asks_base else ""), asks="lip")))
+        if found and asks_base:
+            findings.append(Finding("R3", "CHECK", p.label, "does the sink sit on its base, or hang on anchors?", [
+                f"The cut-out is {' '.join(panel_gap(room[room['near']]))} the {room['near']} panel of the cabinet. With anchors it needs "
+                f"{inch(room['need'])}, on its base {inch(room['base'])}."], at=at,
+                email=mail("Sink", f"{ask_templater()}: will the sink sit on its base?", asks="base")))
     rule_sink_fit(rows, findings)
     return rows
 
@@ -6968,10 +7245,11 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
         if tall:
             rule_outlets(pieces, findings)       # the outlets in a full-height splash, listed
     else:
-        survey = rule_sinks(data, pieces, findings, job, email_text)
+        survey = rule_sinks(data, pieces, findings, job, email_text, crm)
         rule_cooktops(cooktops, findings)
         rule_outlets(pieces, findings)
-        setbacks = measure_setbacks(data, pieces, survey)
+        gaps = [] if fireplace else measure_gaps(pieces, data.get("wall_blacks") or ())
+        setbacks = measure_setbacks(data, pieces, survey, gaps)
         behind = wall_behind(data, pieces, subject, email_text, crm)
         sink_walls = judge_sink_walls(setbacks, job, behind, findings)       # before R3s: its lines say how each sink stands
         rule_setbacks(setbacks, findings)
@@ -6982,7 +7260,7 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
         findings.append(Finding("R4", "INFO", "job", "installation gap not checked: on a fireplace job a red edge "
                                 "stands on the floor or against the wall", []))
     else:
-        gaps = measure_gaps(pieces, data.get("wall_blacks") or ())
+        gaps = measure_gaps(pieces, data.get("wall_blacks") or ()) if no_cab else gaps
         rule_gaps(pieces, gaps, findings)
     seam_pieces = check_seam_pieces(data, wholes, cut, job, rows, gaps, barred, findings, fireplace, tall)
     polish = rule_polish(data, pieces, findings, returns, fireplace, profile)
@@ -7182,6 +7460,17 @@ def not_checked(t):
     return "an outline was not checked: it does not close" if t["lone"] else f"the {t['name']} was not checked: its outline does not close"
 
 
+def path_middle(path):
+    """The point half way along a chain of lines."""
+    left = sum(s.length for s in path) / 2
+    for s in path:
+        if left <= s.length + 1e-9:
+            line = LineString(s.points(0.05))
+            return line.interpolate(left / s.length, normalized=True).coords[0] if s.length else s.p0
+        left -= s.length
+    return path[-1].p1
+
+
 def outline_findings(data, pieces, open_chains, returns=(), ranges=()):
     """R0. ranges: the openings measured between yellow edges (R7): which yellow edge stands "at the range"."""
     out, tops = [], data.get("unchecked", [])
@@ -7221,10 +7510,12 @@ def outline_findings(data, pieces, open_chains, returns=(), ranges=()):
         a, b = path[0].p0, path[-1].p1
         kinds = " + ".join(f"{'arc r' + inch(s.r, 32) if s.kind == 'ARC' else 'line'} {inch(s.length, 32)}" for s in path)
         # a WARNING since Task 60 (the shop, 2026-12-16), like R5's black return: the question to the templater stays
+        size, at = inch(sum(s.length for s in path if s.length >= 1 / 16) or sum(s.length for s in path)), path_middle(path)      # without the hair that joins it
         out.append(Finding("R0", "WARNING", "drawing", "part of the outline has no finish colour (drawn black)", [
-            f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"], at=a,
-            email=mail("Polish", "part of the outline is drawn black: polished?",
-                       many="{n} parts of the outline are drawn black: polished?")))
+            f"{kinds} near ({a[0]:.1f}, {a[1]:.1f}) closes the outline but is black. Polished or unfinished?"], at=at,
+            beside=(f"{size} drawn black,\npolished ?", f"{size} drawn black, polished ?", f"{size} drawn\nblack,\npolished ?"),
+            email=mail("Polish", f"**{size}** of the outline is drawn black: polished?",
+                       many="{n} bits of the outline are drawn black: polished?")))
     if green_lines:
         out.append(Finding("R0", "INFO", "drawing", "drawn black between two green edges: read as green", [
             f"{g}: black between two green edges, read as polished (a black arc there is the corner's radius)." for g in green_lines],
@@ -7542,7 +7833,8 @@ def sink_ok(r):
         return None                                      # no lip: the finding asks for it
     lip = lip_words(r.get("written")) if how != "outline" else None
     lip = (lip + (" (from your email)" if r["written"]["email"] else "")) if lip else "sink outline drawn" if how == "outline" else None
-    return (lip or "lip given") + (" · fits" if fit and fit["sink"] is not None else "")
+    return (lip or "lip given") + (" · on its base" if fit and (fit.get("room") or {}).get("how") == "base" else "") + (
+        " · fits" if fit and fit["sink"] is not None else "")
 
 
 def of_part(t, words):
@@ -7605,7 +7897,7 @@ def checklist(res):
     elif job["type"] != "fireplace":
         sizes = [outlet_size(p, lp) for p in res["pieces"] for lp in p.outlets]
         row("Outlets", ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes)))
-    row("Range opening", once(f"{span(min(r['values']), max(r['values']))} at 3 points" for r in res.get("ranges", []) if not r["narrow"]))
+    row("Range opening", once(range_row(r) for r in res.get("ranges", []) if not r["narrow"]))
     if res.get("talls"):                                         # R9 (Task 45): where each one is, and where to polish
         row("Installation gap", "; ".join(of_part(t, t["gap_fine"]) for t in res["talls"] if t["gap_fine"]))
     else:
@@ -7858,6 +8150,10 @@ def facts(res):
     said = {id(c["_row"]["cabinet"]): c["kind"] for c in cabs}
     sink_rows = {id(c["_row"]["cabinet"]): c["_row"] for c in cabs}
 
+    def walls_of(p):
+        mine = [g for g in res.get("gaps") or [] if g["piece"] is p or p.poly.contains(g["piece"].poly.representative_point())]
+        return list({id(s): s for g in mine for s in (g.get("far") or (g["piece"].wall_lines if g.get("gap") else ()))}.values())
+
     def side(v):
         return dict(min=round(v["min"], 4), max=round(v["max"], 4), left=round(v["left"], 4), right=round(v["right"], 4),
                     color=v["edge"].color, overhang=bool(v.get("overhang")))
@@ -7901,6 +8197,7 @@ def facts(res):
                         outline=[seg_json(s) for s in p.segs], corners=[corner_json(c) for c in corners], cutouts=cuts,
                         sink_boxes=boxes, centre_marks=[_xy(pt["p"]) for pt in data["points"] if p.poly.contains(Point(pt["p"]))],
                         centre_lines=[[_xy(s.p0), _xy(s.p1)] for s in p.centerlines],
+                        wall_lines=[seg_json(s) for s in walls_of(p)],       # his black lines behind its red edges: the finished wall (Task 85)
                         seams=[dict(p0=_xy(sm["seg"].p0), p1=_xy(sm["seg"].p1), length=round(sm["length"], 4), crosses=list(sm["crosses"]),
                                     **({"between": list(sm["between"])} if sm.get("between") else {}))       # Task 71: the two pieces it parts
                                for sm in res.get("seams") or [] if sm.get("piece") is p]))

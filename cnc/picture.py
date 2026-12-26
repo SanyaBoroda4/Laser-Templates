@@ -874,13 +874,12 @@ def draw(res):
                 ring(g, color=mk.SINK, lw=0.9, ls=(0, (4, 3)), zorder=3)
     dims = []                                        # A1: from each sink to the panels of its cabinet and to the wall behind it
     for s in res["job"].sinks:
-        room = s.get("room")
         for what, a, b, d in s["lines"]:
             if math.dist(a, b) < 1e-6:
                 continue
-            least = limits.SINK_PANEL.get(room) if what == "panel" else s.get("wall_limit")
-            short = d - (s.get("allowance") or 0.0) if what == "wall" else d          # from the finished wall (bare studs)
-            col = SEV["WARNING"] if least is not None and short < least - limits.UNDER else mk.SET
+            least = s.get("panel_limit") if what == "panel" else s.get("wall_limit")
+            short = round((d - ((s.get("allowance") or 0.0) if what == "wall" else 0.0)) * 16)               # as shown, as A1 judges it
+            col = SEV["WARNING"] if least is not None and short < round(least * 16) else mk.SET
             ax.plot([a[0], b[0]], [a[1], b[1]], color=col, lw=1.0, zorder=5, solid_capstyle="butt")
             dims.append((a, b, d, col))
 

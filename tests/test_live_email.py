@@ -254,7 +254,7 @@ def told(f, labels, pics, levels=None):
 
 def wall_kitchen(folder):
     os.makedirs(folder, exist_ok=True)
-    return next(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".dxf")) if wall_case(folder, 5.5) else None
+    return next(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".dxf")) if wall_case(folder, 5.25) else None
 
 
 @pytest.mark.parametrize("make", [synthetic.three_levels, synthetic.crowded_l, synthetic.two_groups, synthetic.standing_bar, synthetic.gappy_kitchen,
@@ -428,7 +428,7 @@ def test_when_they_cannot_be_drawn_again_the_first_photos_go(tmp_path, client, m
 
 
 def test_moraware_changes_the_marks_as_it_changes_the_list(tmp_path, client, monkeypatch):
-    """Task 75: the pictures were drawn without Moraware's answer, so their numbers were not the list's. 5 1/2" to the wall:
+    """Task 75: the pictures were drawn without Moraware's answer, so their numbers were not the list's. 5 1/4" to the wall:
     a warning with a stone splash assumed, none with Moraware's tile."""
     path, runs = wall_kitchen(str(tmp_path / "w")), watch(monkeypatch)
     plain = ask(client, path, text="")

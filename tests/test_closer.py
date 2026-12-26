@@ -1,5 +1,6 @@
 """checker/closer.py (Task 79): a drawing with its empty bands shortened, for the big photo of an area too full for its texts. "Then empty
 bands get shorter (never a measured opening)": what the check found stays what it is, only its place moves. Made-up drawings only."""
+import collections
 import copy
 import math
 import os
@@ -18,10 +19,18 @@ import markup  # noqa: E402
 import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
+from test_sink_panels import drawn  # noqa: E402
+
+
+def near_panel(folder):
+    """A sink 7/8" from the right panel of its cabinet and 1 9/16" from the left one (Task 85)."""
+    return drawn(folder, 1.5625, 0.875)
+
 
 APART = [synthetic.two_groups, synthetic.crowded_l, synthetic.kitchen_splash, synthetic.island_sink, synthetic.sink_and_cooktop, synthetic.gappy_kitchen,
          synthetic.range_splash, synthetic.bar_knee_wall, synthetic.square_corners, synthetic.seam_gap, synthetic.sink_fit, synthetic.three_levels,
-         synthetic.mitered_island, synthetic.waterfalls, synthetic.line_off_center, synthetic.cut_off_center]
+         synthetic.mitered_island, synthetic.waterfalls, synthetic.line_off_center, synthetic.cut_off_center, synthetic.black_corner, synthetic.farmhouse,
+         near_panel]
 
 
 def spread(folder, make, by=70.0):
@@ -80,6 +89,22 @@ def test_a_photo_of_the_shortened_drawing_follows_every_rule(tmp_path, make):
         markup.area_photo(dict(near, letter=res["letter"], labels=res["labels"], names=res["names"]), found, res["labels"], str(tmp_path / "p.png"))
     assert [x for x in painted.problems(near, seen[0]) if not x.startswith("no room for")] == []
     assert sorted([*seen[0].pins, *(w for w in seen[0].left if w in res["labels"].values())]) == sorted(res["labels"][i] for i, _ in found)
+
+
+@pytest.mark.parametrize("make", [synthetic.square_corners, synthetic.black_corner, synthetic.kitchen_splash, synthetic.range_pair, near_panel],
+                         ids=lambda f: f.__name__)
+def test_the_words_at_the_walls_and_the_corners_stay_on_the_shortened_photo(tmp_path, make):
+    """A place that was moved differs in its last digits from the same place moved along with something else. Compared to the last one, whole pieces had pins
+    without their words (Task 85). There may be more of them, for there is more room. (70.3": a distance that no float holds exactly.)"""
+    res, words = spread(tmp_path, make, by=70.3), []
+    markup.assign_labels(res)
+    for r in (dict(res, marked=marked(res)), closer.closer(dict(res, marked=marked(res)))):
+        found = [(i, f) for i, f in r["marked"] if f.severity in ("CRITICAL", "WARNING", "CHECK")]
+        with painted.watching(files=False) as seen:
+            markup.area_photo(dict(r, letter=res["letter"], labels=res["labels"], names=res["names"]), found, res["labels"], str(tmp_path / "p.png"))
+        words.append(collections.Counter(w for w in seen[0].texts if w.startswith(("installation gap", "wall ", "no radius")) or "drawn black" in w
+                                         or "to the panel" in w))
+    assert words[0] and not words[0] - words[1]
 
 
 def test_the_checks_own_result_is_not_touched(tmp_path):

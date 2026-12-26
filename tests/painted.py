@@ -25,7 +25,8 @@ import template_check as tc
 SIZE = r'\d+(?: \d+/\d+)?(?:/\d+)?"'                     # 4", 25 1/2", 3/4"
 PIECE = r"(?:top|splash|miter|waterfall|surround|hearth|mantel|island|raised bar|bar|strip|piece|left end|right end|left side|right side|middle|bottom)"
 SIZED = re.compile(rf"{SIZE}(?: ?[x×] ?{SIZE})* {PIECE}\b", re.I)
-LEAST_PX = 18                                            # the smallest text of a photo in the email, 1000 px wide (Task 79)
+LEAST_PX = 18                                            # the smallest text of a photo in the email, 1000 px wide (Task 79) ...
+NOTCH_PX = 11.5                                          # ... but a farmhouse sink's words inside its notch, 10 pt (Task 85: "smaller font to it can fit inside")
 
 
 class Picture:
@@ -269,7 +270,8 @@ def problems(res, pic):
     the drawing cut off; every pin on what it is about, with no line to it, numbered from 1 with no hole and, on the sheet, in the card with the
     same colour; every radius note at its own corner;
     every wall with its number or its dashes; no size of a piece but a splash's height; "installation gap", never just "gap", and no "apron"; no
-    text left out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide."""
+    text left out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide, but
+    a farmhouse sink's words inside its notch (NOTCH_PX)."""
     out = [": ".join(x) for x in pic.faults]
     out += [f"pin {label} is {far} pt off: {title}" for label, title, far in untouched_pins(pic)]
     out += [f"pin {label} has a line" for label, it in pic.pins.items() if it.spot().wire is not None]
@@ -289,7 +291,8 @@ def problems(res, pic):
         if pic.cut:
             out.append(f"{pic.cut} lines cut off")
     if not pic.card:
-        out += [f"only {px} px where the email is 1000 px wide: {words}" for words, px in pic.px if px < LEAST_PX]
+        notched = {it.forms[it.spot().form] for it in pic.tagged("farm") if it.spot().how != "front"}
+        out += [f"only {px} px where the email is 1000 px wide: {words}" for words, px in pic.px if px < (NOTCH_PX if words in notched else LEAST_PX)]
     labels, name = [p.label for p in res["pieces"]], res["job"].get("name") or "-"
     every = [*pic.texts, pic.notes, *pic.key]                    # but the job's own name, whatever it says
     for words in {t.replace("\u00a0", " ").replace(name, "").replace(markup.area_of(res), "") for t in every}:

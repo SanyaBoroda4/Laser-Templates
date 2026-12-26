@@ -420,44 +420,47 @@ def test_a1_a_kitchen_sink_with_room_all_round(tmp_path, turn):
     assert n["behind"] is None and n["allowance"] == 0.0
     size = '30" × 16"' if turn == 0 else '16" × 30"'
     assert a1.title == (f'Cut-out A1 ({size}), a sink added by the CNC programmer in the sink cabinet the templater drew, kitchen: 3" and 3" to the '
-                        'cabinet panels (limit 2"); 5 7/8" to the back wall (limit 5 3/4", kitchen, a stone splash assumed); 3 5/8" to the '
+                        'cabinet panels (limit 2 1/8"); 5 7/8" to the back wall (limit 5 1/2", kitchen, a stone splash assumed); 3 5/8" to the '
                         'front edge; cabinet 36" between the panels.')
-    assert a1.lines[2] == ('Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 3/4". '
-                           'With tile 4 7/8" would do.')
-    assert a1.lines[3] == 'With a stone splash assumed on the wall, 4 5/8" is left for the faucet: it needs 4 1/2".'
+    assert a1.lines[1:5] == [
+        'The sink\'s room to the panel: 1/8" of stone over the sink, the lip 1" and 1" for the anchors: 2 1/8".',
+        "To the red edge behind it in the templater's drawing: 5 7/8\" (5.9) at the closest point.",
+        'Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 1/2". With tile 4 3/4" would do.',
+        'With a stone splash assumed on the wall, 4 5/8" is left for the faucet.']
 
 
-@pytest.mark.parametrize("gap,critical", [(1.9, True), (2.1, False)])
-def test_a1_a_kitchen_sink_close_to_a_cabinet_panel(tmp_path, gap, critical):
-    """Task 52 (the shop, 2026-12-16): the room for the anchors is the distance to the panel less the stone over the sink
-    (1/4" when the templater drew no sink line) less the lip (1" when he gave none); under 3/4": CRITICAL, with the sum."""
+@pytest.mark.parametrize("gap,size,left", [(1.9, '1 7/8"', '25/32"'), (2.0625, '2 1/16"', '15/16"'), (2.08, '2 1/16"', '31/32"'), (2.1, '2 1/8"', None),
+                                           (2.125, '2 1/8"', None)])
+def test_a1_a_kitchen_sink_close_to_a_cabinet_panel(tmp_path, gap, size, left):
+    """The shop, 2026-12-26: "if the distance between the panel and start sink cut out is less than 2 1/8" then it may not enough space for
+    installers to install anchors": the stone over the sink (1/8" when the templater drew no sink line), the lip (1" when he gave none) and 1" for
+    the anchors. To 2026-12-26 it was 2". The number as it is shown, to 1/16", decides."""
     res = kitchen_sink(tmp_path, x=20.0 + gap)
     c = found(res, "A1", "CRITICAL")
-    assert len(c) == (1 if critical else 0) and not found(res, "A1", "WARNING")
-    if critical:
-        assert c[0].title == ('Sink A1 is 1 7/8" from the right panel of the sink cabinet. The templater gave no lip, so the usual 1" is taken, with '
-                              'the stone 1/4" over the sink: the lip ends 21/32" from the panel, and the anchors need 3/4". Check the sink and '
-                              'the cabinet before cutting.')
+    assert len(c) == (1 if left else 0) and not found(res, "A1", "WARNING")
+    if left:
+        assert c[0].title == (f'Sink A1 is {size} from the right panel of the sink cabinet: it needs 2 1/8" for the anchors. The templater gave no lip, so the '
+                              f'usual 1" is taken, with the stone 1/8" over the sink: the lip ends {left} from the panel, and the anchors need 1". If it sits '
+                              'on its base, 1 1/8" is enough. Check the sink and the cabinet before cutting.')
         n = c[0].numbers
-        assert n["panels"] == pytest.approx([1.9, 4.1]) and n["anchors"] == pytest.approx(0.65, abs=1e-3) and n["lip"] == 1.0 and not n["lip_given"]
-        assert n["over"] == 0.25 and n["limit"] == 0.75 and n["side"] == "right" and c[0].piece == "A1"      # seen from the front: the wall is at y = 0
-        assert c[0].lines[1] == ('The room for the anchors: 1 7/8" (1.9) to the panel, less 1/4" (0.25) of stone over the sink, less the lip, '
-                                 '1" (1): 21/32" (0.65) (the shop, 2026-12-16).')
+        assert n["panels"] == pytest.approx([gap, 6 - gap]) and n["anchors"] == pytest.approx(gap - 1.125, abs=1e-3)
+        assert (n["lip"], n["lip_given"], n["over"], n["need"], n["held"], n["limit"], n["side"]) == (1.0, False, 0.125, 2.125, None, 1.0, "right")
+        assert c[0].piece == "A1"                                                              # seen from the front: the wall is at y = 0
+        assert c[0].lines[1] == 'The sink\'s room to the panel: 1/8" of stone over the sink, the lip 1" and 1" for the anchors: 2 1/8".'
 
 
-@pytest.mark.parametrize("wall,warned", [(5.65, True), (5.85, False), (5.75, False)])
-def test_a1_a_kitchen_sink_close_to_the_back_wall(tmp_path, wall, warned):
-    """The shop, 2026-12-14: 5 3/4" from the finished wall, so that 4 1/2" is left for the faucet in front of a stone
-    splash; nothing says what goes on the wall here, so a stone splash is assumed and said."""
+@pytest.mark.parametrize("wall,size", [(5.4375, '5 7/16"'), (5.46, '5 7/16"'), (5.48, None), (5.5, None), (5.85, None)])
+def test_a1_a_kitchen_sink_close_to_the_back_wall(tmp_path, wall, size):
+    """The shop, 2026-12-26: 5 1/2" with a stone splash (5 3/4" since 2026-12-14); nothing says what goes on the wall here, so a stone splash is
+    assumed and said."""
     res = kitchen_sink(tmp_path, wall=wall)
     w = found(res, "A1", "WARNING")
-    assert len(w) == (1 if warned else 0)
-    if warned:
-        assert w[0].title == 'Cut-out A1 (30" × 16") is 5 5/8" from the back wall: under 5 3/4" (kitchen, a stone splash assumed).'
-        assert w[0].numbers["wall"] == pytest.approx(5.65) and w[0].numbers["limit"] == 5.75
-        assert w[0].lines[1] == ('Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 3/4". '
-                                 'With tile 4 7/8" would do.')
-        assert w[0].lines[2] == 'With a stone splash assumed on the wall, 4 3/8" is left for the faucet: it needs 4 1/2".'
+    assert len(w) == (1 if size else 0)
+    if size:
+        assert w[0].title == f'Cut-out A1 (30" × 16") is {size} from the back wall: under 5 1/2" (kitchen, a stone splash assumed).'
+        assert w[0].numbers["wall"] == pytest.approx(wall) and w[0].numbers["limit"] == 5.5
+        assert w[0].lines[1:3] == ['Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 1/2". With tile 4 3/4" would do.',
+                                   'With a stone splash assumed on the wall, 4 3/16" is left for the faucet.']
 
 
 @pytest.mark.parametrize("wall,warned", [(4.9, True), (5.1, False)])
@@ -480,12 +483,12 @@ def test_a1_a_vanitys_panel_gap_is_reported_and_not_judged(tmp_path):
     assert flagged(res, "A1") == []
     (info,) = found(res, "A1", "INFO")
     assert info.numbers["panels"] == pytest.approx([1.0, 1.0]) and "1\" and 1\" to the cabinet panels (a vanity's are not judged)" in info.title
-    # the same sink and cabinet in a kitchen: a warning for the panels (and one for the wall: 5 1/2" is under a kitchen's 5 3/4")
+    # the same sink and cabinet in a kitchen: no room for the anchors; its 5 1/2" to the wall is enough since 2026-12-26
     f = facts(tmp_path / "t2", [tp], name="demo - kitchen")
     kitchen = check(tmp_path, [laid(tp)], [f])
-    assert ["panel" in w.title for w in found(kitchen, "A1", "WARNING")] == [False]         # the wall
-    (c,) = found(kitchen, "A1", "CRITICAL")                                                # the panel: no room for the anchors (Task 52)
-    assert "the lip reaches 1/4\" past the panel" in c.title
+    assert found(kitchen, "A1", "WARNING") == []
+    (c,) = found(kitchen, "A1", "CRITICAL")
+    assert "the lip reaches 1/8\" past the panel" in c.title
 
 
 def test_a1_the_room_is_told_from_the_depth_when_the_template_names_none(tmp_path):
@@ -701,10 +704,10 @@ def test_a1_gives_both_ends_when_the_wall_is_not_parallel(tmp_path):
     (w,) = found(res, "A1", "WARNING")
     lo, hi = w.numbers["ends"]
     assert lo == pytest.approx(5.36, abs=0.005) and hi == pytest.approx(5.64, abs=0.005) and w.numbers["wall"] < lo + 1e-6
-    assert w.title == 'Cut-out A1 (30" × 16") is 5 3/8" from the back wall: under 5 3/4" (kitchen, a stone splash assumed).'
+    assert w.title == 'Cut-out A1 (30" × 16") is 5 3/8" from the back wall: under 5 1/2" (kitchen, a stone splash assumed).'
     assert "the two ends of its back edge are" in w.lines[0]
     (info,) = found(res, "A1", "INFO")
-    assert '5 3/8" to 5 5/8" to the back wall (limit 5 3/4", kitchen, a stone splash assumed)' in info.title
+    assert '5 3/8" to 5 5/8" to the back wall (limit 5 1/2", kitchen, a stone splash assumed)' in info.title
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -719,40 +722,40 @@ def wall_warnings(res):
     return [f for f in found(res, "A1", "WARNING") if "back wall" in f.title]
 
 
-@pytest.mark.parametrize("wall,warned", [(5.0, False), (4.8, True)])
-def test_a1_with_tile_on_the_wall_4_7_8_will_do(tmp_path, wall, warned):
-    """The template's email says tile: 4 1/2" for the faucet and 3/8" of tile."""
+@pytest.mark.parametrize("wall,warned", [(4.75, False), (4.6875, True)])
+def test_a1_with_tile_on_the_wall_4_3_4_will_do(tmp_path, wall, warned):
+    """The template's email says tile (the shop, 2026-12-26: "Tile (3/8" thick), or "no splash" 4 3/4"")."""
     f = kitchen_facts(tmp_path / "t", "tile backsplash")
     assert f["wall"] == dict(behind="tile", how='the email says "tile"')
     res = check(tmp_path, [laid(L_TOP, sinks=[(23, wall, 30, 16, 1.0)])], [f])
     ws = wall_warnings(res)
     assert len(ws) == (1 if warned else 0)
     (info,) = found(res, "A1", "INFO")
-    assert "(limit 4 7/8\", kitchen, tile)" in info.title and info.numbers["behind"] == "tile"
+    assert "(limit 4 3/4\", kitchen, tile)" in info.title and info.numbers["behind"] == "tile"
     if warned:
-        assert ws[0].title == 'Cut-out A1 (30" × 16") is 4 13/16" from the back wall: under 4 7/8" (kitchen, tile).'
-        assert ws[0].lines[1] == 'On the wall: tile, 3/8" thick (from the templater\'s template: the email says "tile"), so 4 7/8".'
+        assert ws[0].title == 'Cut-out A1 (30" × 16") is 4 11/16" from the back wall: under 4 3/4" (kitchen, tile).'
+        assert ws[0].lines[1] == 'On the wall: tile, 3/8" thick (from the templater\'s template: the email says "tile"), so 4 3/4".'
 
 
 def test_a1_a_splash_strip_the_cnc_programmer_cuts_is_a_stone_splash(tmp_path):
     """The template says tile, and has no splash; the program cuts a splash strip that is in no template: stone, said so."""
     f = kitchen_facts(tmp_path / "t", "tile backsplash")
-    res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)]), laid(STRIP, at=(10.0, 75.0))], [f])
+    res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.25, 30, 16, 1.0)]), laid(STRIP, at=(10.0, 75.0))], [f])
     (w,) = wall_warnings(res)
-    assert w.title == 'Cut-out A1 (30" × 16") is 5 1/2" from the back wall: under 5 3/4" (kitchen, a stone splash).'
-    assert w.lines[1] == 'On the wall: a stone splash, 1 1/4" thick (this program cuts 1 splash strip that is in no template (B)), so 5 3/4".'
-    assert w.numbers["behind"] == "stone" and w.numbers["limit"] == 5.75
-    # without the strip, the template's tile stands: 5 1/2" is fine
+    assert w.title == 'Cut-out A1 (30" × 16") is 5 1/4" from the back wall: under 5 1/2" (kitchen, a stone splash).'
+    assert w.lines[1] == 'On the wall: a stone splash, 1 1/4" thick (this program cuts 1 splash strip that is in no template (B)), so 5 1/2".'
+    assert w.numbers["behind"] == "stone" and w.numbers["limit"] == 5.5
+    # without the strip, the template's tile stands: 5 1/4" is fine
     os.makedirs(str(tmp_path / "alone"))
-    assert wall_warnings(check(tmp_path / "alone", [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)])], [f])) == []
+    assert wall_warnings(check(tmp_path / "alone", [laid(L_TOP, sinks=[(23, 5.25, 30, 16, 1.0)])], [f])) == []
 
 
 def test_a1_splash_pieces_in_the_template_are_a_stone_splash(tmp_path):
     os.makedirs(str(tmp_path / "t"))
     f = tc.facts(tc.run(synthetic.shaped(str(tmp_path / "t"), [L_TOP, STRIP], (), "demo - kitchen")))
-    res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)])], [f])
+    res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.25, 30, 16, 1.0)])], [f])
     (w,) = wall_warnings(res)
-    assert w.lines[1] == 'On the wall: a stone splash, 1 1/4" thick (from the templater\'s template: the drawing has splash pieces), so 5 3/4".'
+    assert w.lines[1] == 'On the wall: a stone splash, 1 1/4" thick (from the templater\'s template: the drawing has splash pieces), so 5 1/2".'
 
 
 @pytest.mark.parametrize("allowed", [False, True])
@@ -766,7 +769,7 @@ def test_a1_bare_studs_leave_the_wall_where_the_templater_drew_it(tmp_path, allo
     res = check(tmp_path, [laid(L_TOP, sinks=[SINK])], [data])              # 5.9" from the red edge
     (info,) = found(res, "A1", "INFO")
     assert wall_warnings(res) == [] and info.numbers["allowance"] == 0.0 and "finished wall" not in info.title
-    assert "5 7/8\" to the back wall (limit 5 3/4\"" in info.title
+    assert "5 7/8\" to the back wall (limit 5 1/2\"" in info.title
 
 
 def test_a1_a_vanity_keeps_5_with_a_stone_splash_too(tmp_path):
@@ -1242,21 +1245,23 @@ def lipped(x, lip):
     return dict(L_TOP, sinks=[sink], lines=list(L_TOP.get("lines", ())) + ring), sink
 
 
-@pytest.mark.parametrize("lip,critical", [(0.5, False), (None, True)])
-def test_a1_the_lip_he_drew_counts(tmp_path, lip, critical):
-    """A sink 1 1/2" from its panel: with his 1/2" lip, 1 1/2" - 1/4" - 1/2" = 3/4" is left for the anchors (no CRITICAL;
-    under 2", the panel WARNING as before); with no lip, the usual 1": 1/4" left (CRITICAL)."""
-    tp, sink = lipped(21.5, lip) if lip else (dict(L_TOP, sinks=[(21.5, 5.9, 30, 16, 1.0)]), (21.5, 5.9, 30, 16, 1.0))
+@pytest.mark.parametrize("lip,gap,said", [
+    (0.5, 1.5, None),                    # 1/2" + 1" for the anchors: the outline is the sink's rim itself, nothing comes on top
+    (0.5, 1.4375, 'it needs 1 1/2" for the anchors. The templater\'s lip is 1/2" (the outline he drew round the cut-out), with the stone over the sink '
+                  'counted in it: the lip ends 15/16" from the panel'),
+    (None, 1.5, 'it needs 2 1/8" for the anchors. The templater gave no lip, so the usual 1" is taken, with the stone 1/8" over the sink: the lip '
+                'ends 3/8" from the panel')])
+def test_a1_the_lip_he_drew_counts(tmp_path, lip, gap, said):
+    """The outline round the cut-out is the sink's rim, as in the template check (R3f, Task 85)."""
+    x = 20.0 + gap
+    tp, sink = lipped(x, lip) if lip else (dict(L_TOP, sinks=[(x, 5.9, 30, 16, 1.0)]), (x, 5.9, 30, 16, 1.0))
     f = facts(tmp_path / "t", [tp])
     box = f["pieces"][0]["sink_boxes"][0]
     assert box["lip_known"] and box["lip"] == (pytest.approx(lip) if lip else None)
-    res = check(tmp_path, [laid(tp, sinks=[sink])], [f])
-    assert [x.level for x in found(res, "A1") if x.level != "INFO"] == (["CRITICAL"] if critical else ["WARNING"])
-    if not critical:
-        (w,) = found(res, "A1", "WARNING")
-        assert w.numbers["anchors"] == pytest.approx(0.75, abs=1e-3) and w.numbers["lip_given"]
-    else:
-        assert "the lip ends 1/4\" from the panel" in found(res, "A1", "CRITICAL")[0].title
+    got = [x for x in found(check(tmp_path, [laid(tp, sinks=[sink])], [f]), "A1") if x.level != "INFO"]
+    assert [x.level for x in got] == (["CRITICAL"] if said else [])
+    if said:
+        assert said in got[0].title and got[0].numbers["lip_given"] == bool(lip) and got[0].numbers["need"] == (1.5 if lip else 2.125)
 
 
 def test_a1_an_old_template_with_no_lip_kept_says_so(tmp_path):
@@ -1273,18 +1278,132 @@ def test_a1_an_old_template_with_no_lip_kept_says_so(tmp_path):
                                          (dict(behind=None, how="Moraware not reached"), True), (None, True)])
 def test_a1_the_back_wall_by_moraware(tmp_path, said, warned):
     """Task 52: a template that says nothing of its wall takes Moraware's backsplash (the CNC inbox asks); tile needs
-    4 7/8" from the wall; not reached, a stone splash is assumed and said."""
+    4 3/4" from the wall; not reached, a stone splash is assumed and said."""
     f = facts(tmp_path / "t", [L_TOP])
     tpl = dict(facts=f, source="demo", **({"crm_wall": said} if said else {}))
     res = check(tmp_path, [laid(L_TOP, sinks=[(23, 5.1, 30, 16, 1.0)])], [tpl])
     assert len(wall_warnings(res)) == (1 if warned else 0)
     (info,) = found(res, "A1", "INFO")
     if not warned:
-        assert "(limit 4 7/8\", kitchen, tile, from Moraware)" in info.title
-        assert 'On the wall: tile, from Moraware, 3/8" thick (from Moraware: its Details form says "Tile"), so 4 7/8".' in info.lines
+        assert "(limit 4 3/4\", kitchen, tile, from Moraware)" in info.title
+        assert 'On the wall: tile, from Moraware, 3/8" thick (from Moraware: its Details form says "Tile"), so 4 3/4".' in info.lines
     elif said:
         assert wall_warnings(res)[0].lines[1].startswith("Nothing says what goes on the wall")
         assert info.numbers["behind"] is None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task 85: how the sink is held, and the templater's black wall line, as the template check has them (R3f, R3w)
+# ---------------------------------------------------------------------------------------------------------------------
+def held_facts(folder, held=None, how=None, **box):
+    """L_TOP's facts with what is known of how its sink is held; held=False: as they were stored before Task 85, with none of its fields."""
+    f = facts(folder, [L_TOP])
+    for p in f["pieces"]:
+        for b in p["sink_boxes"]:
+            b.update(held=held or None, held_how=how, **box)
+            if held is False:
+                del b["held"], b["held_how"]
+        if held is False:
+            del p["wall_lines"]
+    return f
+
+
+def near_panel(tmp_path, f, gap, wall=5.9):
+    """The sink the CNC programmer adds `gap` from the right panel of the cabinet (seen from the front)."""
+    return check(tmp_path, [laid(L_TOP, sinks=[(20.0 + gap, wall, 30, 16, 1.0)])], [f])
+
+
+@pytest.mark.parametrize("held, how, lip, need, ends", [
+    (False, None, None, 2.125, "for the anchors"), (None, None, None, 2.125, "for the anchors"),
+    ("anchors", '"on anchors"', 1.0, 2.125, "for the anchors"), ("anchors", '"on anchors"', 0.75, 1.875, "for the anchors"),
+    ("base", '"on its base"', 1.0, 1.125, "on its base"), ("base", '"on its base"', 1.5, 1.625, "on its base")])
+def test_a1_what_the_panel_needs_by_how_the_sink_is_held(tmp_path, held, how, lip, need, ends):
+    """The shop, 2026-12-26: "If the sink is still undermount but sitting on the base then 1 1/8" disrtance is good as installers dont need extra 1" for
+    anchors installation". Facts stored before that say nothing of it: not known, so the anchors count, and the words name the other number."""
+    f = held_facts(tmp_path / "t", held, how, **(dict(lip=lip, lip_how=f'"{lip} in" in the email', lip_known=True) if lip else {}))
+    for k, (gap, loud) in enumerate(((need, False), (need - 1 / 16, True))):
+        os.makedirs(str(tmp_path / str(k)))
+        res = near_panel(tmp_path / str(k), f, gap)
+        assert [x.level for x in found(res, "A1") if x.level != "INFO"] == (["CRITICAL"] if loud else [])
+        (i,) = found(res, "A1", "INFO")
+        assert i.numbers["held"] == (held or None) and i.numbers["need"] == pytest.approx(need) and f"(limit {tc.inch(need)})" in i.title
+        (room,) = [ln for ln in i.lines if ln.startswith("The sink's room to the panel")]
+        assert room.endswith(f'it sits on its base ({how}), so no anchors: {tc.inch(need)}.' if held == "base" else f'and 1" for the anchors: {tc.inch(need)}.')
+    (c,) = found(res, "A1", "CRITICAL")
+    assert f"it needs {tc.inch(need)} {ends}. The templater" in c.title
+    assert ("If it sits on its base, 1 1/8\" is enough" in c.title) == (not held)                        # nobody said how: the number that would do
+
+
+@pytest.mark.parametrize("gap", [1.0, 0.25])
+def test_a1_a_farmhouse_sink_is_not_judged_against_the_panels(tmp_path, gap):
+    """The shop, 2026-12-26: "this rule is not applicable to farmhouse sink as farmhouse is sitting on the base as well"."""
+    res = near_panel(tmp_path, held_facts(tmp_path / "t", "farmhouse", "Moraware's form"), gap)
+    (i,) = found(res, "A1")
+    assert i.level == "INFO" and "to the cabinet panels (a farmhouse sink stands on its base: not judged)" in i.title and "need" not in i.numbers
+    assert res["job"].sinks[0]["panel_limit"] is None
+
+
+def test_a1_a_vanitys_panels_are_not_judged_however_its_sink_is_held(tmp_path):
+    """Of this distance the shop said "It is applicable to kitchen"."""
+    tp = dict(VANITY, boxes=[(20.5, 1.5, 19, 20.5)])                         # 1" from the sink to each panel
+    f = facts(tmp_path / "t", [tp], name="demo - master")
+    for held in ("anchors", "base", None):
+        f["pieces"][0]["sink_boxes"][0].update(held=held, held_how="his words" if held else None)
+        os.makedirs(str(tmp_path / str(held)))
+        res = check(tmp_path / str(held), [laid(tp)], [f])
+        assert flagged(res, "A1") == [] and "(a vanity's are not judged)" in found(res, "A1", "INFO")[0].title
+
+
+@pytest.mark.parametrize("behind, upto, line, short", [
+    (0.5, 96, "black wall line", None), (0.25, 96, "black wall line", '5 7/16"'),                       # 5 11/16" and 5 7/16" to the finished wall
+    (1.5, 96, "black wall line", None), (2.0, 96, "red edge", '5 3/16"'),                                # up to 1 1/2" behind the red edge it is his wall line
+    (0.5, 39, "black wall line", None), (0.5, 33, "red edge", '5 3/16"')])                                # behind 16" of the 30", behind 10" of them
+def test_a1_the_wall_is_the_templaters_black_line(tmp_path, behind, upto, line, short):
+    """The shop, 2026-12-26: "Yes. But if there is no black line then obviously agent will need to measure from red line". The sink stands 5.2" from the
+    red edge; his black line runs `behind` it, up to `upto` along the wall (the sink from 23 to 53)."""
+    f = facts(tmp_path / "t", [L_TOP])
+    assert f["pieces"][0]["wall_lines"] == []
+    f["pieces"][0]["wall_lines"] = [dict(kind="line", p0=[0, -behind], p1=[upto, -behind], color="black")]
+    res = check(tmp_path, [laid(L_TOP, 90, sinks=[(23, 5.1875, 30, 16, 1.0)])], [f])                      # turned on its slab
+    (i,) = found(res, "A1", "INFO")
+    assert i.numbers["wall"] == pytest.approx(5.1875 + (behind if line == "black wall line" else 0.0), abs=1e-3)
+    assert f"To the {line} behind it in the templater's drawing: " in " ".join(i.lines)
+    assert [w.title.split(" is ")[1].split(" from ")[0] for w in wall_warnings(res)] == ([short] if short else [])
+
+
+def test_the_facts_keep_his_wall_lines_and_how_the_sink_is_held(tmp_path):
+    """Read from the drawing and the email by the template check, and used by the CNC check as they are. facts_version stays 1: a template stored before
+    works as it did."""
+    os.makedirs(str(tmp_path / "t"))
+    tp = dict(L_TOP, lines=[((0, -0.125), (96, -0.125))])
+    f = tc.facts(tc.run(synthetic.shaped(str(tmp_path / "t"), [tp], (), "demo - kitchen"), "The kitchen sink sits on its base."))
+    p = f["pieces"][0]
+    assert f["facts_version"] == 1 and [(s["p0"][1], s["p1"][1]) for s in p["wall_lines"]] == [(-0.125, -0.125)]
+    b = p["sink_boxes"][0]
+    assert (b["held"], b["held_how"]) == ("base", '"The kitchen sink sits on its base."')
+    res = near_panel(tmp_path, json.loads(json.dumps(f)), 1.125, wall=5.375)
+    assert flagged(res, "A1") == [] and "To the black wall line behind it" in " ".join(found(res, "A1", "INFO")[0].lines)
+
+
+@pytest.mark.parametrize("email", ["Sink lip 1 in", "Sink lip 3/4 in, on anchors", "Sink lip 1 in, on its base", "Sink lip 1 1/2 in, on its base", None,
+                                   "Farmhouse sink"])
+@pytest.mark.parametrize("wall", [5.4375, 5.5])
+def test_both_checks_judge_a_sink_alike(tmp_path, email, wall):
+    """Task 85: "the same numbers in the CNC check": a customer's sink the templater drew, laid as he drew it. What the template check calls too close to a
+    panel, or too close to the wall, the CNC check does too, and nothing else."""
+    pieces, folder = [], tmp_path / "t"
+    for k, gap in enumerate((0.8125, 0.875, 1.0625, 1.125, 1.5625, 1.625, 1.8125, 1.875, 2.0625, 2.125)):
+        os.makedirs(str(folder / str(k)))
+        os.makedirs(str(tmp_path / str(k)))
+        tp = dict(L_TOP, sinks=[(20.0 + gap, wall, 30, 16, 1.0)])
+        res = tc.run(synthetic.shaped(str(folder / str(k)), [tp], (), "demo - kitchen"), email)
+        theirs = [f.severity for f in res["findings"] if f.severity == "CRITICAL"], [f.title for f in res["findings"] if "(R3w)" in f.title]
+        ours = check(tmp_path / str(k), [laid(tp)], [tc.facts(res)])
+        pieces.append((gap, bool(theirs[0]), bool(found(ours, "A1", "CRITICAL")), bool(theirs[1]), bool(wall_warnings(ours))))
+    assert all(a == b and c == d for _, a, b, c, d in pieces), pieces
+    need = {None: 2.125, "Sink lip 1 in": 2.125, "Sink lip 3/4 in, on anchors": 1.875, "Sink lip 1 in, on its base": 1.125,
+            "Sink lip 1 1/2 in, on its base": 1.625, "Farmhouse sink": 0}[email]
+    assert [a for _, a, *_ in pieces] == [gap < need for gap, *_ in pieces] and {c for *_, c, _ in pieces} == {wall < 5.5}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -1405,14 +1524,14 @@ def test_a_waterfall_is_told_by_the_drawing_whatever_its_name(tmp_path):
 
 
 def test_an_islands_apron_is_no_stone_splash_on_the_wall(tmp_path):
-    """The email says tile. The kitchen's drawing has an island with an apron beside the counter: 5 1/2" behind the sink is fine with tile."""
+    """The email says tile. The kitchen's drawing has an island with an apron beside the counter: 5 1/4" behind the sink is fine with tile."""
     os.makedirs(str(tmp_path / "t"))
     beside = [dict(p, pts=[(x + 160, y) for x, y in p["pts"]], lines=[tuple((x + 160, y) for x, y in ln) for ln in p.get("lines", ())])
               for p in (ISLAND, APRON, *LEGS)]
     for n, (more, stone) in enumerate((([], False), (beside, False), ([STRIP_AWAY], True))):
         f = tc.facts(tc.run(synthetic.shaped(str(tmp_path / "t"), [L_TOP, *more], (), "demo - kitchen"), "tile backsplash"))
         os.makedirs(str(tmp_path / str(n)))
-        assert bool(wall_warnings(check(tmp_path / str(n), [laid(L_TOP, sinks=[(23, 5.5, 30, 16, 1.0)])], [f]))) == stone
+        assert bool(wall_warnings(check(tmp_path / str(n), [laid(L_TOP, sinks=[(23, 5.25, 30, 16, 1.0)])], [f]))) == stone
 
 
 STRIP_AWAY = dict(pts=syn.rect(0, 80, 60, 4), colors="grrr")      # a 4" splash, drawn over the counter
