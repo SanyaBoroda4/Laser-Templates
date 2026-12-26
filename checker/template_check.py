@@ -4140,13 +4140,36 @@ def speaks_of(rooms, job, island=None):
     return bool(rooms & here) or {"kitchen": "kitchen", "bar": "bar", "vanity": "vanity"}.get(kind) in rooms
 
 
+def which_top(p, both, job, beside=(), said=()):
+    """Which of a kitchen's tops a sink's top is, for words that name one (the lip; how the sink is held): True, the island; False, not the island; None,
+    not told apart, and words on either may be about it. A drawing with both kinds of tops tells it (is_island), and so does its file's name. Else (Task
+    85) the email's other drawings, when they are named after one of the two, or the templater's words, when they name the island and the kitchen each
+    (said: the rooms of each statement): then a top at a wall is not the island."""
+    if both:
+        return is_island(p)
+    here, others = (rooms & {"island", "perimeter"} for rooms in (
+        rooms_named(job.get("area"), area=True), {w for b in beside for w in rooms_named(job_from_filename(b)["area"], area=True)}))
+    if len(here) == 1 or not here and len(others) == 1:
+        return "island" in here if here else "perimeter" in others
+    if any("island" in rooms for rooms in said) and any(rooms & {"kitchen", "perimeter"} and "island" not in rooms for rooms in said):
+        return not any(s.color == "red" for s in p.sides)
+    return None
+
+
+def closest(said, rooms, island=None):
+    """Of what is said of a sink, room by room (rooms: of one statement), what is closest to it: on the island the words that name the island, before those
+    that name its kitchen (Task 85: "Island sink on anchors. Kitchen sink on its base"); on a run those that name the perimeter, then those that don't
+    name the island; then words that name a room, before those for all sinks."""
+    near = {True: [lambda r: "island" in r], False: [lambda r: "perimeter" in r, lambda r: r and "island" not in r]}.get(island, [])
+    return next((out for out in ([s for s in said if right(rooms(s))] for right in near + [bool]) if out), said)
+
+
 def written_lip(said, typed, job, island=None):
     """The lip the templater wrote for a sink of this drawing: dict(sizes (in; [0.0]: he says there is none), email, dxf (his
     words, as found in each), other (his words about the lips of other rooms)). said: the statements of the email
     (lip_statements), where one that names the room counts before one for all sinks; typed: those typed on the drawing,
     which speak of its own sinks."""
-    mine = [s for s in said if speaks_of(s["rooms"], job, island)]
-    mine = [s for s in mine if s["rooms"]] or mine
+    mine = closest([s for s in said if speaks_of(s["rooms"], job, island)], lambda s: s["rooms"], island)
     sizes = {v for s in mine + typed for v in s["sizes"] if v} or ({0.0} if mine or typed else set())
     return dict(sizes=sorted(sizes), email=[s["quote"] for s in mine], dxf=[s["quote"] for s in typed],
                 other=[s["quote"] for s in said if s not in mine and s["rooms"]])
@@ -4624,7 +4647,9 @@ def fit_json(fit):
     if not fit:
         return None
     keys = ("how", "lip", "reveal", "cut", "sink", "space", "left", "right", "spare", "move", "cut_left", "cut_right", "level", "installers")
-    return {k: (round(fit[k], 3) if isinstance(fit.get(k), float) else fit.get(k)) for k in keys}
+    room, of_room = fit.get("room"), ("left", "right", "need", "base", "rim", "how", "words", "ok", "middle")          # Task 85: to the panels
+    pick = lambda d, names: {k: (round(d[k], 3) if isinstance(d.get(k), float) else d.get(k)) for k in names}
+    return dict(pick(fit, keys), room=pick(room, of_room) if room else None)
 
 
 def fit_source(fit):
@@ -4743,7 +4768,7 @@ def held_by(said, typed, job, crm=None, island=None, notch=False):
     "sink_room"), for a farmhouse sink where he wrote nothing against it. notch: a farmhouse sink stands in this drawing already, in the notch of a
     front edge (farm_sinks): those words are about that one."""
     mine = [s for s in [x for t in typed for x in held_statements(t, typed=True)] + held_statements(said) if speaks_of(s[1], job, island)]
-    mine = [s for s in mine if s[1]] or mine
+    mine = closest(mine, lambda s: s[1], island)
     farm, held = [s for s in mine if "farmhouse" in s[0]], [s for s in mine if "farmhouse" not in s[0]]
     if farm and farm[-1][0] == "farmhouse" and not notch:
         return "farmhouse", f'"{farm[-1][2]}"'
@@ -5819,11 +5844,12 @@ def lip_lines(written, email_text):
     return lines
 
 
-def rule_sinks(data, pieces, findings, job, email_text=None, crm=None):
+def rule_sinks(data, pieces, findings, job, email_text=None, crm=None, beside=()):
     rows = sink_survey(data, pieces)
     said = lip_statements(email_text)                                    # the lips in words, room by room (Task 75)
     typed = [s for t in data["texts"] for s in lip_statements(t.get("plain") or t["text"])]
     both = len({is_island(p) for p in pieces if p.kind == "top" and not p.hangs}) == 2     # "sink lip 1 in on island" speaks of that top only
+    rooms = [s["rooms"] for s in said] + [s[1] for s in held_statements(email_text)]
     ours = own_sink_said(email_text, job)
     for r in rows:
         sk = r["sink"]
@@ -5832,8 +5858,9 @@ def rule_sinks(data, pieces, findings, job, email_text=None, crm=None):
     rule_green_boxes(pieces, findings)
     for r in rows:
         p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
-        r["written"] = written_lip(said, typed, job, is_island(p) if both else None)
-        r["held"] = held = held_by(email_text, [t.get("plain") or t["text"] for t in data["texts"]], job, crm, is_island(p) if both else None,
+        island = which_top(p, both, job, beside, rooms)
+        r["written"] = written_lip(said, typed, job, island)
+        r["held"] = held = held_by(email_text, [t.get("plain") or t["text"] for t in data["texts"]], job, crm, island,
                                    notch=any(q.farm for q in pieces))
         r["fit"] = sink_fit(r, stated_lip(r["written"]))
         if r["fit"]:
@@ -7171,7 +7198,7 @@ def legend_checks(data, pieces, findings):
 def run(path, email_text=None, subject=None, crm=None, beside=()):
     """Check one drawing. email_text and subject are the templater's email (used for the lip and the job type); crm:
     what the service read in Moraware for this drawing (Task 38: {"backsplash", "line"}), or None. beside: the other drawings
-    of the same email, where the other side of a mitered edge is looked for (R10)."""
+    of the same email, where the other side of a mitered edge is looked for (R10); their names tell which top is the island (R3)."""
     data = load(path)
     job = job_from_filename(path)
     pieces, open_chains = build_pieces(data)
@@ -7245,7 +7272,7 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
         if tall:
             rule_outlets(pieces, findings)       # the outlets in a full-height splash, listed
     else:
-        survey = rule_sinks(data, pieces, findings, job, email_text, crm)
+        survey = rule_sinks(data, pieces, findings, job, email_text, crm, beside)
         rule_cooktops(cooktops, findings)
         rule_outlets(pieces, findings)
         gaps = [] if fireplace else measure_gaps(pieces, data.get("wall_blacks") or ())

@@ -1259,7 +1259,8 @@ class Plan:
             elif fit and fit["sink"] is not None and (fit["how"] != "drop-in" or fit["level"]):
                 self.sink_fit(fit, n, sty["small"], id(r["piece"]))
             if fit and r.get("sink") and r["sink"]["source"] == "drawn":     # a customer's sink: what was used (R3f)
-                forms, poly, rim = [sink_used(fit), sink_used(fit).replace(" · ", "\n")], r["sink"]["poly"], self.rim_of(fit)
+                said, poly, rim = sink_used(fit), r["sink"]["poly"], self.rim_of(fit)
+                forms = [said, said.replace(" · ", "\n") if " · " in said else said.replace(" as ", "\nas ")]
                 cv.text(forms, lambda _, w, h, gap, poly=poly: self.in_shape(poly, w, h, gap)
                         + [dearer(s, 1.5) for s in self.round_box(poly.bounds, w, h, gap)], sty["small"], SINK, order=37, worth=worth, in_cut=True,
                         home=id(r["piece"]), kind="reveal", tag=("inside", forms[0]),   # beside a small sink full of pins

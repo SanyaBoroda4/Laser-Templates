@@ -251,6 +251,36 @@ def test_how_the_sink_is_held_in_the_templaters_words(how, lines):
     assert {line: g for line, g in got.items() if g != how} == {}
 
 
+@pytest.mark.parametrize("words, perimeter, island", [
+    ("Kitchen sink is on its base, island sink on anchors", "base", "anchors"), ("Kitchen on anchors, island on its base", "anchors", "base"),
+    ("Island sink on anchors\nKitchen sink on its base", "base", "anchors"), ("Kitchen sink on its base\nIsland sink on anchors", "base", "anchors"),
+    ("Island on its base\nKitchen on anchors", "anchors", "base"), ("Kitchen sinks on anchors. Perimeter sink on its base", "base", "anchors"),
+    ("Kitchen sink on its base", "base", "base"), ("Island sink on its base", None, "base"), ("Perimeter sink on its base", "base", None),
+    ("Kitchen and island sinks on base", "base", "base"), ("Sinks on anchors\nIsland sink on its base", "anchors", "base"),
+    ("Kitchen sink on its base\nKitchen island sink on anchors", "base", "anchors"), ("Perimeter sink on its base. Kitchen sinks on anchors", "base", "anchors")])
+def test_the_island_and_the_run_each_have_their_own_words(tmp_path, words, perimeter, island):
+    """A kitchen includes its island, but words that name the island count first there, whatever comes last; the lip goes the same way. Read wrong, the
+    kitchen's "on its base" would quiet the alarm of an island sink on anchors."""
+    job = dict(type="kitchen", area="Kitchen")
+    assert [tc.held_by(words, [], job, island=i)[0] for i in (False, True)] == [perimeter, island]
+    lips = tc.lip_statements("Island sink lip 3/4 in\nKitchen sink lip 1 in")
+    assert [tc.written_lip(lips, [], job, island=i)["sizes"] for i in (False, True)] == [[1.0], [0.75]]
+
+
+@pytest.mark.parametrize("words, others, loud, lip", [
+    ("Island sink on its base", [], False, []), ("Island sink on its base", ["demo - bar"], False, []),              # the only sink there is: it may be meant
+    ("Island sink on its base", ["demo - island"], True, []), ("Island sink on its base", ["demo - perimeter"], False, []),
+    ("Island sink lip 3/4 in", [], True, [0.75]), ("Island sink lip 3/4 in", ["demo - island"], True, []),
+    ("Kitchen sink on its base, island sink on anchors", [], False, []), ("Kitchen sink on anchors, island sink on its base", [], True, []),
+    ("Island: 3/4 in, on its base. Kitchen: 1 in, on anchors", ["demo - island"], True, [1.0]),
+    ("Kitchen perimeter sink on its base. Kitchen island sink on anchors", [], False, [])])
+def test_a_run_alone_in_its_drawing(tmp_path, words, others, loud, lip):
+    """A drawing with one kind of top does not say whether it is the island: the email's other drawings do, by their names, or the templater's words, when
+    they name both. This one stands at a wall."""
+    res = tc.run(drawn(tmp_path, 4.0, 1.375), words, None, None, [str(tmp_path / f"{n}_Exploded View.dxf") for n in others])
+    assert bool(alarms(res)) == loud and res["survey"][0]["written"]["sizes"] == lip
+
+
 def test_one_word_changes_the_alarm(tmp_path):
     """The words reach the check: the same drawing, 1 3/8" from the panel, as it is held."""
     for email, loud, question in (("The sink will sit on its base", False, LIP_ASKED), ("The sink could sit on its base", True, LIP_AND_BASE),
@@ -281,6 +311,16 @@ def test_what_a_known_sink_says_in_its_row(tmp_path):
     res = sink(tmp_path, 1.5, 1.5, "Sink lip 1 in, on its base")
     assert said(res) == [] and [c["value"] for c in tc.checklist(res) if c["row"] == "Sink"] == ['1" lip (from your email) · on its base · fits']
     assert "so no anchors" in tc.report(res)
+
+
+def test_the_json_carries_what_each_side_has_and_needs(tmp_path):
+    """docs/ARCHITECTURE.md, "fit": as it was measured, and whose words say how the sink is held; null where the rule is not for the sink."""
+    def rooms(*args, **kw):
+        return [cab["fit"]["room"] for cab in tc.to_dict(sink(tmp_path, *args, **kw))["sink_cabinets"]]
+    assert rooms(1.5625, 0.875) == [dict(left=1.562, right=0.875, need=2.125, base=1.125, rim=1.125, how=None, words=None, ok=False, middle=1.219)]
+    assert rooms(1.5, 1.5, "Sink lip 1 in, on its base") == [dict(left=1.5, right=1.5, need=1.125, base=1.125, rim=1.125, how="base", ok=True, middle=None,
+                                                                  words='"Sink lip 1 in, on its base"')]
+    assert rooms(4.0, 0.5, "Farmhouse sink") == rooms(4.0, 0.5, name="demo - bath 1") == [None]
 
 
 # ---------------------------------------------------------------------------- a farmhouse sink
