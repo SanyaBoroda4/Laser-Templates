@@ -682,8 +682,9 @@ def test_a_pin_has_no_line_and_the_photos_texts_are_as_big_as_in_the_approved_ex
         assert len(sizes) <= 1 and sizes <= {30, 27, 23}, (make.__name__, sizes)
         seen |= {(make.__name__, max(sizes))} if sizes else set()
         assert round(next(px for words, px in p.px if words.startswith("A · "))) == 30             # its name on top
-    # a 15' top; small sinks full of marks; since Task 83 "no radius" stands at each of the four corners of a sink's cut-out
-    assert {name for name, px in seen if px < 30} == {"long_top", "cut_off_center", "two_sinks_off_center", "sink_and_cooktop"}
+    # a 15' top; small sinks full of marks; since Task 83 "no radius" stands at each of the four corners of a sink's cut-out; since Task 86 a waterfall
+    # has its height at three places
+    assert {name for name, px in seen if px < 30} == {"long_top", "two_sinks_off_center", "sink_and_cooktop", "waterfalls"}
 
 
 def boxes(*xs):
@@ -918,10 +919,10 @@ def test_a_sink_boxs_overhang_side_is_drawn_as_an_overhang(tmp_path):
 def test_every_gap_every_polish_and_the_outlets_of_a_full_height_splash_are_drawn(tmp_path):
     pic = painted.sheet(tc.run(synthetic.range_splash(str(tmp_path))), tmp_path)
     assert sorted(number for _, number, *_ in painted.walls(pic)) == ['1/8"', '1/8"', '1/8"', '3/16" !']      # another size in orange, with "!"
-    assert 'polish 17 1/2"' in pic.texts and 'polish 1 1/2"' in pic.texts                 # the end, and the return
-    assert "on the counter" in pic.texts and '2 outlets 2 1/2" × 4"' in pic.texts and '↔ 12"' in pic.texts
+    assert [t for t in pic.texts if "polish" in t] == ['polish 1 1/2"']                   # the return; the end is polished all along: no length (Task 86)
+    assert "on the counter" in pic.texts and '2 outlets 2 1/2" × 4"' in pic.texts and '↔ 12"' in pic.texts and pic.texts.count('7"') == 2
     assert not any("splash" in t for t in pic.texts)                                      # taller than 6": no height (Task 76)
-    assert {"wall line", "outlets", "polish", "polished edge"} <= set(pic.key)
+    assert {"wall line", "outlets", "polish"} <= set(pic.key) and "polished edge" not in pic.key
 
 
 def test_a_black_line_beside_a_coloured_edge_is_drawn_just_off_it(tmp_path):

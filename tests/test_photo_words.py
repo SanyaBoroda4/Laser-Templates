@@ -1,6 +1,7 @@
 """What the email's photos show since the shop's words of 2026-12-26 on eight test emails (Task 85): a sink too close to a side panel, on the big photo and
 close up, and its two center lines; the distance to the wall; a bit of the outline drawn black; the range's opening in three spots; no useless number on
-an island; a farmhouse sink's words in its notch; and a pin that goes where its words have room. Made-up drawings only (tests/synthetic.py)."""
+an island; a farmhouse sink's words in its notch; and a pin that goes where its words have room. Since the words of that afternoon on five of them (Task
+86): a cut-out's radius inside the cut-out. Made-up drawings only (tests/synthetic.py)."""
 import math
 import os
 import sys
@@ -79,8 +80,9 @@ def test_a_sink_with_room_has_no_numbers_to_its_panels(tmp_path):
 
 @pytest.mark.parametrize("angle", [0.0, 45.0, 90.0, 180.0, 270.0])
 def test_the_zoomed_photo_shows_the_whole_cabinet_and_names_what_it_shows(tmp_path, angle):
-    """Both panels by name, left and right as the words say them: seen from the front, however the piece lies; the sink's rim with the lip that was
-    counted, dashed, and where it is past the panel; the space between the panels; and both center lines by name."""
+    """Both panels by name, left and right as the words say them: seen from the front, however the piece lies; the sink's rim with the reveal and the lip
+    that were counted, dashed, and where it is past the panel; the space between the panels; and both center lines by name. The tick from the cut-out to
+    the rim says what is counted; in a cabinet at 45 degrees it has no room, and the photo's heading says it alone (Task 86)."""
     res = sink(tmp_path, 1.5625, 0.875, angle=angle)
     _, zoom = photos(res, tmp_path / "e")
     fr, (x0, x1, y0, y1) = res["survey"][0]["fit"]["_frame"], plan_of(zoom).window
@@ -88,24 +90,31 @@ def test_the_zoomed_photo_shows_the_whole_cabinet_and_names_what_it_shows(tmp_pa
         for t in (fr["b0"], fr["b1"]):
             x, y = marks.in_frame(fr, s, t)
             assert x0 < x < x1 and y0 < y < y1
-    assert zoom.left == []
+    assert zoom.left == (['1/8" reveal + 1" lip'] if angle == 45.0 else [])
     for words, side in (("left panel", -1), ("right panel", 1), ('1 9/16"', -1), ('7/8"', 1), ("middle of the cabinet", -1), ("center of the sink", 1)):
         at = zoom.text(words).spot()
         assert side * (tc.dot((at.x, at.y), fr["rt"]) - (fr["sL"] + fr["sR"]) / 2) > 0, words
-    assert '26 7/16" between the panels sink 26 1/4" with a usual 1" lip' in [t.replace(" · ", " ") for t in zoom.texts] and '3/8" off center' in zoom.texts
+    seen = [t.replace(" · ", " ") for t in zoom.texts]
+    assert '26 7/16" between the panels sink 26 1/4"' + ", reveal and lip assumed" * (angle != 45.0) in seen and '3/8" off center' in seen
+    assert ('1/8" reveal + 1" lip' in seen) == (angle != 45.0)
+    if angle != 45.0:
+        assert math.dist(*zoom.text('1/8" reveal + 1" lip').spot().wire) == pytest.approx(1.125, abs=1e-6)
     assert own_lines(zoom, "panel0left") and own_lines(zoom, "panel0right") and "m:space0" in zoom.gids
     rim = own_lines(zoom, "rim0.0") + own_lines(zoom, "rim0.1")
     assert {(ln.get_color(), ln.is_dashed()) for ln in rim} == {(marks.SINK, True), (canvas.SEV["CRITICAL"], False)}            # red: past the panel
 
 
 @pytest.mark.parametrize("left, right, email, kw, words", [
-    (1.5, 1.5, "Sink lip 1 inch", {}, '27" between the panels sink 26 1/4" with its 1" lip'),
-    (1.5, 1.5, "Sink lip 3/4 inch", {}, '27" between the panels sink 25 3/4" with its 3/4" lip'),
-    (1.5, 1.5, None, dict(lip=1.0), '27" between the panels sink 26" as drawn')])
+    (1.5, 1.5, "Sink lip 1 inch", {}, ('27" between the panels sink 26 1/4", reveal assumed', '1/8" reveal + 1" lip')),
+    (1.5, 1.5, "Sink lip 3/4 inch", {}, ('27" between the panels sink 25 3/4", reveal assumed', '1/8" reveal + 3/4" lip')),
+    (1.5, 1.5, None, dict(sink_line=0.25), ('27" between the panels sink 26 1/2", lip assumed', '1/4" reveal + 1" lip')),
+    (1.5, 1.5, "Sink lip 3/4 inch", dict(sink_line=0.25), ('27" between the panels sink 26"', '1/4" reveal + 3/4" lip')),
+    (1.5, 1.5, None, dict(lip=1.0), ('27" between the panels sink 26" as drawn',))])
 def test_the_zoomed_photo_says_which_lip_was_counted(tmp_path, left, right, email, kw, words):
-    """And a sink in the middle of its cabinet has no center lines there."""
+    """What of the reveal and the lip is assumed; an outline drawn round the cut-out is the rim itself, with no reveal. And a sink in the middle of its
+    cabinet has no center lines there."""
     _, zoom = photos(sink(tmp_path, left, right, email, **kw), tmp_path / "e")
-    assert words in [t.replace(" · ", " ") for t in zoom.texts]
+    assert set(words) <= {t.replace(" · ", " ") for t in zoom.texts} and any("reveal" in t for t in zoom.texts) == ("lip" not in kw)
     assert not [t for t in zoom.texts if "center" in t or "middle" in t] and not own_lines(zoom, "center0") + own_lines(zoom, "middle0")
 
 
@@ -314,3 +323,62 @@ def test_words_do_not_stand_right_beside_another_findings_pin(dear, stays):
     cv.settle()
     cv.polish()
     assert words.at == (0 if stays else 1)
+
+
+# ---------------------------------------------------------------------------- a cut-out's radius stands inside the cut-out (Task 86)
+def with_hole(folder, **hole):
+    """A 72" run between two walls with one cut-out in it."""
+    top = dict(pts=[(0, 0), (72, 0), (72, 25.5), (0, 25.5)], colors="grrr", lines=[((0, 1.5), (72, 1.5))], **hole)
+    return tc.run(synthetic.shaped(str(folder), [top]))
+
+
+def cut_note(pic):
+    """(how the cut-out's radius note stands: inside, or on the stone; its size against the usual one) and the item."""
+    (it,) = [it for it in pic.items if it.kind == "radius" and it.tag[0] == "inside"]
+    holes = [lp["poly"] for p in plan_of(pic).pieces for lp in p.inner_loops]
+    inside = any(h.contains(painted.shape(it)) for h in holes)
+    assert inside or not any(h.intersects(painted.shape(it)) for h in holes)                          # never across its edge
+    return ("inside" if inside else "on the stone", round(plan_of(pic).sty["small"] - size_of(it), 2)), it
+
+
+@pytest.mark.parametrize("make, note", [
+    (lambda d: with_hole(d, sinks=[(30, 6, 24, 15, 0.75)]), 'R 3/4"'),                                # one pin in it: the lip's question
+    (lambda d: sink(d, 1.5625, 0.875), 'R 1/2"'),                                                     # four pins, two center lines, "3/8" off center"
+    (lambda d: tc.run(synthetic.crowded_vanity(str(d))), 'R 1 3/4"')])
+def test_a_cut_outs_radius_stands_in_the_cut_out(tmp_path, make, note):
+    """The shop, 2026-12-26, of a sink full of pins whose radius stood on the stone, where the number to the panel belongs: "R 1 3/4" must be inside the sink
+    cut out so 1 5/8" must be close to cabinet panel"."""
+    photo = photos(make(tmp_path), tmp_path / "e")[0]
+    how, it = cut_note(photo)
+    assert how == ("inside", 0) and painted.said(it) == note
+
+
+@pytest.mark.parametrize("high, less", [(4.0, 3.0), (4.25, 1.5), (4.5, 0.0)])
+def test_a_low_cut_out_has_its_radius_a_little_smaller(tmp_path, high, less):
+    """As little as it takes, 3 pt at the most, and for this note alone: the others keep their size."""
+    (photo,) = photos(with_hole(tmp_path, sinks=[(30, 9, 30, high, 0.75)]), tmp_path / "e")
+    assert cut_note(photo)[0] == ("inside", less) and {0.0, *marks.CUT_SMALLER} == {0.0, 1.5, 3.0}
+    assert {size_of(x) for x in photo.items if x.kind == "setback"} == {plan_of(photo).sty["small"]}
+
+
+@pytest.mark.parametrize("wide, high", [(30, 3.0), (7, 7), (3, 3)])
+def test_a_cut_out_too_small_for_its_radius_has_it_on_the_stone_at_its_corner(tmp_path, wide, high):
+    """Too low for the note, or full with its pin alone: on the stone, in the usual size, right at one of its corners, with no line to it."""
+    (photo,) = photos(with_hole(tmp_path, sinks=[(30, 9, wide, high, 0.75)]), tmp_path / "e")
+    how, it = cut_note(photo)
+    corners = [Point(x, y) for x in (30, 30 + wide) for y in (9, 9 + high)]
+    assert how == ("on the stone", 0) and it.spot().how == "on" and not photo.leads
+    assert min(painted.shape(it).distance(q) for q in corners) < 25 * plan_of(photo).pt
+
+
+@pytest.mark.parametrize("hole", [dict(holes=[(36, 12, 16.0)]), dict(holes=[(36, 12, 4.0)]), dict(sinks=[(30, 6, 24, 15, 0)])])
+def test_a_round_hole_and_a_square_cut_out_have_no_radius_to_write(tmp_path, hole):
+    (photo,) = photos(with_hole(tmp_path, **hole), tmp_path / "e")
+    assert not [it for it in photo.items if it.kind == "radius"] and not [t for t in photo.texts if t.startswith("R ")]
+
+
+def test_the_number_to_the_panel_stands_right_at_the_panel(tmp_path):
+    """With the radius out of its way."""
+    photo = photos(sink(tmp_path, 1.5625, 0.875), tmp_path / "e")[0]
+    (it,), panel = [it for it in photo.tagged("room") if "to the panel" in painted.said(it)], 20 + 1.5625 + 24 + 0.875
+    assert 0 < painted.shape(it).bounds[0] - panel < 20 * plan_of(photo).pt and it.spot().how != "lead"

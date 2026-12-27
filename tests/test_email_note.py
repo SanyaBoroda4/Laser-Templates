@@ -356,7 +356,8 @@ def test_every_finding_that_matters_has_a_short_line(tmp_path, make):
 def test_the_full_height_splash_rows(tmp_path):
     rows = shown(email_note.drawing_rows(entry(synthetic.full_height(str(tmp_path))), 1, {}))
     assert rows[0] == ("ok", "Installation gap", "", '1/16" at the sides and along the top')      # beside its warning (Task 45)
-    assert ("ok", "Polish", "", '12" each end; 2" ledges') in rows and not [r for r in rows if r[1] == "Size"]      # no size (Task 76)
+    assert ("ok", "Polish", "", 'ledges; 2 sides 12", from where the red ends') in rows                               # a length only there (Task 86)
+    assert not [r for r in rows if r[1] == "Size"]                                                                   # no size (Task 76)
 
 
 # ---------------------------------------------------------------------------- the preview

@@ -1254,13 +1254,24 @@ def range_splash(folder, past=1 / 16, width=60.0, height=17.5, notch=(30.0, 0.75
     return _save(d, folder, name)
 
 
-def seam_splash(folder, past=1 / 32, ends=(12.0, 10.0), strip=(80.0, 3.5), height=17.0, wall=1.25, color=None,
+def tall_splash(folder, colors="rrrr", over=((-0.125, 60.125),), outlets=(), pts=None, radius=None, more=(), name="demo - sink splash"):
+    """A full-height splash of 60" x 17 1/2" with its corner at (0, 0), or the shape `pts`, an edge's color each as in `shaped` (from its bottom on, to
+    the right). over: [(x, x)], black lines 1/8" over its top: the upper cabinets' bottom. outlets: [(x, y)] or [(x, y, w, h)], their lower left
+    corners; 2 1/2" x 4" where no size is given. more: other pieces, as in `shaped` (Task 86)."""
+    pts = pts or [(0, 0), (60, 0), (60, 17.5), (0, 17.5)]
+    top = max(y for _, y in pts) + 0.125
+    return shaped(folder, [dict(pts=pts, colors=colors, radius=radius or {}, cooktops=[(*o, 2.5, 4.0)[:4] for o in outlets],
+                                lines=[((a, top), (b, top)) for a, b in over]), *more], name=name)
+
+
+def seam_splash(folder, past=1 / 32, ends=(12.0, 10.0), strip=(80.0, 3.5), height=17.0, wall=1.25, color=None, outlets=None, top=None, over=(),
                 name="demo - sink splash"):
     """A U-shaped full-height splash under a window (Task 71): two ends `ends` wide and `height` tall with a strip
     `strip` (long, tall) between them, drawn as one outline. The templater's seams: two red lines (`color`, another one)
     that carry straight on from the inner side of each end, from the strip's top corners down to the bottom line, whose
-    middle bows up by 1/16", so they run `past` it, and end in the middle of a line. The tops and the inner sides green;
-    the wall line `wall` outside the left side; an outlet in the right end."""
+    middle bows up by 1/16", so they run `past` it, and end in the middle of a line. The tops (`top`, another color) and the inner sides green; the wall
+    line `wall` outside the left side; an outlet in the right end, else those of `outlets` [(x, y, w, h)]. over: [(x, x)], black lines 1/8" over the
+    tops, the upper cabinets."""
     d, m = _doc()
     (a, b), (L, h), H = ends, strip, height
     x0, x1 = a, a + L                                                       # where the strip begins and ends
@@ -1269,16 +1280,19 @@ def seam_splash(folder, past=1 / 32, ends=(12.0, 10.0), strip=(80.0, 3.5), heigh
     m.add_line((0, 0), (W / 2, bow), dxfattribs=R)
     m.add_line((W / 2, bow), (W, 0), dxfattribs=R)
     m.add_line((W, 0), (W, H), dxfattribs=R)
-    m.add_line((W, H), (x1, H), dxfattribs=G)
+    m.add_line((W, H), (x1, H), dxfattribs=top or G)
     m.add_line((x1, H), (x1, h), dxfattribs=G)
     m.add_line((x1, h), (x0, h), dxfattribs=R)                              # the strip's top, under the window
     m.add_line((x0, h), (x0, H), dxfattribs=G)
-    m.add_line((x0, H), (0, H), dxfattribs=G)
+    m.add_line((x0, H), (0, H), dxfattribs=top or G)
     m.add_line((0, H), (0, 0), dxfattribs=R)
     for x in (x0, x1):
         m.add_line((x, h), (x, at(x) - past), dxfattribs=color or R)        # the seams
     m.add_line((-wall, 0), (-wall, H + 0.1), dxfattribs=K)                   # the wall on the left
-    _box(m, x1 + b / 2 - 2, 9.0, x1 + b / 2 + 2, 13.0, R)
+    for a, c in over:
+        m.add_line((a, H + 0.125), (c, H + 0.125), dxfattribs=K)
+    for x, y, w, t in outlets or [(x1 + b / 2 - 2, 9.0, 4.0, 4.0)]:
+        _box(m, x, y, x + w, y + t, R)
     return _save(d, folder, name)
 
 
@@ -1342,11 +1356,13 @@ def seam_gap(folder, left=1 / 16, right=0.2, overhangs=(1.5, 1.5), name="demo - 
     return _save(d, folder, name)
 
 
-def mitered_island(folder, apron=2.9375, deep=None, leave_out=(), longer=0.0, size=(96.0, 42.0), name="demo - kitchen mitered island"):
+def mitered_island(folder, apron=2.9375, deep=None, leave_out=(), longer=0.0, size=(96.0, 42.0), cabinet=(1.5, 1.5, 1.5),
+                   name="demo - kitchen mitered island"):
     """An island mitered to four aprons (Task 80), as the templater's exploded view shows one: every mitered edge purple, each apron `apron`
     tall and 8" off the edge it hangs from, its ends mitered to the next ones. deep: (from, to, how deep): a deeper part of the front apron, the
     stone in front of a sink. leave_out: the aprons that are not drawn ("front", "right", "back", "left"). longer: this much more length
-    on the back apron."""
+    on the back apron. cabinet: how far its lines stay behind the front edge at the left and at the right end, and behind both ends of the island (Task 86);
+    at the back they are 12" in, for seating."""
     from cnc_synthetic import rect
     (L, D), h, e = size, apron, 8.0
     front, colors = rect(0, -e - h, L, h), "gmmm"
@@ -1356,8 +1372,9 @@ def mitered_island(folder, apron=2.9375, deep=None, leave_out=(), longer=0.0, si
         colors = "gggggmmm"
     aprons = dict(front=dict(pts=front, colors=colors), right=dict(pts=rect(L + e, 0, h, D), colors="mgmm"),
                   back=dict(pts=rect(0, D + e, L + longer, h), colors="mmgm"), left=dict(pts=rect(-e - h, 0, h, D), colors="mmmg"))
-    cabinet = [((1, 1), (L - 1, 1)), ((L - 1, 1), (L - 1, D - 12)), ((L - 1, D - 12), (1, D - 12)), ((1, D - 12), (1, 1))]
-    return shaped(folder, [dict(pts=rect(0, 0, L, D), colors="mmmm", lines=cabinet)] + [p for side, p in aprons.items() if side not in leave_out], name=name)
+    a, b, c = cabinet
+    lines = [((c, a), (L - c, b)), ((L - c, b), (L - c, D - 12)), ((L - c, D - 12), (c, D - 12)), ((c, D - 12), (c, a))]
+    return shaped(folder, [dict(pts=rect(0, 0, L, D), colors="mmmm", lines=lines)] + [p for side, p in aprons.items() if side not in leave_out], name=name)
 
 
 def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True, tall=36.0, size=(90.0, 40.0), floor=1 / 16,
@@ -1389,8 +1406,8 @@ def waterfalls(folder, legs=("left", "right"), top=True, longer=0.0, behind=True
 def farmhouse(folder, wide=30.0, deep=19.0, reveal=(0.25, 0.25, 0.25), island=False, colors="ggg", turned=0, long=90.0, name="demo - kitchen farmhouse"):
     """A 90" (`long`) x 25 1/2" run between two walls with a farmhouse sink in its front edge (Task 83): a notch `wide` x `deep`, open to the front, its two
     inside corners rounded, its three sides in `colors`; the sink's own edge, a black line `reveal` inside the stone on the left, at the back and
-    on the right (None: not drawn); the cabinet line 1 1/2" in on both sides of the notch. island: the same notch in the long side of a
-    90" x 40" island, green all round. turned: by so many quarter turns."""
+    on the right (None: not drawn, one of them or all); the cabinet line 1 1/2" in on both sides of the notch. island: the same notch in the long
+    side of a 90" x 40" island, green all round. turned: by so many quarter turns."""
     L, D, a = long, 40.0 if island else 25.5, 30.0
     b, end = a + wide, "g" if island else "r"
     pts = [(0, 0), (a, 0), (a, deep), (b, deep), (b, 0), (L, 0), (L, D), (0, D)]
@@ -1398,8 +1415,9 @@ def farmhouse(folder, wide=30.0, deep=19.0, reveal=(0.25, 0.25, 0.25), island=Fa
     if island:
         lines += [((L - 1.5, 1.5), (L - 1.5, D - 12)), ((L - 1.5, D - 12), (1.5, D - 12)), ((1.5, D - 12), (1.5, 1.5))]
     if reveal:
-        p, q, r = reveal
-        lines += [((a - p, 0), (a - p, deep + q)), ((a - p, deep + q), (b + r, deep + q)), ((b + r, deep + q), (b + r, 0))]
+        p, q, r = (v or 0.0 for v in reveal)
+        own = [((a - p, 0), (a - p, deep + q)), ((a - p, deep + q), (b + r, deep + q)), ((b + r, deep + q), (b + r, 0))]
+        lines += [ln for ln, v in zip(own, reveal) if v]
     for _ in range(turned):
         pts, lines = [(-y, x) for x, y in pts], [tuple((-y, x) for x, y in ln) for ln in lines]
     round_ = {1: 0.25, 2: 0.5, 3: 0.5, 4: 0.25, **({0: 0.25, 5: 0.25, 6: 0.25, 7: 0.25} if island else {})}
@@ -1675,3 +1693,17 @@ def island_in_three(folder):
     """One email's three drawings: an island, and each of its two waterfalls in a drawing of its own (Task 80)."""
     legs = [waterfalls(folder, legs=(side,), top=False, name=f"demo - wf {side}") for side in ("left", "right")]
     return [waterfalls(folder, legs=(), name="demo - kitchen"), *legs]
+
+
+def round_wall(folder, thick=5.0625, off=0.0, short=0.0, left=False, face=False, colors="grrrgggg", name="demo - kitchen round a wall"):
+    """An L-shaped top that goes round the end of a wall (Task 86): its lower edge, green and 24" long, is flush with the wall's far face; then a red step
+    `thick` into the stone, the wall's end; then the wall's near face, red, goes on for 76". The black line inside the green edge carries that face on,
+    `off` further into the stone, up to `short` before the wall's end. left: the wall is on the left. face: its far face is drawn as well."""
+    top, at = thick + 25.5, thick + off
+    pts, rad = [(0, 0), (24, 0), (24, thick), (100, thick), (100, top), (26, top), (26, 70), (0, 70)], {0: 0.25, 5: 0.5, 6: 0.25, 7: 0.25}
+    lines = [((1.5, at), (24 - short, at)), ((24.5, top - 1.5), (100, top - 1.5)), ((24.5, top - 1.5), (24.5, 69)), ((24.5, 69), (1.5, 69)), ((1.5, 69), (1.5, at))]
+    lines += [((24, 0), (100, 0))] if face else []
+    if left:
+        pts, colors = [(100 - x, y) for x, y in pts][::-1], colors[:-1][::-1] + colors[-1]
+        lines, rad = [((100 - a, b), (100 - c, d)) for (a, b), (c, d) in lines], {len(pts) - 1 - i: r for i, r in rad.items()}
+    return shaped(folder, [dict(pts=pts, colors=colors, radius=rad, lines=lines)], name=name)

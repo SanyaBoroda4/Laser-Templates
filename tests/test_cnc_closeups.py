@@ -211,11 +211,21 @@ def test_a1_the_sink_the_panels_and_the_wall_each_with_its_limit(tmp_path):
     f = the(data, "A1", "CRITICAL")
     a, b = sorted(f["numbers"]["panels"])
     text = shown(data, f)
-    assert f'{inch(a)} to the panel:\n25/32" for the anchors (need 1")' in text and f'{inch(b)} to the panel (limit 2 1/8")' in text
+    assert f'{inch(a)} to the panel:\n1/8" reveal + 1" lip,\n25/32" for the anchors (need 1")' in text and f'{inch(b)} to the panel (limit 2 1/8")' in text
     assert f'{inch(f["numbers"]["wall"])} to the wall (limit 5 1/2")' in text and "cut-out A1" in text
     sink = data["drawing"]["sinks"][0]
     assert sink["label"] == "A1" and sink["panel_limit"] == 2.125 and {ln["what"] for ln in sink["lines"]} == {"panel", "wall"}
     assert data["drawing"]["cabinets"] and data["drawing"]["templates"][0]["laid"]
+
+
+def test_a1_the_close_up_says_what_the_sink_takes_past_its_cut_out(tmp_path):
+    """Task 86: the reveal and the lip by themselves, as the templater gave them. The outline he drew round the cut-out is the rim itself; and a finding stored
+    before the reveal was counted has the words it had."""
+    data = data_of(TT.near_panel(tmp_path, TT.held_facts(tmp_path / "t", None, None, lip=0.75, lip_how='"3/4 in" in the email', lip_known=True), 1.5))
+    f = the(data, "A1", "CRITICAL")
+    assert '1 1/2" to the panel:\n1/8" reveal + 3/4" lip,\n5/8" for the anchors (need 1")' in shown(data, f)
+    for gone in (dict(over=0.0), dict(over=None), dict(lip=None)):
+        assert '1 1/2" to the panel:\n5/8" for the anchors (need 1")' in shown(data, dict(f, numbers=dict(f["numbers"], **gone)))
 
 
 def test_a1_on_its_base_the_close_up_names_no_anchors(tmp_path):

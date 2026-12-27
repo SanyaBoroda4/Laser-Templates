@@ -201,6 +201,16 @@ def test_seam_and_setback_lines_in_the_post(client, tmp_path):
     assert len(msg) <= 3500 and msg.count("<b>Seams, top A:</b>") == 3 and msg.count("• top A, cooktop cut-out") == 3   # kept when cut
 
 
+def test_the_post_says_where_the_polish_begins(client, tmp_path):
+    """Task 86: from red to green as before, from yellow to green with a word on it; a front of one color is not in the list."""
+    tops = [dict(pts=[(x, 0), (x + 30, 0), (x + w, 0), (x + w, 25.5), (x, 25.5)], colors=colors, lines=[((x, 1.5), (x + w, 1.5))])
+            for x, w, colors in ((0, 72, "gyrrr"), (80, 71, "grrrr"), (160, 70, "ggrrr"))]
+    lines = post(client, upload(synthetic.shaped(str(tmp_path), tops))).json()["telegram_html"].splitlines()
+    i = lines.index("<b>Polish where the wall ends:</b>")
+    assert lines[i + 1:i + 3] == ['• left top A, bottom edge: 30" straight, from where the yellow ends', '• middle top A, bottom edge: 30" straight']
+    assert not lines[i + 3].startswith("•")
+
+
 def test_a_splash_cut_at_its_seams_in_the_post(client, tmp_path):
     """Task 71: one line for the seams, then each piece with its own gaps, polish and outlets; no size of its own (Task 76)."""
     body = post(client, upload(synthetic.seam_splash(str(tmp_path)))).json()
@@ -210,7 +220,7 @@ def test_a_splash_cut_at_its_seams_in_the_post(client, tmp_path):
     assert heads == [f"<b>Full-height splash, {part} A</b>" for part in ("left end", "strip", "right end")]
     assert lines[lines.index(heads[1]) + 1] == "• Installation gap: top edge: no black line (!)"
     assert any('No black line on 2 walls of 2 pieces. Installation gap added: 1/16", 1/8" or none?' in ln for ln in lines)
-    assert '• Outlets: 1, 1 × 4" × 4"; 9" to 13" above the counter; centres from its left side: 5"' in lines
+    assert '• Outlets: 1, 1 × 4" × 4"; 9" above the counter; centres from its left side: 5"' in lines and "• Polish: right side, top" in lines
     assert not any("No closed outline" in ln for ln in lines) and body["files"][0]["counts"]["CRITICAL"] == 0
     assert tags(body["telegram_html"]) <= {"<b>", "</b>", "<i>", "</i>"}
 
@@ -540,7 +550,7 @@ def test_a_full_height_splash_has_its_own_line_and_no_splashes_line(tmp_path, cl
     Task 76)."""
     msg = post(client, upload(synthetic.full_height(str(tmp_path)))).json()["telegram_html"]
     assert ('<b>Full-height splash A</b>\n• Installation gap: 1/16" at the sides and along the top; right end: no black line (!); left end: '
-            'no black line (!)\n• Polish: 12" each end; 2" ledges') in msg
+            'no black line (!)\n• Polish: ledges; 2 sides 12", from where the red ends') in msg
     assert "Splashes:" not in msg
 
 

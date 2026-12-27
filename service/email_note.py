@@ -180,11 +180,12 @@ def build(subject: str | None, files: list[dict], review: dict | None = None, pi
         pics, critical, photos, zoomed = (pictures or {}).get(i, []), _critical(f, i, notes), [], 0
         name = " · ".join(x for x in (_letter(f, pics), heading(f)) if x)
         for k, pic in enumerate(pics, 1):
-            if pic.get("focus") and f"F{pic['focus']}" not in critical:
+            shown = {f"F{n}" for n in pic.get("findings") or [pic["focus"]]} & set(critical) if pic.get("focus") else set()
+            if pic.get("focus") and not shown:
                 continue                             # the review lowered it, and the photos could not be drawn again
-            zoomed += bool(pic.get("focus"))
+            zoomed += len(shown)
             cids.append((i, k, f"d{i}-{k}@template-check"))
-            photos.append(_photo_html(cids[-1][2], name + (f", {(pic.get('labels') or [''])[0]} up close" if pic.get("focus") else "")))
+            photos.append(_photo_html(cids[-1][2], name + (f", {refs_text(pic.get("labels") or [])} up close" if pic.get("focus") else "")))
         areas.append((name, photos, len(critical) - zoomed if photos else 0, rows + asked.get(i, [])))
     text_sum, html_sum = _summary(len(files), look, asks, templater)
 

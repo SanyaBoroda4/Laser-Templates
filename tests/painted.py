@@ -27,6 +27,7 @@ PIECE = r"(?:top|splash|miter|waterfall|surround|hearth|mantel|island|raised bar
 SIZED = re.compile(rf"{SIZE}(?: ?[x×] ?{SIZE})* {PIECE}\b", re.I)
 LEAST_PX = 18                                            # the smallest text of a photo in the email, 1000 px wide (Task 79) ...
 NOTCH_PX = 11.5                                          # ... but a farmhouse sink's words inside its notch, 10 pt (Task 85: "smaller font to it can fit inside")
+CUT_PX = 15.0                                            # ... and a cut-out's radius, 13 pt (Task 86: "must be inside the sink cut out")
 
 
 class Picture:
@@ -197,8 +198,11 @@ def untouched_pins(pic):
         found = dict(plan.marked)
         for it in (it for it in cv.items if it.radius and it.at is not None):
             f = found[it.tag[1]]
-            far = shape(it).distance(place(plan, f)) * cv.ppu
-            if far > 0.75 + (marks.DASH_PT * cv.k if (f.email or {}).get("asks") == "gap" else 0):       # on the dashes, a few points outside
+            far, asks, dash = shape(it).distance(place(plan, f)) * cv.ppu, (f.email or {}).get("asks"), marks.DASH_PT * cv.k
+            free = dash if asks == "gap" else marks.CLEAR_PT if asks in ("outlets", "outlet end") else 0       # on the dashes, a few points outside; beside
+            if asks == "outlet end" and any(ln.distance(Point(f.at)) * cv.ppu < 2 * dash for ln in plan.dashes.values()):      # an outlet or past the end of
+                free += dash                                                                                   # its splash, whose lines stay in sight (Task 86)
+            if far > 0.75 + free:
                 out.append((it.forms[0], f.title, round(far, 1)))
     return out
 
@@ -271,7 +275,7 @@ def problems(res, pic):
     same colour; every radius note at its own corner;
     every wall with its number or its dashes; no size of a piece but a splash's height; "installation gap", never just "gap", and no "apron"; no
     text left out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide, but
-    a farmhouse sink's words inside its notch (NOTCH_PX)."""
+    a farmhouse sink's words inside its notch (NOTCH_PX) and a cut-out's radius in it (CUT_PX)."""
     out = [": ".join(x) for x in pic.faults]
     out += [f"pin {label} is {far} pt off: {title}" for label, title, far in untouched_pins(pic)]
     out += [f"pin {label} has a line" for label, it in pic.pins.items() if it.spot().wire is not None]
@@ -292,7 +296,9 @@ def problems(res, pic):
             out.append(f"{pic.cut} lines cut off")
     if not pic.card:
         notched = {it.forms[it.spot().form] for it in pic.tagged("farm") if it.spot().how != "front"}
-        out += [f"only {px} px where the email is 1000 px wide: {words}" for words, px in pic.px if px < (NOTCH_PX if words in notched else LEAST_PX)]
+        inside = {said(it) for it in pic.tagged("inside") if it.kind == "radius"}
+        out += [f"only {px} px where the email is 1000 px wide: {words}" for words, px in pic.px
+                if px < (NOTCH_PX if words in notched else CUT_PX if words in inside else LEAST_PX)]
     labels, name = [p.label for p in res["pieces"]], res["job"].get("name") or "-"
     every = [*pic.texts, pic.notes, *pic.key]                    # but the job's own name, whatever it says
     for words in {t.replace("\u00a0", " ").replace(name, "").replace(markup.area_of(res), "") for t in every}:

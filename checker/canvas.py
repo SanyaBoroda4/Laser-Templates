@@ -229,6 +229,7 @@ class Item:
     follow: object = None                        # the pin these words go with: they stand right beside it, wherever it is
     about: list = field(default_factory=list)    # the pins of what they say at a ring: they stand at the ring, wherever its pin is
     sizes: dict = field(default_factory=dict)    # {wording: its text size}, where that is another than fs (Canvas.also)
+    plain: set = field(default_factory=set)      # the wordings that stand without the pill, where it has no room (Canvas.also)
     meek: bool = False                           # it yields to every other text: what stands in its way may move for it, never go, and leaving
                                                  # it out costs little (SAYS)
     at: int = None                               # the spot it got
@@ -364,14 +365,15 @@ class Canvas:
         self.items.append(it)
         return it
 
-    def also(self, it, forms, spots, fs):
-        """More wordings of a text it has already, in a size of their own, with spots of their own."""
+    def also(self, it, forms, spots, fs, plain=False):
+        """More wordings of a text it has already, in a size of their own, with spots of their own. plain: without its pill."""
         for words in forms:
-            w, h = self.size(words, fs, it.weight, it.pill)
+            w, h = self.size(words, fs, it.weight, None if plain else it.pill)
             got = spots(words, w, h, self.gap_for(fs))
             for s in got:
                 s.form = len(it.forms)
             it.sizes[len(it.forms)] = fs
+            it.plain |= {len(it.forms)} if plain else set()
             it.forms.append(words)
             it.spots += got
 
@@ -410,7 +412,7 @@ class Canvas:
             xy = np.array([(s.x, s.y) for s in it.spots])
             it._box = shapely.buffer(shapely.points(xy), it.radius, quad_segs=8)
         else:
-            sizes = np.array([self.size(words, it.sizes.get(n, it.fs), it.weight, it.pill) for n, words in enumerate(it.forms)])
+            sizes = np.array([self.size(words, it.sizes.get(n, it.fs), it.weight, None if n in it.plain else it.pill) for n, words in enumerate(it.forms)])
             x, y, rot = np.array([(s.x, s.y, s.rot) for s in it.spots]).T
             it._box = shapely.polygons(np.moveaxis(np.array(corners(x, y, *sizes[[s.form for s in it.spots]].T, rot)), 2, 0))
         it._level = np.array([not it.radius and s.rot % 90 == 0 for s in it.spots])
@@ -804,7 +806,9 @@ class Canvas:
                         ha="center", va="baseline", zorder=11, gid=f"p:{n}")
                 continue
             words, fs = it.forms[s.form], it.sizes.get(s.form, it.fs)
-            pill = dict(boxstyle="round,pad=0.25,rounding_size=0.45", fc=it.pill, ec=it.ring or "none", lw=2.4 if it.ring else 0) if it.pill else None
+            pill = None
+            if it.pill and s.form not in it.plain:
+                pill = dict(boxstyle="round,pad=0.25,rounding_size=0.45", fc=it.pill, ec=it.ring or "none", lw=2.4 if it.ring else 0)
             ax.text(s.x, s.y, words, fontproperties=font(fs, it.weight, words), color=it.color, rotation=s.rot, ha="center", va="center",
                     zorder=9, bbox=pill, gid=f"t:{n}")
 

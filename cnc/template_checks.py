@@ -381,17 +381,17 @@ def _a1_way(r, m, way, job):
             width = _span(*s["width"])
             lines.append(f"To the two panels of the sink cabinet as {T} drew them: {both(a)} and {both(b)}. The cabinet is {width} between the panels.")
             if anchors is not None:
-                nums.update(lip=anchors["lip"], lip_given=anchors["given"], over=anchors["over"], anchors=anchors["room"], held=anchors["held"], need=lim_p)
+                nums.update(lip=anchors["lip"], lip_given=anchors["given"], over=anchors["over"], over_given=anchors["seen"], anchors=anchors["room"],
+                            held=anchors["held"], need=lim_p)
                 lines.append(anchors["how"])
             if lim_p and shown(a) < shown(lim_p):
                 side = min(s.get("panel_sides") or [("", a)], key=lambda x: x[1])[0]
                 on_base = anchors["held"] == "base"
                 F.append(Finding("A1", "CRITICAL", f"Sink {c.label} is {inch(a)} from the {side + ' ' if side else ''}panel of the sink cabinet: it needs "
-                                 f"{inch(lim_p)}{' on its base' if on_base else ' for the anchors'}. {anchors['lip_words']}, with the stone "
-                                 f"{anchors['over_words']}: the lip "
+                                 f"{inch(lim_p)}{' on its base' if on_base else ''}: {anchors['takes']}"
+                                 f"{'' if on_base else f' + {inch(limits.ANCHOR_ROOM)} for the anchors'}. {anchors['lip_words']}: the lip "
                                  + (f"ends {inch(anchors['room'])} from the panel" if anchors["room"] >= 0
                                     else f"reaches {inch(-anchors['room'])} past the panel")
-                                 + ("" if on_base else f", and the anchors need {inch(limits.ANCHOR_ROOM)}")
                                  + (f". If it sits on its base, {inch(anchors['base'])} is enough" if anchors["held"] is None else "")
                                  + ". Check the sink and the cabinet before cutting.",
                                  lines[-2:], piece=c.label, numbers=dict(nums, limit=0.0 if on_base else limits.ANCHOR_ROOM, side=side), at=c.outline.at))
@@ -458,13 +458,20 @@ def _anchor_room(box: dict, to_panel: float) -> dict | None:
     lip_v = lip if lip is not None else limits.SINK_LIP_USUAL
     ring = over is None and box.get("lip_how") == "outline"      # the outline is the sink's rim itself: nothing comes on top (as the template check, R3f)
     over_v = over if over is not None else 0.0 if ring else limits.SINK_OVER_USUAL
-    over_words = "over the sink counted in it" if ring else f"{inch(over_v)} over the sink" + (f" as {T} drew it" if over is not None else "")
+    # in the template check's own words (rim_words there; the shop, 2026-12-26: "keep that in mind always as well as CNC checker")
+    reveal, usual = f"{inch(over_v)} reveal", " (assumed)"
+    if ring:
+        takes = f"{inch(lip_v)} to the sink's outline"
+    elif over is None and lip is None:
+        takes = f"{reveal} + {inch(lip_v)} lip (both assumed)"
+    else:
+        takes = f"{reveal}{usual if over is None else ''} + {inch(lip_v)} lip{usual if lip is None else ''}"
     base, held = over_v + lip_v, box.get("held")
     need = base if held == "base" else base + limits.ANCHOR_ROOM
-    how = (f"The sink's room to the panel: {'' if ring else f'{inch(over_v)} of stone over the sink, '}the lip {inch(lip_v)}"
+    how = (f"The sink's room to the panel: {takes}"
            + (f"; it sits on its base ({clean(box.get('held_how') or '', 80)}), so no anchors: {inch(need)}." if held == "base" else
               f" and {inch(limits.ANCHOR_ROOM)} for the anchors: {inch(need)}."))
-    return dict(lip=lip_v, given=lip is not None, over=over_v, room=to_panel - over_v - lip_v, lip_words=lip_words, over_words=over_words,
+    return dict(lip=lip_v, given=lip is not None, over=over_v, seen=over is not None, room=to_panel - over_v - lip_v, lip_words=lip_words, takes=takes,
                 base=base, need=need, held=held, how=how)
 
 

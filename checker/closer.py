@@ -17,7 +17,7 @@ from shapely.geometry.base import BaseGeometry
 
 KEEP = 16.0                          # in: what stays of a band
 POINTS = ("at", "point", "p", "start", "end")        # what the check stores as a place (a key or a field) ...
-POINT_SETS = ("ends", "arrow", "arrows", "beside", "left_panel", "right_panel", "pts")      # ... and as several of them
+POINT_SETS = ("ends", "arrow", "arrows", "drop", "beside", "left_panel", "right_panel", "pts")      # ... and as several of them
 ALONG = ("sL", "sR", "c0", "c1", "s0", "s1")         # a sink's frame: the distances along its direction "rt" ...
 INWARD = ("tm", "b0", "b1", "n0", "n1", "o0", "o1")  # ... and along "n_in"
 

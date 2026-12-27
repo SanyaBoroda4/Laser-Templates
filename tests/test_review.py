@@ -1067,22 +1067,66 @@ def test_the_ai_does_not_ask_again_about_a_sinks_center_or_a_mitered_edge(tmp_pa
     assert out["questions"] == asks[3:] and all("the Mitered edges row covers it" in r["reason"] for r in out["rejected"])
 
 
-def test_a_floor_line_that_is_too_straight_is_lowered_only_when_his_note_speaks_of_the_floor(tmp_path):
-    """Task 83 (the shop, 2026-12-24: "did you template the floor or is that perfectly even?"): only his own words can settle it, and "second floor"
-    says nothing about it."""
+def test_the_floor_under_a_waterfall_is_nobodys_question(tmp_path):
+    """Task 86 (the shop, 2026-12-26: "Let`s remove it and dont question it"): the check does not ask about it any more, however straight it is drawn, and
+    the AI may not either; its three heights are in a row of their own."""
     f = entry_of(synthetic.waterfalls, tmp_path, floor=None)
-    xs = [x for x in f["findings"] if x["rule"] == "R10" and x["severity"] == "WARNING"]
-    assert len(xs) == 2 and all(review.asked_what(x) == "floor" and x["email"]["row"] == "Floor" for x in xs)
-    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows a level floor.") for x in xs])
-    for note in (None, "", "Two people.", "Second floor, no elevator", "Kitchen on the 1st floor", "Main floor", "see the floor plan",
-                 "Thanks\n\n> Floor: the line is too straight. Did you template the floor?"):
-        out = review.check(raw, [f], [], note)
-        assert out["findings"] == [] and len(out["rejected"]) == 2, note
-    for note in ("The floor is perfectly even there.", "Floors are dead level", "I templated the floor on both sides, second floor"):
-        assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"] * 2, note
-    asks = ["Is the floor under the waterfalls level?", "Which way do the veins run on the waterfalls?"]
+    assert not [x for x in f["findings"] if x["rule"] == "R10" and x["severity"] != "INFO"] and "floor" not in review.ASKED
+    asks = ["Is the floor under the waterfalls level?", "Did you template the floor under the left waterfall?", "Which way do the veins run on the waterfalls?"]
     out = review.check(answer(questions_for_templater=asks), [f], [])
-    assert out["questions"] == asks[1:] and "the Floor row covers it" in out["rejected"][0]["reason"]
+    assert out["questions"] == asks[2:] and ["the Waterfall row covers it" in r["reason"] for r in out["rejected"]] == [True, True]
+
+
+def test_the_miters_room_is_lowered_only_when_his_note_speaks_of_it(tmp_path):
+    """Task 86 (the shop, 2026-12-26: a cabinet nearer than 1 1/4" behind a mitered edge "would mean that miter wont be able to be attached"): a warning,
+    and only his own words can settle it."""
+    f = entry_of(synthetic.mitered_island, tmp_path, cabinet=(1.0, 1.0, 1.5))
+    (x,) = [x for x in f["findings"] if x["rule"] == "R10" and x["severity"] == "WARNING"]
+    assert review.asked_what(x) == "miter room" and x["email"]["row"] == "Mitered edges"
+    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows it so.")])
+    for note in (None, "", "Two people, first floor.", "Cabinets are in", "Thanks\n\n> Front: the cabinet is 1 in behind it, 1 1/4 in needed for the miter"):
+        out = review.check(raw, [f], [], note)
+        assert out["findings"] == [] and [r["reason"].count("speaks of it") for r in out["rejected"]] == [1], note
+    for note in ("Miter is glued on before the install", "The cabinet line on the island is not final", "Mitered front, 1 in is fine", "The overhang is 1 in"):
+        assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"], note
+
+
+def test_outlets_at_two_heights_are_lowered_only_when_his_note_speaks_of_them(tmp_path):
+    """Task 86 (the shop, 2026-12-26: "If it is 1/16 ok but higher must be yellow warning"): whether he measured right only he can say."""
+    f = entry_of(synthetic.tall_splash, tmp_path, outlets=[(10, 6), (30, 6.25)])
+    (x,) = [x for x in f["findings"] if x["rule"] == "R9" and x["severity"] == "WARNING"]
+    assert review.asked_what(x) == "outlets" and x["email"]["note"].endswith("Measured right?")
+    raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity="NOTE", note="The photo shows them level.")])
+    for note in (None, "", "Two people, first floor.", "Splash goes to the cabinets", "Thanks\n\n> Outlets: not at the same height. Measured right?"):
+        out = review.check(raw, [f], [], note)
+        assert out["findings"] == [] and [r["reason"].count("speaks of the outlets") for r in out["rejected"]] == [1], note
+    for note in ("Outlets are not level, it is measured right", "The right switch sits lower", "Receptacles as they are in the wall"):
+        assert [y["new_severity"] for y in review.check(raw, [f], [], note)["findings"]] == ["NOTE"], note
+
+
+@pytest.mark.parametrize("make, rule, what", [
+    (dict(colors="rgrr", over=[(-0.125, 58.625)]), "R5", "bare"), (dict(outlets=[(1.375, 6)]), "R9", "outlet end")])
+def test_a_bare_top_edge_and_an_outlet_near_the_end_are_never_lowered(tmp_path, make, rule, what):
+    """Task 86 (the shop, 2026-12-26: "it must be a critical warning", "there should a red critical alarm"): whatever the note or a photo says."""
+    f = entry_of(synthetic.tall_splash, tmp_path, **make)
+    (x,) = [x for x in f["findings"] if x["severity"] == "CRITICAL"]
+    assert (x["rule"], x["email"]["asks"]) == (rule, what) and review.asked_what(x) is None
+    for level in ("WARNING", "NOTE"):
+        raw = answer(findings=[dict(id=f"D1-{x['id']}", verdict="lower", new_severity=level, note="The photo shows a cabinet over it.")])
+        out = review.check(raw, [f], [], "The outlet and the top edge past the upper cabinet are fine, polished as drawn.")
+        assert out["findings"] == [] and len(out["rejected"]) == 1
+
+
+def test_no_question_repeats_the_polish_the_outlets_and_the_waterfalls_rows(tmp_path):
+    """Task 86: what these rows say or ask is not asked once more by the AI; another thing about the same piece may be."""
+    splash = entry_of(synthetic.tall_splash, tmp_path, colors="rgrr", over=[(-0.125, 58.625)], outlets=[(10, 6), (30, 6.25)])
+    falls = entry_of(synthetic.waterfalls, tmp_path)
+    asks = ["Should the top edge at the right end be polished?", "Is the bit past the upper cabinet polished?", "Are both outlets at the right height?",
+            "How tall is the left waterfall?", "Is the height of the waterfalls the same on both sides?", "Which way do the veins run on the splash?"]
+    out = review.check(answer(questions_for_templater=asks), [splash, falls], [])
+    assert out["questions"] == asks[5:]
+    why = [r["reason"] for r in out["rejected"]]
+    assert ["the Polish row" in w for w in why] == [True, True, False, False, False] and ["the Waterfall row" in w for w in why][3:] == [True, True]
 
 
 def test_the_question_about_a_missing_cabinet_line_is_lowered_only_when_his_note_speaks_of_the_overhang(tmp_path):

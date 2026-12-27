@@ -12,6 +12,8 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "checker"))
 sys.path.insert(0, HERE)
 
+import markup  # noqa: E402
+import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
 
@@ -95,8 +97,8 @@ def test_the_words_of_the_alarm(tmp_path):
     assert said(res) == [
         ("CHECK", "Please advise the sink lip: customer's sink, cut-out drawn on site", LIP_AND_BASE, "lip"),
         ("CRITICAL", 'sink cut-out 7/8" from the right panel of its cabinet: 2 1/8" is needed',
-         'cut-out **7/8"** from the right panel, 1 9/16" from the left. Needs **2 1/8"** for the anchors, or 1 1/8" if it sits on its base. '
-         'Centered it has 1 1/4" on each side', None)]
+         'cut-out **7/8"** from the right panel, 1 9/16" from the left. Needs **2 1/8"**: 1/8" reveal + 1" lip (both assumed) + 1" for the anchors; '
+         'on its base 1 1/8". Centered it has 1 1/4" on each side', None)]
     (f,) = [f for f in res["findings"] if f.severity == "CRITICAL"]
     assert f.at == res["survey"][0]["fit"]["room"]["at"] and 20 + 26.4375 - 0.875 <= f.at[0] <= 20 + 26.4375      # between the cut-out and that panel
     text = " ".join(f.lines)
@@ -105,8 +107,8 @@ def test_the_words_of_the_alarm(tmp_path):
 
 @pytest.mark.parametrize("left, right, email, ends", [
     (4.0, 1.0, None, '. Centered it has 2 1/2" on each side'),                                                      # enough for anchors
-    (1.5, 1.25, None, "sits on its base"),                                                                        # 1 3/8" is no more than on its base now
-    (1.5, 1.5, None, "sits on its base"),                                                                         # in the middle already
+    (1.5, 1.25, None, '; on its base 1 1/8"'),                                                                    # 1 3/8" is no more than on its base now
+    (1.5, 1.5, None, '; on its base 1 1/8"'),                                                                     # in the middle already
     (1.625, 1.0, "Sink lip 1 in, on anchors", "for the anchors"),                                               # 1 5/16" is not enough for anchors
     (2.0, 0.75, "The sink sits on its base", '. Centered it has 1 3/8" on each side')])
 def test_the_middle_is_named_only_where_it_helps(tmp_path, left, right, email, ends):
@@ -114,7 +116,37 @@ def test_the_middle_is_named_only_where_it_helps(tmp_path, left, right, email, e
     assert note.endswith(ends)
 
 
-@pytest.mark.parametrize("cut_off, ends", [(0, 'Centered it has 8" on each side'), (10, "or 1 1/8\" if it sits on its base")])
+@pytest.mark.parametrize("email, kw, needs", [
+    (None, {}, '**2 1/8"**: 1/8" reveal + 1" lip (both assumed) + 1" for the anchors; on its base 1 1/8"'),
+    ("Sink lip 3/4 inch", {}, '**1 7/8"**: 1/8" reveal (assumed) + 3/4" lip + 1" for the anchors; on its base 7/8"'),
+    (None, dict(sink_line=0.25), '**2 1/4"**: 1/4" reveal + 1" lip (assumed) + 1" for the anchors; on its base 1 1/4"'),
+    ("Sink lip 3/4 inch", dict(sink_line=0.25), '**2"**: 1/4" reveal + 3/4" lip + 1" for the anchors; on its base 1"'),
+    (None, dict(lip=1.0), '**2"**: 1" to the sink\'s outline + 1" for the anchors; on its base 1"'),
+    ("Sink lip 1 in, on anchors", {}, '**2 1/8"**: 1/8" reveal (assumed) + 1" lip + 1" for the anchors'),               # how it is held is known: no other number
+    ("The sink sits on its base", {}, '**1 1/8"** on its base: 1/8" reveal + 1" lip (both assumed)'),
+    ("1 1/8, yes", {}, '**1 1/4"** on its base: 1/8" reveal (assumed) + 1 1/8" lip'),
+    ("1 1/8, no", {}, '**2 1/4"**: 1/8" reveal (assumed) + 1 1/8" lip + 1" for the anchors')])
+def test_the_row_says_the_reveal_and_the_lip_it_counted(tmp_path, email, kw, needs):
+    """The shop, 2026-12-26, on a sink 3/4" from its panel: "Agent thinks that sink lip starts right from the green line on the side. [...] countertop overhangs
+    1/8 from where the sink lip start. [...] state that he assuemd the reveal is 1/8 and based on that he made all the calculations". What nobody drew or wrote is
+    said to be assumed; the outline drawn round a cut-out is the sink's rim itself."""
+    (note,) = [note for level, _, note, _ in said(sink(tmp_path, 6.1875, 0.8125, email, **kw)) if level == "CRITICAL"]
+    assert note == f'cut-out **13/16"** from the right panel, 6 3/16" from the left. Needs {needs}. Centered it has 3 1/2" on each side'
+
+
+@pytest.mark.parametrize("left, right, email", [(6.1875, 0.8125, None), (1.5625, 0.875, None), (6.1875, 0.8125, "Sink lip 3/4 inch"), (3.0, 1.875, "1 1/8, no")])
+def test_the_zoomed_photos_heading_has_all_the_words(tmp_path, left, right, email):
+    """The row has grown by the reveal and the lip: up close it has four lines where it needs them, and none of its words is cut off."""
+    res = sink(tmp_path, left, right, email)
+    (i,) = [i for i, f in markup.numbered(res) if f.severity == "CRITICAL"]
+    _, (_, close) = painted.email(res, tmp_path / "e", focus={i})
+    lines = [x for x, *_ in close.head[2:]]
+    said_ = markup.focus_words(res, {i})[i].partition(": ")[2]
+    assert " ".join(lines).replace("\u00a0", " ") == said_[:1].upper() + said_[1:] and 3 <= len(lines) <= markup.FOCUS_LINES == 4
+    assert painted.problems(res, close) == [] and [t for t in close.texts if "reveal + " in t]
+
+
+@pytest.mark.parametrize("cut_off, ends", [(0, 'Centered it has 8" on each side'), (10, '; on its base 1 1/8"')])
 def test_no_middle_in_a_corner_cabinet(tmp_path, cut_off, ends):
     """A corner cabinet, cut off at an angle, has no plain middle to move a sink to; its panels are judged all the same."""
     box = [(18, 2.25), (54 - cut_off, 2.25), (54, 2.25 + cut_off), (54, 24), (18, 24)] if cut_off else [(18, 2.25), (54, 2.25), (54, 24), (18, 24)]

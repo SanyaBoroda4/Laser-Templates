@@ -134,7 +134,8 @@ ROW_TOPICS = {
     "Range opening": (r"range (?:opening|width|notch)", rf"opening{_NEAR}range", r"slide-?in"),
     "Polish": (rf"polish(?:ed|ing)?{_NEAR}(?:returns?|wall ends|where the wall)", r"how much (?:to )?polish",
                rf"(?:open|not closed|gap|panel ends?|missing line){_NEAR}polish(?:ed|ing)?",       # the end of an overhang
-               rf"polish(?:ed|ing)?{_NEAR}(?:open|not closed|gap|panel|missing line)"),          # left open (Task 27)
+               rf"polish(?:ed|ing)?{_NEAR}(?:open|not closed|gap|panel|missing line)",           # left open (Task 27)
+               rf"(?:upper cabinet|top edge)s?{_NEAR}polish(?:ed|ing)?", rf"polish(?:ed|ing)?{_NEAR}(?:upper cabinet|top edge)s?"),       # (R5, Task 86)
     "Splashes": (rf"splash(?:es)?{_NEAR}(?:height|tall|high)", rf"(?:height|how tall|how high){_NEAR}splash"),
     # Task 71 (the shop, 2026-12-21: "Seam makes 2 pieces out of 1. It is always red line which connect sides of one piece"):
     # the drawing's seams say which pieces there are and where they meet: never a question about it
@@ -145,9 +146,10 @@ ROW_TOPICS = {
     "Mitered edges": (r"mit(?:er|re)(?:s|ed|d)?", r"purple", r"magenta", r"(?:other|second|missing) (?:waterfall|apron|leg)s?",
                       rf"(?:waterfall|apron)s?{_NEAR}(?:join(?:s|ed)?|match(?:es)?|other side|same (?:length|size))"),
     "Edge profile": (r"bevel\w*", r"bull-?nose", r"ogee", r"edge profile", r"profile"),
-    # Task 83 (the shop, 2026-12-24: "did you template the floor or is that perfectly even?"): the row asks that itself
-    "Floor": (rf"floors?{_NEAR}(?:even|uneven|level|straight|flat|template[ds]?|measured?)",
-              rf"(?:even|uneven|level|straight|flat|template[ds]?|measured?){_NEAR}floors?"),
+    # Task 86 (the shop, 2026-12-26, on the question whether the floor was templated: "Let`s remove it and dont question it"): the row has its heights
+    "Waterfall": (rf"floors?{_NEAR}(?:even|uneven|level|straight|flat|template[ds]?|measured?)",
+                  rf"(?:even|uneven|level|straight|flat|template[ds]?|measured?){_NEAR}floors?",
+                  rf"waterfalls?{_NEAR}(?:heights?|tall|high)", rf"(?:heights?|tall|high){_NEAR}waterfalls?"),
     "Drawing": (rf"(?:outline|drawing)s?{_NEAR}(?:open|not closed|gaps?)", r"close (?:it|them|the outlines?)",
                 rf"(?:top|piece|splash|outline|drawing)(?:e?s)?{_NEAR}not (?:been )?checked", rf"lines?{_NEAR}past (?:the|its|their) corners?"),
 }
@@ -821,10 +823,12 @@ ASKED = {
     # a mitered edge with no other side, or with two of different length (R10, Task 80; the shop: "it is always 2 sides")
     "miter": (r"\bmit(?:er|re)(?:s|ed|d)?\b|\bwaterfalls?\b|\baprons?\b|\blegs?\b",
               "a mitered edge has two sides that match: lowered only when the templater's note speaks of it (the shop, 2026-12-24)"),
-    # a floor line that is perfectly straight (R10, Task 83; the shop: "did you template the floor or is that perfectly even? Rarely floors
-    # are perfectly even"). "First floor" is where the install is, and says nothing about it
-    "floor": (r"(?<!first )(?<!second )(?<!third )(?<!main )(?<!ground )(?<!upper )(?<!top )(?<!1st )(?<!2nd )(?<!3rd )\bfloors?\b(?! plan)",
-              "a floor line that is too straight is a warning: lowered only when the templater's note speaks of the floor (the shop, 2026-12-24)"),
+    # a cabinet less than 1 1/4" behind a mitered edge (R10, Task 86; the shop: "miter wont be able to be attached because cabinet will be impeding")
+    "miter room": (r"\bmit(?:er|re)(?:s|ed|d)?\b|\bwaterfalls?\b|\boverhang(?:s|ing)?\b|\bcabinet lines?\b",
+                   "a cabinet in the way of a miter is a warning: lowered only when the templater's note speaks of it (the shop, 2026-12-26)"),
+    # the outlets of one splash at different heights (R9, Task 86; the shop: "If it is 1/16 ok but higher must be yellow warning")
+    "outlets": (r"\boutlets?\b|\bswitch(?:es)?\b|\breceptacles?\b|\bplugs?\b",
+                "outlets at different heights are a warning: lowered only when the templater's note speaks of the outlets (the shop, 2026-12-26)"),
     # a green edge with no cabinet line, whose depth does not prove that the overhang is missing (R1, Task 84)
     "overhang": (r"\boverhang(?:s|ing)?\b|\bcabinet lines?\b",
                  "a top with no cabinet line is asked about: lowered only when the templater's note speaks of its overhang"),

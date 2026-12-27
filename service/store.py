@@ -30,7 +30,8 @@ What is stored:
                                       was received, the checker's version, the counts and the CRITICAL, WARNING and
                                       CHECK findings, and the facts of the template (checker/template_check.py: facts).
                                       `mine`: it came in an email the templater sent the shop, so the CNC check counts
-                                      it (set by the route that stored it, never taken away)
+                                      it (set by the route that stored it, never taken away). `said`: his own words in
+                                      its thread, those he wrote later too (service/later.py)
     areas/<customer>/<area>.json      the templates of that area, newest first; the newest is the current one. An
                                       older one is kept
     index/pieces.json                 one line per template piece and black outline: its area in square inches, its
@@ -58,6 +59,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+
+from service import later
 
 SCHEMA = 1
 FLAGGED = ("CRITICAL", "WARNING", "CHECK")
@@ -248,6 +251,13 @@ def slug(text) -> str:
     """A customer or an area as a path part: 'Jane Doe' -> 'jane-doe'; nothing -> 'none'."""
     s = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
     return s[:80] or "none"
+
+
+def reading(res: dict, by: str) -> dict:
+    """What a template's record keeps of one run of the checker: who read it, the job, the counts, the facts and the findings that ask for something."""
+    return dict(by=by, job=res.get("job"), counts=res.get("counts"), facts=res["facts"],
+                findings=[{k: x.get(k) for k in ("id", "rule", "severity", "piece", "title", "lines")}
+                          for x in res.get("findings") or [] if x.get("severity") in FLAGGED])
 
 
 def when(text) -> str | None:
@@ -456,7 +466,8 @@ class Store:
     def store_templates(self, items: list, email: dict | None, by: str, route: str = "", mark: bool = False, drawn_by: str | None = None) -> dict:
         """Stores the drawings of one request. items: dict(name, data, result) per DXF, `result` the checker's own data
         for it (with its `facts`), or None when the checker could not read it: then only the file is kept.
-        email: subject, thread_id, message_id, received_at. by: who made the reading ("template-check 0.32").
+        email: subject, thread_id, message_id, received_at, and `text` (Task 86): the templater's own words in its thread, kept as the record's
+        `said` (service/later.py), but never with another manager's drawing. by: who made the reading ("template-check 0.32").
         mark: these drawings came in an email the templater sent the shop: their records get `mine`, and the CNC check
         counts them. A route that cannot say so leaves it out, and a mark once set stays. An item's `site` (what the job
         reader saw of the site: bare studs behind a sink, the sheetrock allowed for) is kept as the record's `site`; an
@@ -471,6 +482,7 @@ class Store:
         if email and any(email.get(k) for k in ("thread_id", "message_id", "subject")):
             mail = dict(subject=email.get("subject"), thread_id=email.get("thread_id"), message_id=email.get("message_id"),
                         received_at=when(email.get("received_at")))
+        words = (email or {}).get("text") if not drawn_by else None
         out = dict(files=0, new_files=0, templates=0, new=0, changed=0, bytes=0)
         events, records = [], []
         for item in items:
@@ -483,16 +495,13 @@ class Store:
                 events.append(dict(what="file stored", sha256=sha, size=len(data), name=name, route=route))
             if not res or not isinstance(res.get("facts"), dict):
                 continue
-            reading = dict(by=by, job=res.get("job"), counts=res.get("counts"), facts=res["facts"],
-                           findings=[{k: x.get(k) for k in ("id", "rule", "severity", "piece", "title", "lines")}
-                                     for x in res.get("findings") or [] if x.get("severity") in FLAGGED])
-
+            read = reading(res, by)
             first = {}
             site = item.get("site") if isinstance(item.get("site"), dict) else None
             crm = item.get("crm") if isinstance(item.get("crm"), dict) else None
             notes = [n for n in item["cutout_notes"] if isinstance(n, dict)] if isinstance(item.get("cutout_notes"), list) else None
 
-            def change(old, sha=sha, name=name, size=len(data), reading=reading, first=first, site=site, crm=crm, notes=notes):
+            def change(old, sha=sha, name=name, size=len(data), read=read, first=first, site=site, crm=crm, notes=notes):
                 first["time"] = old is None
                 rec = old or dict(schema=SCHEMA, sha256=sha, size=size, names=[], emails=[], stored=now, received=None, received_from=None)
                 if name not in rec["names"]:
@@ -515,9 +524,14 @@ class Store:
                     rec["received"], rec["received_from"] = min(dates), "email"
                 elif not rec.get("received"):
                     rec["received"], rec["received_from"] = now, "stored"
-                if any(rec.get(k) != v for k, v in reading.items()):
-                    rec.update(copy.deepcopy(reading))
+                if any(rec.get(k) != v for k, v in read.items()):
+                    rec.update(copy.deepcopy(read))
                     rec["checked"] = now
+                    for k in ("words_by", "words_at"):              # all of it is one reading again (service/later.py)
+                        rec.pop(k, None)
+                said = later.with_text(rec.get("said"), words, (mail or {}).get("received_at") or now)
+                if said != rec.get("said", []):                     # what the templater wrote with it (Task 86)
+                    rec["said"] = said
                 if mark and not rec.get("mine"):
                     rec.update(mine=True, mine_by=route or by, mine_since=now)
                     rec.pop("drawn_by", None)
@@ -527,9 +541,9 @@ class Store:
                     rec.update(site=copy.deepcopy(site), site_at=now)
                 if notes is not None and rec.get("cutout_notes", []) != notes:     # the templater's cut-out notes (Task 46)
                     rec.update(cutout_notes=copy.deepcopy(notes), cutout_notes_at=now)
-                said = {k: v for k, v in crm.items() if k != "read_at"} if crm is not None else None
-                if said is not None and rec.get("crm") != said:     # Moraware, read at this check (Task 38)
-                    rec.update(crm=copy.deepcopy(said), crm_at=crm.get("read_at") or now)
+                told = {k: v for k, v in crm.items() if k != "read_at"} if crm is not None else None
+                if told is not None and rec.get("crm") != told:     # Moraware, read at this check (Task 38)
+                    rec.update(crm=copy.deepcopy(told), crm_at=crm.get("read_at") or now)
                 return rec
             rec, written = self.update(f"templates/{sha}.json", change)
             out["templates"] += 1

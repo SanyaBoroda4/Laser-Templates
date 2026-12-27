@@ -89,7 +89,8 @@ def test_the_review_never_lowers_a_stretch_drawn_black():
 KINDS = {                                                        # what a zoomed photo shows, and a drawing with one
     "overhang": lambda d: synthetic.vanity(d, front=0.75, name="demo - kitchen"), "none": synthetic.rounded_l,
     "splash": lambda d: synthetic.kitchen_splash(d, name="demo - kitchen", added=False), "sink": lambda d: synthetic.sink_fit(d, box=30, cut=29, lip=1),
-    "open": synthetic.open_outline}
+    "open": synthetic.open_outline, "bare": lambda d: synthetic.tall_splash(d, "rgrr", over=[(-0.125, 58.625)]),
+    "outlet": lambda d: synthetic.tall_splash(d, outlets=[(1.375, 6)])}
 
 
 def zoomed(res, folder):
@@ -185,6 +186,62 @@ def test_ten_zoomed_photos_at_most_in_drawing_and_report_order(monkeypatch):
     assert markup.pick_focus([one, None, two], lowered) == {0: {6, 7}, 2: {2, 3, 4, 5, 6, 7}}
 
 
+def fronts(folder, *sizes, corner=False, name="demo - kitchen fronts"):
+    """Kitchen tops side by side, each with its own front overhang. corner: first a top round an inside corner, 3/4" at its two fronts."""
+    tops = [dict(pts=[(x, 0), (x + 50, 0), (x + 50, 25.5), (x, 25.5)], colors="grrr", lines=[((x, oh), (x + 50, oh))])
+            for x, oh in zip(range(130 * corner, 999, 60), sizes)]
+    if corner:
+        tops.insert(0, dict(pts=[(0, 0), (25.5, 0), (25.5, 40), (100, 40), (100, 65.5), (0, 65.5)], colors="gggrrr", radius={1: 0.25, 2: 0.25},
+                            lines=[((0, 1), (24.75, 1)), ((24.75, 1), (24.75, 40.75)), ((24.75, 40.75), (100, 40.75))]))
+    return synthetic.shaped(str(folder), tops, name=name)
+
+
+def test_one_number_at_several_edges_has_one_zoomed_photo_with_all_its_pins(tmp_path, client):
+    """The shop, 2026-12-26, on four photos of one drawing that said the same: "Agree, that makes a lot of sense." One photo, of the first of these edges, with
+    all their pins on it; another number has its own. The big photo keeps every pin; the chat's caption and the email's picture text name them all."""
+    path = fronts(tmp_path, 1.0, 0.75, 0.75, corner=True)
+    res = tc.run(path)
+    out, (big, *close) = painted.email(res, tmp_path / "e", focus=markup.pick_focus([res]).get(0, ()))
+    reds = {res["labels"][i]: i for i, f in markup.numbered(res) if f.severity == "CRITICAL"}
+    same = ["A1", "A2", "A3", "A4"]
+    assert sorted(reds) == [*same, "A5"] and set(reds) <= set(big.pins)
+    assert [(e["labels"], e["findings"], e["focus"]) for e in out[1:]] == [(same, sorted(reds[n] for n in same), reds["A1"]), (["A5"], [reds["A5"]], reds["A5"])]
+    assert [pic.head[0][0] for pic in close] == ["A1–A4", "A5"] and [sorted(pic.pins) for pic in close] == [["A1"], ["A5"]]
+    assert [" ".join(x for x, *_ in pic.head[1:]).replace("\u00a0", " ") for pic in close] == [
+        'Front overhang 3/4" at 4 edges · standard 1 1/2"', 'Front overhang Front: 1" · standard 1 1/2"']
+    assert [painted.problems(res, p) for p in (big, *close)] == [[]] * 3
+    body = emailed(client, path)
+    assert [p["caption"] for p in body["photos"] if p["closeup"]] == ['A1–A4 · Front overhang: 3/4" at 4 edges · standard 1 1/2"',
+                                                                     'A5 · Front overhang: Front: 1" · standard 1 1/2"']
+    alts = re.findall(r'<img src="cid:[^"]+" alt="([^"]*)"', body["email"]["html"])
+    assert [a.split(", ", 1)[1] for a in alts[1:]] == ["A1–A4 up close", "A5 up close"] and "without a photo up close" not in body["email"]["text"]
+
+
+def test_a_number_at_several_edges_counts_once_in_the_limit(monkeypatch):
+    class F:
+        severity, at, rule, piece = "CRITICAL", (0, 0), "R1", "top"
+
+        def __init__(self, size, row="Front overhang", edge="front edge"):
+            self.email = tc.mail(row, f'**{size}** · standard 1 1/2"', edge=edge)
+    monkeypatch.setattr(markup, "numbered", lambda res: list(enumerate(res["findings"], 1)))
+    res = dict(findings=[F('3/4"'), F('1/2"'), F('3/4"'), F('3/4"'), F('1/4"'), F('1/2"', edge="left end"), *(F(f'{n}"', "Exposed end") for n in range(2, 11))])
+    assert markup.pick_focus([res]) == {0: {1, 2, 5, *range(7, 14)}}                                 # 3 numbers for 6 edges, and 7 of the 9 others
+    lowered = {0: {1: "WARNING", 3: "NOTE"}}                                                         # after the review: of the first that is left
+    assert markup.pick_focus([res], lowered) == {0: {2, 4, 5, *range(7, 14)}}
+    assert markup.same_number(res, [2, 4, 5, 6]) == {2: ('Front overhang: 1/2" at 2 edges · standard 1 1/2"', [2, 6])}
+
+
+def test_edges_that_the_review_lowered_leave_the_zoomed_photo(tmp_path):
+    """Two of four: the photo is of the first that is left and names those two. Edges of one name have the words of one, as in the list."""
+    res = tc.run(fronts(tmp_path, 0.75, 0.75, 0.75, 0.75))
+    ids = [i for i, f in markup.numbered(res) if f.severity == "CRITICAL"]
+    levels = {ids[0]: "WARNING", ids[2]: "WARNING"}
+    focus = markup.pick_focus([res], {0: levels})[0]
+    out, seen = painted.email(res, tmp_path / "e", focus=focus, levels=levels)
+    assert focus == {ids[1]} and [(e["labels"], e["findings"]) for e in out[1:]] == [(["A2", "A4"], [ids[1], ids[3]])]
+    assert " ".join(x for x, *_ in seen[1].head).replace("\u00a0", " ") == 'A2, A4 Front overhang Front: 3/4" · standard 1 1/2"'
+
+
 def critical(n, level="CRITICAL"):
     return dict(id=f"F{n}", rule="R1", severity=level, piece='60" top', title="t", lines=[], at=[0, 0],
                 email=dict(row="Front overhang", note="no overhang added", edge="front", many=None))
@@ -203,6 +260,9 @@ def test_the_email_says_how_many_more_have_no_zoomed_photo():
     said = "2 more are marked in red on the photo, without a photo up close."
     assert said in note["text"].splitlines() and note["html"].rindex("<img") < note["html"].index(said) < note["html"].index("overhang added")
     assert len(note["cids"]) == 3 and email_note.more_line(1).startswith("1 more is marked")
+    pics[1][1] |= dict(labels=["A1", "A3", "A4"], findings=[1, 3, 4])                              # one number at three edges: none is without a photo
+    note = email_note.build("Jane Doe", [f], pictures=pics)
+    assert "without a photo" not in note["text"] and "A1, A3, A4 up close" in note["html"] and len(note["cids"]) == 3
     f, pics = with_photos(critical(1), critical(2, "WARNING"), zoomed=(1,))
     assert "marked in red" not in email_note.build("Jane Doe", [f], pictures=pics)["text"]
 

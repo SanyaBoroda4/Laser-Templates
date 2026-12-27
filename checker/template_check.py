@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Laser-Templates: countertop template checker (v0.52, beta).
+Laser-Templates: countertop template checker (v0.53, beta).
 
 Reads the DXF the templater sends after a template and reports problems.
 
@@ -26,6 +26,8 @@ Rules
       on a peninsula from 6".
       A green edge with no cabinet line that turns off a front and lies inside that front's overhang is the end of the
       overhang (information), not a missing cabinet line.
+      A top that goes round the end of a wall, 3" to 8" thick, is flush there with the wall's other face: the black line inside that edge is
+      the wall's, and no overhang is judged (information, 2026-12-26).
       The cabinet line is the nearest band of black lines (lines within 1/4" of each other's distance) that runs along at
       least half of the edge; a nearer band is a step where the line drops (information). With no such band but all
       together along half the edge, the band along the most of it; less than half in all: no cabinet line, unless a piece of it 5/8"
@@ -73,6 +75,7 @@ Rules
   R5  Polish map: where polish runs, where it stops, exact lengths.
       Polish where the wall ends (returns): where a red edge turns green or yellow part-way, how much to polish,
       to 1/16". A black stretch in that place is asked about. A return needs no cabinet line (R1), whatever its length.
+      The top edge of a tall splash past the upper cabinet, at a polished end: red there is critical, nothing covers it (2026-12-26).
   R6  Corners: no square corner, outside or inside. Every corner is listed with its radius.
       Where two red edges meet there is never a radius: listed as a wall corner, a radius drawn there is asked.
       A red cut-out (cooktop, drop-in sink or outlet) has no radius either: its corners are listed; a rounded cooktop is
@@ -90,7 +93,9 @@ Rules
   R9  Full-height splashes: told from the area name (full height, fh, tall splash, backsplash, splash) or, with no
       known area, the email subject; never when the drawing shows a cabinet. Every piece but a plain strip is a splash,
       width x height as drawn upright. No radius (R6), cabinet line (R1), sink (R3) or range (R7) checks; the bottom edge
-      stands on the counter: no wall (R2) or installation gap (R4) there.
+      stands on the counter: no wall (R2) or installation gap (R4) there. The height of every outlet over the counter, from the middle of its
+      lower edge straight down to the splash's own bottom line: more than 1/16" apart on one splash is a warning. An outlet less than 2" from
+      an end of its splash, or from an upright edge beside it, is critical: the stone may crack there (2026-12-26).
   R0  Drawing: every piece outline must close; outline pieces with no finish colour are asked about, unless between
       two green edges (read as green). A red line across a top is a seam; a loose stub under 1/2" is left out.
       An outline open by 2" or less is closed with a straight line for the check (no colour: nothing judged on it, drawn
@@ -106,7 +111,8 @@ Rules
       drawn facing each other, the ends of two miters at one corner, the same length, or in another drawing of the email. No other
       side, or two that differ by more than 1/16": warning. What hangs from a top there is a miter (up to 10" at its ends) or a waterfall:
       no splash and no top, no overhang, no cabinet line. A corner at a mitered edge needs no radius. A waterfall's red edge stands on the
-      floor: no gap there, but a line that is perfectly straight from corner to corner (under 1/64" off) is a warning (2026-12-24).
+      floor: no gap there. Its height is written at its left side, in its middle and at its right side (2026-12-26).
+      The cabinet stays 1 1/4" or more behind a mitered edge, all along it, or the miter does not fit: warning (2026-12-26).
   Splashes: the height of a splash 2" to 6" tall is shown (picture, email and post). It is the only size of a piece shown
       there (2026-12-23); the report has them all. A plain rectangle up to 26" long, as tall as another splash of the drawing, is a splash.
   Notes written on the drawing (not a dimension, a piece label or a lip note) are copied into the report word for word.
@@ -136,10 +142,10 @@ from fractions import Fraction
 import ezdxf
 import numpy as np
 import shapely
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import nearest_points, polygonize, unary_union
 
-VERSION = "0.52"           # keep in step with the first docstring line (a test checks it)
+VERSION = "0.53"           # keep in step with the first docstring line (a test checks it)
 
 # ----------------------------------------------------------------------------
 # conventions
@@ -741,7 +747,7 @@ class Finding:
 
 # the rows of the email's checklist, in order (the shop, 2026-12-10: "We need very short beatiful note that will look like
 # table maybe with minimalistic format and like checklitsts. If need some remark then a note next to to it")
-EMAIL_ROWS = ("Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Floor", "Sink",
+EMAIL_ROWS = ("Seams", "Front overhang", "Exposed end", "Seating", "Island overhang", "Raised bar", "Corners", "Wall", "Waterfall", "Sink",
               "Cooktop", "Outlets", "Range opening", "Installation gap", "Polish", "Splashes", "Flat edge", "Edge profile", "Mitered edges",
               "Drawing")
 
@@ -755,8 +761,8 @@ def mail(row, note, edge=None, many=None, asks=None):
     asks: a question that is always asked, so the AI review may not lower it. "lip": a sink's lip (Task 75); "base": whether a sink too close
     to a panel sits on its base (Task 85); "center": a sink off the middle of its cabinet, a warning whatever is written (Task 85). Only the
     templater's own words can settle: "gap", a wall with only a red line, was an installation gap added (Task 76); "miter", a mitered edge
-    whose two sides are not both there and alike (Task 80); "floor", a floor line that is perfectly straight (Task 83); "overhang", a top
-    with no cabinet line (Task 84)."""
+    whose two sides are not both there and alike (Task 80); "miter room", a cabinet in the way of a miter, and "outlets", outlets that are not
+    at the same height (Task 86); "overhang", a top with no cabinet line (Task 84). "bare" and "outlet end" (Task 86) name two CRITICALs."""
     assert row in EMAIL_ROWS
     return dict(row=row, note=note, edge=edge, many=many, **({"asks": asks} if asks else {}))
 
@@ -2561,6 +2567,55 @@ def rule_mitered(joints, findings, looked=False):
             mitered_words(joints), f"{alone} with no other side here" if alone else "", f"{odd} with two sides of different length" if odd else ""])), lines))
 
 
+MITER_ROOM = 1.25          # in: the cabinet stays at least this far behind a mitered edge, all along it
+MITER_SEES = 6.0           # in: a cabinet line further behind it than this is not the one under that edge
+MITER_LEAN = 10.0          # deg: one that leans more than this against it is the cabinet's other side
+
+
+def line_behind(sd, lines):
+    """The nearest of the lines that run beside an edge, inside the stone, each only as far as it runs beside it: (how far in, how far along the edge),
+    or None. One that crosses the edge is 0 in."""
+    u, into, got = sd.direction, (-sd.normal[0], -sd.normal[1]), []
+    for ln in lines:
+        (a, da), (b, db) = sorted((dot(sub(q, sd.p0), u), dot(sub(q, sd.p0), into)) for q in (ln.p0, ln.p1))
+        lo, hi = max(a, 0.0), min(b, sd.chord)
+        if hi - lo < 0.25 or abs(db - da) > math.tan(math.radians(MITER_LEAN)) * (b - a):
+            continue
+        (d0, s0), (d1, s1) = sorted((da + (db - da) * (s - a) / (b - a), s) for s in (lo, hi))
+        if d1 >= -0.05 and d0 <= MITER_SEES:
+            got.append((d0, s0) if d0 >= -0.05 else (0.0, s0 + (s1 - s0) * -d0 / (d1 - d0)))
+    return min(got, default=None)
+
+
+def miter_rooms(pieces):
+    """R10: how near the cabinet comes to each mitered edge of a top: [dict(piece, side, room, arrow)], the arrow from the edge to that place. A line that
+    leans against the edge counts by its nearest place: "it has to be not less than 1 1/4" along the whole miter edge". One drawn blue counts where
+    there is no black one, as for an overhang (Piece.blues)."""
+    out = []
+    for p in (p for p in pieces if p.kind == "top" and not p.hangs):
+        for sd in (sd for sd in p.sides if sd.color == "magenta"):
+            near = line_behind(sd, p.cabinet_lines + p.stubs) or line_behind(sd, p.blues)
+            if near:
+                d, (u, n) = near[0], (sd.direction, sd.normal)
+                q = (sd.p0[0] + u[0] * near[1], sd.p0[1] + u[1] * near[1])
+                out.append(dict(piece=p, side=sd, room=d, arrow=(q, (q[0] - n[0] * d, q[1] - n[1] * d))))
+    return out
+
+
+def rule_miter_rooms(rooms, findings):
+    """R10 (the shop, 2026-12-26: a warning, "because it would mean that miter wont be able to be attached because cabinet will be impeding")."""
+    for r in rooms:
+        r["tight"] = round16(r["room"]) < MITER_ROOM - 1e-6
+        if r["tight"]:
+            sd, edge = r["side"], r["side"].name
+            findings.append(Finding("R10", "WARNING", r["piece"].label, f"the cabinet is in the way of the miter: {inch(r['room'])} behind {side_tag(sd)}", [
+                f"What is mitered to this edge goes down in front of the cabinet: the cabinet has to stay {inch(MITER_ROOM)} or more behind it, all along the "
+                f"edge. At the nearest place it is {r['room']:.3f}."], at=sd.middle,
+                beside=("cabinet too close for the miter", "cabinet too close\nfor the miter", "cabinet\ntoo close for\nthe miter"),
+                email=mail("Mitered edges", f"the cabinet is **{inch(max(r['room'], 0.0))}** behind it, at least {inch(MITER_ROOM)} needed for the miter", edge,
+                           asks="miter room")))
+
+
 # ----------------------------------------------------------------------------
 # measuring a line that runs inside a piece, parallel to one of its sides
 # ----------------------------------------------------------------------------
@@ -3024,6 +3079,28 @@ def wall_depth(r):
     return sd.depth_behind if sd.behind is not None and sd.behind.color == "red" else None
 
 
+WALL_THICK = (3.0, 8.0)    # in, R1: a wall that ends under a top is this thick, as it is written
+WALL_LINE = 6.0            # in: its black line comes this near to its end ...
+WALL_LEVEL = 0.25          # in: ... and lies this near to where its red line would run on
+
+
+def round_a_wall(p, r):
+    """R1 (the shop, 2026-12-26, on a green edge 5 1/16" past a black line, where a wall ends: "There should not be any alarm"): a top that goes round the
+    end of a wall is flush there with the wall's other face. The green edge ends at a red one that goes into the stone, that one leads to the wall's own
+    red line, which goes on away from the edge, and the black line inside the edge carries that line on: it is the wall's, no cabinet's, and what lies
+    past it is as wide as the wall is thick. How thick (measured between the wall's red line and the edge, so a radius between them does no harm), or None."""
+    sides, sd, (_, _, _, along, _, offs) = p.sides, r["side"], r["cab"]
+    big = [s for k, s in enumerate(sides) if s is sd or not corner_bit(sides, k)]
+    k = next(i for i, s in enumerate(big) if s is sd)
+    for way, off, short in ((1, offs[1], sd.chord - along[1]), (-1, offs[0], along[0])):       # its two ends
+        end, face = big[(k + way) % len(big)], big[(k + 2 * way) % len(big)]
+        thick = -dot(sub(face.p0 if way > 0 else face.p1, sd.p0), sd.normal)
+        if end.color == face.color == "red" and WALL_THICK[0] <= round16(thick) <= WALL_THICK[1] and round16(short) <= WALL_LINE \
+                and round16(abs(off - thick)) <= WALL_LEVEL and -way * dot(end.direction, sd.normal) > 0.95 and dot(face.direction, sd.direction) > 0.95:
+            return thick
+    return None
+
+
 def rule_overhang(pieces, rows, job):
     """R1. Front: 1 1/2" on a kitchen and a vanity (the shop, 2026-12-10). Kitchen: longer is fine for seating (NOTE),
     shorter critical. Vanity: longer a NOTE (customers sometimes ask for more), shorter a WARNING. Exposed side of either:
@@ -3079,8 +3156,13 @@ def rule_overhang(pieces, rows, job):
             oh, sd = r["cab"][0], r["side"]
             what = "front" if r["role"] == "front" else "exposed side"
             where = f"{side_tag(sd).capitalize()}, {what}"
-            r["verdict"] = "ok"
-            if bar:                                      # no set rule: reported, never judged
+            r["verdict"], wall = "ok", round_a_wall(p, r)
+            if wall:
+                r["verdict"] = "round a wall"
+                findings.append(Finding("R1", "INFO", p.label, f"{sd.name} goes round the end of a wall {inch(wall)} thick, flush with its other face", [
+                    f"{where}: the black line {r['cab'][1]:.3f}-{r['cab'][2]:.3f} inside it carries on from the wall's red line. It is the wall's, not a "
+                    "cabinet's: no overhang to judge."], at=sd.middle))
+            elif bar:                                    # no set rule: reported, never judged
                 r["verdict"] = job["type"]
                 bar_lines.append(f"{where}: {inch(oh)} ({r['cab'][1]:.3f}-{r['cab'][2]:.3f}) past the cabinet line.")
             elif (p.peninsula and oh >= SEATING_MIN) or oh > SEATING_ANY:
@@ -3770,7 +3852,7 @@ def wall_reference(piece, sd):
 
 def measure_walls(pieces):
     """Every red edge of every top, measured against (a) a line square to its front edge and (b) a straight cut. Not what a waterfall stands on
-    (rule_floors), and an apron has none."""
+    (rule_waterfalls), and an apron has none."""
     rows = []
     for p in pieces:
         if p.kind != "top" or p.hangs == "apron":
@@ -3865,37 +3947,67 @@ def true_size(piece):
     return dict(length=max(a) - min(a), depth=max(b), depth_at=a[i] - min(a))
 
 
-FLOOR_EVEN = 1 / 64        # in, R10: a floor line less than this off straight from corner to corner is perfectly straight
-FLOOR_LEAST = 6.0          # in: a shorter one is not judged
+def waterfall_heights(p):
+    """R10: how tall a waterfall is at its very left and right side and in the middle (the shop, 2026-12-26: "i would like agent to reflect left and right
+    side of the waterfall in inches as well as middle height", "heights must very left and very right side"): from its mitered edge straight down to the
+    line on the floor. dict(piece, names, values, arrows): the three as on the picture from left to right ("left", "middle", "right"), from top to
+    bottom where the waterfall hangs at a side of the drawing; an arrow goes from the mitered edge to the floor. A lower edge in another color than red
+    is its floor line all the same. None for what is no waterfall."""
+    if p.hangs != "waterfall":
+        return None
+    floor = [sd for sd in p.sides if sd.name == FLOOR] or [sd for sd in p.sides if dot(sd.normal, p.hung.normal) <= -math.cos(math.radians(45))]
+    pts = [q for sd in floor for q in sd.path()]
+    if not pts:
+        return None
+    o, u, down = p.hung.p0, p.hung.direction, (-p.hung.normal[0], -p.hung.normal[1])
+
+    def along(q):
+        return dot(sub(q, o), u)
+
+    def deep(q):
+        return dot(sub(q, o), down)
+    ends, at = [pick(pts, key=along) for pick in (min, max)], []
+    s0, s1 = along(ends[0]), along(ends[1])
+    mid = (s0 + s1) / 2
+    for sd in floor:                                 # the floor line's own point under the middle
+        for q, r in zip(sd.path(), sd.path()[1:]):
+            a, b = along(q), along(r)
+            if min(a, b) - 1e-6 <= mid <= max(a, b) + 1e-6:
+                at.append(deep(q) + (deep(r) - deep(q)) * ((mid - a) / (b - a) if abs(b - a) > 1e-9 else 0.0))
+    if not at:
+        return None
+    got, flat = [(s0, deep(ends[0])), (mid, max(at)), (s1, deep(ends[1]))], abs(u[0]) >= abs(u[1])
+    if (u[0] if flat else -u[1]) < 0:
+        got.reverse()
+    arrows = [tuple((o[0] + u[0] * s + down[0] * d, o[1] + u[1] * s + down[1] * d) for d in (0.0, v)) for s, v in got]
+    return dict(piece=p, names=("left", "middle", "right") if flat else ("top", "middle", "bottom"), values=[v for _, v in got], arrows=arrows)
 
 
-def rule_floors(pieces, findings):
-    """R10 (Task 83): what a waterfall stands on. The shop, 2026-12-24: "this side of waterfall goes all the way to the floor. THe only thing agent needs
-    to check here is this red line is perfectly straight - in that case I would raise a regular alarm that line is too straight - [...] did you
-    template the floor or is that perfectly even? Rarely floors are perfectly even." So: no installation gap there, no wall that is not straight. All
-    of the floor's edge is judged together, from its first corner to its last: a bend or a step in it says that the floor was templated."""
-    for p in pieces:
-        floor = [sd for sd in p.sides if sd.name == FLOOR] if p.hangs == "waterfall" else []
-        pts = [q for sd in floor for q in sd.path()]
-        if not pts:
-            continue
-        a, b = (pick(pts, key=lambda q: dot(q, p.hung.direction)) for pick in (min, max))
-        length = dist(a, b)
-        if length < FLOOR_LEAST:
-            continue
-        off = [cross_off(q, a, unit(sub(b, a))) for q in pts]
-        wander, at = max(off) - min(off), max(floor, key=lambda s: s.length).middle
-        if wander >= FLOOR_EVEN:
-            off = inch(wander, 32 if wander >= 1 / 32 else 64)
-            findings.append(Finding("R10", "INFO", p.label, f"floor line {inch(length)}: {off} off straight, so the floor was templated", [
-                f"What the waterfall stands on, from corner to corner: {length:.3f}, and {wander:.3f} off a straight line at the most."], at=at))
-            continue
-        findings.append(Finding("R10", "WARNING", p.label, f"floor line {inch(length)}: perfectly straight", [
-            f"What the waterfall stands on runs dead straight from corner to corner ({wander:.3f} off a straight line). Floors are rarely that even.",
-            f"Ask {TEMPLATER}: did you template the floor, or is it perfectly even?"],
-            at=at, beside=("too straight, floor templated ?", "too straight,\nfloor templated ?", "too straight,\nfloor\ntemplated ?"),
-            email=mail("Floor", "the line is **too straight**. Did you template the floor, or is it perfectly even?", asks="floor",
-                       many="the lines under {n} waterfalls are **too straight**. Did you template the floor, or is it perfectly even?")))
+def rule_waterfalls(pieces, findings):
+    """R10: the three heights of every waterfall, information. No question about its floor line (the shop, 2026-12-26: "Let`s remove it and dont question
+    it"; from Task 83 to Task 85 one that was perfectly straight was asked about), no installation gap there and no wall that is not straight."""
+    falls = [w for w in map(waterfall_heights, pieces) if w]
+    for w in falls:
+        findings.append(Finding("R10", "INFO", w["piece"].label, "waterfall, its height: " + heights_text(w), [
+            "From the mitered edge down to the floor: " + ", ".join(f"{n} {v:.3f}" for n, v in zip(w["names"], w["values"])) + "."], at=w["arrows"][1][1]))
+    return falls
+
+
+def heights_text(w):
+    """'left 36 5/8", middle 36 9/16", right 36 1/2"'."""
+    return ", ".join(f"{n} {inch(v)}" for n, v in zip(w["names"], w["values"]))
+
+
+def waterfall_words(falls):
+    """The email's row: one waterfall's three heights; of several each by where it is on the picture: 'top: left ...; bottom: left ...'."""
+    if len(falls) < 2:
+        return "".join(map(heights_text, falls))
+    at = [w["piece"].poly.centroid for w in falls]
+    stacked = max(c.y for c in at) - min(c.y for c in at) >= max(c.x for c in at) - min(c.x for c in at)
+    order = sorted(range(len(falls)), key=lambda k: -at[k].y if stacked else at[k].x)
+    names = {(2, True): ("top", "bottom"), (2, False): ("left one", "right one"), (3, True): ("top", "middle one", "bottom"),
+             (3, False): ("left one", "middle one", "right one")}.get((len(falls), stacked)) or [str(k) for k in range(1, len(falls) + 1)]
+    return "; ".join(f"{name}: {heights_text(falls[k])}" for name, k in zip(names, order))
 
 
 def rule_walls(pieces, walls, findings):
@@ -4083,9 +4195,40 @@ HELD_ONLY = re.compile(r"\b(?:and|yes|yep|no|not|(?:do|does|wo|is)n['’]?t|it|i
                        r"without|the|an?|its|their|own|both|hangs?|hanging|needs?|needed|required|have|has|any|sinks?|for|in|rooms?)\b|[\W_]", re.I)
 
 
+MESSAGE = "\f"             # between two of the templater's messages in one thread, on a line of its own, the first message first (Task 86;
+#                            service/later.py). What he wrote later counts before what he wrote first
+
+
+def newest_first(text):
+    """His messages of one thread, the newest first; one email is one message."""
+    return [words for words in reversed((text or "").split(MESSAGE)) if words.strip()]
+
+
+YES_OR_NO = re.compile(r"\W*(?:(yes|yep|yeah)(?:\W+(?:it|they)\W+(?:will|does|do|is|are))?"
+                       r"|no(?:pe)?(?:\W+(?:it|they)\W+(?:won['’]?t|(?:does|do|is|are)n['’]?t|(?:will|does|do|is|are)\W+not))?)"
+                       r"\W*(?:(?:(?:in|on|for|at)\W+)?(?:the\W+)?rooms?\W*)?", re.I)
+
+
+def lip_and_yes(line):
+    """'1 1/8, yes' and '1 1/8, no' on a line of its own, with no more than the word lip or a room beside it (the shop, 2026-12-26): his answer to both
+    questions of the sink's row, "please advise the sink lip: customer's sink. Will it sit on its base?": "base" or "anchors". None for any other
+    line: a bare "yes" could answer any question, and a number with no inches and no fraction may be a count ("2, yes")."""
+    line = rooms_out(said_plainly(line))
+    m = LIP_SIZE.search(line)
+    if not m or not (m.group(3) or "/" in m.group(1) or "." in m.group(1) or LIP_RE.search(line[:m.start()])) or not lip_sizes("lip " + line):
+        return None
+    said = YES_OR_NO.fullmatch(line[m.end():])
+    if not said or re.sub(r"\b(?:rooms?|sinks?|lips?|sizes?|is|in|on|for|at|the)\b|[\W_]", "", line[:m.start()], flags=re.I):
+        return None
+    return "base" if said.group(1) else "anchors"
+
+
 def lip_and_base(line):
-    """The size in an answer to both questions of the sink's row, "1 in, on its base", "3/4 yes on base" or "1 in, no anchors needed" (Task 85): it is
-    the lip, as nothing else is said in the line. [] for any other line; a number with no inches and no fraction may be a count ("2 on base")."""
+    """The size in an answer to both questions of the sink's row, "1 in, on its base", "3/4 yes on base" or "1 in, no anchors needed" (Task 85), or
+    just "1 1/8, yes" (lip_and_yes): it is the lip, as nothing else is said in the line. [] for any other line; a number with no inches and no
+    fraction may be a count ("2 on base")."""
+    if lip_and_yes(line):
+        return lip_sizes("lip " + said_plainly(line))
     line = rooms_out(line)
     m = LIP_SIZE.search(line)
     if not m or not (m.group(3) or "/" in m.group(1) or "." in m.group(1)) or not re.search(r"\bon\b|\bwith|\bnot?\b|n['’]?t\b", line[m.end():], re.I):
@@ -4094,14 +4237,16 @@ def lip_and_base(line):
     return sizes if len(sizes) == 1 and re.fullmatch(r"(?:base|bases|anchors?)+", HELD_ONLY.sub("", LIP_SIZE.sub(" ", line, count=1)), re.I) else []
 
 
-def lip_statements(text):
-    """Every statement of a lip in the templater's words: [dict(sizes, rooms, quote)]. A line with the word lip or lips and
+def lip_statements(text, typed=False):
+    """Every statement of a lip in the templater's words: [dict(sizes, rooms, quote, message)]. A line with the word lip or lips and
     a size, or one that says there is none (sizes [0.0]: "The sink has no lip"); and what goes on under it, or in the same
     line, with another room ('Sink lips 7/8 inch in the vanities' / '1 1/4 in kitchen'). The word with no size states nothing,
-    but as a heading ("Sink lips:"). Quoted lines (>) are an earlier message."""
-    out, before = [], None                                               # before: "said" or "heading", the line above
-    for line in said_plainly(text or "").splitlines():
-        if line.lstrip().startswith(">") or not line.strip():
+    but as a heading ("Sink lips:"). Quoted lines (>) are an earlier message. message: which of his messages says it (MESSAGE), 0 the first.
+    typed: a note on the drawing answers no question ("1 1/8, no")."""
+    out, before, at = [], None, 0                                        # before: "said" or "heading", the line above
+    for n, line in ((n, line) for n, words in enumerate(said_plainly(text or "").split(MESSAGE)) for line in words.splitlines()):
+        before, at = before if n == at else None, n
+        if line.lstrip().startswith(">") or not line.strip() or typed and lip_and_yes(line):
             before = None
             continue
         went_on = "heading" if LIP_HEADING.fullmatch(line) else None
@@ -4109,7 +4254,7 @@ def lip_statements(text):
         if lip_and_base(line) and sum(bool(rooms_named(x)) for x in answers) < 2:      # "1 1/4 in. On its base"; not "Vanity 1 in. Kitchen on base"
             answers = [line]
         if not LIP_RE.search(line) and all(map(lip_and_base, answers)):
-            out += [dict(sizes=lip_and_base(x), rooms=rooms_named(x), quote=x.strip()) for x in answers]
+            out += [dict(sizes=lip_and_base(x), rooms=rooms_named(x), quote=x.strip(), message=n) for x in answers]
             before = "said"
             continue
         for part in lip_parts(line):
@@ -4119,7 +4264,7 @@ def lip_statements(text):
             elif not lip or not (sizes or NO_LIP.search(part)):
                 continue
             if sizes or lip:
-                out.append(dict(sizes=sizes or [0.0], rooms=rooms_named(part), quote=part.strip()))
+                out.append(dict(sizes=sizes or [0.0], rooms=rooms_named(part), quote=part.strip(), message=n))
                 before = went_on = before if before == "heading" and not lip else "said"
         before = went_on
     return out
@@ -4167,9 +4312,10 @@ def closest(said, rooms, island=None):
 def written_lip(said, typed, job, island=None):
     """The lip the templater wrote for a sink of this drawing: dict(sizes (in; [0.0]: he says there is none), email, dxf (his
     words, as found in each), other (his words about the lips of other rooms)). said: the statements of the email
-    (lip_statements), where one that names the room counts before one for all sinks; typed: those typed on the drawing,
-    which speak of its own sinks."""
+    (lip_statements), where one that names the room counts before one for all sinks, and of those what he wrote last; typed: those typed on the
+    drawing, which speak of its own sinks."""
     mine = closest([s for s in said if speaks_of(s["rooms"], job, island)], lambda s: s["rooms"], island)
+    mine = [s for s in mine if s["message"] == max(x["message"] for x in mine)]
     sizes = {v for s in mine + typed for v in s["sizes"] if v} or ({0.0} if mine or typed else set())
     return dict(sizes=sorted(sizes), email=[s["quote"] for s in mine], dxf=[s["quote"] for s in typed],
                 other=[s["quote"] for s in said if s not in mine and s["rooms"]])
@@ -4730,9 +4876,12 @@ def held_statements(text, typed=False):
             continue
         named = [x for x in re.split(r"[,.;:]", line) if rooms_named(x)]
         rooms, before, yet = rooms_named(line) if len(named) == 1 else set(heading), "", False        # one room, wherever it stands in the line
-        for sentence in re.findall(r"[^.;!?]+(?:\.(?=\d)[^.;!?]+)*[.;!?]*", line):
+        for sentence in [line] if lip_and_yes(line) else re.findall(r"[^.;!?]+(?:\.(?=\d)[^.;!?]+)*[.;!?]*", line):      # "1 1/8 in. Yes" is one answer
             sentence, about = re.sub(r"\b(?:call|text|e-?mail|ask|tell|let)\s+(?:me|us)\b.*", "", sentence, flags=re.I), None
             if ASKS.search(sentence):
+                continue
+            if not typed and lip_and_yes(sentence):                                                   # "1 1/8, yes": his answer to both questions
+                out.append((lip_and_yes(sentence), frozenset(rooms_named(sentence) or rooms), line.strip()))
                 continue
             for part in re.split(r"[,:()–—]|\s-\s|\b(?:but|and|so|because)\b", sentence, flags=re.I):
                 rooms = rooms_named(part) | (rooms if before and not rooms_left(before) else set()) if rooms_named(part) else rooms      # "Kitchen and island"
@@ -4784,18 +4933,20 @@ def held_by(said, typed, job, crm=None, island=None, notch=False):
 def panel_room(fit, held, over=None):
     """R3f for a customer's undermount sink in a kitchen (the shop, 2026-12-26): from the cut-out to both side panels, and what each side needs: the
     sink's rim (the outline drawn round it; else the lip that is written, or the usual 1", and the reveal, `over` as drawn or the usual 1/8"), and 1"
-    more for the anchors unless it sits on its base. {left, right, near, rim, need, base (what it needs on its base), how, words, ok, middle}; None
+    more for the anchors unless it sits on its base. {left, right, near, rim, need, base (what it needs on its base), seen (whether the reveal is
+    drawn), given (the lip), how, words, ok, middle}; None
     when the rule is not for it. middle: what each side would have with the cut-out in the middle of the cabinet, when that is enough for more."""
     if held[0] == "farmhouse" or fit["how"] == "drop-in":
         return None
-    lip, over = fit["lip"] if fit.get("lip") is not None else USUAL_LIP, REVEAL if over is None else over
+    lip, seen, over = fit["lip"] if fit.get("lip") is not None else USUAL_LIP, over is not None, REVEAL if over is None else over
     rim = fit["ring"] if fit["how"] == "outline" else over + lip
     need, both = rim if held[0] == "base" else rim + ANCHORS, (fit["cut_left"], fit["cut_right"])
     near, mid = round16(min(both)), round16(sum(both) / 2)                 # the numbers as they are shown decide
     ok, as_base = near >= round16(need), near >= round16(rim)
     better = not ok and mid > near and (mid >= round16(need) or held[0] is None and not as_base and mid >= round16(rim))
     return dict(left=both[0], right=both[1], near="left" if both[0] <= both[1] else "right", lip=lip, over=over, rim=rim, need=need, base=rim,
-                given=fit.get("lip") is not None or fit["how"] == "outline", how=held[0], words=held[1], ok=ok, as_base=as_base,
+                given=fit.get("lip") is not None or fit["how"] == "outline", seen=seen, outline=fit["how"] == "outline", how=held[0], words=held[1], ok=ok,
+                as_base=as_base,
                 middle=sum(both) / 2 if better else None)
 
 
@@ -4815,13 +4966,26 @@ def panel_gap(v):
     return (inch(-v), "past") if round16(v) < 0 else (inch(max(v, 0)), "from")
 
 
+def rim_words(room):
+    """What the sink itself takes past its cut-out, and what of it the agent only assumes: '1/8" reveal + 1" lip (both assumed)' (the shop, 2026-12-26:
+    "countertop overhangs 1/8 from where the sink lip start. [...] state that he assuemd the reveal is 1/8 and based on that he made all the
+    calculations")."""
+    if room["outline"]:
+        return f"{inch(room['rim'])} to the sink's outline"
+    reveal, lip = f"{inch(room['over'])} reveal", f"{inch(room['lip'])} lip"
+    if not room["seen"] and not room["given"]:
+        return f"{reveal} + {lip} (both assumed)"
+    return f"{reveal}{'' if room['seen'] else ' (assumed)'} + {lip}{'' if room['given'] else ' (assumed)'}"
+
+
 def panel_words(room):
-    """What the list and the zoomed photo say of it: 'cut-out **7/8"** from the right panel, 1 9/16" from the left. Needs **2 1/8"** for the anchors, or
-    1 1/8" if it sits on its base. Centered it has 1 1/4" on each side'."""
+    """What the list and the zoomed photo say of it: 'cut-out **7/8"** from the right panel, 1 9/16" from the left. Needs **2 1/8"**: 1/8" reveal + 1" lip
+    (both assumed) + 1" for the anchors; on its base 1 1/8". Centered it has 1 1/4" on each side'."""
     other = "right" if room["near"] == "left" else "left"
     (size, where), (size2, where2) = panel_gap(room[room["near"]]), panel_gap(room[other])
-    needs = f"**{inch(room['need'])}** on its base" if room["how"] == "base" else f"**{inch(room['need'])}** for the anchors" + (
-        f", or {inch(room['base'])} if it sits on its base" if room["how"] is None else "")
+    needs = f"**{inch(room['need'])}** on its base: {rim_words(room)}" if room["how"] == "base" else (
+        f"**{inch(room['need'])}**: {rim_words(room)} + {inch(ANCHORS)} for the anchors" + (
+            f"; on its base {inch(room['base'])}" if room["how"] is None else ""))
     return f"cut-out **{size}** {where} the {room['near']} panel, {size2} {where2} the {other}. Needs {needs}" + (
         f". Centered it has {inch(room['middle'])} on each side" if room["middle"] is not None else "")
 
@@ -4833,7 +4997,8 @@ def rule_panel_room(r, findings):
     size, where = panel_gap(room[room["near"]])
     sides = [f"{d} ({abs(room[name]):.3f}) {how} the {name} panel" for name in ("left", "right") for d, how in [panel_gap(room[name])]]
     lip = (f"the outline drawn round it, {inch(room['rim'])} past the cut-out" if f["how"] == "outline" else
-           f"{inch(room['over'])} of reveal and {'the lip, ' if room['given'] else 'a lip of the usual '}{inch(room['lip'])}")
+           f"{inch(room['over'])} of reveal{'' if room['seen'] else ', the usual one,'} and "
+           f"{'the lip, ' if room['given'] else 'a lip of the usual '}{inch(room['lip'])}")
     lines = [f"Sink cabinet box: {inch(f['cut_left'] + f['cut'] + f['cut_right'])} between the side panels. Cut-out {inch(f['cut'])} side to side, "
              f"{' and '.join(sides)}, left and right as seen from the front.",
              f"Each side needs {inch(room['base'])} for the sink itself ({lip})" + (
@@ -5008,8 +5173,85 @@ def outlet_places(p):
     out = []
     for lp in sorted(p.outlets, key=lambda lp: lp["poly"].bounds[0]):
         b = lp["poly"].bounds
-        out.append(dict(size=outlet_size(p, lp), centre=(b[0] + b[2]) / 2 - minx, above=b[1] - miny, top=b[3] - miny,
-                        left=b[0] - minx, at=((b[0] + b[2]) / 2, (b[1] + b[3]) / 2), lp=lp))
+        x = (b[0] + b[2]) / 2
+        low = [q[1] for q in geom_points(lp["poly"].exterior.intersection(LineString([(x, b[1] - 1), (x, b[3] + 1)])))]
+        y = min(low) if low else b[1]                # from the middle of its lower edge ...
+        splash = (p.whole or p).poly                 # ... down to the splash's bottom line straight under it: not a level one, and not a seam's
+        ground = [q[1] for q in geom_points(splash.exterior.intersection(LineString([(x, splash.bounds[1] - 1), (x, y - 0.01)])))]
+        base = max(ground) if ground else miny
+        out.append(dict(size=outlet_size(p, lp), centre=x - minx, above=y - base, top=b[3] - base, drop=((x, y), (x, base)),
+                        left=b[0] - minx, at=(x, (b[1] + b[3]) / 2), lp=lp))
+    return out
+
+
+OUTLETS_APART = 1 / 16     # in, R9: outlets of one splash may stand this much higher or lower than each other, as written; more is a WARNING
+OUTLET_END = 2.0           # in, R9: less stone than this between an outlet and the end of the splash may crack: CRITICAL
+
+
+def rule_outlet_heights(talls, findings):
+    """R9 (the shop, 2026-12-26: "Whenever there is a tall splash with more than 1 outlet I want agent to make sure that all outlets will be visually at the
+    same height from counter", "If it is 1/16 ok but higher must be yellow warning. Neve critical"): from the middle of each cut-out's lower edge
+    straight down to the splash's own bottom line, which need not be level. The pieces that seams make of one splash are one splash."""
+    splashes = {}
+    for t in talls:
+        splashes.setdefault(id(t["piece"].whole or t["piece"]), []).append(t)
+    for ts in splashes.values():
+        every = sorted(((o, t["piece"]) for t in ts for o in t["outlets"]), key=lambda x: x[0]["at"][0])
+        up = [round16(o["above"]) for o, _ in every]
+        apart = len(up) > 1 and max(up) - min(up) > OUTLETS_APART + 1e-6
+        for t in ts:
+            t["apart"] = apart
+        if apart:
+            usual = sorted(up)[len(up) // 2]
+            odd, p = max(every, key=lambda x: abs(round16(x[0]["above"]) - usual))           # its pin: at the one furthest from the others
+            findings.append(Finding("R9", "WARNING", p.label, f"outlets not at the same height: {inch(min(up))} to {inch(max(up))} above the counter", [
+                "From the middle of each cut-out's lower edge straight down to the bottom of the splash, left to right: "
+                + ", ".join(f"{o['above']:.3f}" for o, _ in every) + "."], at=odd["at"],
+                email=mail("Outlets", f"not at the same height: **{inch(min(up))}** to **{inch(max(up))}** above the counter. Measured right?", asks="outlets")))
+
+
+def outlet_ends(p):
+    """R9: the stone between each outlet of a splash and the edges beside it, along the splash: [dict(lp, room, way (-1 left or down, 1 right or up), end,
+    seam, out, arrow)], the nearest edge on each side, whatever its color: an end of the splash (end), or a side of an opening or a step in it. A low
+    splash that is drawn upright has its ends at the top and at the bottom. arrow: from the outlet to that edge; out: that way."""
+    if not p.tall and p.kind != "splash":
+        return []
+    lo, hi, out = p.poly.bounds[:2], p.poly.bounds[2:], []
+    flat = bool(p.tall) or hi[0] - lo[0] >= hi[1] - lo[1]
+    i, j = (0, 1) if flat else (1, 0)                        # along the splash, across it
+
+    def place(s, t):
+        return (s, t) if flat else (t, s)
+    for lp in p.outlets:
+        b = (lp["poly"].bounds[:2], lp["poly"].bounds[2:])
+        for way, near, far in ((-1, b[0][i], lo[i] - 1), (1, b[1][i], hi[i] + 1)):
+            hit = p.poly.exterior.intersection(box(*place(min(near, far), b[0][j]), *place(max(near, far), b[1][j])))
+            if hit.is_empty:
+                continue
+            at = hit.bounds[i + 2] if way < 0 else hit.bounds[i]
+            q = min((q for g in getattr(hit, "geoms", [hit]) for q in g.coords), key=lambda q: abs(q[i] - at))
+            sd, t = min(p.sides, key=lambda s: s.line.distance(Point(q))), (b[0][j] + b[1][j]) / 2
+            if sd.line.distance(Point(place(at, t))) > 0.1:         # that edge does not run beside the outlet's middle
+                t = q[j]
+            out.append(dict(lp=lp, room=(at - near) * way, way=way, end=abs(at - (lo if way < 0 else hi)[i]) <= 0.6 and not p.part, seam=sd.color == SEAM,
+                            out=place(float(way), 0.0), arrow=(place(near, t), place(at, t))))
+    return out
+
+
+def rule_outlet_ends(pieces, findings):
+    """R9 (the shop, 2026-12-26: "if the edge of the outlet is too close to the end of the backsplash there should a red critical alarm. The limit is 2".
+    [...] The problem is that stone may crack in that area"). Every splash with outlets, tall or not. Returns those that are too close."""
+    out = []
+    for p in pieces:
+        for r in outlet_ends(p):
+            if round16(r["room"]) >= OUTLET_END - 1e-6:
+                continue
+            side = {(-1, 0): "left", (1, 0): "right", (0, -1): "bottom", (0, 1): "top"}[r["out"]]
+            what = "the seam" if r["seam"] else f"the {side} end" if r["end"] else f"the edge on its {side}"
+            out.append(dict(r, piece=p, at=r["arrow"][1], what=what))
+            findings.append(Finding("R9", "CRITICAL", p.label, f"an outlet {inch(r['room'])} from {what} of the splash: the stone may crack there", [
+                f"Between the cut-out and {what} there is {r['room']:.3f} of stone, at least {inch(OUTLET_END)} is needed."], at=r["arrow"][1],
+                email=mail("Outlets", f"one is **{inch(r['room'])}** from {what}. It needs {inch(OUTLET_END)}, or the stone may crack there", asks="outlet end")))
     return out
 
 
@@ -5327,6 +5569,11 @@ def wall_behind(data, pieces, subject, email_text, crm=None):
     if any(o.get("tall") for o in data.get("loose", [])):
         return "stone", "the drawing shows the tall splash to come"
     texts = [("the email's subject", subject or ""), ("the email", email_text or "")] + [("a note on the drawing", n) for n in drawing_notes(data)]
+    for words in newest_first(email_text)[:-1]:                              # what he wrote later: "No 4 inch splash, they want tile"
+        stone = [m for m in STONE_WORDS.finditer(words) if not re.search(r"\b(?:no|not|without|instead\s+of)\b[^.,;\n]{0,15}$", words[:m.start()], re.I)]
+        for kind, m in (("stone", next(iter(stone), None)), ("tile", TILE_WORDS.search(words) or NO_SPLASH.search(words) or STONE_WORDS.search(words))):
+            if m:
+                return kind, f'the email says "{" ".join(m.group(0).split())}"'
     for where, text in texts:
         m = STONE_WORDS.search(text)
         if m:
@@ -5766,7 +6013,7 @@ def drawing_notes(data):
     def plain(t):
         return (t.get("plain") or t["text"]).strip()
     texts = [t for t in data["texts"] if plain(t)
-             and not LENGTH_LABEL_RE.match(plain(t)) and not PIECE_LABEL_RE.match(plain(t)) and not lip_statements(plain(t))]
+             and not LENGTH_LABEL_RE.match(plain(t)) and not PIECE_LABEL_RE.match(plain(t)) and not lip_statements(plain(t), typed=True)]
     group = list(range(len(texts)))
 
     def root(k):
@@ -5847,11 +6094,12 @@ def lip_lines(written, email_text):
 def rule_sinks(data, pieces, findings, job, email_text=None, crm=None, beside=()):
     rows = sink_survey(data, pieces)
     said = lip_statements(email_text)                                    # the lips in words, room by room (Task 75)
-    typed = [s for t in data["texts"] for s in lip_statements(t.get("plain") or t["text"])]
+    typed = [s for t in data["texts"] for s in lip_statements(t.get("plain") or t["text"], typed=True)]
     both = len({is_island(p) for p in pieces if p.kind == "top" and not p.hangs}) == 2     # "sink lip 1 in on island" speaks of that top only
     rooms = [s["rooms"] for s in said] + [s[1] for s in held_statements(email_text)]
     ours = own_sink_said(email_text, job)
-    for r in rows:
+    later = newest_first(email_text)[:-1] if not beside and len([r for r in rows if r["sink"]]) == 1 else []      # the email's only sink: all he
+    for r in rows:                                                       # writes of a sink later is about it, whatever room he named first
         sk = r["sink"]
         if ours and sk and sk["source"] == "drawn":                      # a vanity's sink the email names as one of the shop's own
             sk.update(source="library", name=ours[0], said=ours[1])
@@ -5859,9 +6107,11 @@ def rule_sinks(data, pieces, findings, job, email_text=None, crm=None, beside=()
     for r in rows:
         p, sk, cab, bx = r["piece"], r["sink"], r["cabinet"], r["box"]
         island = which_top(p, both, job, beside, rooms)
-        r["written"] = written_lip(said, typed, job, island)
-        r["held"] = held = held_by(email_text, [t.get("plain") or t["text"] for t in data["texts"]], job, crm, island,
-                                   notch=any(q.farm for q in pieces))
+        notch = any(q.farm for q in pieces)
+        r["written"] = next((w for w in (written_lip(lip_statements(t), [], job, island) for t in later) if w["sizes"]), None) \
+            or written_lip(said, typed, job, island)
+        r["held"] = held = next((h for h in (held_by(t, [], job, None, island, notch) for t in later) if h[0]), None) \
+            or held_by(email_text, [t.get("plain") or t["text"] for t in data["texts"]], job, crm, island, notch)
         r["fit"] = sink_fit(r, stated_lip(r["written"]))
         if r["fit"]:
             r["fit"]["said"] = lip_words(r["written"])
@@ -6098,9 +6348,11 @@ def tall_splashes(pieces, gaps=(), returns=()):
         outlet_words = None
         if places:
             sizes = [o["size"] for o in places]
-            lo, hi = min(o["above"] for o in places), max(o["top"] for o in places)
+            lo, high, up = min(o["above"] for o in places), max(o["above"] for o in places), [inch(o["above"]) for o in places]
+            level = inch(lo) == inch(high)
             outlet_words = (f"{len(places)}, " + ", ".join(f"{sizes.count(s)} × {s}" for s in dict.fromkeys(sizes))
-                            + f"; {inch(lo)} to {inch(hi)} above the counter; centres from {'its left side' if p.part else 'the left end'}: "
+                            + f"; {'all ' * (level and len(places) > 1)}{', '.join(up[:1] if level else up)} above the counter"
+                            + f"; centres from {'its left side' if p.part else 'the left end'}: "
                             + ", ".join(inch(o["centre"]) for o in places))
             block.append("Outlets: " + outlet_words)
         out.append(dict(piece=p, part=p.part, width=w, height=h, tallest=top, top_words=top_words, size=size, size_long=size_long, polish=pol,
@@ -6150,42 +6402,46 @@ def tall_gap_words(p, rows, fine_only=False):
 
 
 def tall_polish_words(p, rets):
-    """Every polished stretch of a full-height splash, once, with its place (Task 45): 'left end 11 3/8", above the 6"
-    red'; 'left end 17 7/16"; top 1 1/2" at the left end, where the wall ends'; '12" each end; 2" ledges'. 'none' when
-    nothing is polished."""
+    """What of a full-height splash is polished (Task 45). A side that is polished from corner to corner by its name alone (the shop, 2026-12-26: "agent
+    should not state how long are polished sides. Only when red line turns green then we measure"); with its length only a stretch that begins where the
+    color changes along the edge: 'right end, top; top edge 17", from where the red ends'; 'left end 11 3/8", above the 6" red'. 'none' when nothing is."""
     minx, maxx, top = p.bbox[0], p.bbox[2], p.bbox[3]
-    used = set().union(*(r["_handles"] for r in rets)) if rets else set()
-    ends, below, tops, ledges, under = {}, {}, [], [], []
+    used = {h: r for r in rets for h in r["_handles"]}
+    flat = {h for r in rets for h in r["_before"]}                  # yellow that turns green: said with the green
+    whole, part, end = [], [], "side" if p.part else "end"          # a piece between seams (Task 71): its sides
     for sd in p.sides:
         if sd.color not in POLISHED or sd.chord < 1 / 16:
             continue
-        nx, ny = sd.normal
-        if abs(nx) >= abs(ny):
-            end = "left" if nx < 0 else "right"
-            ends[end] = ends.get(end, 0.0) + sd.length
-            red = [o for o in p.sides if o is not sd and o.color == "red" and abs(o.normal[0]) >= abs(o.normal[1])
-                   and o.normal[0] * nx > 0 and o.middle[1] < sd.middle[1] and abs(o.middle[0] - sd.middle[0]) <= 1.0]
-            below[end] = below.get(end, 0.0) + sum(o.length for o in red)
-        elif ny > 0 and sd.middle[1] >= top - 1.0:
-            x = sd.middle[0]
-            at = (" at the left end" if x - minx <= 6.0 else " at the right end" if maxx - x <= 6.0 else "") \
-                if not p.part or sd.length < 0.6 * (maxx - minx) else ""
-            tops.append(f"top {inch(sd.length)}{at}" + (", where the wall ends" if any(s.handle in used for s in sd.segs) else ""))
+        nx, ny, (x, y) = *sd.normal, sd.middle
+        upright, changes = abs(nx) >= abs(ny), next((used[s.handle] for s in sd.segs if s.handle in used and s.kind == "LINE"), None)
+        if not changes and any(s.handle in flat for s in sd.segs):
+            continue
+        after = "" if not changes else ", from where the red ends" if changes["after"] == "red" else f", from where the {inch(changes['red'])} yellow ends"
+        at = "left" if x - minx <= 6.0 else "right" if maxx - x <= 6.0 else None
+        if upright:
+            outer = abs(x - (minx if nx < 0 else maxx)) <= 1.0
+            name = f"{'left' if nx < 0 else 'right'} {end}" if outer else "opening"
+            red = sum(o.length for o in p.sides if o is not sd and o.color == "red" and abs(o.normal[0]) >= abs(o.normal[1]) and o.normal[0] * nx > 0
+                      and o.middle[1] < y and abs(o.middle[0] - x) <= 1.0)
+            if changes:
+                part.append(f"{name if outer else 'side'} {inch(sd.length)}" + (f", above the {inch(red)} red" if red else after))
         elif ny > 0:
-            ledges.append(inch(sd.length))
+            name = "top" if y >= top - 1.0 else "ledges"
+            if changes:
+                part.append(f"{'top edge' if name == 'top' else 'ledge'} {inch(sd.length)}{f' at the {at} {end}' if at else ''}{after}")
         else:
-            under.append(f"underside {inch(sd.length)}")
-    out = []
-    end = "side" if p.part else "end"            # a piece between seams (Task 71): its sides
-    if set(ends) == {"left", "right"} and inch(ends["left"]) == inch(ends["right"]) and not below["left"] and not below["right"]:
-        out.append(f"{inch(ends['left'])} each {end}")
-    else:
-        out += [f"{e} {end} {inch(ends[e])}" + (f", above the {inch(below[e])} red" if below[e] else "") for e in ("left", "right") if e in ends]
-    out += tops
-    if ledges:
-        out.append(f"{ledges[0]} ledge{'s' if len(ledges) > 1 else ''}" if len(set(ledges)) == 1 else "ledges " + ", ".join(ledges))
-    out += under
-    return "; ".join(out) if out else "none"
+            name = "underside"
+            if changes:
+                part.append(f"underside {inch(sd.length)}{after}")
+        if not changes and name not in whole:
+            whole.append(name)
+    both = {f"left {end}", f"right {end}"}
+    if both <= set(whole):
+        whole = [f"both {end}s"] + [w for w in whole if w not in both]
+    order = ("both", "left", "right", "top", "ledges", "opening", "underside")
+    whole.sort(key=lambda w: order.index(w.split()[0]))
+    part = [f"{part.count(x)} {x.replace(' ', 's ', 1)}" if part.count(x) > 1 and x.startswith("side ") else x for x in dict.fromkeys(part)]
+    return "; ".join([", ".join(whole)] * bool(whole) + part) or "none"
 
 
 def rule_tall(job, talls, findings):
@@ -6507,15 +6763,16 @@ RETURN_MATCH = 0.25        # in, a black return this close in depth to a polishe
 WALL_END_MARK = 0.25       # in, a black line ending this close to where the wall ends marks it
 
 
-def polish_returns(piece, data):
+def polish_returns(piece, data, yellow=False):
     """Polish where the wall ends (shop rule, 2026-11-30). On one straight edge of a top, the outline changes from red
     to green or yellow part-way: from that point to the corner, and round it, the edge is polished. The same with black
     in place of green (a black return): a black stretch that closes the outline, carries straight on from a red edge and
     leads into a polished corner or edge; it may be a return left uncoloured.
+    yellow: also where yellow turns green, how long the green is from there (the shop, 2026-12-26: "if yellow turn green"); not on a fireplace (R8).
 
     One dict per return: piece, side, onto (the straight edge the polish wraps onto), color, straight (the polished,
     or black, straight length), corner ({"radius": r}, "square", "black" or None), corner_r, depth (square distance from
-    where the wall ends to the line of `onto`, or None), red (length of the red side), wall_end_mark, point, black."""
+    where the wall ends to the line of `onto`, or None), after (the color before it), red (the length of that side), wall_end_mark, point, black."""
     if piece.kind != "top" or len(piece.segs) < 3:
         return []
     segs, n = piece.segs, len(piece.segs)
@@ -6532,7 +6789,7 @@ def polish_returns(piece, data):
 
     out = []
     for j, red in enumerate(segs):
-        if red.color != "red" or not straightish(red):
+        if red.color not in ("red", "yellow" if yellow else "red") or not straightish(red):
             continue
         for step in (1, -1):
             def turn(a, b):       # degrees the edge turns from seg index a to the next one b, walking away from the wall
@@ -6546,6 +6803,8 @@ def polish_returns(piece, data):
             first = segs[fi]
             black = first.color == "black" and first.handle in bridged
             if not straightish(first) or not (first.color in POLISHED or black) or turn(j, fi) >= 10:
+                continue
+            if red.color == "yellow" and first.color != "green":
                 continue
             pt = first.p0 if step == 1 else first.p1      # where the polish (or black) begins
             stretch, prev, k = [], j, fi
@@ -6575,15 +6834,66 @@ def polish_returns(piece, data):
                 depth = abs(dot(sub(pt, a), (-u[1], u[0])))
             out.append(dict(piece=piece.label, side=side_of[red.handle].name, onto=side_of[onto.handle].name if onto else None,
                             color=first.color, straight=sum(s.length for s in stretch), corner=corner, corner_r=corner_r, depth=depth,
-                            red=side_of[red.handle].length,
+                            after=red.color, red=side_of[red.handle].length,
                             wall_end_mark=any(dist(q, pt) <= WALL_END_MARK for q in ends),
-                            point=pt, black=black, match=None, match_depth=None, _handles={s.handle for s in used}, _piece=piece))
+                            point=pt, black=black, match=None, match_depth=None, _handles={s.handle for s in used}, _piece=piece,
+                            _before={s.handle for s in side_of[red.handle].segs} if red.color == "yellow" else set()))
     for b in (r for r in out if r["black"] and r["depth"] is not None):
         near = [r for r in out if not r["black"] and r["depth"] is not None and abs(r["depth"] - b["depth"]) <= RETURN_MATCH]
         if near:
             m = min(near, key=lambda r: abs(r["depth"] - b["depth"]))
             b["match"], b["match_depth"] = where_return(m), m["depth"]
     return out
+
+
+BARE_LEAST = 0.5           # in, R5: less than this past the upper cabinet's line is how the line was drawn
+BARE_ABOVE = 0.6           # in: the upper cabinet's line is no further above the splash's top edge than this
+
+
+def bare_tops(pieces, data):
+    """R5: the bit of a tall splash's top edge past the upper cabinet that is red, at a corner whose other side is polished: [dict(piece, side, length,
+    way (-1 left, 1 right), end ("left end", "opening"), at (its middle), ends (where the cabinet ends, the corner), cabinet (the black line), down (the
+    polished side there))]. The black line over the top edge is the bottom of the upper cabinet: past it nothing covers the edge. An edge with no black
+    line at all is R4's."""
+    lines = [s for s in data["segs"] if s.layer == OUTLINE_LAYER and s.color == "black" and s.kind == "LINE" and s.length > BARE_LEAST]
+    out = []
+    for p in (p for p in pieces if p.tall):
+        for i, sd in enumerate(p.sides):
+            if sd.color != "red" or sd.normal[1] < 0.9 or round16(sd.chord) < BARE_LEAST:
+                continue
+            for end, other, step in ((sd.p0, sd.p1, -1), (sd.p1, sd.p0, 1)):
+                k = (i + step) % len(p.sides)        # the side it turns into there, past the corner's own radius
+                if corner_bit(p.sides, k) and p.sides[k].color in POLISHED and abs(dot(p.sides[k].direction, sd.direction)) < 0.94:
+                    k = (k + step) % len(p.sides)
+                down = p.sides[k]
+                if down.color not in POLISHED or abs(down.normal[0]) < 0.7 or min(down.p0[1], down.p1[1]) >= end[1] - 1.0:
+                    continue                         # the corner is not at a polished end
+                u, over = unit(sub(other, end)), []
+                for s in lines:                      # where, from the corner, each black line over this edge begins
+                    a, b = sorted((dot(sub(q, end), u), dot(sub(q, end), sd.normal)) for q in (s.p0, s.p1))
+                    if abs(b[1] - a[1]) < 0.06 * (b[0] - a[0]) and -0.1 <= a[1] <= BARE_ABOVE and b[0] > BARE_LEAST and a[0] < sd.chord:
+                        over.append((max(a[0], 0.0), s))
+                bare, line = min(over, key=lambda x: x[0]) if over else (0.0, None)
+                if round16(bare) >= BARE_LEAST:
+                    q = (end[0] + u[0] * bare, end[1] + u[1] * bare)
+                    way, edge = ("right", p.bbox[2]) if u[0] < 0 else ("left", p.bbox[0])
+                    where = "opening" if abs(end[0] - edge) > 1.0 else f"{way} {'side' if p.part else 'end'}"
+                    out.append(dict(piece=p, side=sd, length=bare, way=1 if u[0] < 0 else -1, end=where, at=((end[0] + q[0]) / 2, (end[1] + q[1]) / 2),
+                                    ends=(q, end), cabinet=line, down=down))
+    return out
+
+
+def rule_bare_tops(bare, findings):
+    """R5 (the shop, 2026-12-26, on a top edge that is red past the upper cabinet, where people see it: "Yes, it must be a critical warning with a separate
+    zoomed in pic")."""
+    for r in bare:
+        size = inch(r["length"])
+        findings.append(Finding("R5", "CRITICAL", r["piece"].label, f"top edge not polished past the upper cabinet: {size} at the {r['end']}", [
+            f"The black line, the bottom of the upper cabinet, ends {r['length']:.3f} before the {r['end']}, and the side there is polished. Nothing covers that "
+            f"bit of the top edge, and it is drawn red. Ask {TEMPLATER}: polish it too?"], at=r["at"],
+            beside=(f"{size} red, polish ?", f"{size} red,\npolish ?"),
+            email=mail("Polish", f"top edge, {'at the ' * (r['end'] == 'opening')}{r['end']}: the last **{size}** past the upper cabinet is red. Nothing covers it: "
+                                 "polish it too?", asks="bare")))
 
 
 def where_return(r):
@@ -6601,7 +6911,9 @@ def return_line(r):
         txt = (f"{word} {inch(r['straight'])} ({r['straight']:.3f}) straight; the {inch(r['corner_r'])} radius corner after it is drawn black"
                + (f", {inch(r['depth'])} ({r['depth']:.3f}) to the {r['onto']} if that corner is polished too" if r["depth"] is not None else "") + ".")
     else:
-        txt = f"{word} {inch(r['straight'])} ({r['straight']:.3f}) straight, with red on both sides of it."
+        txt = f"{word} {inch(r['straight'])} ({r['straight']:.3f}) straight, with red {'past' if r['after'] == 'yellow' else 'on both sides of'} it."
+    if r["after"] == "yellow":
+        return f"{where_return(r)[0].upper() + where_return(r)[1:]}: {txt} The yellow runs {inch(r['red'])} before that."
     return (f"{where_return(r)[0].upper() + where_return(r)[1:]}: {txt} The wall (red) runs {inch(r['red'])} before that."
             + (" A black line ends at that point, marking the wall end." if r["wall_end_mark"] else ""))
 
@@ -6627,10 +6939,10 @@ def rule_polish(data, pieces, findings, returns=(), fireplace=False, profile=Non
     maps, job_total, cut_total = [], 0.0, 0.0
     for p in pieces:
         mine = [r for r in returns if r["_piece"] is p]
-        if [r for r in mine if not r["black"]]:
-            findings.append(Finding("R5", "NOTE", p.label, "polish where the wall ends",
-                                    [return_line(r) for r in mine if not r["black"]],
-                                    at=next(r["point"] for r in mine if not r["black"])))
+        for after, title in (("red", "polish where the wall ends"), ("yellow", "polish where yellow turns green")):
+            some = [r for r in mine if not r["black"] and r["after"] == after]
+            if some:
+                findings.append(Finding("R5", "NOTE", p.label, title, [return_line(r) for r in some], at=some[0]["point"]))
         for r in (x for x in mine if x["black"]):
             # a WARNING since Task 60 (the shop, 2026-12-16: "this type of note ... must be classified as a regualr
             # warnings (Yellow color)"); the words still ask the templater
@@ -6685,6 +6997,7 @@ PROFILE_WORDS = re.compile(r"\b(bevel(?:l?ed|l?ing|s)?|bull[\s-]?nosed?|ogee|du[
 PROFILE_OPEN = re.compile(r"\b(?:await\w*|pending|to be (?:confirmed|decided)|tb[cd]|not (?:yet )?(?:confirmed|decided|sure)|"
                           r"unconfirmed|waiting|maybe|possibly|might)\b|\?", re.I)
 PROFILE_SIZE = re.compile(r"(\d+\s+\d+/\d+|\d+/\d+|\d*\.\d+|\d+)\s*(?:\"|''|in(?:ch(?:es)?)?\b)?", re.I)
+PROFILE_EASED = re.compile(r"\beased?\b", re.I)      # no profile: the polish that green is anyway
 PROFILE_NAMES = (("bevel", "bevel"), ("bull", "bullnose"), ("ogee", "ogee"), ("du", "dupont"), ("cove", "cove"), ("chamfer", "chamfer"),
                  ("mit", "mitered"))
 PROFILE_SOURCES = {"note": "note on the drawing", "email": "email", "subject": "email subject"}
@@ -6711,12 +7024,23 @@ def hearth_profile(data, subject=None, email_text=None):
     polished edge, as green is everywhere). Where he may name one, in this order: a note on the drawing, the email's
     text, its subject. A profile word counts as a whole word (bevel, bullnose, ogee, dupont, cove, chamfer, mitered, and
     their usual spellings), with its size when given; his words, word for word, go with it. A sentence that leaves it
-    open ("awaiting confirmation", "TBD", a question) makes it open: a CHECK with his words, never a ✓.
+    open ("awaiting confirmation", "TBD", a question) makes it open: a CHECK with his words, never a ✓. What he writes later in the thread
+    settles it, whatever he wrote or drew before: "Just confirmed: they want eased edge" (Task 86).
     Returns dict(name, size, source, quote, open, open_source, open_quote): name None when only open words name one."""
+    def sentences(text):
+        return [x for x in re.split(r"(?<=[.!?])\s+|\n+", text or "") if x.strip()]
     sources = [("note", t.get("plain") or t["text"]) for t in data.get("texts", [])] + [("email", email_text or ""), ("subject", subject or "")]
     found = opened = None
+    for words in newest_first(email_text)[:-1]:
+        about = [x for x in sentences(words) if PROFILE_WORDS.search(x) or PROFILE_EASED.search(x)]
+        if about and not any(PROFILE_OPEN.search(x) or PROFILE_WORDS.search(x) and PROFILE_EASED.search(x) for x in about):
+            m = PROFILE_WORDS.search(about[-1])
+            return dict(name=_profile_name(m.group(1)), size=_profile_size(about[-1], m), source="email", quote=" ".join(about[-1].split()),
+                        open=False, open_source=None, open_quote=None, open_name=None) if m else None
+        if about:                                            # left open once more
+            break
     for src, text in sources:
-        for sent in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
+        for sent in sentences(text):
             m = PROFILE_WORDS.search(sent)
             if not m:
                 continue
@@ -7230,7 +7554,7 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
     wholes = pieces
     if tall:                                                     # each piece of a full-height splash is checked on its own
         pieces = [q for p in wholes for q in cut[id(p)] or [p]]
-    returns = [r for p in pieces for r in polish_returns(p, data)]
+    returns = [r for p in pieces for r in polish_returns(p, data, not fireplace)]
     ranges = [] if no_cab else range_openings(pieces)            # R8: on a fireplace job yellow is the flat edge
     open_tops(data, wholes, open_chains, job)                    # R0: what does not close is not checked (Task 83)
     pre = outline_findings(data, wholes, open_chains, returns, ranges) + past_corners(data)
@@ -7258,13 +7582,14 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
     findings = pre + findings
     splash_followups(pieces, fixes, findings)
     sinks = sink_followups(data, pieces, fixes, findings)
+    falls = []
     if fireplace:
         walls = []
         findings.append(Finding("R2", "INFO", "job", f"walls not checked: a {job['type']} job has no splash", []))
     else:
         walls = measure_walls(wholes)        # a wall is one wall, whatever seams the stone on it has (Task 71)
         rule_walls(wholes, walls, findings)
-        rule_floors(wholes, findings)
+        falls = rule_waterfalls(wholes, findings)
     centers = []
     if no_cab:
         survey, setbacks, sink_walls, behind = [], [], [], (None, "no sink on this job")
@@ -7292,6 +7617,8 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
         rule_gaps(pieces, gaps, findings)
     seam_pieces = check_seam_pieces(data, wholes, cut, job, rows, gaps, barred, findings, fireplace, tall)
     polish = rule_polish(data, pieces, findings, returns, fireplace, profile)
+    bare = bare_tops(pieces, data)
+    rule_bare_tops(bare, findings)
     corners = rule_corners(data, pieces, findings, fireplace, tall)
     rule_ranges(ranges, findings)
     fp_edges = fireplace_edges(data, pieces, job, profile) if fireplace else []
@@ -7300,14 +7627,18 @@ def run(path, email_text=None, subject=None, crm=None, beside=()):
     talls = tall_splashes(pieces, gaps, returns) if tall else []
     if tall:
         rule_tall(job, talls, findings)
+        rule_outlet_heights(talls, findings)
+    tight = rule_outlet_ends(pieces, findings)
     rule_mitered(joints, findings, bool(beside))                  # R10: the edges drawn purple, mitered (Task 53, Task 80)
+    rooms = [] if no_cab else miter_rooms(wholes)
+    rule_miter_rooms(rooms, findings)
     legend_checks(data, pieces, findings)
     return dict(data=data, job=job, pieces=pieces, open_chains=open_chains, dims=dims, rows=rows, sinks=sinks,
                 walls=walls, survey=survey, gaps=gaps, polish=polish, returns=returns, islands=islands, corners=corners, findings=findings,
                 fixes=fixes, notes=drawing_notes(data), seams=seams, cooktops=cooktops, setbacks=setbacks,
                 bigs=bigs, ranges=ranges, splashes=splash_list(pieces), fireplace=fp_edges, bars=bars,
                 talls=talls, sink_walls=sink_walls, behind=behind, crm=crm, wholes=wholes, cut=cut, seam_pieces=seam_pieces,
-                joints=joints, centers=centers)
+                joints=joints, centers=centers, waterfalls=falls, miter_rooms=rooms, bare=bare, outlet_ends=tight)
 
 
 def gap_line(g):
@@ -7901,6 +8232,7 @@ def checklist(res):
             out.append(dict(row=name, value=value))
     fine = [r for r in res["rows"] if r.get("verdict") in ("ok", "bar", "bench", "shelf") and r["cab"]]
     row("Seams", "; ".join(x["words"] for x in seam_groups(res)))                       # Task 71
+    row("Waterfall", waterfall_words(res.get("waterfalls") or []))
     row("Front overhang", once(overhang_shown(r) for r in fine if r["role"] == "front"))
     row("Exposed end", once(overhang_shown(r) for r in fine if r["role"] == "side"))
     row("Seating", once(span(r["cab"][1], r["cab"][2]) for r in res["rows"] if r.get("verdict") == "seating"))
@@ -8025,7 +8357,7 @@ def returns_json(r):
     def num(v):
         return None if v is None else round(v, 3)
     c = r["corner"]
-    return dict(piece=r["piece"], side=r["side"], onto=r["onto"], color=r["color"], straight=num(r["straight"]),
+    return dict(piece=r["piece"], side=r["side"], onto=r["onto"], color=r["color"], after=r["after"], straight=num(r["straight"]),
                 corner={"radius": num(c["radius"])} if isinstance(c, dict) else c, corner_r=num(r["corner_r"]),
                 depth=num(r["depth"]), red=num(r["red"]), wall_end_mark=r["wall_end_mark"],
                 point=[num(r["point"][0]), num(r["point"][1])], black=r["black"], match=r["match"],

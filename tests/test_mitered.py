@@ -1,20 +1,23 @@
 """Mitered edges (R10) and the center of a sink (R3c), Task 80. The shop, 2026-12-24: "purple line is mitered edge. So it is always 2 sides and
 they connect to each other during the install - cut under 45 degree"; and of a line drawn through a sink's cabinet: "that line will be center of
 the sink and it is clearly shifted as you can see ... it is not center of the cabinet itselft. This must a warning but not critical".
-Made-up drawings only."""
+Since Task 86 a waterfall's three heights and the room a miter needs before the cabinet. Made-up drawings only."""
 import itertools
 import json
 import math
 import os
 import sys
 
+import ezdxf
 import pytest
+from shapely.geometry import Point
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "checker"))
 sys.path.insert(0, HERE)
 
 import marks  # noqa: E402
+import markup  # noqa: E402
 import painted  # noqa: E402
 import synthetic  # noqa: E402
 import template_check as tc  # noqa: E402
@@ -73,40 +76,188 @@ def test_two_waterfalls_are_no_tops(tmp_path):
     res = tc.run(synthetic.waterfalls(str(tmp_path)))
     assert names(res) == ["top", "waterfall", "waterfall"] and [p.label for p in res["pieces"]] == ['90" top'] + ['40" x 36" waterfall'] * 2
     assert rows(res) == {"Island overhang": '1 1/2", 12"', "Corners": "radius where needed",
+                         "Waterfall": "; ".join(f'{one} one: top 36", middle 36 1/16", bottom 36"' for one in ("left", "right")),
                          "Mitered edges": "island and 2 waterfalls: both sides of both joints match, 45°"}
     assert not tc.sink_cabinets(res["survey"]) and not res["centers"]
     assert asked(res) == [] and not [f for f in res["findings"] if f.rule in ("R2", "R4")]      # the stone stands on the floor: no gap there (Task 83)
 
 
-@pytest.mark.parametrize("floor, words", [(None, "perfectly straight"), (0.0, "perfectly straight"), (0.015, "perfectly straight"),      # one line, two in one
-                                          (1 / 64, '1/64" off straight'), (1 / 16, '1/16" off straight')])                        # direction, a hair off
-def test_a_waterfalls_floor_line_that_is_too_straight(tmp_path, floor, words):
-    """The shop, 2026-12-24, to the installation gap that was asked for there: "irrelevant as this side of waterfall goes all the way to the floor. THe
-    only thing agent needs to check here is this red line is perfectly straight - in that case I would raise a regular alarm that line is too
-    straight - [the templater] did you template the floor or is that perfectly even? Rarely floors are perfectly even"."""
-    res = tc.run(synthetic.waterfalls(str(tmp_path), floor=floor))
-    told = [(f.severity, f.title) for f in res["findings"] if f.title.startswith("floor line")]
-    straight = words == "perfectly straight"
-    assert [s for s, _ in told] == ["WARNING" if straight else "INFO"] * 2 and all(words in t for _, t in told)
-    assert not [f for f in res["findings"] if f.rule in ("R2", "R4")] and not [g for g in res["gaps"] if g["side"].name == tc.FLOOR]
-    note = "the line is too straight. Did you template the floor, or is it perfectly even?"
-    assert asked(res) == ([("WARNING", "R10", note)] * 2 if straight else [])
-    many = "The lines under 2 waterfalls are **too straight**. Did you template the floor, or is it perfectly even?"
-    assert [r["note"] for r in painted.email_rows.drawing_rows(tc.to_dict(res), 1, {}) if r["row"] == "Floor"] == [many] * straight
-    pics = painted.email(res, tmp_path / "e")[1] + [painted.sheet(res, tmp_path)]
-    for pic in pics:                                                     # beside each pin, and no dashes at the floor
-        assert painted.problems(res, pic) == [] and pic.texts.count("too straight, floor templated ?") == 2 * straight
-        assert "installation gap ?" not in pic.texts and not pic.drawings[0][1].plan.dashes
+def leg(side, floor, at=(0.0, 0.0), colors=None):
+    """A waterfall beside a top, on its left, its right, below or above it: its mitered edge starts `at`, `floor` is its line on the floor, [(how far along,
+    how tall)], along from the left or from the top. colors: the two sides', the left or top one first (green)."""
+    (x, y), wide, (c0, c1) = at, floor[-1][0], colors or "gg"
+    put = dict(below=lambda s, h: (x + s, y - h), above=lambda s, h: (x + s, y + h), left=lambda s, h: (x - h, y - s), right=lambda s, h: (x + h, y - s))[side]
+    pts, colors = [put(0, 0), *(put(s, h) for s, h in floor), put(wide, 0)], c0 + "r" * (len(floor) - 1) + c1 + "m"
+    if sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1])) < 0:                      # counter-clockwise, as shaped() wants it
+        pts, colors = pts[::-1], colors[:-1][::-1] + colors[-1]
+    return dict(pts=pts, colors=colors)
 
 
-def test_a_floor_line_with_a_step_was_templated_and_a_short_one_is_not_judged(tmp_path):
-    """All of the floor's edge is judged together, from its first corner to its last."""
+def beside(*sides, size=(90.0, 40.0)):
+    """An island on its cabinet, and where the waterfall of each of these sides starts: 8" off the edge it is mitered to."""
+    (L, D), e = size, 8.0
+    colors, cabinet = "".join("m" if side in sides else "g" for side in ("below", "right", "above", "left")), rect(1.5, 1.5, L - 3, D - 3)
+    top = dict(pts=rect(0, 0, L, D), colors=colors, lines=list(zip(cabinet, cabinet[1:] + cabinet[:1])))
+    return top, dict(below=(0, -e), above=(0, D + e), left=(-e, D), right=(L + e, D))
+
+
+LEAN = (36.625, 36.5625, 36.5)
+FLOORS = [([(0, 36), (40, 36)], (36, 36, 36)), ([(0, 36.625), (40, 36.5)], LEAN), ([(0, 36.5), (40, 36.625)], LEAN[::-1]),       # level, leaning either way
+          ([(0, 36), (20, 36.5), (40, 36)], (36, 36.5, 36)), ([(0, 36.625), (15, 36.578125), (40, 36.5)], LEAN),                 # bent; one line in two pieces
+          ([(0, 36), (12, 36), (12, 35.5), (40, 35.5)], (36, 35.5, 35.5))]                                                       # a step in the floor
+
+
+@pytest.mark.parametrize("side", ["below", "above", "left", "right"])
+@pytest.mark.parametrize("floor, tall", FLOORS)
+def test_a_waterfalls_three_heights(tmp_path, side, floor, tall):
+    """The shop, 2026-12-26: "i would like agent to reflect left and right side of the waterfall in inches as well as middle height", "So 3 heighs (2 from
+    corners and one from the middle)", "heights must very left and very right side"; and of its floor line, which was asked about when it was perfectly
+    straight: "Let`s remove it and dont question it". Hung at a side of the drawing it reads from the top down."""
+    top, at = beside(side, size=(40.0, 40.0))
+    res = tc.run(synthetic.shaped(str(tmp_path), [top, leg(side, floor, at[side])]))
+    three = ("left", "middle", "right") if side in ("below", "above") else ("top", "middle", "bottom")
+    (w,), said = res["waterfalls"], ", ".join(f"{n} {tc.inch(v)}" for n, v in zip(three, tall))
+    assert sorted(names(res)) == ["top", "waterfall"] and w["names"] == three and w["values"] == pytest.approx(tall)
+    assert rows(res)["Waterfall"] == said and asked(res, "R10") == asked(res, "R2") == asked(res, "R4") == []
+    assert [(f.severity, f.title) for f in res["findings"] if "its height" in f.title] == [("INFO", f"waterfall, its height: {said}")]
+    for pic in painted.email(res, tmp_path / "e", files=False)[1] + [painted.sheet(res, tmp_path, files=False)]:
+        assert painted.problems(res, pic) == []
+        its, body, plan = {it.tag[1][-1]: it for it in pic.tagged("fall")}, w["piece"].poly, pic.drawings[0][1].plan
+        assert [painted.said(its[k]) for k in "012"] == [tc.inch(v) for v in tall]
+        lines = [plan.lines[f"fall0.{k}"] for k in range(3)]
+        assert [ln.length for ln in lines] == pytest.approx(tall)                                              # each arrow is as long as its number says
+        assert [body.buffer(1e-6).contains(ln) for ln in lines] == [False, True, False]                        # the outer two right outside its sides
+        assert max(ln.distance(body) for ln in lines) < 14 * plan.pt and painted.shape(its["1"]).intersects(lines[1])
+
+
+OLD = ("too straight", "perfectly straight", "off straight", "not straight", "template the floor", "perfectly even", "floor line")          # Tasks 83 to 85
+
+
+def test_the_floor_line_is_never_asked_about(tmp_path):
+    """However straight it is: no "too straight", no installation gap, no wall that is not straight; not in the email, not in the post, not in the report."""
+    for n, floor in enumerate((None, 0.0, 0.015, 1 / 16, 0.75)):                 # one line, two in one direction, a hair off, as templated, much
+        res = tc.run(synthetic.waterfalls(str(tmp_path), floor=floor, name=f"demo - kitchen floor {n}"))
+        said = json.dumps({k: v for k, v in tc.to_dict(res).items() if k != "facts"}, ensure_ascii=False)
+        assert not [words for words in OLD if words in said] and asked(res) == [] and not [g for g in res["gaps"] if g["side"].name == tc.FLOOR]
+        pics = painted.email(res, tmp_path / f"e{n}", files=False)[1]
+        assert len(pics) == 1 and not pics[0].pins and not pics[0].drawings[0][1].plan.dashes and "straight" not in " ".join(pics[0].texts)
+        assert not [r for r in painted.email_rows.drawing_rows(tc.to_dict(res), 1, {}) if r["mark"] != "ok" or r["row"] == "Floor"]
+    assert "Floor" not in tc.EMAIL_ROWS and "Floor" not in painted.email_rows.ROWS
+
+
+@pytest.mark.parametrize("sides, said", [
+    (("above", "below"), 'top: left 36", middle 36", right 36"; bottom: left 36 5/8", middle 36 9/16", right 36 1/2"'),
+    (("left", "right"), 'left one: top 36", middle 36", bottom 36"; right one: top 36 5/8", middle 36 9/16", bottom 36 1/2"')])
+def test_two_waterfalls_are_told_apart(tmp_path, sides, said):
+    top, at = beside(*sides, size=(40.0, 40.0))
+    pieces = [top] + [leg(side, floor, at[side]) for side, (floor, _) in zip(sides, FLOORS)]
+    res = tc.run(synthetic.shaped(str(tmp_path), pieces))
+    assert rows(res)["Waterfall"] == said and asked(res) == []
+    pic = painted.email(res, tmp_path / "e", files=False)[1][0]
+    assert painted.problems(res, pic) == [] and len(pic.tagged("fall")) == 6
+
+
+def test_three_waterfalls_are_told_apart(tmp_path):
+    """In a row in a drawing of their own: the left one, the middle one, the right one; of four each has its number from left to right."""
+    floors = [[(0, 34 + n / 4), (30, 34 + n / 4)] for n in range(4)]
+    for many, ones in ((3, ("left one", "middle one", "right one")), (4, ("1", "2", "3", "4"))):
+        pieces = [leg("below", floors[n], (n * 50.0, 0.0)) for n in range(many)]
+        res = tc.run(synthetic.shaped(str(tmp_path), pieces, name=f"demo - wf {many}"))
+        tall = [tc.inch(34 + n / 4) for n in range(many)]
+        assert names(res) == ["waterfall"] * many
+        assert rows(res)["Waterfall"] == "; ".join(f"{one}: left {t}, middle {t}, right {t}" for one, t in zip(ones, tall))
+
+
+def test_a_waterfall_with_an_apron_beside_it_has_only_its_own_heights(tmp_path):
+    """What hangs down 10" at the most is a miter of the top: it has its height in its name and no arrows."""
+    top, at = beside("below", "above", size=(40.0, 40.0))
+    res = tc.run(synthetic.shaped(str(tmp_path), [top, leg("below", [(0, 36), (40, 36)], at["below"]), leg("above", [(0, 4), (40, 4)], at["above"])]))
+    assert names(res) == ["top", "waterfall", "miter"] and [w["piece"].hangs for w in res["waterfalls"]] == ["waterfall"]
+    assert rows(res)["Waterfall"] == 'left 36", middle 36", right 36"'
+
+
+def test_all_of_the_floors_edge_is_one_line_and_a_narrow_waterfall_is_one_too(tmp_path):
+    """A step in the floor belongs to it: no gap is asked for there."""
     step = [(0, 0), (40, 0), (40, 36), (20, 36), (20, 35.75), (0, 35.75)]
     res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=step, colors="mgrrrg")], name="demo - wf left"))
     assert names(res) == ["waterfall"] and [t for _, _, t in asked(res)] == [f'40" · {MISSING}']      # nor is a gap asked for at the step
     assert [sd.name for sd in res["pieces"][0].sides if sd.color == "red"] == [tc.FLOOR] * 3
     res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 5, 36), colors="mgrg")], name="demo - wf right"))
     assert [t for _, _, t in asked(res)] == [f'5" · {MISSING}']
+
+
+# ---------------------------------------------------------------------------- the miter's room: how far the cabinet stays behind a mitered edge (Task 86)
+ROOM = 'at least 1 1/4" needed for the miter'
+
+
+def tight(res):
+    """[(level, the row's words, what it asks)] of the cabinets that are in the way of a miter."""
+    return [(f.severity, f.email["note"], f.email["asks"]) for f in res["findings"] if "in the way of the miter" in f.title]
+
+
+def front_miter(folder, lines=(), blue=()):
+    """A 60" top whose front is mitered to a 3" strip, with these lines in it, black and blue."""
+    pieces = [dict(pts=rect(0, 0, 60, 25.5), colors="mgrg", lines=list(lines)), dict(pts=rect(0, -11, 60, 3), colors="ggmg")]
+    path = synthetic.shaped(str(folder), pieces)
+    if blue:
+        d = ezdxf.readfile(path)
+        for a, b in blue:
+            d.modelspace().add_line(a, b, dxfattribs=synthetic.B)
+        d.saveas(path)
+    return tc.run(path)
+
+
+@pytest.mark.parametrize("cabinet, said", [
+    ((1.1875,) * 2, '1 3/16"'), ((1.21,) * 2, '1 3/16"'), ((1.22,) * 2, None), ((1.25,) * 2, None), ((1.5,) * 2, None),              # as shown, to 1/16"
+    ((1.1875, 1.75), '1 3/16"'), ((1.75, 1.1875), '1 3/16"'), ((1.0, 4.0), '1"'), ((6.0,) * 2, None), ((0.0625,) * 2, '1/16"')])
+def test_the_cabinet_stays_an_inch_and_a_quarter_behind_a_mitered_edge(tmp_path, cabinet, said):
+    """The shop, 2026-12-26: "it has to be not less than 1 1/4" along the whole miter edge", "because it would mean that miter wont be able to be attached
+    because cabinet will be impeding". A cabinet that leans against the edge counts by its nearest place."""
+    res = tc.run(synthetic.mitered_island(str(tmp_path), cabinet=(*cabinet, 1.5)))
+    assert tight(res) == ([("WARNING", f"the cabinet is **{said}** behind it, {ROOM}", "miter room")] if said else [])
+    pics = painted.email(res, tmp_path / "e", focus=markup.pick_focus([res]).get(0, ()), files=False)[1]
+    (pic,), plan = pics, pics[0].drawings[0][1].plan                            # a warning has no zoomed photo
+    assert painted.problems(res, pic) == [] and len(pic.pins) == bool(said) and pic.texts.count("cabinet too close for the miter") == bool(said)
+    if said:
+        (it,), near = [it for it in pic.items if not it.radius and painted.said(it) == said], 1.5 if cabinet[0] <= cabinet[1] else 94.5
+        (x, _), _ = it.spot().wire                                               # its tick where the cabinet is nearest, but for the last 5% of the edge
+        assert it.color == marks.OFF and it.pill and abs(x - near) < 0.05 * 96 and painted.shape(it).distance(Point(x, cabinet[near > 48])) < 20 * plan.pt
+
+
+def test_an_island_with_a_miter_on_each_side_has_a_row_for_each(tmp_path):
+    """The seating side has its cabinet 12" back: nothing there."""
+    res = tc.run(synthetic.mitered_island(str(tmp_path), cabinet=(1.0, 1.0, 1.125)))
+    assert [note for _, note, _ in tight(res)] == [f"the cabinet is **{size}** behind it, {ROOM}" for size in ('1"', '1 1/8"', '1 1/8"')]
+    assert [r["note"] for r in painted.email_rows.drawing_rows(tc.to_dict(res), 1, {}) if r["row"] == "Mitered edges"] == [
+        f"{where}: the cabinet is **{size}** behind it, {ROOM}" for where, size in (("Front", '1"'), ("Right end", '1 1/8"'), ("Left end", '1 1/8"'))]
+
+
+@pytest.mark.parametrize("lines, room", [
+    ([], None), ([((0, 7), (60, 7))], None), ([((0, 6), (60, 6))], 6.0),                                    # none; one 7" and one 6" behind the edge
+    ([((20, 1), (23, 1)), ((0, 1.5), (60, 1.5))], 1.0), ([((20, 1), (20.2, 1)), ((0, 1.5), (60, 1.5))], 1.5),            # a short one counts, a bit does not
+    ([((20, 0.5), (20, 3)), ((0, 1.5), (60, 1.5))], 1.5),                                                                # the end of a cabinet, square to it
+    ([((20, 1), (30, 2.7)), ((0, 1.5), (60, 1.5))], 1.0), ([((20, 1), (30, 2.8)), ((0, 1.5), (60, 1.5))], 1.5),          # leaning 9.6 and 10.2 degrees
+    ([((0, -0.5), (60, 2.5))], 0.0), ([((-20, 1), (-1, 1)), ((0, 1.5), (60, 1.5))], 1.5)])                               # across the edge; past its end
+def test_the_cabinet_line_that_counts(tmp_path, lines, room):
+    """The nearest one that runs beside the edge: up to 10 degrees off it and up to 6" behind it. With none nothing is new."""
+    res = front_miter(tmp_path, lines)
+    assert [round(r["room"], 3) for r in res["miter_rooms"]] == ([room] if room is not None else [])
+    assert [note.split("**")[1] for _, note, _ in tight(res)] == ([tc.inch(room)] if room is not None and room < 1.25 else [])
+
+
+def test_a_cabinet_drawn_blue_counts_where_there_is_no_black_line(tmp_path):
+    """As for an overhang (R1)."""
+    blue = [((0, 1), (60, 1))]
+    assert [round(r["room"], 3) for r in front_miter(folder(tmp_path, "a"), blue=blue)["miter_rooms"]] == [1.0]
+    assert [round(r["room"], 3) for r in front_miter(folder(tmp_path, "b"), [((0, 1.5), (60, 1.5))], blue)["miter_rooms"]] == [1.5]
+
+
+def test_only_the_top_has_room_to_keep(tmp_path):
+    """The purple edges of what hangs from it are the same miters: no cabinet is behind them. A green front keeps its own rule (R1)."""
+    res = tc.run(synthetic.waterfalls(str(tmp_path)))
+    assert res["miter_rooms"] == [] and tight(res) == []
+    res = tc.run(synthetic.mitered_island(str(tmp_path), cabinet=(1.5, 1.5, 1.5)))
+    assert {r["piece"].kind for r in res["miter_rooms"]} == {"top"} and len(res["miter_rooms"]) == 3
 
 
 @pytest.mark.parametrize("high, kind", [(4.0, "miter"), (10.0, "miter"), (10.25, "waterfall")])
@@ -198,11 +349,11 @@ def test_the_two_sides_are_as_long_as_each_other(tmp_path, longer, words):
 def test_two_pieces_along_one_long_edge_are_its_other_side_together(tmp_path):
     """A long front apron in two parts: 60" and 36" along the island's 96"."""
     aprons = [dict(pts=rect(0, -11, 60, 3), colors="ggmg"), dict(pts=rect(60.5, -11, 36, 3), colors="ggmg")]
-    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 96, 42), colors="mggg", lines=[((0, 1), (96, 1))])] + aprons))
+    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 96, 42), colors="mggg", lines=[((0, 1.5), (96, 1.5))])] + aprons))
     assert names(res) == ["top", "miter", "miter"] and asked(res, "R10") == []
     assert rows(res)["Mitered edges"] == 'island and 2 miters 3": both sides of both joints match, 45°'
     aprons[1]["pts"] = rect(60.5, -11, 34, 3)
-    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 96, 42), colors="mggg", lines=[((0, 1), (96, 1))])] + aprons))
+    res = tc.run(synthetic.shaped(str(tmp_path), [dict(pts=rect(0, 0, 96, 42), colors="mggg", lines=[((0, 1.5), (96, 1.5))])] + aprons))
     assert asked(res, "R10") == [("WARNING", "R10", '96" and 94" (2 pieces): the two sides must be the same')]
 
 

@@ -5,6 +5,8 @@
     POST /check-json   the same as one JSON body, files as [{"name", "content_base64"}], and "email" to get the complete
                        message for the templater back (service/email_note.py)
                        (both: header X-Api-Key must equal the CHECKER_API_KEY setting; same answer)
+    POST /templates/note one message that the templater wrote later in a template's thread, as JSON, the same key: his words are kept
+                       with the thread's templates in the job record, and what they say of a sink (service/later.py)
     POST /cnc/templates  the same body as /check-json, the same key: stores the drawings in the job record and does
                        nothing else (no AI review, no pictures, no email, no chat text)
     POST /cnc/files      one file from the courier on the saw's PC: the raw bytes, what it is in the headers
@@ -67,6 +69,7 @@ from checker import email_rows
 from service import cutouts
 from service import email_note
 from service import inbox
+from service import later
 from service import moraware
 from service import others
 from service import review as ai
@@ -98,6 +101,7 @@ AI_BETA_LINE = "<i>Beta: measured by code, reviewed by AI. Every number comes fr
 CUT_LINE = "… message cut short: the rest is in the full report"
 MORE_AI_LINE = "<i>More AI notes in the full report.</i>"
 TEXT_FIELDS = ("subject", "email_text", "thread_id", "message_id", "received_at", "templater")     # templater: /cnc/templates (Task 71)
+NOTE_FIELDS = ("thread_id", "message_id", "received_at", "subject", "email_text", "new_text")          # /templates/note (Task 86)
 STORE_BUDGET_S = 5.0              # what writing to the job record may add to a check, at most
 STORE_ONLY_BUDGET_S = 60.0        # ... and what it may take on /cnc/templates, which does nothing else
 STORE_ASK_S = 60.0                # /health asks the store how it is at most this often
@@ -387,9 +391,11 @@ def chat_photos(subject: str | None, files: list[dict], photos: dict[int, list[d
         for p in photos.get(i, []):
             x = next((x for x in f["findings"] if p["focus"] and x["id"] == f"F{p['focus']}"), None)
             said, name = f"{p['letter']} · {p['area']}", "photo"
-            if x:
-                name = x.get("label") or x["id"]
-                said = f"{name} · " + (f"{x['email']['row']}: {email_rows.say(x)}".replace("**", "") if x.get("email") else x["title"])
+            if x:                                    # one for all the edges with the same number: said as the list says it
+                xs = [y for y in f["findings"] if y["id"] in {f"F{n}" for n in p.get("findings") or [p["focus"]]}]
+                name = email_rows.refs_text([y.get("label") or y["id"] for y in xs])
+                said = f"{name} · " + ("; ".join(f"{row}: {text}" for row, _, text, _ in email_rows.grouped([(y, "crit") for y in xs])).replace("**", "")
+                                       if all(y.get("email") for y in xs) else x["title"])
             if not out:
                 said = " · ".join(t for t in ("Template check", _short(subject or "", 200)) if t) + "\n" + said
             out.append(dict(name=safe_name(f"{os.path.splitext(f['name'])[0]} {name}") + ".png", for_file=f["name"], caption=said, closeup=bool(x),
@@ -517,7 +523,7 @@ def store_drawings(drawings: list[tuple[str, bytes, dict | None]], fields: dict,
     global _store_failed
     if not os.environ.get("JOB_STORE", "").strip():
         return None
-    email = {k: fields.get(k) for k in ("subject", "thread_id", "message_id", "received_at")}
+    email = dict({k: fields.get(k) for k in ("subject", "thread_id", "message_id", "received_at")}, text=fields.get("email_text"))
     items = [dict(name=name, data=data, result=res, site=site, crm=crm, **({"cutout_notes": notes.get(name) or []} if notes is not None else {}))
              for name, data, res in drawings]
 
@@ -590,6 +596,63 @@ def store_only(items: list[tuple[str, BinaryIO, int]], fields: dict):
     if not stored["ok"]:
         return _error(502, "the job record could not be written: " + stored["error"])
     return dict(version=VERSION, cnc_version=CNC_VERSION, files=files, ignored=ignored, store=stored)
+
+
+def take_note(fields: dict):
+    """/templates/note (Task 86): what the templater wrote later, into the records of his thread's templates (service/later.py). Their stored
+    drawings are read again with all his words, as at their first check: with the other drawings of their email and with what Moraware said then. Code
+    only: no AI, no picture, no email. The answer has the line for the chat; none when the job record has no template of this thread."""
+    by, thread, words, new = f"template-check {VERSION}", fields["thread_id"], fields["email_text"] or fields["new_text"], later.plain(fields["new_text"])
+    out = dict(version=VERSION, thread_id=thread, message_id=fields["message_id"], templates=0, changed=0, read="", telegram_html="")
+    try:
+        store = job_store.open_store()
+        recs = later.of_thread(store, thread)
+        if not recs:
+            return out
+        now, rows = store.now(), []
+
+        def said(rec: dict) -> tuple:
+            return later.with_message(rec.get("said"), words, new, fields["received_at"], rec.get("received"), now)
+        with tempfile.TemporaryDirectory(prefix="tnote-", ignore_cleanup_errors=True) as tmp:
+            paths = {}
+            for k, rec in enumerate(recs):
+                data = store.file(rec["sha256"])
+                if data is not None:
+                    paths[rec["sha256"]] = path = Path(tmp) / f"f{k}" / safe_name((rec.get("names") or ["template.dxf"])[0])
+                    path.parent.mkdir()
+                    path.write_bytes(data)
+
+            def read(rec: dict, text: str) -> dict | None:
+                folder, path = Path(tempfile.mkdtemp(dir=tmp)), paths.get(rec["sha256"])
+                if path is None:
+                    return None
+                email = _email_file(folder, dict(subject=later.subject(rec, thread), email_text=text))
+                with _slots:
+                    res, err = check_dxf(path, email, crm_file(folder, rec.get("crm"), path.name),
+                                         [paths[r["sha256"]] for r in later.beside(rec, recs, thread) if r["sha256"] in paths])
+                return None if err or not isinstance(res.get("facts"), dict) else job_store.reading(res, by)
+            for rec in recs:
+                kept, mine = said(rec)
+                text = later.as_read(kept, words)
+                res = read(rec, text)
+                before = read(rec, later.as_read(kept, words, mine)) if res and mine and rec.get("by") != by else None
+                got = later.by_words(res["facts"], text) if res and mine else None          # not mine: its check had these words, and nothing changes
+
+                def change(old: dict | None, got=got, res=res if got else None, before=before) -> dict | None:
+                    return later.changed(old, said(old)[0], by, now, got, res, before) if old else None
+                _, written = store.update(f"templates/{rec['sha256']}.json", change)
+                out["changed"] += int(written)
+                rows.append((((rec["facts"].get("job") or {}).get("area") or ""), rec["facts"],
+                             later.by_words(res["facts"], new) if res else later.NOTHING))
+        out.update(templates=len(recs), read=later.in_words(rows))
+        if out["changed"]:
+            store.events([dict(what="the templater wrote later", message_id=fields["message_id"], templates=len(recs), changed=out["changed"],
+                               read=bool(out["read"]), by=by, route="templates/note")])
+    except job_store.StoreError as exc:                  # the automation asks again, and what was done already is not done twice
+        return _error(503, "the job record could not be reached: " + str(exc))
+    job = later.subject(recs[0], thread) or (recs[0]["facts"].get("job") or {}).get("name") or "a template"
+    out["telegram_html"] = later.chat_line(ai.settings()["templater"], job, new, out["read"])
+    return out
 
 
 def run_all(items: list[tuple[str, BinaryIO, int]], fields: dict, route: str = "check") -> dict:
@@ -720,7 +783,7 @@ INSTALLERS = "<b>Installers:</b> put the sink in the cabinet before the countert
 
 def _return_line(f: dict, r: dict) -> str:
     where = f"{r['side']}, at the {r['onto']}" if r.get("onto") else r["side"]
-    return _e(_short(f"• {email_rows.named(f, r['piece'])}, {where}: {r['short']}", 200))
+    return _e(_short(f"• {email_rows.named(f, r['piece'])}, {where}: {r['short']}{', from where the yellow ends' * (r.get('after') == 'yellow')}", 200))
 
 
 def _finding_lines(f: dict, i: int, notes: dict) -> list[tuple[list[str], int]]:
@@ -1095,6 +1158,39 @@ async def check_json(request: Request):
     if isinstance(got, JSONResponse):
         return got
     return await _answer("check-json", got[0], got[1], t0)
+
+
+@app.post("/templates/note")
+async def templates_note(request: Request):
+    """{"thread_id", "message_id", "received_at" (the message's time), "subject", "email_text" (all his own words in the thread, a form feed between two
+    messages), "new_text" (this message)}. Answers {"version", "thread_id", "message_id", "templates" (how many of the thread are stored), "changed" (how
+    many records), "read" (what its words say of the sinks, "" for nothing), "telegram_html" (the line for the chat, "" with no template)}. 503 when the
+    server has no job record, or it cannot be reached."""
+    err = _auth_error(request) or _no_store()
+    if err:
+        return err
+    t0 = time.monotonic()
+    try:
+        body = json.loads(b"".join([chunk async for chunk in _limited(request, MAX_FIELD_BYTES)]))
+    except _TooBig:
+        return _error(413, f"the message is over {MAX_FIELD_BYTES // MB} MB")
+    except ValueError:
+        return _error(400, "the body is not valid JSON")
+    if not isinstance(body, dict):
+        return _error(400, "the body must be a JSON object")
+    fields = {k: body.get(k) for k in NOTE_FIELDS}
+    fields["received_at"] = job_store.when(fields["received_at"])
+    wrong = next((k for k, v in fields.items() if v is not None and not isinstance(v, str)), None)
+    if wrong:
+        return _error(400, f"'{wrong}' must be a string")
+    missing = next((k for k in ("thread_id", "received_at", "new_text") if not later.plain(fields[k])), None)
+    if missing:
+        return _error(400, f"'{missing}' is missing" + (", or is not a time" if missing == "received_at" else ""))
+    got = await run_in_threadpool(take_note, fields)
+    if isinstance(got, dict):
+        log.info("templates/note: %d template(s) of the thread, %d changed, %s, %.1f s", got["templates"], got["changed"],
+                 "read" if got["read"] else "kept" if got["templates"] else "nothing stored", time.monotonic() - t0)
+    return got
 
 
 @app.post("/cnc/templates")

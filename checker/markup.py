@@ -65,7 +65,7 @@ KEY = {"overhang": ("dot", OK, "overhang"), "big": ("dot", OK, "overhang"), "off
        "bar": ("dot", OK, "overhang"), "gap": ("dot", GREY, "installation gap"), "wall": ("line", EDGE["black"], "wall line"),
        "asked": ("dash", SEV["WARNING"], "no black line"), "ring": ("ring", SEV["WARNING"], "no radius"), "open": ("dash", OPEN, "outline open"),
        "range": ("line", RNG, "range opening"), "radius": ("dot", NOTE, "R = radius"), "setback": ("line", SET, "setback"),
-       "polish": ("ring", POLISH, "polish"), "polished": ("dot", OK, "polished edge"), "black": ("line", SEV["WARNING"], "drawn black"),
+       "polish": ("ring", POLISH, "polish"), "black": ("line", SEV["WARNING"], "drawn black"),
        "seam": ("dash", EDGE["red"], "seam"), "sinkcab": ("line", SINK, "sink cabinet"), "free": ("line", SINK, "free space"),
        "reveal": ("dot", SINK, "reveal, lip"), "tall": ("line", LOOSE, "splash to come"), "loose": ("line", LOOSE, "not a piece"),
        "dw": ("dot", TEXT, "DW = dishwasher"), "flat": ("line", RNG, "flat edge"), "outlet": ("dot", TEXT, "outlets"),
@@ -354,9 +354,10 @@ def best_plan(res, frame, paper, looks, least=WANTED, last=None, **shows):
 
 def crowded(cv, least=WANTED):
     """Whether a text the picture needs found no room (or one that yields to every other, or the words of a pin: another look may have it), or
-    stands on the stone (a radius), outside its piece (a sink's), in front of its notch (a farmhouse sink's) or further out with a thin line."""
+    stands on the stone, or in its cut-out but smaller or away from its corner (a radius), outside its piece (a sink's), in front of its notch (a
+    farmhouse sink's) or further out with a thin line."""
     return any(it.worth >= least or it.meek or it.tag and it.tag[0] == "ask" for it in cv.left) or any(
-        it.at is not None and it.spot().how in ("lead", "on", "out", "front") for it in cv.items)
+        it.at is not None and it.spot().how in ("lead", "on", "inner", "out", "front") for it in cv.items)
 
 
 def crowd(cv):
@@ -499,11 +500,12 @@ def email_pictures(res, out_dir, stem="photo", first=0, focus=(), levels=None):
     png = os.path.join(out_dir, f"{stem}.png")
     out = [dict(png=png, letter=L, area=area_of(res), findings=[i for i, _ in marked], labels=sorted((labels[i] for i, _ in marked), key=label_key),
                 focus=None, level=None, **area_photo(res, marked, labels, png))]
-    words = focus_words(res, focus)
+    words, same = focus_words(res, focus), same_number(res, [i for i, f in nf.items() if f.severity in FOCUS_LEVELS and f.at is not None])
     for i in sorted(focus, key=lambda i: label_key(labels[i])):
-        png = os.path.join(out_dir, f"{stem}-zoom-{i}.png")
-        out.append(dict(png=png, letter=L, area=area_of(res), findings=[i], labels=[labels[i]], focus=i, level=nf[i].severity, inner=None, cut=None,
-                        **zoomed_photo(res, i, nf[i], png, labels[i], words[i], out[0]["scale"])))
+        png, (said, ids) = os.path.join(out_dir, f"{stem}-zoom-{i}.png"), same.get(i, (words[i], [i]))
+        named = sorted((labels[n] for n in ids), key=label_key)
+        out.append(dict(png=png, letter=L, area=area_of(res), findings=ids, labels=named, focus=i, level=nf[i].severity, inner=None, cut=None,
+                        **zoomed_photo(res, i, nf[i], png, labels[i], said, out[0]["scale"], email_rows.refs_text(named))))
     return out
 
 
@@ -515,6 +517,7 @@ FOCUS_LEVELS = ("CRITICAL",)         # the shop (2026-12-23): "for warnings ( or
 FOCUS_MAX = 10                       # zoomed photos in one email at most; the email says so under an area's photo that has more
 FOCUS_W, FOCUS_H = 8.0, 6.0          # in at DPI: 1200 x 900 px. Gmail shows it 1000 px wide on a computer and the whole width on a phone
 SINK_H = 7.6                         # in: a sink too close to its panel: its whole cabinet and the numbers beside it are in sight, as big as they can be
+FOCUS_LINES = 4                      # the lines its words may have at most; a fourth makes the picture taller
 FOCUS_FADE = 0.22                    # the rest of the drawing, faded (as on the chat's close-ups of the CNC check)
 FOCUS_LW = 5.0                       # the finding's own lines, thick
 FOCUS_SPAN = (12.0, 50.0)            # in of drawing across the picture: at least, and at most (a longer edge runs off it)
@@ -522,19 +525,34 @@ FOCUS_CLOSER = 1.25                  # several edges with one finding are all in
 FOCUS_MARGIN = 6.0                   # in round the finding's own lines (a sink's wall behind it, at 5 1/2", is in sight)
 FOCUS_RIM = 9.0                      # pt between the frame of the zoomed drawing and the texts in it
 FOCUS_WORDS = 48.0                   # pt outside the edges with no cabinet line: room for the words at each
+BARE_SPAN, OUTLET_SPAN = 11.0, 13.0  # in of drawing across: a corner past the upper cabinet; an outlet near the end of its splash
 SIZE_PT, SIZE_SPAN = 28.0, 4.0       # pt: an overhang is at least this deep on its zoomed photo, down to this many inches across
 
 
 def pick_focus(results, levels=None):
     """Which findings of the whole email get a zoomed photo: every CRITICAL with a place, in drawing and report order, FOCUS_MAX at most.
     results: the checker's result of each drawing, None where it failed; levels: per drawing index, {F number: level}, those the AI review
-    lowered (Task 75). Returns {drawing index: {F numbers}}."""
-    every = [(k, i) for k, res in enumerate(results) if res is not None for i, f in numbered(res)
-             if (levels or {}).get(k, {}).get(i, f.severity) in FOCUS_LEVELS and f.at is not None]
+    lowered (Task 75). The same number at several edges has one, of the first of them (the shop, 2026-12-26: "Agree, that makes a lot of sense").
+    Returns {drawing index: {F numbers}}."""
+    every = []
+    for k, res in ((k, res) for k, res in enumerate(results) if res is not None):
+        level = {i: (levels or {}).get(k, {}).get(i, f.severity) for i, f in numbered(res) if f.at is not None}
+        ids = [i for i, lv in level.items() if lv in FOCUS_LEVELS]
+        rest = {i for group in same_number(res, ids).values() for i in group[1][1:]}
+        every += [(k, i) for i in ids if i not in rest]
     out = {}
     for k, i in every[:FOCUS_MAX]:
         out.setdefault(k, set()).add(i)
     return out
+
+
+def same_number(res, ids):
+    """Of these findings those that are one row of the list, one number at several edges (email_rows.SAME_NUMBER): {the first one's F number: (the row's
+    words, the F numbers)}."""
+    xs = [dict(id=f"F{i}", piece=f.piece, email=f.email) for i, f in numbered(res)
+          if i in ids and getattr(f, "email", None) and f.email["row"] in email_rows.SAME_NUMBER]
+    groups = [(row, text, sorted(int(x["id"][1:]) for x in group)) for row, _, text, group in email_rows.grouped([(x, "crit") for x in xs])]
+    return {g[0]: (f"{row}: {text.replace('**', '')}", g) for row, text, g in groups if len(g) > 1}
 
 
 def focus_words(res, ids):
@@ -568,6 +586,10 @@ def zoom_kind(res, f):
         fit = next((r["fit"] for r in res["survey"] if r.get("fit") and r["fit"]["level"] == "CRITICAL" and here(tc.fit_at(r["fit"]))), None)
         if fit:
             return "sink", fit
+    for rule, kind, key in (("R5", "bare", "bare"), ("R9", "outlet", "outlet_ends")):          # red past the upper cabinet; an outlet too near to the end
+        got = next((r for r in res.get(key) or [] if here(r["at"])), None) if f.rule == rule else None
+        if got:
+            return kind, got
     if f.rule == "R0":                               # of a top that was not checked its own openings, or where its lines meet (Task 83)
         t = next((t for t in res["data"].get("unchecked", []) if here(t["at"])), None)
         return "open", (t["ends"] if t else [q for o in res["data"].get("opens", []) for q in o["ends"]]) or [f.at]
@@ -583,6 +605,10 @@ def zoom_segs(res, f, kind, item):
         return [s for sd in item for s in sd.segs]
     if kind == "splash":
         return [s for sd in item["piece"].sides for s in sd.segs]
+    if kind == "bare":                               # Plan.zoomed_bare has them
+        return []
+    if kind == "outlet":
+        return list(item["lp"]["segs"])
     if kind == "open":                               # the lines that end there, or meet there
         return [s for s in res["data"]["segs"] if s.layer == tc.OUTLINE_LAYER and s.kind != "CIRCLE" and s.color in tc.OUTLINE_COLORS
                 and any(LineString(seg_xy(s)).distance(Point(e)) <= 2 * tc.JOIN_TOL for e in item)]
@@ -610,6 +636,13 @@ def zoom_window(f, kind, item, segs, w, h, far=math.inf):
         depth, n = item["cab"][0], item["side"].normal
         wide = max(min(FOCUS_SPAN[0], w * depth / SIZE_PT), SIZE_SPAN, 4 * depth)
         cx, cy = f.at[0] - n[0] * 0.1 * wide, f.at[1] - n[1] * 0.1 * wide / aspect
+        return cx - wide / 2, cx + wide / 2, cy - wide / aspect / 2, cy + wide / aspect / 2
+    if kind in ("bare", "outlet"):                   # the corner, with some of the cabinet and of the polished end; the outlet and the end beside it
+        if kind == "bare":
+            at, wide, (dx, dy) = item["ends"][1], max(BARE_SPAN, 5 * item["length"]), (-0.14 * item["way"], -0.08)
+        else:
+            at, wide, (dx, dy) = item["arrow"][1], OUTLET_SPAN, (-0.12 * v for v in item["out"])
+        cx, cy = at[0] + dx * wide, at[1] + dy * wide / aspect
         return cx - wide / 2, cx + wide / 2, cy - wide / aspect / 2, cy + wide / aspect / 2
     if kind == "sink" and tc.too_close(item):        # the cabinet with its numbers beside it, from the front edge to the wall
         fr = item["_frame"]
@@ -652,25 +685,32 @@ def splash_ends(grown):
     return out
 
 
-def zoomed_photo(res, i, f, png, label, words, scale):
+def zoomed_photo(res, i, f, png, label, words, scale, refs=None):
     """The zoomed photo of one CRITICAL: its pin, the row's name in bold and the email's words in grey; under them the drawing, close up: its
     own lines thick and bright (zoom_segs), the rest faded, the pin on the line, and its size on an arrow (_zoom_marks). FOCUS_W x FOCUS_H
-    at DPI. scale: the big photo's, which it must be closer than. Returns dict(size (px), scale, crowd)."""
+    at DPI. scale: the big photo's, which it must be closer than. refs: the labels of all the edges with that number, 'B1–B4', where it stands for
+    several. Returns dict(size (px), scale, crowd)."""
     kind, item = zoom_kind(res, f)
     segs, col = zoom_segs(res, f, kind, item), SEV[f.severity]
-    high = SINK_H if kind == "sink" and tc.too_close(item) else FOCUS_H
-    fig = plt.figure(figsize=(FOCUS_W, high), dpi=DPI, facecolor="white")
-    W, H, pad, r = FOCUS_W * 72, high * 72, 18.0, 19.0
+    W, pad, r = FOCUS_W * 72, 18.0, 19.0
     name, _, note = words.partition(": ")
+    refs = refs or label
+    wide = max(measure(refs, 18, "bold")[0] + 1.1 * r, 2 * r) if refs != label else 2 * r            # a pin, longer for several labels
+    left = pad + wide + 12
+    lines = wrap(note[:1].upper() + note[1:], 18, "normal", W - left - pad)[:FOCUS_LINES]
+    high = (SINK_H if kind == "sink" and tc.too_close(item) else FOCUS_H) + 25 / 72 * max(0, len(lines) - 3)      # taller for a fourth line
+    fig = plt.figure(figsize=(FOCUS_W, high), dpi=DPI, facecolor="white")
+    H = high * 72
     head = fig.add_axes([0, 0, 1, 1], zorder=-1)
     head.axis("off")
     head.set_xlim(0, W)
     head.set_ylim(H, 0)
-    left = pad + 2 * r + 12
-    head.add_patch(Circle((pad + r, pad + r), r, fc=col, ec="none"))
-    head.text(pad + r, pad + r + 0.364 * 18, label, fontproperties=font(18, "bold", label), color="white", ha="center", va="baseline")
+    if wide > 2 * r:
+        head.add_line(Line2D([pad + r, pad + wide - r], [pad + r, pad + r], color=col, lw=2 * r, solid_capstyle="round"))
+    else:
+        head.add_patch(Circle((pad + r, pad + r), r, fc=col, ec="none"))
+    head.text(pad + wide / 2, pad + r + 0.364 * 18, refs, fontproperties=font(18, "bold", refs), color="white", ha="center", va="baseline")
     head.text(left, pad - 2, name[:1].upper() + name[1:], fontproperties=font(22, "bold", name), color=TEXT, ha="left", va="top")
-    lines = wrap(note[:1].upper() + note[1:], 18, "normal", W - left - pad)[:3]
     for n, ln in enumerate(lines):
         head.text(left, pad + 28 + n * 25, ln, fontproperties=font(18, "normal", ln), color=GREY, ha="left", va="top")
     top = pad + max(2 * r, 28 + 25 * len(lines)) + 0.7 * pad      # the drawing's frame, under the words
@@ -691,6 +731,10 @@ def zoomed_photo(res, i, f, png, label, words, scale):
             plan.beside_edge(next(p for p in res["pieces"] if any(s is sd for s in p.sides)), sd, "no cabinet line", col, ZOOM["num"], WANTED)
     elif kind == "splash":
         plan.zoomed_splash(splash_ends(item), item["piece"])
+    elif kind == "bare":
+        plan.zoomed_bare(item)
+    elif kind == "outlet":
+        plan.zoomed_outlet(item)
     elif kind == "sink" and tc.too_close(item):
         plan.panel_room(item, 0, plan.any_home(f.at), zoom=True)
         plan.centers(named=True)                     # how far it is off the middle of its cabinet, when that is asked too

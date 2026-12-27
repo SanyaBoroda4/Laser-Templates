@@ -759,6 +759,12 @@ def _a4(sc, f):
     return SimpleNamespace(focus=focus, lines=lines, texts=texts)
 
 
+def _takes(n) -> str:
+    """The first two parts of a sink's room to its panel (the shop, 2026-12-26: the lip does not begin at the cut-out): '1/8" reveal + 1" lip,'; ""
+    where the outline round the cut-out is the rim itself, or for a finding stored before the reveal was."""
+    return f"{inch(n['over'])} reveal + {inch(n['lip'])} lip,\n" if n.get("over") and n.get("lip") is not None else ""
+
+
 def _a1(sc, f):
     """The cut-out, the wall edge and the cabinet panels, each distance with its limit."""
     n = f.get("numbers") or {}
@@ -797,7 +803,7 @@ def _a1(sc, f):
                 room = n.get("anchors") if f.get("level") == "CRITICAL" else None   # Task 52: what is left for the anchors
                 if room is not None and abs(v - min(panels or [v])) < 1e-6:
                     t = f"{inch(v)} to the panel:\n" + (f"on its base it needs {inch(n['need'])}" if n.get("held") == "base" and n.get("need") else
-                                                        f"{inch(max(room, 0.0))} for the anchors (need {inch(n.get('limit') or 0.75)})")
+                                                        _takes(n) + f"{inch(max(room, 0.0))} for the anchors (need {inch(n.get('limit') or 0.75)})")
                 else:
                     t = f"{inch(v)} to the panel" + (f" (limit {inch(lim_p)})" if lim_p else "")
             elif what == "behind":                   # Task 71 (M1): no drawing says where the wall is

@@ -423,7 +423,7 @@ def test_a1_a_kitchen_sink_with_room_all_round(tmp_path, turn):
                         'cabinet panels (limit 2 1/8"); 5 7/8" to the back wall (limit 5 1/2", kitchen, a stone splash assumed); 3 5/8" to the '
                         'front edge; cabinet 36" between the panels.')
     assert a1.lines[1:5] == [
-        'The sink\'s room to the panel: 1/8" of stone over the sink, the lip 1" and 1" for the anchors: 2 1/8".',
+        'The sink\'s room to the panel: 1/8" reveal + 1" lip (both assumed) and 1" for the anchors: 2 1/8".',
         "To the red edge behind it in the templater's drawing: 5 7/8\" (5.9) at the closest point.",
         'Nothing says what goes on the wall: a stone splash 1 1/4" thick is assumed, so 5 1/2". With tile 4 3/4" would do.',
         'With a stone splash assumed on the wall, 4 5/8" is left for the faucet.']
@@ -439,14 +439,14 @@ def test_a1_a_kitchen_sink_close_to_a_cabinet_panel(tmp_path, gap, size, left):
     c = found(res, "A1", "CRITICAL")
     assert len(c) == (1 if left else 0) and not found(res, "A1", "WARNING")
     if left:
-        assert c[0].title == (f'Sink A1 is {size} from the right panel of the sink cabinet: it needs 2 1/8" for the anchors. The templater gave no lip, so the '
-                              f'usual 1" is taken, with the stone 1/8" over the sink: the lip ends {left} from the panel, and the anchors need 1". If it sits '
-                              'on its base, 1 1/8" is enough. Check the sink and the cabinet before cutting.')
+        assert c[0].title == (f'Sink A1 is {size} from the right panel of the sink cabinet: it needs 2 1/8": 1/8" reveal + 1" lip (both assumed) + 1" for the '
+                              f'anchors. The templater gave no lip, so the usual 1" is taken: the lip ends {left} from the panel. If it sits on its base, '
+                              '1 1/8" is enough. Check the sink and the cabinet before cutting.')
         n = c[0].numbers
         assert n["panels"] == pytest.approx([gap, 6 - gap]) and n["anchors"] == pytest.approx(gap - 1.125, abs=1e-3)
         assert (n["lip"], n["lip_given"], n["over"], n["need"], n["held"], n["limit"], n["side"]) == (1.0, False, 0.125, 2.125, None, 1.0, "right")
         assert c[0].piece == "A1"                                                              # seen from the front: the wall is at y = 0
-        assert c[0].lines[1] == 'The sink\'s room to the panel: 1/8" of stone over the sink, the lip 1" and 1" for the anchors: 2 1/8".'
+        assert c[0].lines[1] == 'The sink\'s room to the panel: 1/8" reveal + 1" lip (both assumed) and 1" for the anchors: 2 1/8".'
 
 
 @pytest.mark.parametrize("wall,size", [(5.4375, '5 7/16"'), (5.46, '5 7/16"'), (5.48, None), (5.5, None), (5.85, None)])
@@ -1247,9 +1247,9 @@ def lipped(x, lip):
 
 @pytest.mark.parametrize("lip,gap,said", [
     (0.5, 1.5, None),                    # 1/2" + 1" for the anchors: the outline is the sink's rim itself, nothing comes on top
-    (0.5, 1.4375, 'it needs 1 1/2" for the anchors. The templater\'s lip is 1/2" (the outline he drew round the cut-out), with the stone over the sink '
-                  'counted in it: the lip ends 15/16" from the panel'),
-    (None, 1.5, 'it needs 2 1/8" for the anchors. The templater gave no lip, so the usual 1" is taken, with the stone 1/8" over the sink: the lip '
+    (0.5, 1.4375, 'it needs 1 1/2": 1/2" to the sink\'s outline + 1" for the anchors. The templater\'s lip is 1/2" (the outline he drew round the cut-out): '
+                  'the lip ends 15/16" from the panel'),
+    (None, 1.5, 'it needs 2 1/8": 1/8" reveal + 1" lip (both assumed) + 1" for the anchors. The templater gave no lip, so the usual 1" is taken: the lip '
                 'ends 3/8" from the panel')])
 def test_a1_the_lip_he_drew_counts(tmp_path, lip, gap, said):
     """The outline round the cut-out is the sink's rim, as in the template check (R3f, Task 85)."""
@@ -1313,11 +1313,11 @@ def near_panel(tmp_path, f, gap, wall=5.9):
     return check(tmp_path, [laid(L_TOP, sinks=[(20.0 + gap, wall, 30, 16, 1.0)])], [f])
 
 
-@pytest.mark.parametrize("held, how, lip, need, ends", [
-    (False, None, None, 2.125, "for the anchors"), (None, None, None, 2.125, "for the anchors"),
-    ("anchors", '"on anchors"', 1.0, 2.125, "for the anchors"), ("anchors", '"on anchors"', 0.75, 1.875, "for the anchors"),
-    ("base", '"on its base"', 1.0, 1.125, "on its base"), ("base", '"on its base"', 1.5, 1.625, "on its base")])
-def test_a1_what_the_panel_needs_by_how_the_sink_is_held(tmp_path, held, how, lip, need, ends):
+@pytest.mark.parametrize("held, how, lip, need, takes", [
+    (False, None, None, 2.125, '1/8" reveal + 1" lip (both assumed)'), (None, None, None, 2.125, '1/8" reveal + 1" lip (both assumed)'),
+    ("anchors", '"on anchors"', 1.0, 2.125, '1/8" reveal (assumed) + 1" lip'), ("anchors", '"on anchors"', 0.75, 1.875, '1/8" reveal (assumed) + 3/4" lip'),
+    ("base", '"on its base"', 1.0, 1.125, '1/8" reveal (assumed) + 1" lip'), ("base", '"on its base"', 1.5, 1.625, '1/8" reveal (assumed) + 1 1/2" lip')])
+def test_a1_what_the_panel_needs_by_how_the_sink_is_held(tmp_path, held, how, lip, need, takes):
     """The shop, 2026-12-26: "If the sink is still undermount but sitting on the base then 1 1/8" disrtance is good as installers dont need extra 1" for
     anchors installation". Facts stored before that say nothing of it: not known, so the anchors count, and the words name the other number."""
     f = held_facts(tmp_path / "t", held, how, **(dict(lip=lip, lip_how=f'"{lip} in" in the email', lip_known=True) if lip else {}))
@@ -1330,7 +1330,8 @@ def test_a1_what_the_panel_needs_by_how_the_sink_is_held(tmp_path, held, how, li
         (room,) = [ln for ln in i.lines if ln.startswith("The sink's room to the panel")]
         assert room.endswith(f'it sits on its base ({how}), so no anchors: {tc.inch(need)}.' if held == "base" else f'and 1" for the anchors: {tc.inch(need)}.')
     (c,) = found(res, "A1", "CRITICAL")
-    assert f"it needs {tc.inch(need)} {ends}. The templater" in c.title
+    assert (f"it needs {tc.inch(need)} on its base: {takes}. The templater" if held == "base" else
+            f'it needs {tc.inch(need)}: {takes} + 1" for the anchors. The templater') in c.title
     assert ("If it sits on its base, 1 1/8\" is enough" in c.title) == (not held)                        # nobody said how: the number that would do
 
 
@@ -1404,6 +1405,29 @@ def test_both_checks_judge_a_sink_alike(tmp_path, email, wall):
     need = {None: 2.125, "Sink lip 1 in": 2.125, "Sink lip 3/4 in, on anchors": 1.875, "Sink lip 1 in, on its base": 1.125,
             "Sink lip 1 1/2 in, on its base": 1.625, "Farmhouse sink": 0}[email]
     assert [a for _, a, *_ in pieces] == [gap < need for gap, *_ in pieces] and {c for *_, c, _ in pieces} == {wall < 5.5}
+
+
+@pytest.mark.parametrize("email, drawn, takes", [
+    (None, {}, '1/8" reveal + 1" lip (both assumed) + 1" for the anchors'), ("Sink lip 3/4 in", {}, '1/8" reveal (assumed) + 3/4" lip + 1" for the anchors'),
+    (None, dict(sink_line=0.25), '1/4" reveal + 1" lip (assumed) + 1" for the anchors'), (None, dict(lip=0.5), '1/2" to the sink\'s outline + 1" for the anchors'),
+    ("Sink lip 3/4 in", dict(sink_line=0.25), '1/4" reveal + 3/4" lip + 1" for the anchors'),
+    ("Sink lip 1 in, on anchors", {}, '1/8" reveal (assumed) + 1" lip + 1" for the anchors'),
+    ("Sink lip 1 in, on its base", {}, 'on its base: 1/8" reveal (assumed) + 1" lip'), ("1 1/8, yes", {}, 'on its base: 1/8" reveal (assumed) + 1 1/8" lip')])
+def test_both_checks_say_the_same_of_a_sinks_room(tmp_path, email, drawn, takes):
+    """Task 86, word for word (the shop, 2026-12-26: "Overall agent must keep that in mind always as well as CNC checker"): one sink 3/4" from its panel, in the
+    templater's drawing and in the program that cuts it as he drew it."""
+    os.makedirs(str(tmp_path / "t"))
+    path = synthetic.sink_fit(str(tmp_path / "t"), **dict(dict(box=33.75, shift=2.625, lip=None, name="demo - kitchen"), **drawn))
+    res = tc.run(path, email)
+    (row,) = [f.email["note"] for f in res["findings"] if f.severity == "CRITICAL"]
+    top = dict(pts=syn.rect(0, 0, 72, 25.5), radius={1: 0.25})
+    box = res["survey"][0]["fit"]
+    (c,) = found(check(tmp_path, [laid(top, sinks=[(20 + 33.75 - 0.75 - 27, 5, 27, 16, 0.5)])], [tc.facts(res)]), "A1", "CRITICAL")
+    need = tc.inch(box["room"]["need"])
+    then = "" if takes.startswith("on its") else ":"
+    assert row.startswith('cut-out **3/4"** from the right panel, 6" from the left. ')
+    assert c.title.startswith('Sink A1 is 3/4" from the right panel of the sink cabinet: ')
+    assert f"Needs **{need}**{then} {takes}" in row and f"it needs {need}{then} {takes}. The templater" in c.title
 
 
 # ---------------------------------------------------------------------------------------------------------------------

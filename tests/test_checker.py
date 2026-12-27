@@ -381,8 +381,8 @@ def test_returns_in_the_json_and_the_text_report(tmp_path):
     data = tc.to_dict(res)
     assert len(data["polish_returns"]) == 4
     one = data["polish_returns"][0]
-    assert set(one) == {"piece", "side", "onto", "color", "straight", "corner", "corner_r", "depth", "red", "wall_end_mark",
-                        "point", "black", "match", "match_depth", "short"}
+    assert set(one) == {"piece", "side", "onto", "color", "straight", "corner", "corner_r", "depth", "after", "red", "wall_end_mark",
+                        "point", "black", "match", "match_depth", "short"} and one["after"] == "red"      # the color before it (Task 86)
     assert __import__("json").dumps(data)                                           # plain data only
     section = data["report"].split("POLISH WHERE THE WALL ENDS", 1)[1].split("\n\n", 1)[0]
     assert section.count("\n  ") == 4 and "BLACK" in section and "likely as the right edge, at the bottom edge" in section
@@ -1861,8 +1861,8 @@ def test_a_range_splash_with_outlets_is_a_full_height_splash_17_1_2_tall_not_3_4
     (t,) = res["talls"]
     assert (t["size"], round(t["height"], 3), t["size_long"]) == ('60" × 17 1/2"', 17.5, '60" × 17 1/2"')
     assert t["block"][1:] == ['Installation gap: 1/8" along the top; right end: 3/16" (!)',
-                              'Polish: left end 17 1/2"; top 1 1/2" at the left end, where the wall ends',
-                              'Outlets: 2, 2 × 2 1/2" × 4"; 7" to 11" above the counter; centres from the left end: 12", 48"']
+                              'Polish: left end; top edge 1 1/2" at the left end, from where the red ends',      # a length only there (Task 86)
+                              'Outlets: 2, 2 × 2 1/2" × 4"; all 7" above the counter; centres from the left end: 12", 48"']
     assert [(f.rule, f.severity) for f in res["findings"] if f.severity == "WARNING"] == [("R4", "WARNING")]       # the 3/16"
     steps = [g for g in res["gaps"] if g.get("step")]
     assert len(steps) == 2 and all(g["side"].chord < 2 for g in steps)            # the notch's sides: not judged
@@ -1974,8 +1974,8 @@ def test_a_splash_cut_at_its_seams_is_checked_piece_by_piece(tmp_path, past):
     assert not [g for g in res["gaps"] if g["side"].color == tc.SEAM]
     assert not [c for c in res["corners"] if tc.SEAM in c["colors"]]
     by = {t["part"]: t for t in res["talls"]}
-    assert by["left end"]["polish_words"] == 'right side 13 1/2"; top 12"' and by["strip"]["polish_words"] == "none"
-    assert by["right end"]["outlet_words"].startswith('1, 1 × 4" × 4"; 9" to 13" above the counter; centres from its left side: 5"')
+    assert by["left end"]["polish_words"] == "right side, top" and by["strip"]["polish_words"] == "none"
+    assert by["right end"]["outlet_words"].startswith('1, 1 × 4" × 4"; 9" above the counter; centres from its left side: 5"')
     assert by["left end"]["outlets"] == by["strip"]["outlets"] == []
     assert _warnings(res, "R4") == [
         ('12" × 17" left end', '1 1/4" to the wall on the left: on purpose?'),
