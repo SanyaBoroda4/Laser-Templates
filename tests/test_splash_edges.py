@@ -11,6 +11,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "checker"))
 sys.path.insert(0, HERE)
 
+import marks  # noqa: E402
 import markup  # noqa: E402
 import painted  # noqa: E402
 import synthetic  # noqa: E402
@@ -161,6 +162,20 @@ def test_where_the_color_changes_the_polish_has_its_length(tmp_path, colors, pts
     big = pictures(res, tmp_path)[0]
     assert [t for t in big.texts if t.startswith("polish")] == [photo]
     assert [q[0] for q in big.drawings[0][1].plan.rings] == [r["point"] for r in res["returns"]] and len(res["returns"]) == 1
+
+
+@pytest.mark.parametrize("room, usual", [(6.0, True), (3.0, False), (2.25, False)])
+def test_the_ring_stays_off_an_outlet_under_it(tmp_path, monkeypatch, room, usual):
+    """An outlet right under the place where the polish starts, `room` below the top edge: the ring is drawn smaller there, with white between it and the outlet.
+    On a real splash it ran over the outlet's corner (seen in the test round of 2026-12-26). The audit of the pictures sees one that does."""
+    res = splash(tmp_path, "rryrr", over=[], pts=PART_TOP, outlets=[(42, H - room - 4)])
+    cv = pictures(res, tmp_path)[0].drawings[0][1]
+    (_, _, radius, _), = cv.plan.rings
+    white = (room - radius) * cv.ppu - (2.4 * cv.k + cv.plan.sty["lw"]) / 2                                     # pt, between the two lines
+    assert (radius * cv.ppu == pytest.approx(marks.RING_PT["polish"] * cv.k)) == usual and white > marks.CLEAR_PT - 0.01
+    if not usual:
+        monkeypatch.setattr(marks, "CLEAR_PT", -40.0)
+        assert "over a cut-out it is not about" in str(painted.problems(res, painted.email(res, tmp_path / "e", files=False)[1][0]))
 
 
 def test_the_pieces_of_a_splash_have_sides(tmp_path):

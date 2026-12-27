@@ -416,6 +416,9 @@ class Plan:
                 if f.at not in mine and math.dist(f.at, at[i]) > least:      # a wall's dashes are longer than its pin; one in it: beside it
                     room = 2.0 if (f.email or {}).get("asks") != "gap" else 4.0 + 0.5 * DASH_MIN * self.k
                     size[i] = min(size[i], max(math.dist(f.at, at[i]) - room * self.pt, least))
+            for far in (h.distance(Point(at[i])) for h in self.every_hole() if len(g) == 1):
+                if far > least:                      # an outlet, or another cut-out it is not about: the ring stays off its line (Task 86)
+                    size[i] = min(size[i], max(far - (0.5 * g[0][3] * self.k + 0.5 * self.sty["lw"] + CLEAR_PT) * self.pt, least))
             for j in range(i):
                 d = math.dist(at[i], at[j]) - 4 * self.pt
                 if d < size[i] + size[j]:

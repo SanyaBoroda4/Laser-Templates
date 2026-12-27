@@ -239,6 +239,20 @@ def stray_radii(pic):
     return out
 
 
+def rings_over_cuts(pic):
+    """The rings that run over a cut-out they are not about: [how far over its line, in points]. One nearer than the smallest ring (marks.RING_MIN) is left out:
+    no ring can stay off it."""
+    out = []
+    for _, cv in pic.drawings:
+        own = {key: [Point(q) for q, *_, k in cv.plan.rings if k == key] for *_, key in cv.plan.rings}
+        for c, r, key in {(c, r, key) for _, c, r, key in cv.plan.rings}:
+            for hole in cv.plan.every_hole():
+                far = hole.distance(Point(c))
+                if marks.RING_MIN < far * cv.ppu < r * cv.ppu and all(hole.exterior.distance(q) > 0.1 for q in own[key]):
+                    out.append(round((r - far) * cv.ppu, 1))
+    return out
+
+
 def bare_gaps(words):
     """Where a text says "gap" without "installation" before it. Two other things keep the word: a straight cut that leaves a gap (R2) and a
     gap in an outline (R0)."""
@@ -270,16 +284,17 @@ def written(mid):
 def problems(res, pic):
     """What is wrong with one picture of a drawing, in words; [] when it is as it must be (the shop, 2026-12-23: "I see 2 lines are
     intersecting - I dont like it"; "we dont need to write all dimensions like length and width of each piece"; "installation gap"):
-    no line of the check's across another one, a pin or a cut-out; no text on a line, on another text or off the picture; no line of
-    the drawing cut off; every pin on what it is about, with no line to it, numbered from 1 with no hole and, on the sheet, in the card with the
-    same colour; every radius note at its own corner;
-    every wall with its number or its dashes; no size of a piece but a splash's height; "installation gap", never just "gap", and no "apron"; no
-    text left out that the picture cannot do without (canvas.MUST); on a photo of the email no text under LEAST_PX where the email is 1000 px wide, but
-    a farmhouse sink's words inside its notch (NOTCH_PX) and a cut-out's radius in it (CUT_PX)."""
+    no line of the check's across another one, a pin or a cut-out, and no ring over a cut-out it is not about; no text on a line, on another text or
+    off the picture; no line of the drawing cut off; every pin on what it is about, with no line to it, numbered from 1 with no hole and, on the
+    sheet, in the card with the same colour; every radius note at its own corner; every wall with its number or its dashes; no size of a piece but a
+    splash's height; "installation gap", never just "gap", and no "apron"; no text left out that the picture cannot do without (canvas.MUST); on a
+    photo of the email no text under LEAST_PX where the email is 1000 px wide, but a farmhouse sink's words inside its notch (NOTCH_PX) and a
+    cut-out's radius in it (CUT_PX)."""
     out = [": ".join(x) for x in pic.faults]
     out += [f"pin {label} is {far} pt off: {title}" for label, title, far in untouched_pins(pic)]
     out += [f"pin {label} has a line" for label, it in pic.pins.items() if it.spot().wire is not None]
     out += [f"{words} reads as another corner's" for words in stray_radii(pic)]
+    out += [f"a ring runs {far} pt over a cut-out it is not about" for far in rings_over_cuts(pic)]
     out += [f"no room for: {it.forms[0]}" for _, cv in pic.drawings for it in cv.left if it.worth >= canvas.MUST]
     out += [f"not the shop's word: {text}" for text, _ in pic.px if not_our_words(text)]
     if pic.drawings and pic.card:
