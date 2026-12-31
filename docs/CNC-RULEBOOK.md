@@ -152,8 +152,8 @@ The two routine jet-OFF lines before each tool change are not a finding: an OFF 
 |---|---|---|
 | S1 | A blade cut after the waterjet has started | INFO: one line in the report, "The blade and the waterjet take turns: …" (Task 65; the shop, 2026-12-17: "where the waterjet switches to blade or vice versa - there is should not be a warning a note"; "it is not even a note. It is jsut normal fabrication process"; a WARNING before) |
 | S2 | A waterjet run that starts in solid stone: not in a slot already cut and not at a pierce made before it | CRITICAL |
-| S3 | A cut-out finished after its piece is already cut free | WARNING (the shop, 2026-12-16: "This should be a rule"; a CHECK before) |
-| S5 | A piece cut free by the blade, before the waterjet starts | NOTE |
+| S3 | A cut-out finished after its piece is already cut free | INFO: one line in the report, with no mark and no picture (Task 87; the shop, 2026-12-30, on a vanity's sink and on the drain hole of a vessel sink, both cut by the waterjet: "There should be no warning"; "This alarm is irrelevant"). It was a WARNING from 2026-12-16 on, by a misreading: the shop's "This should be a rule" of that day was about the pierce inside the cut-out, which is A2 |
+| S5 | A piece cut free by the blade, before the waterjet starts | INFO (Task 87: the same order, told from the piece's side; a NOTE before) |
 | S6 | An outline that is not cut free when the program ends: where, and how many inches are left. Since Task 64 a piece held only by a strip of stone narrower than the waterjet, cut off at both ends, is said plainly instead ("Strip left", below) | WARNING |
 | | ... a miter whose end is left long (Task 65, below) | NOTE |
 | | ... only the little stone a switch between the blade and the waterjet leaves (Task 65, below) | INFO, with no mark on the sheet and no picture |
@@ -589,7 +589,7 @@ Ten programs from two days of work, nine of them with a layout. Letters stand fo
 | D: two tops on a remnant, one blade apart | 11 = 9 / 0 / 0 / 2 | none. A3: one shared cut along 25 9/16" → ok. Both tops are the kitchen template's; A9: the one corner that needs a radius has it |
 | E: two pieces, and three outlines with no cuts | 24 = 13 / 0 / 1 / 10 | none. The three outlines with no cuts fit the kitchen template's three black outlines → A6 INFO (they were S7 CHECKs in version 0.1). One of the two pieces is another customer's full-height splash |
 | F: a mitered top with its miters, and other pieces | 53 = 25 / 8 / 5 / 15 | **S6 WARNING** twice: the mitered top (8 15/16" of its outline not cut through) and one strip (4 15/16") are not cut free. **A3 WARNING** twice: pieces 17/32" and 9/16" apart for 18 3/4" and 31 5/8". Two shapes are marked "For Layout Only" |
-| G: a backsplash with three outlets | 25 = 10 / 0 / 6 / 9 | **S3 CHECK:** the three outlets are finished after the piece is free. A2: pierced 1.19" to 1.24" from the edge → ok |
+| G: a backsplash with three outlets | 25 = 10 / 0 / 6 / 9 | none. S3 INFO: the three outlets are finished after the piece is free. A2: pierced 1.19" to 1.24" from the edge → ok |
 | H: a backsplash with one outlet | 11 = 6 / 0 / 2 / 3 | none. A2: 1.23" → ok |
 | I: a vanity top, a curved piece and three strips | 53 = 28 / 0 / 0 / 25 | **A3 CRITICAL:** two strips 1/4" to 19/32" apart for 44 1/2", the blade on both edges along 40". **A3 WARNING:** the top and the curved piece 9/32" to 13/32" apart. **A8 WARNING:** a strip's end 13/32" from the slab's edge |
 | J: a kitchen, program only | 34 = 22 / 0 / 0 / 12 | none. NOTE: no layout with this name |
@@ -614,7 +614,7 @@ Copies of three of the real programs with one thing changed. The made-up jobs of
 | A rapid move at Z0.5 | P5 CRITICAL |
 | A blade line moved 0.135" onto the piece | C1 CRITICAL (and C6) |
 | A pierce deleted | S2 CRITICAL |
-| The sink runs moved to the end of the program | S3 CHECK |
+| The sink runs moved to the end of the program | nothing: a cut-out after its piece is normal (Task 87; S3 says it in an INFO line) |
 | A blade cut deleted | S6 WARNING: 20 1/2" not cut through |
 | A blade cut moved behind the waterjet | nothing: a switch back to the blade is normal fabrication (Task 65; S1 says it in an INFO line) |
 | An outlet run started 0.04" from its edge | A2 WARNING |
@@ -645,8 +645,8 @@ The made-up jobs carry the rest: the templater forgot a radius and the CNC progr
 
 For the CNC programmer:
 
-1. A cut-out finished after its piece is cut free (S3): does it matter?
-2. A piece cut free by the blade while other cuts follow (S5): is a loose piece on the table a problem?
+1. (Answered by the shop on 2026-12-30: a cut-out finished after its piece is cut free, S3, is normal.)
+2. A piece cut free by the blade while the blade itself still cuts its sink (3 of 306 programs): is that a problem? Until the shop says so, the check says nothing.
 3. The mitered set that the program does not cut free (program F): is it finished by hand on purpose?
 4. Miter cuts: always 45.5°, and is the kept piece always on the left of the blade's travel?
 5. Is the blade in the CAM (14.94" across, 0.135" thick) the blade on the machine? Who changes it there when the blade is replaced?

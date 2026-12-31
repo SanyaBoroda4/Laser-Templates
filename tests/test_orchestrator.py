@@ -151,6 +151,18 @@ def test_unclear_says_so_and_asks_the_shop(agent):
     assert "<b>Whose:</b> unclear · note" in text and "<b>Ask:</b> “Which template is piece A cut from?”" in text
 
 
+@pytest.mark.parametrize("words", ["step 1's cut", "step 6's plunge", "steps 14 and 17’s ends"])
+def test_a_steps_own_s_is_no_measurement(agent, words):
+    """Task 87: "step 6's plunge" was read as six feet, and a good answer was dropped (2026-12-21)."""
+    agent.use(Script([("answer", dict(whose="programmer", why=f"F1: {words} runs along the slab's edge.", question=f"Can you move {words} in?",
+                                      urgency="before cutting", findings=["F1"]))]))
+    saved(agent, b"v1", [EDGE_1])
+    assert f"<b>Why:</b> F1: {words} runs along the slab's edge." in agent.sent[0]["text"]
+    assert [e["verdict"] for e in events_of(agent) if e["event"] == "program"] == ["accepted"]
+    raw = dict(whose="programmer", why="F1: the piece is 6' long.", question="Move it?", urgency="note", findings=["F1"])
+    assert orchestrator.gate(raw, [dict(EDGE_1, id="F1")], [], "")[1] == "a number the tools did not give (6')"       # six feet are still six feet
+
+
 @pytest.mark.parametrize("raw,why", [
     (dict(whose="programmer", why="F1: the piece is 6 1/2\" from the edge.", question="Move it?", urgency="before cutting", findings=["F1"]),
      "rejected: a number the tools did not give (6 1/2\")"),
@@ -303,6 +315,25 @@ def test_a_strips_shapes_stay_out_of_what_the_model_reads():
     lean = orchestrator._lean_numbers(numbers)
     assert lean == dict(kind="strip", left=2.46, strips=[dict(width=0.055, along="E", step=28, gap=0.135)])
     assert numbers["strips"][0]["edge"] and orchestrator._lean_numbers(dict(gap=0.2)) == dict(gap=0.2) and orchestrator._lean_numbers(None) is None
+
+
+def test_the_order_of_the_cuts_never_reaches_the_model(agent):
+    """Task 87 (the shop, 2026-12-30: "This alarm is irrelevant"): results and messages of before keep the order of the cuts as a WARNING
+    or a NOTE. The tools leave it out, and the prompt says that it is no problem."""
+    order = F("WARNING", "2 cut-outs of piece A are finished after the piece is already cut free: piece A is free at step 4.", rule="S3", topic="Order", step=7)
+    loose = F("NOTE", "Piece A is cut free by blade cut 4, before the waterjet starts.", rule="S5", topic="Order", step=4)
+    turns = F("WARNING", "1 blade cut comes after the waterjet has started (step 10): step 14.", rule="S1", topic="Order")
+    lines = dict(whose="programmer", why="F1 is in the program.", question="Can you move piece A in?", urgency="before cutting", findings=["F1"])
+    agent.use(Script([("answer", lines), ("answer", lines)]))
+    saved(agent, b"v1", [EDGE_1, order, loose, turns])
+    saved(agent, b"v2", [EDGE_1, SINK_W])
+    tools = orchestrator.Tools(agent.store, "", {}, {"Demo kitchen": f"saw-pc/{inbox.program_key('Demo kitchen')}"})
+    told = [json.loads(tools.run(name, {"program": "Demo kitchen"})[0]) for name in ("cnc", "history")]
+    assert [f["rule"] for f in told[0]["findings"]] == ["A8", "A1"]
+    assert sorted(f["rule"] for v in told[1]["versions"] for f in v["findings"]) == ["A1", "A8", "A8"]
+    assert sorted(v["counts"]["WARNING"] for v in told[1]["versions"]) == [0, 1]           # nor in the counts beside them: v1 had two
+    assert "cut free" not in json.dumps(told) and "waterjet has started" not in json.dumps(told)
+    assert "The order of the cuts is no problem" in orchestrator.SYSTEM and "he added or moved, the order of the cuts" not in orchestrator.SYSTEM
 
 
 # ---------------------------------------------------------------------------------------------------------------------

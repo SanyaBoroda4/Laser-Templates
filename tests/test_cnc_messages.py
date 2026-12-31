@@ -241,7 +241,9 @@ def island(pause=False):
 
 
 def test_what_it_is_and_the_pause_are_one_line_each_in_both_chats(real):
-    real.save(b"v1", sent="15:29", **island(pause=True))
+    # (one WARNING of its own: the sink cut after its piece is free was this program's only one, and is none since Task 87)
+    square = dict(F("WARNING", "2 exposed corners are square and need a radius: A.", rule="A9", topic="Corner radius"), id="F1")
+    real.save(b"v1", sent="15:29", **island(pause=True), findings=[square], counts=dict(CRITICAL=0, WARNING=1, CHECK=0, NOTE=0, INFO=0))
     text, tg = real.gw.calls[0]["text"].splitlines(), real.sent[0]["text"].splitlines()
     assert '*What this is*: Island with a waterfall, 1 1/4" stone. A: the top, 90" × 48", sink cut-out.' in text
     (operator,) = [ln for ln in text if ln.startswith("*For the operator*: ")]

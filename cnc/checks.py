@@ -1428,25 +1428,23 @@ def order(job) -> list:
             F.append(Finding("S2", "CRITICAL", f"Step {s.n}: the waterjet run starts in solid stone at {point(s.start)}: not in a slot already cut and not at a pierce.",
                              [f"Line {s.op.line}. A run starts where a blade cut or an earlier run has already cut, or at its own pierce." + job.unknown_note],
                              piece=", ".join(s.labels), step=s.n, at=s.start))
-    # S3: a cut-out finished after its piece is cut free
+    # S3: a cut-out finished after its piece is cut free. INFO since Task 87 (the shop, 2026-12-30, on a vanity's sink and on the drain
+    # hole of a vessel sink, both cut by the waterjet: "There should be no warning", "This alarm is irrelevant"): a WARNING before
     for r in st.pieces:
         if r.freed_at is None:
             continue
         late = [c for c in st.cutouts if c.parent is r and c.freed_at is not None and c.freed_at > r.freed_at]
         if late:
-            F.append(Finding("S3", "WARNING", f"{plural(len(late), 'cut-out')} of piece {r.label} {'is' if len(late) == 1 else 'are'} finished after the piece is "
-                             f"already cut free: piece {r.label} is free at step {r.freed_at}, {listing(c.label for c in late)} at "
-                             f"step{'' if len(late) == 1 else 's'} {listing(c.freed_at for c in late)}.",
-                             ["A piece that is cut free can move while its cut-outs are still being cut: they are cut before the piece is "
-                              "freed (the shop, 2026-12-16: \"This should be a rule\")."],
-                             piece=r.label, step=late[0].freed_at, numbers=dict(piece_free=r.freed_at, cutouts={c.label: c.freed_at for c in late}),
-                             at=late[0].outline.at))
-    # S5: a piece cut free by the blade
+            F.append(Finding("S3", "INFO", f"{listing(c.label for c in late)} {'is' if len(late) == 1 else 'are'} cut out after piece {r.label} is free: "
+                             f"piece {r.label} at step {r.freed_at}, {listing(c.label for c in late)} at step{'' if len(late) == 1 else 's'} "
+                             f"{listing(c.freed_at for c in late)}. Normal.",
+                             piece=r.label, numbers=dict(piece_free=r.freed_at, cutouts={c.label: c.freed_at for c in late})))
+    # S5: a piece cut free by the blade: the same order, told from the piece's side. INFO since Task 87, a NOTE before
     for r in st.pieces:
         if r.freed_at is not None and st.steps[r.freed_at - 1].is_blade:
             before = st.first_jet is None or r.freed_at < st.first_jet
-            F.append(Finding("S5", "NOTE", f"{name(r, True)} is cut free by blade cut {r.freed_at}" + (", before the waterjet starts." if before else "."),
-                             ["The piece lies loose on the table for the cuts that follow."], piece=r.label, step=r.freed_at, at=r.outline.at))
+            F.append(Finding("S5", "INFO", f"{name(r, True)} is cut free by blade cut {r.freed_at}" + (", before the waterjet starts." if before else "."),
+                             piece=r.label, numbers=dict(step=r.freed_at, before_the_jet=before)))
     # S6: an outline that is not cut free when the program ends; Task 64: or a piece that comes off the table with a strip
     # of stone narrower than the waterjet stuck to its edge, said plainly
     # Task 65: an apron's end left long is a NOTE (`long_ends`); the little stone a switch between the blade and the waterjet

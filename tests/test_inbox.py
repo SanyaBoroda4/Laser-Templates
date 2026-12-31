@@ -676,6 +676,11 @@ def test_what_is_fixed_what_is_still_there_and_what_is_new(monkeypatch):
     monkeypatch.delenv("CNC_POST")
     assert inbox.what_to_post(None, [row(OPEN_C)], False) == ("clean", [])
     assert inbox.what_to_post(dict(findings=[a]), [a, row(OPEN_C)], False) == ("same", [a], [], [a], [])
+    # what the check no longer tells (the order of the cuts, Task 87) is neither "fixed" nor "no longer found" in the next message
+    s3 = row(F("WARNING", "2 cut-outs of piece A are finished after the piece is already cut free: piece A is free at step 4.", rule="S3", topic="Order", step=7))
+    assert inbox.what_to_post(dict(findings=[s3, a]), [a], False) == ("same", [a], [], [a], [])
+    assert inbox.what_to_post(dict(findings=[s3, a]), [a, b], False) == ("again", [a, b], [], [a], [b])
+    assert inbox.what_to_post(dict(findings=[s3]), [], False) == ("clean", [])
     # the first day, or asked for: nothing of its own, unless it is late (a CRITICAL saved in the last 14 days)
     assert inbox.what_to_post(None, [a], True) is None and inbox.what_to_post(None, [row(OPEN_C)], True) is None
     assert inbox.what_to_post(None, [a, c], True, late=True) == ("problems", [a, c])

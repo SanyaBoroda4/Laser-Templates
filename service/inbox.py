@@ -88,6 +88,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from cnc.words import REPORT_ONLY
 from service import others
 from service import store as js
 from service import whatsapp
@@ -1861,7 +1862,7 @@ def what_to_post(posted: dict | None, rows: list, quiet: bool, late: bool = Fals
     the summary counts: nothing of its own, unless `late` (it has a CRITICAL and was saved in the last LATE_DAYS days, so
     it may not be cut yet: a CRITICAL is never quiet). saves: the check's data of the last message's save and of this one (`compare`)."""
     problems = [r for r in rows if r["level"] in ("CRITICAL", "WARNING")]
-    last = (posted or {}).get("findings") or []
+    last = [r for r in (posted or {}).get("findings") or [] if r.get("rule") not in REPORT_ONLY]      # no longer told (Task 87): not "gone" now either
     if quiet and not late:
         return None
     if not last:                                     # no message about it so far, or the last one said it was clean

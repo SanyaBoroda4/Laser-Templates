@@ -370,22 +370,38 @@ def test_s3_the_sink_runs_moved_to_the_end(tmp_path):
     sink = jets(ops, cutout=0)
     ops = [o for o in ops if o not in sink] + sink
     res = run(tmp_path, job, ops)
-    c = found(res, "S3", "WARNING")                  # a WARNING since Task 51 (the shop, 2026-12-16: "This should be a rule")
-    assert len(c) == 1 and c[0].piece == "A" and c[0].numbers["piece_free"] == 12 and c[0].numbers["cutouts"] == {"A1": 14}
-    assert [f.rule for f in flagged(res)] == ["S3"]
+    # Task 87 (the shop, 2026-12-30: "There should be no warning"): only said in the report, with no mark and no picture. A WARNING before
+    (c,) = found(res, "S3")
+    assert c.level == "INFO" and c.piece == "A" and c.at is None and c.step is None
+    assert c.numbers == dict(piece_free=12, cutouts={"A1": 14})
+    assert c.title == "A1 is cut out after piece A is free: piece A at step 12, A1 at step 14. Normal."
+    assert flagged(res) == []
 
 
 def test_s3_cut_outs_cut_after_the_blade_has_freed_the_piece(tmp_path):
     res = run(tmp_path, syn.backsplash(corner=0))
-    c = found(res, "S3", "WARNING")
-    assert len(c) == 1 and "3 cut-outs of piece A" in c[0].title
-    assert found(res, "S5", "NOTE")
+    (c,), (s5,) = found(res, "S3"), found(res, "S5")
+    assert (c.level, s5.level) == ("INFO", "INFO") and c.title.startswith("A1, A2 and A3 are cut out after piece A is free: piece A at step 4, ")
+    assert flagged(res) == [] and not [f for f in res["findings"] if f.level == "NOTE"]
 
 
-def test_s5_a_piece_cut_free_by_the_blade_is_a_note(tmp_path):
+def test_a_vessel_sink_vanity_cut_free_by_the_blade_has_no_warning_for_its_holes(tmp_path):
+    """Task 87: the shop's two programs of 2026-12-29, made up: four blade cuts free the top, then the waterjet cuts the drain hole of
+    a vessel sink and a faucet hole, or a round sink and three faucet holes. Nothing about their order on the sheet or in a message."""
+    for holes in ([(15, 11, 2.5), (15.5, 18, 1.375)], [(10, 4, 13.25), (11, 19.5, 1.375), (15, 19.5, 1.375), (19, 19.5, 1.375)]):
+        top = syn.Piece(syn.rect(2, 2, 49.5, 22), cutouts=[syn.Cutout(x, y, w, w, round=True, pierce=min(1.2, w / 2)) for x, y, w in holes])
+        res = run(tmp_path, syn.Job(name="Demo vessel", slab=syn.scan(60, 34), pieces=[top]))
+        (s3,), (s5,) = found(res, "S3"), found(res, "S5")
+        assert (s3.level, s5.level) == ("INFO", "INFO") and len(s3.numbers["cutouts"]) == len(holes)
+        assert "Order" not in {f.topic for f in res["findings"] if f.level != "INFO"}
+        assert not [f for f in res["findings"] if f.level in ("CRITICAL", "WARNING", "CHECK") and f.rule in ("S1", "S3", "S5")]
+
+
+def test_s5_a_piece_cut_free_by_the_blade_is_only_said_in_the_report(tmp_path):
     res = run(tmp_path, syn.vanity())
-    note = found(res, "S5", "NOTE")
-    assert len(note) == 1 and note[0].piece == "B" and note[0].step == 10 and "before the waterjet starts" in note[0].title
+    (s5,) = found(res, "S5")
+    assert (s5.level, s5.piece, s5.at, s5.lines) == ("INFO", "B", None, []) and s5.numbers == dict(step=10, before_the_jet=True)
+    assert "before the waterjet starts" in s5.title and "loose" not in report.text(res)
 
 
 def test_s6_a_waterjet_run_deleted(tmp_path):
@@ -873,7 +889,7 @@ def test_the_command_prints_the_report_or_the_data(tmp_path):
     assert done.stdout == report.text(cnc_check.check(prog_path, lay_path))
     done = subprocess.run([sys.executable, "-I", CMD, prog_path, lay_path, "--json"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 0, done.stderr
-    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 1, "INFO": 9}   # one says: no templates given; one the blade (P9)
+    assert json.loads(done.stdout)["counts"] == {"CRITICAL": 0, "WARNING": 0, "CHECK": 0, "NOTE": 0, "INFO": 10}   # one says: no templates given; one the blade (P9)
     done = subprocess.run([sys.executable, "-I", CMD, str(tmp_path / "missing.mpf")], capture_output=True, text=True, encoding="utf-8", env=env, timeout=120)
     assert done.returncode == 1 and "No such program: missing.mpf" in done.stderr and str(tmp_path) not in done.stderr
 

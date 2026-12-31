@@ -264,7 +264,7 @@ _QUOTES = {"⁄": "/", "″": '"', "“": '"', "”": '"', "′": "'", "’": "'
 _NUM = r"\d+[ -]\d+/\d+|\d+/\d+|\d+\.\d+|\.\d+|\d+"
 _LEN_UNITS = {'"': 1.0, "''": 1.0, "in": 1.0, "inch": 1.0, "inches": 1.0, "'": 12.0, "ft": 12.0, "foot": 12.0,
               "feet": 12.0, "mm": 1 / 25.4, "cm": 1 / 2.54}
-_UNIT = (r"\"|''|'|inch(?:es)?\b|in\b|ft\b|feet\b|foot\b|mm\b|cm\b|millimet(?:er|re)s?\b|centimet(?:er|re)s?\b"
+_UNIT = (r"\"|''|'(?!s\b)|inch(?:es)?\b|in\b|ft\b|feet\b|foot\b|mm\b|cm\b|millimet(?:er|re)s?\b|centimet(?:er|re)s?\b"
          r"|°|deg(?:ree)?s?\b")
 _TOKEN = re.compile(rf"(?<![\w./])(?P<num>{_NUM})(?!\d|/\d|\.\d)(?:\s?-?\s?(?P<unit>{_UNIT}))?", re.I)
 _WORDS = re.compile(r"\b(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|few|several|couple"

@@ -34,7 +34,7 @@ import time
 
 import anthropic
 
-from cnc.words import SAID, just_miter
+from cnc.words import REPORT_ONLY, SAID, just_miter
 from service import review as ai
 
 log = logging.getLogger("uvicorn.error")
@@ -68,7 +68,8 @@ Your job: decide whose problem it is, say why in one or two plain sentences, dra
 How to decide:
 - Look before you decide. The tools give you the template the program was cut from (as the template check read it, with its own findings), the program (its findings, pieces and cut-outs, and which template piece each is), the area's checklist (which pieces are programmed where) and the program's history (its earlier versions).
 - The templater's: his drawing already has the problem. For example the template check found the same thing on his drawing, or the measurement in his template is the same as in the program.
-- The programmer's: the drawing is right and the program differs from it, or the program itself is wrong: a cut, a sink he added or moved, the order of the cuts, a piece too close to the slab's edge or to another piece, a piece cut twice.
+- The programmer's: the drawing is right and the program differs from it, or the program itself is wrong: a cut, a sink he added or moved, a piece too close to the slab's edge or to another piece, a piece cut twice.
+- The order of the cuts is no problem: a sink, a faucet hole, a drain hole or an outlet is often cut after its piece is already free, and the blade and the waterjet take turns. That is how this shop works. Never name it as a reason and never ask for another order.
 - The operator's: only what happens at the saw (the slab on the table, a cut stopped by hand). Never for the program's geometry.
 - Unclear: the tools do not settle it. Say what is missing.
 - The template tool gives you the templater's own words about the job, with what he wrote after he sent the drawing (said). What he wrote later counts more than what he wrote first. Never ask what they answer already.
@@ -200,6 +201,15 @@ def _clip_json(obj) -> str:
     return text if len(text) <= TOOL_MAX else text[: TOOL_MAX - 40] + '… (cut short: the rest is left out)"'
 
 
+def _told_counts(ver: dict) -> dict | None:
+    """A version's counts without the findings the tools leave out (REPORT_ONLY): else an older one says two warnings and names one."""
+    counts = ver.get("counts")
+    if not isinstance(counts, dict):
+        return counts
+    out = [f.get("level") for f in ver.get("findings") or [] if f.get("rule") in REPORT_ONLY]
+    return {k: max(0, n - out.count(k)) if isinstance(n, int) else n for k, n in counts.items()}
+
+
 class Tools:
     """What the agent may read for one event. `areas`: {area id: (customer, area)}; `programs`: {name: program key}."""
 
@@ -278,7 +288,7 @@ class Tools:
                     findings=[dict(id=f.get("id"), level=f.get("level"), rule=f.get("rule"), piece=f.get("piece"), step=f.get("step"),
                                    title=f.get("title"), lines=[_short(x, 300) for x in (f.get("lines") or [])[:5]],
                                    numbers=_lean_numbers(f.get("numbers"))) for f in data.get("findings") or []
-                              if f.get("level") in ("CRITICAL", "WARNING", "CHECK", "NOTE")],
+                              if f.get("level") in ("CRITICAL", "WARNING", "CHECK", "NOTE") and f.get("rule") not in REPORT_ONLY],
                     pieces=[dict(label=p.get("label"), width=p.get("width"), height=p.get("height"), cutouts=p.get("cutouts"),
                                  template=({k: SAID.get(v, v) if k == "kind" else v for k in ("template", "piece", "kind", "flipped", "fit")
                                             for v in [p["template"].get(k)]} if isinstance(p.get("template"), dict) else None))
@@ -318,9 +328,9 @@ class Tools:
         rows = []
         for v, ver in sorted((rec.get("versions") or {}).items(), key=lambda kv: kv[1].get("started") or ""):
             got = ver.get("other") if ver.get("skipped") and isinstance(ver.get("other"), dict) else ver      # Task 71
-            rows.append(dict(version=v, checked=got.get("checked") or got.get("done"), counts=got.get("counts"), current=v == rec.get("decided"),
+            rows.append(dict(version=v, checked=got.get("checked") or got.get("done"), counts=_told_counts(got), current=v == rec.get("decided"),
                              findings=[dict(level=f.get("level"), rule=f.get("rule"), piece=f.get("piece"), title=f.get("title"))
-                                       for f in got.get("findings") or []]))
+                                       for f in got.get("findings") or [] if f.get("rule") not in REPORT_ONLY]))
         return dict(program=program, versions=rows, last_message=(rec.get("posted") or {}).get("kind"))
 
 

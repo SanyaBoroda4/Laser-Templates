@@ -11,6 +11,11 @@ TEMPLATER = os.environ.get("TEMPLATER_NAME", "the templater")
 PROGRAMMER = os.environ.get("CNC_PROGRAMMER_NAME", "the CNC programmer")
 SHOP = os.environ.get("SHOP_NAME", "the shop")       # whose jobs the check is for: the one the templater emails
 
+# The checks that only say in what order the cuts come: how the shop works, never a problem. They stand in the report's INFO lines and
+# nowhere else (S1: Task 65; S3 and S5: Task 87). A result or a message of before that date still has them at a higher level: whoever
+# reads one (the orchestrator, a program saved again) leaves them out.
+REPORT_ONLY = ("S1", "S3", "S5")
+
 # The strip that hangs from a top at a mitered edge is a miter in all that people read (Task 81; the shop, 2026-12-24: "dont call it apron.
 # Just Miter"). The facts' `kind`, and with it the history of what has been cut, keep the word they had.
 SAID = {"apron": "miter"}

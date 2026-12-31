@@ -25,7 +25,7 @@
 | **13 of 16** orchestrator answers passed its code gate | replayed on 16 real programs with findings: 3 answers were stopped by code, **4¢** per program |
 | **19** template rules, **33** CNC checks | every finding carries its numbers; the rulebooks say where each figure came from |
 | **49 of 49** emails matched to the job the shop named | the templater's last 50 emails, each marked by the shop (one left open): 44 were right by name and address alone, all 49 once the date of the template visit on the CRM's calendar decides; read only |
-| **3,067** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
+| **3,072** tests | made-up drawings and programs; no test calls the API, the CRM or the cloud |
 
 ## How the three agents work together
 
@@ -128,7 +128,7 @@ The shop's chat gets the findings in plain words. The orchestrator adds the last
 
 ```bash
 pip install -r requirements.txt
-python -m pytest tests                                                  # 3,067 tests; the courier's need Windows
+python -m pytest tests                                                  # 3,072 tests; the courier's need Windows
 python tests/run_all.py                                                 # the same in parallel (pip install -r requirements-dev.txt)
 
 python checker/template_check.py "jane doe - kitchen_Exploded View.dxf" [email.txt]
@@ -201,7 +201,7 @@ The full rulebook, with the reasoning behind each rule and the open questions: [
 |---|---|
 | P1–P8, the program | No thickness, a program that does not end cleanly, a blade cut at the wrong depth, a sideways rapid with the head low, a jet ON without its OFF, unusual feeds, lines the reader does not know |
 | C1–C6, the program against the layout | The round blade's slot on the top face cutting into the next piece (it runs 4.3" past the end of a cut in 1 1/4" stone), a waterjet start or a pierce on a piece, the jet offset to the wrong side, a piece outside the slab, a blade line not half a blade outside its edge |
-| S1–S7, the order of the cuts | A run that starts in solid stone, a cut-out finished after its piece is free, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
+| S1–S7, the order of the cuts | A run that starts in solid stone, a piece or cut-out that is not cut free when the program ends, an outline no cut touches |
 | A2–A8, A12, the shop's own list | Two mitered pieces that meet but are programmed for different stone, a waterjet start too close to the edge of a hole, pieces too close for two blade cuts, a blade cut into a left-over worth saving, open lines in the layout, a piece laid so close to the slab's edge that the blade runs off the stone |
 | T1–T4, A1, A6, A9, against the templater's drawing | Each piece found in the stored templates by its shape. Then: a piece laid out as a mirror image, a sink cut-out too close to a cabinet panel or the back wall, a tall splash cut together with the counters, a square corner where the template check asks for a radius (with no drawing: where the CNC programmer's own marks say that two polished edges meet), a piece an earlier program already cut, a program taken for the shop's job by its name only |
 | M1–M2, a job with no template | The stone left behind a sink, whichever side the wall is on, against what a faucet and the splash need; three faucet holes against the spread the CRM's form gives |
@@ -243,7 +243,7 @@ service/sink_wall.py          the sink against the back wall, after the job read
 service/moraware.py           the email's job in the shop's CRM, read only, through the shop's bridge
 service/email_note.py         the email to the templater: area by area its photo and its checklist; the message for the Gmail API
 courier/                      the file courier for the saw's PC (Windows PowerShell 5.1)
-tests/                        3,067 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
+tests/                        3,072 tests on made-up drawings (synthetic.py) and made-up saw programs (cnc_synthetic.py)
 docs/                         the rulebooks, the architecture, and the code that draws this page's pictures
 ```
 </details>
